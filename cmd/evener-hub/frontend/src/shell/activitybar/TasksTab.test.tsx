@@ -21,6 +21,7 @@ import { resetDisclosureStoreForTests, setDisclosureOpen } from "../../widgets/d
 import { resetToastStoreForTests } from "../../widgets/toast/store";
 import { resetFocusedActivityScopeForTests } from "../focusedSession";
 import { type PaneDescriptor, type PaneProps, registerPaneForTests } from "../paneRegistry";
+import { StatusBar } from "../statusbar/StatusBar";
 import { summaryOf } from "../statusbar/scopeTestUtils";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { ActivitySidebar } from "./ActivitySidebar";
@@ -134,11 +135,18 @@ function numbersIn(text: string | null | undefined): number[] {
   return (text?.match(/\d+/g) ?? []).map(Number);
 }
 
-// The open tab is the Tasks tab; its visible label and accessible name both
-// carry the settled and total counts, in that order.
+// The tab announces counts even when empty. Nonempty lists present the
+// same counts once beside the progress bar above the body.
 function expectTabCounts(settled: number, total: number) {
   const tab = screen.getByRole("tab", { selected: true });
-  expect(numbersIn(tab.textContent)).toEqual([settled, total]);
+  const progress = screen.queryByRole("progressbar", { name: "Tasks settled" });
+  if (total === 0) {
+    expect(progress).toBeNull();
+  } else {
+    expect(progress?.getAttribute("value")).toBe(String(settled));
+    expect(progress?.getAttribute("max")).toBe(String(total));
+    expect(progress?.parentElement?.textContent).toBe(`${settled} of ${total} settled`);
+  }
   expect(tab.getAttribute("aria-label") ?? "").toMatch(new RegExp(`\\b${settled}\\b\\D+\\b${total}\\b`));
 }
 
@@ -155,10 +163,10 @@ function settledSummaryCounts(): number[] {
   return numbersIn(screen.getByTestId("task-settled-group-summary").textContent);
 }
 
-// Counts live in the tab label alone: no element below the tab bar restates
+// No additional label inside the scrolling task list restates
 // "<done or settled> of <total>".
 function expectNoSummaries(counts: { done: number; total: number; cancelled?: number }) {
-  const sidebar = screen.getByTestId("activity-sidebar");
+  const sidebar = screen.getByRole("tabpanel");
   expect(within(sidebar).queryByTestId("tasks-body-head")).toBeNull();
   const settled = counts.done + (counts.cancelled ?? 0);
   const restates = new RegExp(`\\b(?:${counts.done}|${settled})\\b\\D+\\b${counts.total}\\b`);
@@ -188,6 +196,16 @@ afterEach(() => {
 });
 
 describe("TasksTab", () => {
+  test("live task counts supply both tab and footer without a navigation count", async () => {
+    const counts = { total: 4, done: 1, cancelled: 1 };
+    connectTasks(() => TASKS, counts);
+    openTasks();
+    renderSidebar();
+    render(<StatusBar sessionRef={REF} agentTreeRef="local:other" paneId="selected" leading={null} />);
+    await screen.findByText("Remaining work");
+    expectTabCounts(2, 4);
+    expect(screen.getByRole("button", { name: /Tasks, 2 of 4 settled/ }).textContent).toContain("2/4");
+  });
   test("no hydrated model yet reads as a loading state, never an empty list", () => {
     openTasks({ total: 5, done: 2 });
     renderSidebar();

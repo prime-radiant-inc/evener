@@ -56,7 +56,7 @@ afterEach(() => {
 function fixture(contextOverride: (ref: string) => SessionActivityContext | undefined = () => undefined) {
   const context = (ref: string) =>
     contextOverride(ref) ??
-    cascadeContext(ref, ref === "grandchild" ? ["root", "child"] : ref === "root" ? [] : ["root"]);
+    cascadeContext(ref, ref === "grandchild" || ref === "sibling" ? ["root", "child"] : ref === "root" ? [] : ["root"]);
   const client = cascadeClient(context);
   const delegatesPage = (ref: string, scope: SessionActivityScope = "session") => ({
     context: context(ref),
@@ -66,7 +66,7 @@ function fixture(contextOverride: (ref: string) => SessionActivityContext | unde
         ownerRef: ref,
         childRef: "sibling",
         delegateId: "edge-sibling",
-        description: `${ref} direct child`,
+        name: `${ref} direct child`,
       }),
     ],
     page: { complete: true, issues: [] },
@@ -89,7 +89,7 @@ function fixture(contextOverride: (ref: string) => SessionActivityContext | unde
     <ClientProvider client={client}>
       <MotionProvider>
         {cascade && <Zoom paneId="cascade" params={params} focused />}
-        <ActivitySidebar />
+        <ActivitySidebar mobile={transcriptDisplayStore.getState().viewport === "mobile"} />
       </MotionProvider>
     </ClientProvider>
   );
@@ -148,23 +148,23 @@ async function expectFourPeeks(controls: ReturnType<typeof scope>, ref: string, 
   await act(async () => fireEvent.click(tasksTrigger));
   const peek = await screen.findByTestId("activity-peek");
   expect(tasksTrigger.getAttribute("aria-expanded")).toBe("true");
-  expect(within(peek).getByRole("dialog", { name: `Tasks for ${ref}` })).toBeTruthy();
+  expect(within(peek).getByRole("dialog", { name: `Tasks for Subagent` })).toBeTruthy();
   await waitFor(() => expect(emptyStateReasons(peek)).toContain("empty"));
   await act(async () => fireEvent.click(within(peek).getByRole("button", { name: "Close activity peek" })));
   await waitFor(() => expect(screen.queryByTestId("activity-peek")).toBeNull());
   expect(tasksTrigger.getAttribute("aria-expanded")).toBe("false");
 }
 
-test("desktop cascade spine and readable parent keep About out of their four activity peeks while leaf omits duplicate controls", async () => {
-  const { client, mount } = fixture();
-  client.on("evener/tasks/list", () => ({ data: [] }));
+test("desktop folds ancestors into one keyboard target each and keeps activity in the selected footer", async () => {
+  const { mount } = fixture();
   mount();
-  await conversationMounted("child");
-  await expectFourPeeks(scope("root"), "root", "column");
-  await expectFourPeeks(scope("child"), "child", "row");
-  expect(scope("grandchild").queryByTestId("cascade-activity-controls")).toBeNull();
-}, 15_000);
-
+  await conversationMounted("grandchild");
+  expect(scope("child").getAllByRole("button")).toHaveLength(1);
+  expect(screen.queryByTestId("cascade-activity-controls")).toBeNull();
+  const bar = within(screen.getByTestId("statusbar"));
+  for (const category of ["Agents", "Jobs", "Watches"])
+    expect(bar.getByRole("button", { name: new RegExp("^" + category + ",") })).toBeTruthy();
+});
 test("mobile cascade column keeps About out of its four activity peeks", async ({ onTestFinished }) => {
   onTestFinished(installMobileCascadeViewport());
   const { client, mount } = fixture();
@@ -184,7 +184,7 @@ test.each(["success", "failure"] as const)(
     const encoding = installControlledImageEncoding();
     const { mount } = fixture();
     const view = mount();
-    await conversationMounted("child");
+    await conversationMounted("grandchild");
     const old = workspaceStore.getState().panes[0];
     if (!old) throw new Error("Missing original cascade");
     const lifetime = conversationPaneLifetime(old);
@@ -227,11 +227,11 @@ test.each(["success", "failure"] as const)(
   },
 );
 
-test("a closed spine keeps unknown runtime explicit without fetching its history or activity collections", async () => {
+test("a closed spine keeps unknown runtime explicit without fetching its history, jobs or watches", async () => {
   const { client, mount } = fixture();
   const metadata = deferred<ThreadReadResponse>();
   client.on("thread/read", ({ ref, requestGeneration }) => {
-    if (ref === "root") return metadata.promise;
+    if (ref === "child") return metadata.promise;
     const response = activityThread(ref);
     return {
       ...response,
@@ -241,34 +241,32 @@ test("a closed spine keeps unknown runtime explicit without fetching its history
   });
   mount();
   try {
-    await waitFor(() => expect(cascadeScope("root").querySelector('[data-runtime-state="unknown"]')).not.toBeNull());
-    expect(scope("root").getByRole("button", { name: "Agents, counts unknown - peek at root" })).toBeTruthy();
+    await waitFor(() => expect(cascadeScope("child").querySelector('[data-runtime-state="unknown"]')).not.toBeNull());
+    expect(scope("child").getAllByRole("button")).toHaveLength(1);
     expect(
       client.calls.filter(
-        (call) =>
-          /\/delegates\/list|\/jobs\/list|\/watches\/list/.test(call.method) &&
-          (call.params as { ref: string }).ref === "root",
+        (call) => /\/jobs\/list|\/watches\/list/.test(call.method) && (call.params as { ref: string }).ref === "child",
       ),
     ).toHaveLength(0);
     expect(
       client.calls.filter(
         (call) =>
           call.method === "thread/read" &&
-          (call.params as { ref: string; includeTurns?: boolean }).ref === "root" &&
+          (call.params as { ref: string; includeTurns?: boolean }).ref === "child" &&
           (call.params as { includeTurns?: boolean }).includeTurns !== false,
       ),
     ).toHaveLength(0);
   } finally {
     await act(async () =>
       metadata.resolve({
-        ...activityThread("root"),
-        thread: { ...activityThread("root").thread, id: "wire-root", sessionId: "session-root" },
+        ...activityThread("child"),
+        thread: { ...activityThread("child").thread, id: "wire-child", sessionId: "session-child" },
       }),
     );
   }
 });
 
-test("only a user drill animates a new scope while late ancestry commits immediately without changing keyboard focus", async () => {
+test("a drill moves focus to the reader and late ancestry leaves it there", async () => {
   let fourthContext = { ...cascadeContext("fourth", []), ancestryKnown: false };
   const { client, context, mount } = fixture((ref) =>
     ref === "fourth" ? fourthContext : ref === "earlier" ? cascadeContext(ref, []) : undefined,
@@ -278,8 +276,8 @@ test("only a user drill animates a new scope while late ancestry commits immedia
     ref === "fourth" ? authority.promise : { ...activitySummary(ref, scope), context: context(ref) },
   );
   mount();
-  await conversationMounted("child");
-  const focused = scope("root").getByRole("button", { name: "Show root" });
+  await conversationMounted("grandchild");
+  const focused = scope("child").getByRole("button", { name: /^Show / });
   focused.focus();
   act(() =>
     enterAgentCascade(
@@ -289,8 +287,7 @@ test("only a user drill animates a new scope while late ancestry commits immedia
   );
   const added = cascadeScope("fourth", "cascade-column");
   try {
-    expect(added.style.transform).toContain("48px");
-    expect(document.activeElement).toBe(focused);
+    await waitFor(() => expect(document.activeElement).toBe(added));
   } finally {
     fourthContext = cascadeContext("fourth", ["earlier", "root", "child", "grandchild"]);
     await act(async () =>
@@ -300,42 +297,66 @@ test("only a user drill animates a new scope while late ancestry commits immedia
       }),
     );
   }
-  const hydrated = cascadeScope("earlier", "cascade-spine");
+  const hydrated = cascadeScope("root", "cascade-spine");
   expect(hydrated.style.transform).not.toContain("48px");
-  expect(document.activeElement).toBe(focused);
+  expect(document.activeElement).toBe(added);
 });
 
-test("an ancestor peek drills its explicit owner and truncates the branch while leaving other panes intact", async () => {
-  const { client, delegatesPage, mount } = fixture();
+test("a drill from the selected ancestor replaces its branch while preserving other panes", async () => {
+  const { mount } = fixture();
   mount();
-  await conversationMounted("child");
+  await conversationMounted("grandchild");
   const other = { id: "other", type: "doc" as const, slot: "secondary" as const, params: { ref: "unrelated" } };
   act(() => workspaceStore.setState((state) => ({ panes: [...state.panes, other], focusedPaneId: other.id })));
-  // The root peek's rows arrive late, as on a loaded host, so the find below
-  // overlaps them on every run and pins its find-before-act order (#3928).
-  client.on("evener/thread/delegates/list", async ({ ref, scope }) => {
-    if (ref === "root") await new Promise((resolve) => setTimeout(resolve, 50));
-    return delegatesPage(ref, scope);
-  });
-  const peek = await openPeek("root");
+  fireEvent.click(scope("child").getByRole("button", { name: /^Show / }));
+  await conversationMounted("child");
   expect(leaf()).toBe("grandchild");
-  // Found before act(): a Testing Library wait turns the act environment off
-  // until a macrotask after it ends, so an update landing inside an act() scope
-  // in that window makes React warn.
-  const sibling = await within(peek).findByRole("button", { name: /root direct child/ });
-  await act(async () => fireEvent.click(sibling));
-  await waitFor(() => expect(leaf()).toBe("sibling"));
-  expect(workspaceStore.getState().panes.find((pane) => pane.id === "cascade")?.params).toMatchObject({
-    edges: [{ ownerRef: "root", childRef: "sibling", delegateId: "edge-sibling" }],
+  act(() =>
+    enterAgentCascade(
+      activityDelegate({ ownerRef: "child", childRef: "sibling", delegateId: "edge-sibling" }),
+      "cascade",
+    ),
+  );
+  await conversationMounted("sibling");
+  expect(leaf()).toBe("sibling");
+  expect(workspaceStore.getState().panes[0]?.params).toMatchObject({
+    edges: [
+      { ownerRef: "root", childRef: "child" },
+      { ownerRef: "child", childRef: "sibling" },
+    ],
   });
-  expect(workspaceStore.getState().panes.find((pane) => pane.id === other.id)).toBe(other);
+  expect(workspaceStore.getState().panes.find((p) => p.id === other.id)).toBe(other);
+});
+test("phone Agents opens the root tree from a nested reader and keeps the leaf selected", async ({
+  onTestFinished,
+}) => {
+  onTestFinished(installMobileCascadeViewport());
+  const { client, mount } = fixture();
+  activitySidebarStore.getState().openWith("agents");
+  mount();
+  await conversationMounted("grandchild");
+  await waitFor(() =>
+    expect(
+      client.calls.some(
+        (c) =>
+          c.method === "evener/thread/delegates/list" &&
+          (c.params as { ref: string }).ref === "root" &&
+          (c.params as { scope: string }).scope === "subtree",
+      ),
+    ).toBe(true),
+  );
+  expect(leaf()).toBe("grandchild");
+  expect(cascadeScope("grandchild", "cascade-column")).toBeTruthy();
 });
 
 test("closing a leaf peek releases only its collection while the same-ref sidebar still receives direct delegates", async ({
   onTestFinished,
 }) => {
   onTestFinished(installMobileCascadeViewport());
-  const { client, context, contents, mount } = fixture();
+  // A top-level reader shares its collection with the mobile tree.
+  const { client, context, contents, mount } = fixture((ref) =>
+    ref === "grandchild" ? cascadeContext(ref, []) : undefined,
+  );
   activitySidebarStore.getState().openWith("agents");
   const { rerender } = mount();
   await within(await screen.findByTestId("activity-sidebar")).findByRole("button", {
@@ -362,7 +383,7 @@ test("closing a leaf peek releases only its collection while the same-ref sideba
   client.on("evener/thread/delegates/list", ({ ref, scope }) => ({
     context: context(ref),
     scope: scope ?? "session",
-    delegates: [activityDelegate({ ownerRef: ref, description: "Fresh sidebar row" })],
+    delegates: [activityDelegate({ ownerRef: ref, name: "Fresh sidebar row" })],
     page: { complete: true, issues: [] },
   }));
   act(() =>
@@ -392,7 +413,10 @@ test("closing a leaf peek releases only its collection while the same-ref sideba
   expect(reads()).toBe(before);
 });
 
-test("an initially empty incomplete parent page retains its real continuation and scroll does not dismiss it", async () => {
+test("an initially empty incomplete agent page retains its real continuation and scroll does not dismiss it", async ({
+  onTestFinished,
+}) => {
+  onTestFinished(installMobileCascadeViewport());
   vi.stubGlobal("IntersectionObserver", ActivityBoundaryObserver);
   const { client, context, mount } = fixture();
   client.on("evener/thread/delegates/list", ({ ref, cursor, scope }) => ({
@@ -401,10 +425,10 @@ test("an initially empty incomplete parent page retains its real continuation an
     delegates:
       cursor === "page-two"
         ? Array.from({ length: 20 }, (_, index) =>
-            activityDelegate({ ownerRef: ref, delegateId: `page-${index}`, description: `Direct page row ${index}` }),
+            activityDelegate({ ownerRef: ref, delegateId: `page-${index}`, name: `Direct page row ${index}` }),
           )
         : cursor === "page-three"
-          ? [activityDelegate({ ownerRef: ref, delegateId: "page-20", description: "Direct page row 20" })]
+          ? [activityDelegate({ ownerRef: ref, delegateId: "page-20", name: "Direct page row 20" })]
           : [],
     page: {
       complete: cursor === "page-three",
@@ -413,18 +437,22 @@ test("an initially empty incomplete parent page retains its real continuation an
     },
   }));
   mount();
-  const peek = await openPeek("root");
+  await conversationMounted("grandchild");
+  const peek = await openPeek("grandchild");
   await within(peek).findByRole("button", { name: /Direct page row 19/ });
   expect(within(peek).getAllByRole("button", { name: /Direct page row/ })).toHaveLength(20);
   const reads = () =>
     client.calls
       .filter(
-        (call) => call.method === "evener/thread/delegates/list" && (call.params as { ref: string }).ref === "root",
+        (call) =>
+          call.method === "evener/thread/delegates/list" &&
+          (call.params as { ref: string }).ref === "grandchild" &&
+          (call.params as { scope: string }).scope === "subtree",
       )
       .map((call) => call.params);
   expect(reads()).toEqual([
-    { ref: "root", scope: "subtree" },
-    { ref: "root", scope: "subtree", cursor: "page-two" },
+    { ref: "grandchild", scope: "subtree" },
+    { ref: "grandchild", scope: "subtree", cursor: "page-two" },
   ]);
   await within(peek).findByRole("status", { name: "Loading" });
   fireEvent.scroll(peek);
@@ -433,14 +461,14 @@ test("an initially empty incomplete parent page retains its real continuation an
   await within(peek).findByRole("button", { name: /Direct page row 20/ });
   expect(within(peek).getAllByRole("button", { name: /Direct page row/ })).toHaveLength(21);
   expect(reads()).toEqual([
-    { ref: "root", scope: "subtree" },
-    { ref: "root", scope: "subtree", cursor: "page-two" },
-    { ref: "root", scope: "subtree", cursor: "page-three" },
+    { ref: "grandchild", scope: "subtree" },
+    { ref: "grandchild", scope: "subtree", cursor: "page-two" },
+    { ref: "grandchild", scope: "subtree", cursor: "page-three" },
   ]);
   expect(leaf()).toBe("grandchild");
 });
 
-test("desktop readable parent column exposes compact header Tasks peek while keeping leaf Overview intact", async () => {
+test("selecting a folded parent retargets Tasks without losing the open child", async () => {
   const { client, mount } = fixture();
   client.on("evener/tasks/list", ({ ref }) => ({
     data:
@@ -448,34 +476,27 @@ test("desktop readable parent column exposes compact header Tasks peek while kee
         ? [{ id: 1, type: "implement", description: "Readable parent task", prompt: "", status: "open" }]
         : [],
   }));
-  activitySidebarStore.getState().openWith("about");
+  activitySidebarStore.getState().openWith("tasks");
   mount();
+  await conversationMounted("grandchild");
+  fireEvent.click(scope("child").getByRole("button", { name: /^Show / }));
   await conversationMounted("child");
   const sidebar = await screen.findByTestId("activity-sidebar");
-  await within(sidebar).findByText("wire-grandchild");
-  // Leaf column omits duplicate controls; parent controls sit in its header,
-  // never as a second bar below the transcript content.
-  expect(scope("grandchild").queryByTestId("cascade-activity-controls")).toBeNull();
-  const parentColumn = cascadeScope("child", "cascade-column");
-  const parentControls = within(parentColumn).getByTestId("cascade-activity-controls");
-  const parentContent = within(parentColumn).getByTestId("cascade-column-content");
-  expect(parentControls.compareDocumentPosition(parentContent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  const peek = await openPeek("child", "Tasks");
-  expect(await within(peek).findByText("Readable parent task")).toBeTruthy();
+  expect(await within(sidebar).findByText("Readable parent task")).toBeTruthy();
   expect(leaf()).toBe("grandchild");
-  expect(within(sidebar).getByText("wire-grandchild")).toBeTruthy();
-  expect(within(sidebar).queryByText("wire-child")).toBeNull();
+  fireEvent.click(scope("grandchild").getByRole("button", { name: /^Show / }));
+  await conversationMounted("grandchild");
+  await waitFor(() => expect(within(sidebar).queryByText("Readable parent task")).toBeNull());
 });
-
-test("spine pop and counts are separate keyboard targets and Escape closes the peek before the sidebar", async () => {
+test("Escape closes the keyboard-opened mobile peek before the sidebar", async ({ onTestFinished }) => {
+  onTestFinished(installMobileCascadeViewport());
   const user = userEvent.setup();
   const { mount } = fixture();
   activitySidebarStore.getState().openWith("agents");
   mount();
-  const pop = await scope("root").findByRole("button", { name: "Show root" });
-  pop.focus();
-  await user.tab();
-  const trigger = scope("root").getByRole("button", { name: "Agents, counts unknown - peek at root" });
+  await conversationMounted("grandchild");
+  const trigger = scope("grandchild").getByRole("button", { name: /^Agents,/ });
+  trigger.focus();
   expect(document.activeElement).toBe(trigger);
   await user.keyboard("{Enter}");
   const peek = await screen.findByTestId("activity-peek");
@@ -493,21 +514,27 @@ test("spine pop and counts are separate keyboard targets and Escape closes the p
 // A cascade scope's Agents chip counts that scope's subagents at every depth,
 // as the footer does: here each scope runs one child of its own and three in
 // all, finished one of four.
-test("a cascade scope's Agents chip counts its subagents at every depth", async () => {
+test("a cascade scope's Agents chip counts its subagents at every depth", async ({ onTestFinished }) => {
+  onTestFinished(installMobileCascadeViewport());
   const { client, mount } = fixture();
   client.on("evener/thread/activity/read", ({ ref, scope }) => ({
     ...activitySummary(ref, scope),
-    context: cascadeContext(ref, ref === "grandchild" ? ["root", "child"] : ref === "root" ? [] : ["root"]),
+    context: cascadeContext(
+      ref,
+      ref === "grandchild" || ref === "sibling" ? ["root", "child"] : ref === "root" ? [] : ["root"],
+    ),
     delegates:
       scope === "subtree"
         ? { known: true, total: 4, active: 3, failed: 0, completed: 1 }
         : { known: true, total: 1, active: 1, failed: 0, completed: 0 },
   }));
   mount();
-  expect(await scope("root").findByRole("button", { name: "Agents, 3 of 4 active - peek at root" })).toBeTruthy();
+  expect(
+    await scope("grandchild").findByRole("button", { name: "Agents, 3 of 4 active - peek at grandchild" }),
+  ).toBeTruthy();
 });
 
-test("desktop readable column keeps compact header peeks when the selected ref is a hidden origin", async () => {
+test("desktop never exposes ancestor content or controls above a hidden origin", async () => {
   const { client } = fixture();
   const origin = { id: "origin", type: "session" as const, slot: "main" as const, params: { ref: "child" } };
   const cascadeParams: SessionZoomParams = {
@@ -534,18 +561,13 @@ test("desktop readable column keeps compact header peeks when the selected ref i
       <ClientProvider client={client}>
         <MotionProvider>
           <Zoom paneId="cascade" params={cascadeParams} focused />
-          <ActivitySidebar />
+          <ActivitySidebar mobile={transcriptDisplayStore.getState().viewport === "mobile"} />
         </MotionProvider>
       </ClientProvider>,
     );
   });
-  await conversationMounted("root");
-  // "child" is hidden because it is the live origin beside the inspector, so
-  // "root" is the last rendered column while StatusBar still serves "child".
-  const survivingColumn = cascadeScope("root", "cascade-column");
-  expect(within(survivingColumn).getByTestId("cascade-activity-controls")).toBeTruthy();
-  expect(scope("root").getByRole("button", { name: /Tasks,.*- peek at root/ })).toBeTruthy();
-  expect(scope("root").getByRole("button", { name: /Agents,.*- peek at root/ })).toBeTruthy();
-  expect(scope("root").getByRole("button", { name: /Watches,.*- peek at root/ })).toBeTruthy();
-  expect(scope("root").getByRole("button", { name: /Jobs,.*- peek at root/ })).toBeTruthy();
+  expect(screen.queryByTestId("cascade-column")).toBeNull();
+  expect(screen.queryByTestId("cascade-spine")).toBeNull();
+  expect(screen.queryByTestId("cascade-activity-controls")).toBeNull();
+  expect(screen.queryByText("root real content")).toBeNull();
 });

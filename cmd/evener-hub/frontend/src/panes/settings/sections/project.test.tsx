@@ -194,7 +194,7 @@ describe("save", () => {
 describe("resolved-default labels", () => {
   // A boolean field is the readable case: on the project layer its unset
   // marker is "(use global default)", which the resolve's effective layer
-  // turns into "true (use global default)".
+  // turns into "On (use global default)".
   const BOOL_SCHEMA: LaunchOptionSchemaResponse = {
     options: [
       {
@@ -226,7 +226,7 @@ describe("resolved-default labels", () => {
     render(<ProjectSection sectionId="project" />);
 
     await screen.findByLabelText("Sandbox network egress");
-    await waitFor(() => expect(boolOptionLabels()).toEqual(["true (use global default)", "true", "false"]));
+    await waitFor(() => expect(boolOptionLabels()).toEqual(["On (use global default)", "On", "Off"]));
   });
 
   test("a failed resolve leaves the plain (use global default) marker", async () => {
@@ -240,7 +240,7 @@ describe("resolved-default labels", () => {
     render(<ProjectSection sectionId="project" />);
 
     await screen.findByLabelText("Sandbox network egress");
-    expect(boolOptionLabels()).toEqual(["(use global default)", "true", "false"]);
+    expect(boolOptionLabels()).toEqual(["(use global default)", "On", "Off"]);
   });
 
   test("saving refreshes the labels from setLayer's own returned resolved config", async () => {
@@ -253,10 +253,10 @@ describe("resolved-default labels", () => {
     render(<ProjectSection sectionId="project" />);
 
     await screen.findByLabelText("Sandbox network egress");
-    await waitFor(() => expect(boolOptionLabels()).toEqual(["true (use global default)", "true", "false"]));
+    await waitFor(() => expect(boolOptionLabels()).toEqual(["On (use global default)", "On", "Off"]));
 
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
-    await waitFor(() => expect(boolOptionLabels()).toEqual(["false (use global default)", "true", "false"]));
+    await waitFor(() => expect(boolOptionLabels()).toEqual(["Off (use global default)", "On", "Off"]));
   });
 });

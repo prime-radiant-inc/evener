@@ -236,7 +236,15 @@ test("a settled compact thought shares the live row's railed icon and summary te
   expect(row?.lastElementChild?.className).toContain(rawThinkStyles.summaryText);
 });
 
-test("the compact disclosure opens by default when thinking-open-by-default is on", () => {
+test("custom Reasoning off keeps the compact disclosure closed despite saved expansion", () => {
+  const thinkingOpenConfig = makeTranscriptDisplayConfig({
+    kind: "custom",
+    toolIntent: true,
+    toolCalls: true,
+    reasoning: false,
+    expandByDefault: false,
+    thinkingOpenByDefault: true,
+  });
   render(
     <TranscriptRenderProvider config={thinkingOpenConfig} surface="readOnly" disclosureScope="tb:open">
       <ThinkBlock
@@ -248,7 +256,8 @@ test("the compact disclosure opens by default when thinking-open-by-default is o
     </TranscriptRenderProvider>,
   );
   const details = screen.getByRole("group") as HTMLDetailsElement;
-  expect(details.open).toBe(true);
+  expect(details.open).toBe(false);
+  fireEvent.click(details.querySelector("summary")!);
   expect(screen.getByText("inner reasoning")).toBeTruthy();
 });
 
@@ -260,9 +269,9 @@ test("an explicit reader choice on a compact row beats the config default and su
     </TranscriptRenderProvider>,
   );
   const details = screen.getByRole("group") as HTMLDetailsElement;
-  expect(details.open).toBe(true);
+  expect(details.open).toBe(false);
   fireEvent.click(details.querySelector("summary")!);
-  expect((screen.getByRole("group") as HTMLDetailsElement).open).toBe(false);
+  expect((screen.getByRole("group") as HTMLDetailsElement).open).toBe(true);
   view.rerender(
     <TranscriptRenderProvider config={thinkingOpenConfig} surface="readOnly" disclosureScope="tb:choice">
       <ThinkBlock
@@ -273,7 +282,7 @@ test("an explicit reader choice on a compact row beats the config default and su
       />
     </TranscriptRenderProvider>,
   );
-  expect((screen.getByRole("group") as HTMLDetailsElement).open).toBe(false);
+  expect((screen.getByRole("group") as HTMLDetailsElement).open).toBe(true);
 });
 
 test("a live compact thought streams its body inside the disclosure once opened, and collapses back on click", () => {
@@ -351,7 +360,15 @@ test("redacted keeps a disclosure for an outlined thought whose body is omitted"
   expect(screen.getByTestId("think-block-hydrating")).toBeTruthy();
 });
 
-test("redacted rows open with the thinking switch like every other thinking disclosure", () => {
+test("failed reasoning keeps its label and allows explicit expansion with Reasoning off", () => {
+  const thinkingOpenConfig = makeTranscriptDisplayConfig({
+    kind: "custom",
+    toolIntent: true,
+    toolCalls: true,
+    reasoning: false,
+    expandByDefault: false,
+    thinkingOpenByDefault: true,
+  });
   render(
     <TranscriptRenderProvider config={thinkingOpenConfig} surface="readOnly" disclosureScope="tb:redacted">
       <ThinkBlock
@@ -364,9 +381,10 @@ test("redacted rows open with the thinking switch like every other thinking disc
     </TranscriptRenderProvider>,
   );
   const details = screen.getByRole("group") as HTMLDetailsElement;
-  // The neutral label stays the summary; the switch opens the body.
+  // A failure remains discoverable without automatically revealing its body.
   expect(screen.getByTestId("think-block-redacted").textContent).toContain("Thought not shown");
-  expect(details.open).toBe(true);
+  expect(details.open).toBe(false);
+  fireEvent.click(details.querySelector("summary")!);
   expect(screen.getByText("the failure reasoning")).toBeTruthy();
   // The reader's explicit close still beats the switch.
   fireEvent.click(details.querySelector("summary")!);

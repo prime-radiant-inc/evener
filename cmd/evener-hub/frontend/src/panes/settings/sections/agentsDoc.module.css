@@ -12,3 +12,26 @@
   display: flex;
   gap: var(--space-2);
 }
+
+.help code {
+  display: block;
+  margin-top: 8px;
+  font-size: var(--font-size-caption);
+  overflow-wrap: anywhere;
+  white-space: normal;
+  user-select: all;
+}
+.actions {
+  flex-wrap: wrap;
+}
+
+/* The phone header already spells out the full title. */
+@media (max-width: 899px) {
+  .root > h2 {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}

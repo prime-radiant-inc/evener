@@ -61,7 +61,7 @@ export function TailFoldedOutputBody({ item, live }: OutputBodyProps) {
 }
 
 export function EditDiffBody({ path, ops }: { path: string; ops: readonly EditOperation[] }) {
-  return <DiffBlock unified={editBatchDiffText(path, ops)} />;
+  return <DiffBlock unified={editBatchDiffText(path, ops)} namedPath={path} />;
 }
 
 // EditFileBody synthesizes an edit's diff from its edits[] or legacy

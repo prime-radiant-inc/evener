@@ -24,7 +24,6 @@ import { Chevron, Disclosure } from "../../../widgets";
 import { disclosureDefault } from "../../../widgets/disclosure/disclosureStore";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { ToolCallItem } from "./ToolCallItem";
-import { toolRendererFor } from "./toolRenderers";
 import { runLabel, type ToolRun } from "./toolRuns";
 import styles from "./toolrungroup.module.css";
 import { threadFingerprintForEntry } from "./types";
@@ -53,7 +52,7 @@ export type MemberAnchorAttributes = HTMLAttributes<HTMLDivElement> & {
 };
 
 export function ToolRunGroup(props: ToolRunGroupProps) {
-  const { run, sessionRef, renderContext, thread } = props;
+  const { run, sessionRef, renderContext } = props;
   const context = useTranscriptRenderContext(renderContext);
   const { config } = context;
   const scope = disclosureScopeForSession(context, sessionRef);
@@ -65,6 +64,7 @@ export function ToolRunGroup(props: ToolRunGroupProps) {
     <Disclosure
       id={disclosureKey}
       defaultOpen={fallback}
+      variant="quiet"
       data-testid="tool-run"
       summaryClassName={CLASS.summary}
       leading={(open) => (
@@ -72,7 +72,7 @@ export function ToolRunGroup(props: ToolRunGroupProps) {
           <Chevron open={open} />
         </span>
       )}
-      summary={<span className={CLASS.label}>{runLabel(run, toolRendererFor, { cwd: thread?.cwd })}</span>}
+      summary={<span className={CLASS.label}>{runLabel(run)}</span>}
     >
       <ToolRunBody {...props} renderContext={context} />
     </Disclosure>

@@ -25,7 +25,8 @@ import {
   resolveEffectiveConfig,
   sessionPluginNames,
 } from "@evener/appwire-client";
-import { keyID } from "@evener/appwire-client/state/navigation";
+import { matchesSessionIdentity, useRemoteHost } from "../sessionIdentity";
+import { hostLabeler, keyID } from "@evener/appwire-client/state/navigation";
 import { type KeyboardEvent, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { isIMECompositionKeydown } from "../../keybindings/dispatcher";
@@ -39,9 +40,13 @@ import { type UseTranscriptResult, useTranscriptReader } from "../../panes/sessi
 import { useCommandCatalog } from "../../stores/commandCatalog";
 import { useConnectionStore } from "../../stores/connection";
 import {
+  relativeAge,
   selectNextSectionOffset,
   selectSectionCanDemand,
   selectSectionRemaining,
+  selectSessionSummary,
+  selectDisplaySources,
+  selectGlobalRows,
 } from "../../stores/navigation/selectors";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
 import { threadsStore, useOutlineHydrator } from "../../stores/threads";
@@ -67,6 +72,7 @@ import { useNeedsYou } from "../NeedsYouProvider";
 import type { NeedsYouChoice, NeedsYouController, NeedsYouSnapshot } from "../needsYouActions";
 import { openInNewTab } from "../openInNewTab";
 import { displayState } from "../rail/railNodes";
+import { RailTickProvider, useRailNow } from "../rail/railNow";
 import { observeRouteHistory } from "../routing";
 import { openSessionByRef } from "../sessionPlacement";
 import { cadenceStateFor } from "../sessionStatus";
@@ -120,6 +126,7 @@ const CLASS = {
   cmdId: requireClass(styles.cmdId, "commandpalette.module.css", "cmdId"),
   hint: requireClass(styles.hint, "commandpalette.module.css", "hint"),
   project: requireClass(styles.project, "commandpalette.module.css", "project"),
+  metadata: requireClass(styles.metadata, "commandpalette.module.css", "metadata"),
   age: requireClass(styles.age, "commandpalette.module.css", "age"),
   snippet: requireClass(styles.snippet, "commandpalette.module.css", "snippet"),
   snippetLead: requireClass(styles.snippetLead, "commandpalette.module.css", "snippetLead"),
@@ -295,6 +302,15 @@ export function commandErrorMessage(err: unknown): string {
   return msg || "command failed";
 }
 
+// Search supplies a snapshot age, which can be stale for quiet sessions.
+// Prefer the same timestamp and cadence as the rail for loaded sessions.
+function SearchAge({ result }: { result: SearchResult }) {
+  const host = useRemoteHost(result.ref);
+  const updatedAt = useNavigationStore((state) => selectSessionSummary(result.ref, state)?.updated_at);
+  const age = relativeAge(updatedAt, useRailNow()) ?? result.age;
+  return host || age ? <span className={CLASS.age}>{[host, age].filter(Boolean).join(" · ")}</span> : null;
+}
+
 function Highlighted({
   parts,
   hideLead = false,
@@ -433,14 +449,16 @@ export function CommandPalette() {
       bodyClassName={CLASS.dialogBody}
     >
       {open ? (
-        <PaletteHost
-          key={openSeq}
-          initialQuery={query}
-          searchFirst={searchFirst}
-          needsYouChoices={snapshot.choices}
-          onNeedsYouSelect={selectNeedsYou}
-          onNeedsYouNext={nextNeedsYou}
-        />
+        <RailTickProvider>
+          <PaletteHost
+            key={openSeq}
+            initialQuery={query}
+            searchFirst={searchFirst}
+            needsYouChoices={snapshot.choices}
+            onNeedsYouSelect={selectNeedsYou}
+            onNeedsYouNext={nextNeedsYou}
+          />
+        </RailTickProvider>
       ) : null}
     </Dialog>
   );
@@ -634,7 +652,23 @@ function PaletteBody({
       fetchSearch(q, searchClient).then(
         (resp) => {
           if (searchTokenRef.current === token) {
-            setSearchResult({ query: q, resp });
+            // Search can return only the controller's local sessions. Include
+            // loaded host matches once, preserving server order and snippets.
+            const state = navigationStore.getState();
+            const label = hostLabeler(selectDisplaySources(state));
+            const seen = new Set([...resp.live, ...resp.past].map((row) => row.ref));
+            const live = [...resp.live];
+            for (const row of selectGlobalRows(state)) {
+              if (seen.has(row.ref) || !matchesSessionIdentity(q, row, label)) continue;
+              seen.add(row.ref);
+              live.push({
+                ref: row.ref, id: row.session_id, title: row.title, project: row.project,
+                state: row.state, age: relativeAge(row.updated_at, Date.now()) ?? "",
+                askPending: row.ask_pending, approvalPending: row.approval_pending,
+                awaitingAnswer: row.awaiting_answer,
+              });
+            }
+            setSearchResult({ query: q, resp: { ...resp, live } });
             setSearchFailedQuery(null);
           }
         },
@@ -1875,7 +1909,7 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
           )}
         </span>
         <span className={CLASS.hint}>subagent</span>
-        {item.row.result.age && <span className={CLASS.age}>{item.row.result.age}</span>}
+        <SearchAge result={item.row.result} />
       </>
     );
   }
@@ -1902,12 +1936,14 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
           </span>
         )}
       </span>
-      {result.project && (
-        <span className={CLASS.project}>
-          <Highlighted parts={highlightParts(result.project, query)} />
-        </span>
-      )}
-      {result.age && <span className={CLASS.age}>{result.age}</span>}
+      <span className={CLASS.metadata}>
+        <SearchAge result={result} />
+        {result.project && (
+          <span className={CLASS.project}>
+            <Highlighted parts={highlightParts(result.project, query)} />
+          </span>
+        )}
+      </span>
     </>
   );
 }

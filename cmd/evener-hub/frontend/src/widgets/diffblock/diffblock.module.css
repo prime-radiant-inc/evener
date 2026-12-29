@@ -72,3 +72,24 @@
 .meta {
   color: var(--ink-low);
 }
+
+/* Let the transcript inset frame the patch. Preserve the line washes,
+ * +/- markers and clear space beside the shared copy control. */
+[data-tool-body] .root {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-size: var(--font-size-caption);
+}
+
+[data-tool-body] .line:nth-child(-n + 4) {
+  padding-right: var(--tap-min, 44px);
+}
+
+/* Keep the full change readable beside Copy, with continuations aligned
+ * to the code rather than the addition/deletion marker. */
+[data-tool-body] .content {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  text-overflow: clip;
+}

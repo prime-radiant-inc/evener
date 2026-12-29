@@ -147,18 +147,22 @@ test("a compact hook failure stays standalone and splits the notices around it",
   expect(group()).toBeNull();
 });
 
-test("a compact hook failure's own words are searched on its standalone row", async () => {
-  const model = modelOf([
-    turn([system("a", "alpha"), system("b", "beta"), hook("f", 1), system("c", "gamma"), system("d", "delta")]),
-  ]);
-  requestFindInSession(REF, { query: "permission denied" });
-  render(<FindRowHarness model={model} config={SHOWN_HOOKS} scope={SCOPE} />);
+test.each(["none", "successful", "all"] as const)(
+  "Find targets the failed hook's own row with %s exits",
+  async (hookExits) => {
+    const config = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }, { systemEvents: true, hookExits });
+    const model = modelOf([
+      turn([system("a", "alpha"), system("b", "beta"), hook("f", 1), system("c", "gamma"), system("d", "delta")]),
+    ]);
+    requestFindInSession(REF, { query: "permission denied" });
+    render(<FindRowHarness model={model} config={config} scope={SCOPE} />);
 
-  await waitFor(() => expect(count()).toBe(1));
-  await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("f"));
-  await waitFor(() => expect(painted("evener-find-current")).toEqual(["permission denied"]));
-  expect(group()).toBeNull();
-});
+    await waitFor(() => expect(count()).toBe(1));
+    await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("f"));
+    await waitFor(() => expect(painted("evener-find-current")).toEqual(["permission denied"]));
+    expect(group()).toBeNull();
+  },
+);
 
 test("an attention warning and a turn error stay standalone and split a run", async () => {
   const attention = system("w", "disk full", {

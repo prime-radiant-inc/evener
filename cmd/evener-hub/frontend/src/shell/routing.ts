@@ -11,6 +11,7 @@ import { isLocalHost, normalizeHost } from "@evener/appwire-client";
 import { createSecureUUID } from "../stores/secureUUID";
 import type { PaneTypeId } from "./paneRegistry";
 
+export const OVERVIEW_HISTORY_KEY = "__evenerOverview";
 const ROUTE_ENTRY_KEY = "__evenerRouteEntry";
 // A history entry can also be owned by an attention hop (see attentionHistory):
 // its own reader/placement pair outranks ordinary route placement while the
@@ -257,6 +258,22 @@ function withSettingsHost(target: string): string {
   return `${path}?${params.toString()}${hash}`;
 }
 
+// Bind the opener to this settings visit, including section switches and
+// host changes. A directly opened settings URL has no return destination.
+function returnableRoute(value: unknown): string | null {
+  if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) return null;
+  try {
+    const route = urlToPane(splitURL(value).path);
+    return route && route.type !== "settings" && route.type !== "welcome" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function settingsReturnURL(): string | null {
+  return returnableRoute(window.history.state?.__evenerSettingsReturn);
+}
+
 // navigate pushes or replaces a pathname in browser history and notifies same-tab
 // listeners without a full reload. pushState alone does not fire popstate
 // (only real back/forward navigation does), so this dispatches one itself -
@@ -292,13 +309,19 @@ export function navigate(
   const leavesAttention = sameURL && options.ordinary === true && attentionBound(window.history.state);
   if (sameURL && !options.attentionEntry && !leavesAttention) return;
   const priorState = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
+  const settingsReturn = isSettingsPath(splitURL(target).path)
+    ? isSettingsPath(window.location.pathname)
+      ? settingsReturnURL()
+      : returnableRoute(current)
+    : null;
   const state = {
+    ...(settingsReturn && { __evenerSettingsReturn: settingsReturn }),
     ...(options.attentionEntry ? { ...priorState, __evenerAttention: options.attentionEntry } : {}),
     // Guarded: an ordinary HTTP origin outside localhost is not a secure
     // context, and crypto.randomUUID() does not exist there.
     [ROUTE_ENTRY_KEY]: createSecureUUID(),
   };
-  const replace = options.replace === true || leavesAttention;
+  const replace = options.replace === true || leavesAttention || !!priorState[OVERVIEW_HISTORY_KEY];
   if (replace) window.history.replaceState(state, "", target);
   else window.history.pushState(state, "", target);
   for (const observer of routeHistoryObservers) {

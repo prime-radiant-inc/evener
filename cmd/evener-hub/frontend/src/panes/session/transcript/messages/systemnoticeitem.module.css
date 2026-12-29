@@ -32,9 +32,63 @@
 .approval {
   composes: line;
   display: flex;
-  flex-wrap: wrap;
   align-items: baseline;
   gap: var(--space-2);
+  color: var(--ink-mid);
+  line-height: 1.5;
+}
+
+/* Keep the full decision selectable. A sandbox path can exceed the width
+ * of a phone even if there is only one unbroken directory name. */
+.approval > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 699px) {
+  .approval {
+    padding-inline-start: var(--speaker-gutter);
+  }
+}
+
+.approval button {
+  display: block;
+  max-width: 100%;
+  position: relative;
+  min-height: var(--tap-min, 24px);
+  padding: 0;
+  padding-inline-end: calc(14px + var(--space-1));
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.approval button:hover {
+  color: var(--ink-hi);
+}
+
+.approval button svg {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(50% - 7px);
+}
+
+.approval button > span,
+.approval > span > span {
+  font-weight: 550;
+}
+
+.approval bdi {
+  white-space: pre-wrap;
+}
+
+.approval time {
+  flex: none;
+  white-space: nowrap;
 }
 
 /* A turn failure is the one system notice that is not churn, so it wears the
@@ -70,7 +124,6 @@
 
 .groupBody {
   padding-left: var(--space-3);
-  border-left: 2px solid var(--edge);
 }
 
 /* The expanded notice body renders through the Markdown widget, which

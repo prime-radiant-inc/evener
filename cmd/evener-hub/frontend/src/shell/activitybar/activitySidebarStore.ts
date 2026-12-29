@@ -10,7 +10,8 @@ import { canHoldFocus } from "../../widgets/focusscope/rehome";
 import { focusedActivityScopeRef, useFocusedActivityScopeRef } from "../focusedSession";
 import { refParam } from "../routing";
 import type { ActivityTab } from "../statusbar/statusScope";
-import { currentSessionRef, presentedPanes, workspaceStore } from "../workspace";
+import { isMobileViewport } from "../useIsMobile";
+import { currentSessionRef, jobLogOwnerRef, presentedPanes, workspaceStore } from "../workspace";
 
 export const ACTIVITY_VIEW_STORAGE_KEY = "evener.activity-sidebar.v1";
 export const ACTIVITY_VIEW_LIMIT = 100;
@@ -33,6 +34,7 @@ export interface ActivityScrollAnchor {
 
 export interface ActivityCategoryView {
   anchor?: ActivityScrollAnchor;
+  scrollTop?: number;
 }
 
 interface ActivitySessionView {
@@ -50,6 +52,13 @@ function parseView(raw: unknown): ActivitySessionView | undefined {
       const value = (raw.categories as Record<string, unknown>)[tab];
       if (!value || typeof value !== "object") continue;
       const view: ActivityCategoryView = {};
+      if (
+        "scrollTop" in value &&
+        typeof value.scrollTop === "number" &&
+        Number.isFinite(value.scrollTop) &&
+        value.scrollTop >= 0
+      )
+        view.scrollTop = value.scrollTop;
       if ("anchor" in value && value.anchor && typeof value.anchor === "object") {
         const anchor = value.anchor;
         if (
@@ -113,13 +122,16 @@ export interface ActivitySidebarState {
   open: boolean;
   tab: ActivityTab;
   ref: string | null;
-  /** The scope an open request named that focus does not resolve to (an
-   * embedded cascade column's Overview). Held until the workspace scope
-   * moves or the sidebar closes; null means the sidebar follows the focused
-   * scope. */
+  /** A column or session opened without a matching focused pane. While open,
+   * ref always owns the inspection, even when focus moves elsewhere. */
   explicitScopeRef: string | null;
   taskReveal: TaskRevealRequest | null;
+  noteFocus: { ref: string } | null;
+  showNotes(ref: string, opener?: HTMLElement, sourcePaneId?: string): void;
   views: ReadonlyMap<string, ActivitySessionView>;
+  dismissed?: { ref: string; tab: ActivityTab };
+  switchSibling(from: string, to: string, navigate: () => void): void;
+  selectOwner(ref: string): void;
   openWith(tab?: ActivityTab, opener?: HTMLElement): void;
   openFor(ref: string, tab?: ActivityTab, opener?: HTMLElement, sourcePaneId?: string): void;
   revealTask(ref: string, taskId: number, opener?: HTMLElement, sourcePaneId?: string): void;
@@ -127,7 +139,7 @@ export interface ActivitySidebarState {
   close(): void;
   setTab(tab: ActivityTab): void;
   toggle(): void;
-  retarget(ref: string | null): void;
+  retarget(ref: string | null, inherit?: boolean, sameTree?: boolean): void;
   retainOpenView(ref: string): void;
   setCategoryView(ref: string, tab: ActivityTab, patch: Partial<ActivityCategoryView>): void;
 }
@@ -159,18 +171,57 @@ export const activitySidebarStore = createStore<ActivitySidebarState>()((set, ge
     tab: "about",
     ref: null,
     explicitScopeRef: null,
+    noteFocus: null,
     taskReveal: null,
     views: new Map(),
+    switchSibling(from, to, navigate) {
+      // Replacing a zoom path can briefly retarget the inspector to the root.
+      // Carry the comparison tab across that intermediate workspace update.
+      const before = get();
+      const tab = before.open || before.ref === from ? before.tab : before.views.get(from)?.tab;
+      navigate();
+      if (!tab) return;
+      const state = get();
+      if (state.ref === to) {
+        update({ tab });
+      } else {
+        // Mobile routing may mount the destination after this handler.
+        const previous = state.views.get(to);
+        const views = rememberView(state.views, to, { open: false, categories: previous?.categories ?? {}, tab });
+        set({ views });
+        saveViews(views);
+      }
+    },
+    selectOwner: (ref) => {
+      const state = get();
+      if (isMobileViewport()) return;
+      if (!state.open) {
+        // An explicit target while closed chooses what the single desktop
+        // Overview button opens next. Never open it just by moving focus.
+        const tab = state.ref === ref ? state.tab : (state.views.get(ref)?.tab ?? "about");
+        if (state.dismissed?.ref !== ref || state.dismissed.tab !== tab) set({ dismissed: { ref, tab } });
+        return;
+      }
+      if (state.ref === ref) return;
+      // Deliberate navigation keeps the inspector open but restores the
+      // destination's own tab, including after an earlier dismissal.
+      state.retarget(ref, true, true);
+      set({ explicitScopeRef: focusedActivityScopeRef() === ref ? null : ref, taskReveal: null, noteFocus: null });
+    },
     openWith: (tab, opener) => {
       captureActivitySidebarOpener(opener);
+      set({ dismissed: undefined });
       update({ open: true, tab: tab ?? get().tab });
     },
     openFor: (ref, tab, opener, sourcePaneId) => {
       const workspace = workspaceStore.getState();
       const presented = presentedPanes(workspace.panes);
       const source = presented.find((candidate) => candidate.id === sourcePaneId);
-      if (source && source.type === "sessionZoom" && zoomPaneCoversConversation(source, ref)) {
-        // An embedded column's open request: the hosting cascade keeps
+      if (
+        source &&
+        ((source.type === "sessionZoom" && zoomPaneCoversConversation(source, ref)) || jobLogOwnerRef(source) === ref)
+      ) {
+        // For a column or job log, the initiating reader keeps
         // focus — an ordinary pane for the same conversation must not
         // steal it — and the requested scope holds explicitly whenever the
         // focused leaf does not already describe it.
@@ -197,6 +248,10 @@ export const activitySidebarStore = createStore<ActivitySidebarState>()((set, ge
       }
       get().openWith(tab, opener);
     },
+    showNotes: (ref, opener, sourcePaneId) => {
+      get().openFor(ref, "about", opener, sourcePaneId);
+      set({ noteFocus: { ref } });
+    },
     revealTask: (ref, taskId, opener, sourcePaneId) => {
       taskRevealSeq += 1;
       set({ taskReveal: { ref, taskId, seq: taskRevealSeq } });
@@ -206,10 +261,12 @@ export const activitySidebarStore = createStore<ActivitySidebarState>()((set, ge
       if (get().taskReveal?.seq === seq) set({ taskReveal: null });
     },
     close: () => {
+      const { ref, tab } = get();
+      if (ref && !isMobileViewport()) set({ dismissed: { ref, tab } });
       update({ open: false });
       // The inspection ended: release any held column scope and leave
       // preference saves with the focused conversation.
-      set({ explicitScopeRef: null, taskReveal: null });
+      set({ explicitScopeRef: null, taskReveal: null, noteFocus: null });
       const focused = focusedActivityScopeRef();
       if (get().ref !== focused) {
         get().retarget(focused);
@@ -229,7 +286,7 @@ export const activitySidebarStore = createStore<ActivitySidebarState>()((set, ge
       captureActivitySidebarOpener();
       update({ open: true });
     },
-    retarget(ref) {
+    retarget(ref, inherit = true, sameTree = false) {
       const state = get();
       if (ref === state.ref) return;
       flushViews();
@@ -240,7 +297,10 @@ export const activitySidebarStore = createStore<ActivitySidebarState>()((set, ge
       // already open (such as drilling into a child); a newly inspected
       // session after dismissal starts on About. A visited session restores
       // its own category and explicit close choice.
-      const view = views.get(ref) ?? { open: state.open, tab: state.open ? state.tab : "about", categories: {} };
+      const open = inherit && state.open;
+      const saved = views.get(ref);
+      const prior = saved ?? { open, tab: open ? state.tab : "about", categories: {} };
+      const view = sameTree && open ? { ...prior, open: true } : prior;
       set({ ref, open: view.open, tab: view.tab, views: rememberView(views, ref, view) });
       if (view.open && !state.open) captureActivitySidebarOpener();
     },
@@ -264,7 +324,12 @@ export const activitySidebarStore = createStore<ActivitySidebarState>()((set, ge
       const previous = state.views.get(ref) ?? { open: false, tab, categories: {} };
       const before = previous.categories[tab];
       const category = { ...before, ...patch };
-      if (category.anchor?.id === before?.anchor?.id && category.anchor?.offset === before?.anchor?.offset) return;
+      if (
+        category.scrollTop === before?.scrollTop &&
+        category.anchor?.id === before?.anchor?.id &&
+        category.anchor?.offset === before?.anchor?.offset
+      )
+        return;
       const view = {
         ...previous,
         categories: { ...previous.categories, [tab]: category },
@@ -277,13 +342,47 @@ export const activitySidebarStore = createStore<ActivitySidebarState>()((set, ge
 });
 
 workspaceStore.subscribe((state, previous) => {
+  const main = state.panes.find((p) => p.slot === "main");
+  const previousMain = previous.panes.find((p) => p.slot === "main");
+  const sameRoot = main?.id === previousMain?.id;
+  const sidebar = activitySidebarStore.getState();
+  if (sidebar.dismissed && (!sameRoot || refParam(main?.params) !== refParam(previousMain?.params))) {
+    activitySidebarStore.setState({ dismissed: undefined });
+  }
+  // Pointer-down, keyboard focus and opening a companion file don't choose
+  // an inspector. Only a new main conversation or the departure of its
+  // inspected pane should implicitly replace an open desktop owner.
+  if (!isMobileViewport() && sameRoot && refParam(main?.params) === refParam(previousMain?.params)) {
+    // Focus can update the target of the closed control, but must never
+    // reopen a previously inspected conversation by itself.
+    if (!sidebar.open && sidebar.ref) {
+      const ref = currentSessionRef(state);
+      if (ref !== sidebar.ref) {
+        activitySidebarStore.setState({
+          ref,
+          tab: (ref && sidebar.views.get(ref)?.tab) || "about",
+          explicitScopeRef: null,
+        });
+      }
+      return;
+    }
+    const owner = sidebar.ref;
+    if (!owner || state.panes === previous.panes) return;
+    const owns = (p: (typeof state.panes)[number]) =>
+      (p.type === "sessionZoom" && zoomPaneCoversConversation(p, owner)) ||
+      (p.type === "session" && refParam(p.params) === owner) ||
+      jobLogOwnerRef(p) === owner;
+    if (!previous.panes.some(owns) || state.panes.some(owns)) return;
+    const parent = refParam(main?.params);
+    if (parent) {
+      sidebar.selectOwner(parent);
+      return;
+    }
+  }
   const ref = currentSessionRef(state);
-  if (ref === currentSessionRef(previous)) return;
-  // The workspace scope moved: an explicitly held column scope releases even
-  // when retarget early-returns on the same ref, and the sidebar follows
-  // focus again.
+  if (ref === currentSessionRef(previous) && sameRoot) return;
   activitySidebarStore.setState({ explicitScopeRef: null });
-  activitySidebarStore.getState().retarget(ref);
+  sidebar.retarget(ref, sameRoot);
 });
 
 export function activitySidebarReturnFocusTarget(tab: ActivityTab): HTMLElement | null {
@@ -344,25 +443,22 @@ export function useActivitySidebarStore<T>(selector: (state: ActivitySidebarStat
   return useStore(activitySidebarStore, selector);
 }
 
-/** The scope the sidebar describes right now: an open request's explicitly
- * held column scope while it holds, else the focused scope. */
+/** Explicitly opened inspections stay with their owner. The closed control
+ * follows the active pane so opening it still targets the current reader. */
+function ownerRef(state: ActivitySidebarState): string | null {
+  return state.open ? state.ref : state.explicitScopeRef;
+}
+
 export function activitySidebarScopeRef(): string | null {
-  return activitySidebarStore.getState().explicitScopeRef ?? focusedActivityScopeRef();
+  return ownerRef(activitySidebarStore.getState()) ?? focusedActivityScopeRef();
 }
 
 export function useActivitySidebarScopeRef(): string | null {
-  const explicit = useActivitySidebarStore((state) => state.explicitScopeRef);
+  const owner = useActivitySidebarStore(ownerRef);
   const focused = useFocusedActivityScopeRef();
-  return explicit ?? focused;
+  return owner ?? focused;
 }
 
-/** The Activity ✓ semantics, shared by the rail row and the session chrome:
- * the sidebar is open AND describing this session. Subscribes to BOTH inputs:
- * the sidebar store's open, and the displayed scope - a focus move can keep
- * the same open value, and without the scope subscription the ✓ keeps naming
- * the session the sidebar showed before the move (the menu holds its open
- * state internally, so re-opening it never re-renders the owner into a fresh
- * read). */
 export function useActivitySidebarOpenFor(ref: string): boolean {
   const open = useActivitySidebarStore((state) => state.open);
   const scopeRef = useActivitySidebarScopeRef();
@@ -389,10 +485,12 @@ export function resetActivitySidebarStoreForTests({ preserveStorage = false } = 
   hydrated = false;
   taskRevealSeq = 0;
   activitySidebarStore.setState({
+    dismissed: undefined,
     open: false,
     tab: "about",
     ref: null,
     explicitScopeRef: null,
+    noteFocus: null,
     taskReveal: null,
     views: new Map(),
   });

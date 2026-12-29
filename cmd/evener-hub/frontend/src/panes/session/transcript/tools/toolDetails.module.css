@@ -1,0 +1,9 @@
+.details > summary {
+  cursor: pointer;
+  color: var(--ink-mid);
+  font-size: var(--font-size-caption);
+  padding-block: var(--space-2);
+}
+@media (any-pointer: coarse) {
+  .details > summary { line-height: 44px; padding: 0; }
+}

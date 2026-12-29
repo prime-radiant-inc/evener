@@ -4,16 +4,18 @@
 .listbox {
   composes: panel from "../../../styles/floatingSurface.module.css";
   position: absolute;
-  bottom: calc(100% + var(--space-1));
+  bottom: calc(100% + 6px);
   left: 0;
   right: 0;
   z-index: var(--z-menu);
-  max-height: min(220px, 38dvh);
+  max-height: min(288px, 40dvh);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: var(--space-half);
+  gap: 0;
   padding: var(--space-1);
+  scroll-padding: var(--space-1);
+  overscroll-behavior: contain;
 }
 
 .below {
@@ -24,11 +26,13 @@
 .option {
   composes: choice from "../../../styles/floatingSurface.module.css";
   display: flex;
-  align-items: baseline;
+  align-items: center;
+  flex: none;
+  min-height: var(--choice-height);
   gap: var(--space-2);
   width: 100%;
   box-sizing: border-box;
-  padding: var(--space-2);
+  padding: 6px var(--choice-pad);
   border-radius: var(--radius-control);
   background: transparent;
   color: var(--ink-hi);
@@ -44,32 +48,35 @@
 }
 
 .optionActive {
-  background: var(--hover-2);
+  background: color-mix(in srgb, var(--accent) 9%, var(--paper));
 }
 
 .basename {
-  flex: none;
-  max-width: 100%;
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: var(--choice-size);
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   font-family: var(--font-mono);
   color: var(--ink-hi);
 }
 
 .directory {
-  flex: 1 1 auto;
+  flex: 1 1 32%;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   color: var(--ink-mid);
   font-size: var(--font-size-caption);
 }
 
 .match {
   color: var(--accent-ink);
-  font-weight: var(--font-weight-semibold);
+  font-weight: 700;
 }
 
 .loaderRow {
@@ -84,9 +91,17 @@
   font-size: var(--font-size-caption);
 }
 
-@media (pointer: coarse) {
+@media (max-width: 899px), (any-pointer: coarse) {
   .option {
-    min-height: var(--tap-min);
+    min-height: 44px;
     align-items: center;
   }
+}
+
+.option svg {
+  flex: none;
+  color: var(--ink-mid);
+}
+.optionActive svg {
+  color: var(--accent-ink);
 }

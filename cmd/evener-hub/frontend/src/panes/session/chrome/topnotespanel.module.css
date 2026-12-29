@@ -15,7 +15,7 @@
   border: 1px solid var(--edge);
   border-top: none;
   border-radius: 0 0 var(--radius-panel) var(--radius-panel);
-  box-shadow: var(--shadow-raised);
+  box-shadow: var(--shadow-card);
   /* The boundary is a real border, NOT --shadow-overlay's ring: the ring is a
    * spread box-shadow, which paints OUTSIDE the border box and is shaved
    * wherever a clipping ancestor cuts the card's edge - the pane body's
@@ -30,6 +30,10 @@
  * panel must not pull above its scrollport there. */
 :global([data-pane-scaffold^="session:"]) .topNotesPanel {
   margin-top: calc(-1 * var(--space-5));
+  width: 100%;
+  max-width: var(--session-measure);
+  margin-inline: auto;
+  margin-bottom: var(--space-2);
 }
 
 /* Disclosure's summary owns the flex layout, hover and open washes, cursor,
@@ -42,7 +46,7 @@
   align-items: flex-start;
   min-height: 28px;
   padding: var(--space-1) var(--space-3);
-  font-size: var(--font-size-caption);
+  font-size: var(--font-size-ui);
   user-select: none;
 }
 
@@ -135,6 +139,7 @@
 
   :global([data-pane-scaffold^="session:"]) .topNotesPanel {
     margin-top: 0;
+    margin-bottom: 0;
   }
 
   :global([data-pane-scaffold^="session:"]) .topNotesPanel[data-expanded="true"] {
@@ -193,4 +198,8 @@
   .summary {
     min-height: var(--tap-min);
   }
+}
+.topNotesPanel:not([data-expanded]){border:0;border-radius:0;box-shadow:none;background:none}
+@media(min-width:900px){
+ :global([data-pane-scaffold-root^="session:"]) .topNotesPanel[data-blank]:not([data-expanded]){display:none}
 }

@@ -20,6 +20,7 @@ import { Toast } from "../../widgets";
 import { resetAskDockStoreForTests } from "./composer/askDock/askDockStore";
 import { resetPendingTurnsStoreForTests } from "./composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./composer/queue/testing/flushPendingTurnsProjection";
+import { resetRecentPositionsForTests } from "./transcript/transcriptReadView";
 import "./index";
 import { NOW_TICK_MS } from "./liveness";
 import { CommittedSession as Session } from "./testing/CommittedSession";
@@ -60,6 +61,7 @@ let mutationStorage: MutationOutboxIndexedDB;
 // resize re-check explicitly.
 
 beforeEach(() => {
+  resetRecentPositionsForTests();
   stubSessionSlots();
   globalThis.indexedDB = new IDBFactory();
   globalThis.IDBKeyRange = IDBKeyRange;
@@ -210,7 +212,7 @@ test("a failed turn's Retry action submits continuation in the real Session tree
   `);
 });
 
-test("ensureThread fires exactly once when the client is already ready at mount time", async () => {
+test("mounting a ready session subscribes once and reads its transcript once", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a"));
 
@@ -220,7 +222,13 @@ test("ensureThread fires exactly once when the client is already ready at mount 
     </ClientProvider>,
   );
 
-  await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/read")).toHaveLength(1));
+  await waitFor(() => {
+    const reads = fake.calls.filter((c) => c.method === "thread/read");
+    expect(reads.map((call) => call.params)).toEqual([
+      expect.objectContaining({ includeTurns: false, subscribe: true }),
+      expect.objectContaining({ includeTurns: true, subscribe: false }),
+    ]);
+  });
 });
 
 test("ensureThread is deferred until the client becomes ready, not attempted while merely connecting", async () => {
@@ -552,7 +560,7 @@ test("scrolled away with NO new content: the jump-to-latest pill still appears, 
   // No notification, no new items - the pill appears purely because the
   // reader scrolled back, in its plain (countless) jump-to-latest form.
   const pill = await screen.findByTestId("new-content-pill");
-  expect(pill.textContent!.toLowerCase()).toContain("latest");
+  expect(pill.getAttribute("aria-label")).toContain("latest");
   expect(pill.textContent).not.toMatch(/\d/);
 
   fireEvent.click(pill);
@@ -898,7 +906,9 @@ test("replaces stale item cursor content with a fresh read without a retry row",
   fake.on("thread/turns/list", () => {
     throw new WireError("cursor was replaced", -32001, { evenerErrorInfo: "transcriptItemCursorStale" });
   });
-  fake.on("thread/read", () => {
+  fake.on("thread/read", ({ includeTurns }) => {
+    // The initial metadata subscription has no transcript or cursor.
+    if (!includeTurns) return readResponse("ref_a");
     reads += 1;
     return {
       ...readResponse("ref_a", {

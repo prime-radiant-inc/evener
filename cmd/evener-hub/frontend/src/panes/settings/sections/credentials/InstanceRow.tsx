@@ -4,7 +4,7 @@
 // Remote host listings use a read-only ListRow with no local availability or
 // edit controls. Both variants share identity, chips, and endpoint metadata.
 import type { InstanceEntry } from "@evener/appwire-client";
-import { fromEnvironment, styleInfoText, unconfiguredLabel } from "@evener/appwire-client";
+import { activeSourceLabel, fromEnvironment, styleInfoText } from "@evener/appwire-client";
 import { Button, Chevron, Chip, IconButton, ListRow, Switch, VisuallyHidden } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { type CredentialState, credentialState } from "./credentialState";
@@ -12,6 +12,7 @@ import styles from "./InstanceRow.module.css";
 
 const CLASS = {
   row: requireClass(styles.row, "InstanceRow.module.css", "row"),
+  meta: requireClass(styles.meta, "InstanceRow.module.css", "meta"),
   main: requireClass(styles.main, "InstanceRow.module.css", "main"),
   chips: requireClass(styles.chips, "InstanceRow.module.css", "chips"),
 };
@@ -21,11 +22,20 @@ const CLASS = {
 // set · optional") follows it.
 // A credential the hub found an error with leads the line the same way:
 // "Error" is the most important thing the row can say (#3539).
-function metaText(instance: InstanceEntry, state: CredentialState): string {
-  const lead = state === "error" ? "Error" : unconfiguredLabel(instance);
+function instanceMeta(instance: InstanceEntry, state: CredentialState) {
   const styleInfo = styleInfoText(instance);
-  if (lead === null) return styleInfo;
-  return styleInfo ? `${lead} · ${styleInfo}` : lead;
+  const status = state === "error" ? "Error" : activeSourceLabel(instance);
+  return (
+    <span className={CLASS.meta}>
+      {status}
+      {styleInfo && (
+        <>
+          {" "}
+          · <span>{styleInfo}</span>
+        </>
+      )}
+    </span>
+  );
 }
 
 /** The two variants, as a type rather than a comment: an interactive row MUST
@@ -56,7 +66,7 @@ export type InstanceRowProps = {
 export function InstanceRow(props: InstanceRowProps) {
   const { instance, authError } = props;
   const state = credentialState(instance, authError);
-  const meta = metaText(instance, state);
+  const meta = instanceMeta(instance, state);
   const chips =
     instance.isDefault || fromEnvironment(instance) ? (
       <>
@@ -110,7 +120,7 @@ export function InstanceRow(props: InstanceRowProps) {
       <div className={CLASS.main}>
         <Switch
           label={instance.name}
-          description={meta || undefined}
+          description={meta}
           checked={!instance.disabled}
           pending={props.pending ?? false}
           disabled={props.writesRefused || Boolean(instance.loadError) || !props.onDisabledChange}

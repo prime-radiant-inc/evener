@@ -452,7 +452,7 @@ export function ProviderConnection(props: ProviderConnectionProps) {
   const matching = store.availableProviders.filter((row) =>
     `${row.id} ${row.name ?? ""} ${providerPresentation(row)?.label ?? ""}`
       .toLowerCase()
-      .includes(search.toLowerCase()),
+      .includes(search.trim().toLowerCase()),
   );
   const listingUnavailable = store.loading || !!store.error;
   if (selected)
@@ -460,7 +460,6 @@ export function ProviderConnection(props: ProviderConnectionProps) {
   return (
     <Dialog open onClose={props.onClose} title="Connect a provider">
       <div className={styles.body}>
-        <p>Connect one provider to get started. Add others later.</p>
         {store.loading && <Skeleton />}
         {store.error && (
           <InlineNotice
@@ -486,9 +485,24 @@ export function ProviderConnection(props: ProviderConnectionProps) {
           <div className={styles.catalogue}>
             <label className={styles.searchLabel} htmlFor="provider-search">
               Search providers
-              <Input id="provider-search" type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
+              <Input
+                id="provider-search"
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && search && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    setSearch("");
+                  }
+                }}
+              />
             </label>
-            <ProviderChoices rows={matching} disabled={listingUnavailable} onSelect={selectProvider} />
+            {!listingUnavailable && matching.length === 0 ? (
+              <p role="status">No matching providers. Try another name.</p>
+            ) : (
+              <ProviderChoices rows={matching} disabled={listingUnavailable} onSelect={selectProvider} />
+            )}
           </div>
         </Disclosure>
         <Disclosure
@@ -662,7 +676,11 @@ function SelectedConnection({
   const [addVars, setAddVars] = useState<Record<string, string>>(() =>
     Object.fromEntries(Object.keys(effectiveProvider.vars ?? {}).map((key) => [key, ""])),
   );
-  const addVarRows = varRows({ ...EMPTY_VAR_DRAFT, vars: addVars }, effectiveProvider);
+  // The explicit endpoint supplies BASE_URL. Keep other registry variables
+  // (such as an Azure resource) editable without prompting for two URLs.
+  const addVarRows = varRows({ ...EMPTY_VAR_DRAFT, vars: addVars }, effectiveProvider).filter(
+    ({ key }) => key !== "BASE_URL",
+  );
   const [endpointDraft, setEndpointDraft] = useState("");
   // The sanitized value the endpoint editor was opened with. The listing strips
   // query parameters and userinfo, so saving the seed back unchanged would
@@ -683,6 +701,7 @@ function SelectedConnection({
   // user can act on.
   const needsKey = storedMode && !adding && row?.activeSource !== "store";
   const [editing, setEditing] = useState<EditingRow>(() => (needsKey ? "key" : null));
+  const endpointChanged = editing === "endpoint" && endpointDraft.trim() !== endpointSeed.trim();
   const busy = phase === "saving" || phase === "refreshing" || phase === "checking";
   const presentation = providerPresentation(effectiveProvider);
   const unavailable = connection !== "ready" || store.loading;
@@ -1879,14 +1898,9 @@ function SelectedConnection({
         ),
       actions:
         editing === "endpoint" ? (
-          <>
-            <Button variant="secondary" size="xs" disabled={mutationsBlocked} onClick={() => void saveEndpoint()}>
-              Save
-            </Button>
-            <Button variant="quiet" size="xs" disabled={busy} onClick={closeEndpointEditor}>
-              Cancel
-            </Button>
-          </>
+          <Button variant="quiet" size="xs" disabled={busy} onClick={closeEndpointEditor}>
+            {endpointChanged ? "Discard edit" : "Cancel edit"}
+          </Button>
         ) : (
           <Button
             variant="quiet"
@@ -1956,6 +1970,8 @@ function SelectedConnection({
                     </>
                   )}
                 </>
+              ) : endpointChanged ? (
+                "Save or discard your endpoint edit before entering credentials."
               ) : undefined,
             notice: missingCredential ? (
               <InlineNotice tone="danger" id="provider-credential-error">
@@ -1964,37 +1980,28 @@ function SelectedConnection({
             ) : undefined,
             actions:
               editing === "key" ? (
-                <>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    disabled={busy || confirmationOwed}
-                    onClick={() => void submit()}
-                  >
-                    Save
-                  </Button>
-                  <Button
-                    variant="quiet"
-                    size="xs"
-                    disabled={busy}
-                    onClick={() => {
-                      setEditing(null);
-                      setHost(false);
-                      changeValue("");
-                      const stored = savedFor(row, false);
-                      acquisitionSource.current = stored ? "store" : undefined;
-                      setSavedAccess(stored);
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                </>
-              ) : (
                 <Button
                   variant="quiet"
                   size="xs"
                   disabled={busy}
                   onClick={() => {
+                    setEditing(null);
+                    setHost(false);
+                    changeValue("");
+                    const stored = savedFor(row, false);
+                    acquisitionSource.current = stored ? "store" : undefined;
+                    setSavedAccess(stored);
+                  }}
+                >
+                  Cancel edit
+                </Button>
+              ) : (
+                <Button
+                  variant="quiet"
+                  size="xs"
+                  disabled={busy || endpointChanged}
+                  onClick={() => {
+                    if (editing === "endpoint") closeEndpointEditor();
                     setEditing("key");
                     setError(null);
                     document.getElementById("provider-credential")?.focus();
@@ -2025,7 +2032,7 @@ function SelectedConnection({
   // destination review (and not editing the endpoint), the review card owns
   // the single primary action.
   let primaryAction: ReactNode = null;
-  if (result?.status === "unsupported") {
+  if (result?.status === "unsupported" && editing !== "endpoint") {
     if (!unverifiedCompletionBlocked) {
       primaryAction = (
         <Button
@@ -2040,7 +2047,11 @@ function SelectedConnection({
     }
   } else if (!review || editing === "endpoint") {
     primaryAction = (
-      <Button type="submit" form="provider-connection-form" disabled={busy || unavailable || (adding && writesRefused)}>
+      <Button
+        type="submit"
+        form="provider-connection-form"
+        disabled={busy || unavailable || ((adding || editing === "endpoint") && writesRefused)}
+      >
         {primaryLabel}
       </Button>
     );
@@ -2052,11 +2063,9 @@ function SelectedConnection({
       title={adding ? "New connection" : row?.implicit === false ? name : providerLabel}
       footer={
         <>
-          {!adding && (
-            <Button variant="quiet" onClick={() => leave(onChange)}>
-              Change provider
-            </Button>
-          )}
+          <Button variant="quiet" disabled={endpointChanged} onClick={() => leave(onChange)}>
+            Change provider
+          </Button>
           <Button variant="quiet" onClick={() => leave(onClose)}>
             {storedAccess ? "Close, access stays saved" : "Cancel"}
           </Button>
@@ -2129,7 +2138,7 @@ function SelectedConnection({
             pending, another acquisition is not what the flow needs: the card is
             waiting on recovery or explicit review first. */}
         {modes.includes("oauth") && !busy && !retryScheduled && !review && (
-          <Button disabled={busy || unavailable || confirmationOwed} onClick={() => void signIn()}>
+          <Button disabled={busy || unavailable || confirmationOwed || endpointChanged} onClick={() => void signIn()}>
             Sign in
           </Button>
         )}

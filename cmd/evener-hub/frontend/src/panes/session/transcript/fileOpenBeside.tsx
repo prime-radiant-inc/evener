@@ -3,8 +3,8 @@
 // openDocBeside owns source validation and retained-document routing.
 import { bindServedPath, type FileReference, type ServedRoots } from "@evener/appwire-client/docContent";
 import { useOptionalTranscriptRenderContext } from "../../../transcriptDisplay/renderContext";
-import { OpenButton } from "../../../widgets";
 import { openDocBeside } from "../../doc/openDoc";
+import { DocumentOpenButton } from "./DocumentOpenButton";
 
 // One binding shared by the control's presence check and its pane open.
 export function fileBesideReference(
@@ -28,8 +28,7 @@ export function FileOpenBesideButton({
   const context = useOptionalTranscriptRenderContext();
   const owner = sourcePaneId ?? context?.sourcePaneId;
   if (owner === undefined) return null;
-  const name = `Open beside: ${reference.path}`;
   return (
-    <OpenButton label={name} onClick={() => openDocBeside({ session: sessionRef, reference, sourcePaneId: owner })} />
+    <DocumentOpenButton path={reference.path} onClick={() => openDocBeside({ session: sessionRef, reference, sourcePaneId: owner })} />
   );
 }

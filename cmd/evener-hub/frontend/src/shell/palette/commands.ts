@@ -20,7 +20,7 @@ import { connectionStore } from "../../stores/connection";
 import { controlsFor } from "../../stores/liveControls";
 import { prefsStore } from "../../stores/prefs";
 import { threadsStore } from "../../stores/threads";
-import { topNotesStore } from "../../stores/topNotes";
+
 import type { ToastKind } from "../../widgets";
 import { modelListToCatalog } from "../../widgets/modelCatalog/catalogClient";
 import { activitySidebarStore } from "../activitybar/activitySidebarStore";
@@ -611,7 +611,7 @@ export function buildCommands(): Command[] {
     },
     {
       id: "notes",
-      title: "Toggle session notes",
+      title: "Open session notes",
       hint: "",
       keywords: ["notes", "shared"],
       scope: "session",
@@ -619,28 +619,7 @@ export function buildCommands(): Command[] {
       run: (ctx) => {
         if (!canReadSharedNotes(focusedModel(ctx.sessionRef))) return blocked(UNAVAILABLE_REASON);
         if (!ctx.sessionRef) return;
-        // The notes bar lives inside the conversation surface: the session
-        // pane, or the embedded conversation of a cascade column. Focus (or
-        // open) that seat first - with a details or tasks pane focused, it may
-        // not even be mounted, and a notes-state change alone would look like a
-        // no-op. The addressed seat is preferred over opening a pane: a
-        // cascade column already hosts the conversation and its notes bar, so
-        // opening one would put a second pane on the same conversation and
-        // pull the user off the inspector. Only when the notes are about to
-        // EXPAND: closing from a companion pane must not yank the user's focus
-        // away. The focus request waits for the panel to mount and take it, so
-        // a freshly opened pane still lands focus.
-        if (!topNotesStore.getState().isExpanded(ctx.sessionRef)) {
-          const seat = ctx.sessionPaneId
-            ? workspaceStore.getState().panes.find((pane) => pane.id === ctx.sessionPaneId)
-            : undefined;
-          if (seat && (seat.type === "session" || seat.type === "sessionZoom")) {
-            workspaceStore.getState().focusPane(seat.id);
-          } else {
-            workspaceStore.getState().openPane("session", { ref: ctx.sessionRef });
-          }
-        }
-        topNotesStore.getState().toggleAndFocus(ctx.sessionRef, ctx.sessionPaneId ?? undefined);
+        activitySidebarStore.getState().showNotes(ctx.sessionRef, undefined, ctx.sessionPaneId ?? undefined);
       },
     },
     {

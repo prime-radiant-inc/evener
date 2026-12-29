@@ -9,23 +9,15 @@
    * the list's measureElement can measure it, and it scrolls away with the
    * transcript instead of owning a footer slot with its own internal
    * scroll. Centered on the same reading measure as .turn: --session-measure
-   * is declared on <body> in tokens.css (44rem, or 64rem under the
+   * is declared on <body> in tokens.css (48rem, or 64rem under the
    * Transcript width preference), and this row sits outside the .turn
    * column, so it reads the token itself. */
   min-width: 0;
 }
 
-.attentionCue {
-  composes: helpCaption from "../../../../styles/help.module.css";
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  margin-bottom: var(--space-2);
-}
-
-/* A neutral outlined Card contains each pending batch. The small attention
- * cue marks the interruption; the accent primary action resolves it. */
 .batch {
+  min-width: 0;
+  container: ask-batch / inline-size;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -54,9 +46,6 @@
   overflow-wrap: anywhere;
 }
 
-/* The same ordinary selection recipe the answer rows use
- * (askquestioncard.module.css .optionRow:has(:checked)): the softer
- * --accent-edge hairline, the accent wash, and high ink. */
 .tab[aria-selected="true"] {
   color: var(--ink-hi);
   border-color: var(--accent-edge);
@@ -91,3 +80,30 @@
     min-height: var(--tap-min);
   }
 }
+
+/* The answer continues the current exchange on the reading surface. */
+.dock > [data-ask-batch] {
+  border: 0;
+  border-radius: 0;
+  padding-block: 10px 14px;
+  background: transparent;
+  box-shadow: none;
+}
+
+.batch .count {
+  margin-inline-start: auto;
+  font-weight: var(--font-weight-regular, 400);
+  text-align: end;
+}
+
+.batchFooter .count {
+  margin-inline-start: 0;
+  text-align: start;
+}
+
+.batchFooter > button {
+  min-height: var(--tap-min, 38px);
+}
+
+.batchFooter:has(> [data-skip-decision]) { flex-wrap: wrap; }
+.batchFooter:has(> [data-skip-decision]) .count { flex-basis: 100%; }

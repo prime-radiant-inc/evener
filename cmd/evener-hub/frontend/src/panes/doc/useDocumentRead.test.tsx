@@ -707,3 +707,19 @@ test("an attached image upload falls back to the raw file route when /doc/image 
   expect(view.result.current.content?.text).toBe("healthy bytes");
   expect(view.result.current.errorKind).toBeUndefined();
 });
+
+test("a visible watched document rechecks changed bytes and stops when hidden", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const file = bound("implementation.py");
+  const view = renderHook((visible:boolean) => useDocumentRead(session, file, 0, visible, port, true), {initialProps:true});
+  await readSettled(1);
+  expect(view.result.current.content?.text).toBe("healthy bytes");
+  recover();
+  await act(async()=>vi.advanceTimersByTimeAsync(3000));
+  await readSettled(2);
+  expect(view.result.current.content?.text).toBe("recovered bytes");
+  view.rerender(false);
+  await act(async()=>vi.advanceTimersByTimeAsync(30000));
+  expect(requests).toHaveLength(2);
+  view.unmount();
+});

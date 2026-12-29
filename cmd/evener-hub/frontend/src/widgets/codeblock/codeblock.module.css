@@ -160,3 +160,77 @@
   display: flex;
   padding: var(--space-1) var(--space-3);
 }
+
+/* Expanded transcript tools already provide one shared inset surface.
+ * Reserve the copy target in flow so wrapped source never runs under it.
+ * DiffBlock also uses .header, but keeps its overlay above the first rows. */
+[data-tool-body] {
+  & .root {
+    border: none;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  & .root + .root {
+    border-top: 1px solid var(--edge);
+  }
+
+  & .codeArea {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+  }
+
+  & .header {
+    top: 0;
+    right: 0;
+    padding: 0;
+  }
+
+  & .codeArea > .header {
+    position: static;
+    grid-area: 1 / 2;
+  }
+
+  & .codeArea > .pre {
+    grid-area: 1 / 1;
+    font-size: var(--font-size-caption);
+    line-height: var(--line-height-body);
+    padding: var(--space-1) var(--space-2) var(--space-1) 0;
+  }
+
+  & .copy {
+    opacity: 0.75;
+  }
+
+  & .fold {
+    padding-inline: 0;
+  }
+
+  @media (max-width: 899px), (any-pointer: coarse) {
+    & .copy {
+      opacity: 1;
+    }
+
+    & .codeArea > .pre {
+      padding-block: 12px;
+    }
+  }
+}
+
+/* Let wrapped source reclaim the copy gutter below the button. */
+[data-tool-body] {
+  & .codeArea:not(:has(> .preNoWrap)) {
+    display: flow-root;
+  }
+
+  & .codeArea > .header {
+    float: right;
+    margin-inline-start: var(--space-2);
+  }
+
+  & .codeArea > .pre:not(.preNoWrap) {
+    padding-inline-end: 0;
+    tab-size: 4;
+  }
+}

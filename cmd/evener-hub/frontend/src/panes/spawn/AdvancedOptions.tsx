@@ -37,7 +37,6 @@ import { browsablePathKind, type LaunchFormPaths, PathFieldWithPaths } from "../
 import { StringListEditor } from "../../launchconfig/stringList";
 import {
   Button,
-  Card,
   CodeBlock,
   CollectionEditor,
   Disclosure,
@@ -237,44 +236,62 @@ export function AdvancedOptions({
         open={open}
         onOpenChange={setOpen}
         data-testid="spawn-advanced-options"
+        variant="quiet"
         summary={summary ?? <span className={CLASS.label}>Advanced</span>}
       >
         <div className={CLASS.reveal}>
-          <Card variant="outlined">
-            <div className={CLASS.panel}>
-              {children}
-              {options.map((opt) => (
-                <div key={opt.wireField} data-launch-field={opt.wireField}>
-                  <Control
-                    option={opt}
-                    value={values[opt.wireField]}
-                    error={errors[opt.wireField]}
-                    loadCatalog={loadCatalog}
-                    paths={formPaths}
-                    resolvedDefaults={resolvedDefaults}
-                    onScalar={(v) => updateScalar(opt, v)}
-                    onValue={(field) => update(opt.wireField, field)}
-                  />
-                </div>
-              ))}
-              {resolveConfig && (
-                <div>
-                  <Button variant="quiet" size="sm" onClick={() => void showResolved()}>
-                    Show resolved config
-                  </Button>
-                </div>
-              )}
-              {resolveConfig && resolveError && (
-                <InlineNotice tone="danger">Couldn't resolve: {resolveError}</InlineNotice>
-              )}
-              {resolveConfig && resolved !== null && (
-                // biome-ignore lint/a11y/useSemanticElements: a labeled group is the accessible-name host for the CodeBlock dump, which takes no aria-label of its own
-                <div role="group" aria-label="Resolved config">
-                  <CodeBlock text={resolved} language="json" fold={false} />
-                </div>
-              )}
-            </div>
-          </Card>
+          <div className={CLASS.panel}>
+            {options.length > 8 && (
+              <Select
+                ariaLabel="Jump to launch option"
+                value=""
+                options={[
+                  { value: "", label: "Jump to an option…" },
+                  ...options.map((opt) => ({ value: opt.wireField, label: opt.label })),
+                ]}
+                onChange={(event) => {
+                  const field = event.currentTarget.value;
+                  if (!field) return;
+                  const target = Array.from(
+                    event.currentTarget.closest("section")?.querySelectorAll<HTMLElement>("[data-launch-field]") ?? [],
+                  ).find((row) => row.dataset.launchField === field);
+                  target?.focus({ preventScroll: true });
+                  target?.scrollIntoView({ block: "center" });
+                }}
+              />
+            )}
+            {children}
+            {options.map((opt) => (
+              <div key={opt.wireField} data-launch-field={opt.wireField} tabIndex={-1}>
+                <Control
+                  option={opt}
+                  value={values[opt.wireField]}
+                  error={errors[opt.wireField]}
+                  loadCatalog={loadCatalog}
+                  paths={formPaths}
+                  resolvedDefaults={resolvedDefaults}
+                  onScalar={(v) => updateScalar(opt, v)}
+                  onValue={(field) => update(opt.wireField, field)}
+                />
+              </div>
+            ))}
+            {resolveConfig && (
+              <div>
+                <Button variant="quiet" size="sm" onClick={() => void showResolved()}>
+                  Show resolved config
+                </Button>
+              </div>
+            )}
+            {resolveConfig && resolveError && (
+              <InlineNotice tone="danger">Couldn't resolve: {resolveError}</InlineNotice>
+            )}
+            {resolveConfig && resolved !== null && (
+              // biome-ignore lint/a11y/useSemanticElements: a labeled group is the accessible-name host for the CodeBlock dump, which takes no aria-label of its own
+              <div role="group" aria-label="Resolved config">
+                <CodeBlock text={resolved} language="json" fold={false} />
+              </div>
+            )}
+          </div>
         </div>
       </Disclosure>
     </section>

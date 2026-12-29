@@ -1,4 +1,5 @@
 import { JSONCodeBlock } from "./JSONCodeBlock";
+import styles from "./mcptoolarguments.module.css";
 import type { ToolRenderProps } from "./toolRenderers";
 
 export function MCPToolArguments({ item }: ToolRenderProps) {
@@ -6,7 +7,7 @@ export function MCPToolArguments({ item }: ToolRenderProps) {
   if (original === undefined || original.trim() === "") return null;
 
   return (
-    <section aria-label="Tool call arguments">
+    <section className={styles.arguments} aria-label="Tool call arguments">
       <JSONCodeBlock text={original} copyLabel="Copy arguments" fold={false} />
     </section>
   );

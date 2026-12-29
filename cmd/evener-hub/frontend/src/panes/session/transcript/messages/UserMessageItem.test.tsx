@@ -708,3 +708,24 @@ test("a pathless pending file renders a non-interactive marker, not a button", (
   expect(marker.textContent).toContain(formatBytes(512));
   expect(screen.queryByTestId("file-attachment-button")).toBeNull();
 });
+
+test("answer receipts pair each choice with its question and preserve notes", () => {
+  const text = '[answers]\n1. [Timing] → "Keep the cutoff" — note: "Verify midnight"\n2. [Delivery] → "Review"';
+  render(<UserMessageView item={item({ text })} />);
+  const receipt = screen.getByTestId("user-bubble").querySelector("dl");
+  expect(Array.from(receipt?.querySelectorAll("dt,dd") ?? [], (node) => node.textContent)).toEqual([
+    "Timing",
+    "Keep the cutoff",
+    "Note · Verify midnight",
+    "Delivery",
+    "Review",
+  ]);
+});
+
+test("an answer followed by commentary keeps the whole message in the transcript", () => {
+  const text = '[answers]\n1. [Timing] → "Keep"\nCheck this with the owner.';
+  render(<UserMessageView item={item({ text })} />);
+  const body = screen.getByTestId("user-bubble");
+  expect(body.querySelector("dl")).toBeNull();
+  expect(body.textContent).toContain("Check this with the owner.");
+});

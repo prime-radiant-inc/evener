@@ -222,3 +222,15 @@ test("renders through the real tool row: shared summary and the whiteboard body"
   const body = within(row).getByTestId("tool-call-body");
   expect(within(body).getByTestId("whiteboard-note").textContent).toBe(note);
 });
+
+test("read notes keeps the original arguments under a disclosure", () => {
+  const Body = toolRendererFor("notes_read").body!;
+  render(
+    <Body
+      item={item({ toolName: "notes_read", argumentsJSON: '{"intent":"Check notes"}', output: "Check the fallback" })}
+      live={false}
+    />,
+  );
+  expect(screen.getByText("Check the fallback")).toBeTruthy();
+  expect(screen.getByText("Arguments").closest("details")?.open).toBe(false);
+});

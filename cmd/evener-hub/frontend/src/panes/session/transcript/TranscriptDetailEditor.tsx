@@ -118,15 +118,16 @@ export function TranscriptDetailEditor({
   }
 
   const advancedCount = advancedEnabledCount(config);
+  const extras = advancedCount === 1 ? "1 extra" : `${advancedCount} extras`;
   const disclosureSummary =
     config.content.kind === "custom"
-      ? `Customize & advanced · Custom content · ${advancedCount} extras`
-      : `Customize & advanced · ${advancedCount} extras`;
+      ? `Customize & advanced · Custom content · ${extras}`
+      : `Customize & advanced · ${extras}`;
   const rootClassName = compact ? `${CLASS.root} ${CLASS.compact}` : CLASS.root;
 
   return (
     <section className={rootClassName} aria-label="Transcript detail editor">
-      {isMobile && !compact ? (
+      {isMobile ? (
         <FormRow label="Transcript detail" htmlFor={contentId}>
           <Select
             id={contentId}
@@ -187,6 +188,9 @@ export function TranscriptDetailEditor({
                 />
                 <Switch
                   label="Thinking open by default"
+                  description={
+                    config.content.kind === "custom" && !vector.reasoning ? "Applies when Reasoning is on." : undefined
+                  }
                   checked={vector.thinkingOpenByDefault}
                   disabled={disabled}
                   onChange={(checked) => updateContent("thinkingOpenByDefault", checked)}
@@ -233,9 +237,14 @@ export function TranscriptDetailEditor({
                   disabled={disabled}
                   onChange={(checked) => updateAdvanced("promptEvents", checked)}
                 />
-                <FormRow label="Hook exit messages" htmlFor={hookExitId}>
+                <FormRow
+                  label="Hook exit messages"
+                  htmlFor={hookExitId}
+                  help="Failed hooks always appear. Choose All to include hooks without an exit code."
+                >
                   <Select
                     id={hookExitId}
+                    aria-describedby={`${hookExitId}-help`}
                     value={config.advanced.hookExits}
                     options={HOOK_EXIT_OPTIONS}
                     disabled={disabled}

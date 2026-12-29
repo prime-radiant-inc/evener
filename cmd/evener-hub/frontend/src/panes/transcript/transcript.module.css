@@ -22,7 +22,7 @@
   margin: 0;
   font-family: var(--font-mono);
   font-size: var(--font-size-caption);
-  line-height: 20px;
+  line-height: calc(1.67 * var(--density-scale, 1));
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -37,8 +37,17 @@
  * transcript's shell rows use. No cap and no inner scrollbar - the command
  * is unbounded by nature, and the pane's single scroll surface owns it. */
 .joblogCommand {
-  padding: var(--space-2) var(--space-3);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-2);
+  margin-inline: var(--space-3);
+  padding-block: var(--space-1);
   border-bottom: 1px solid var(--edge);
+}
+
+.joblogCommand > pre {
+  padding: 0;
 }
 
 /* The pane body's top band: the full stated intent, wrapping (the pane title
@@ -55,8 +64,9 @@
 .joblogMeta {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
-  padding: 0 var(--space-3) var(--space-1);
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: 0 var(--space-1) var(--space-1);
 }
 
 .joblogNote {

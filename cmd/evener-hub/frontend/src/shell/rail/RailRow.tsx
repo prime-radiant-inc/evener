@@ -1,3 +1,7 @@
+import Activity from "lucide-react/icons/activity";
+import CirclePause from "lucide-react/icons/circle-pause";
+import Clock from "lucide-react/icons/clock";
+import MessageCircleQuestion from "lucide-react/icons/message-circle-question";
 // RailRow is the Tree widget's renderRow implementation for the sidebar:
 // given one RailNode (railNodes.ts) and the TreeRowInfo the Tree widget
 // computed for it (depth/expanded/hasChildren/toggle/activate), it renders
@@ -99,6 +103,7 @@ import { settingsURLWithQuery } from "../../panes/settings/settingsHost";
 import { useConnectionStore } from "../../stores/connection";
 import { relativeAge, selectPinSectionSummaries, selectSources } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
+import { ApprovalPreview } from "../ApprovalPreview";
 import { useThreadsStore } from "../../stores/threads";
 import textStyles from "../../styles/text.module.css";
 import {
@@ -516,7 +521,7 @@ function RailAge({ updatedAt, project }: { updatedAt?: string; project?: string 
   return (
     <>
       {label && (
-        <span data-testid="rail-row-time" className={CLASS.time}>
+        <span data-testid="rail-row-time" data-recent={label === "now" || undefined} className={CLASS.time}>
           {label}
         </span>
       )}
@@ -578,7 +583,7 @@ function RailQuotaWait({ session }: { session: RailSession }): ReactNode {
 function RailHostCue({ label, online }: NonNullable<SessionRailNode["liveHost"]>) {
   return (
     <span data-testid="rail-row-why-host" data-host-online={String(online)}>
-      <span className={CLASS.hostCueName}>{label}</span>
+      <span className={CLASS.hostCueName} title={label}>{label}</span>
       {!online && (
         <>
           {" "}
@@ -620,7 +625,8 @@ function RailWhyLine({ session, state, showQuestionText, now }: RailWhyProps & {
   const asked = showQuestionText && ownWords ? ownWords : undefined;
   // A reason line's word names the attention; the sentence after it only
   // tells the reader to open the session, which the row already invites.
-  const norm = line ?? { kind: "state", text: stateWord(state) };
+  const excerpt = state === "idle" ? session.last_message?.trim().replace(/[*`]/g, "").replace(/\s+/g, " ") : "";
+  const norm = line ?? { kind: "state", text: excerpt || stateWord(state) };
   const said =
     norm.kind === "reason"
       ? { text: asked ?? norm.word, hue: asked === undefined ? norm.hue : undefined, kind: norm.kind }
@@ -630,10 +636,11 @@ function RailWhyLine({ session, state, showQuestionText, now }: RailWhyProps & {
       <span
         data-testid="rail-row-why-text"
         data-why-kind={said.kind}
+        data-routine={state === "working" && (said.kind === "quiet" || said.kind === "state") ? "true" : undefined}
         data-hue={said.hue}
         className={said.hue === undefined ? undefined : CLASS.whyReason}
       >
-        {said.text}
+        {state === "approval" && (session.approval_tool || session.approval_target || session.approval_pending) ? <ApprovalPreview session={session} compact /> : said.text}
       </span>
     </span>
   );
@@ -1031,16 +1038,11 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
   const isMobile = useIsMobile();
   const flat = useContext(RailFlatContext);
   const unread = !notStarted && node.unseen === true;
-  // Live rows are the rail's triage surface, so they always take the
-  // three-line reading target - title, status, then age and project -
-  // even where the rest of the rail uses compact rows. Other session rows
-  // follow the layout's own style.
+  // Live rows share the flat title button. Compact mode places host and age by the title,
+  // project by the status, regardless of the rail width.
   const threeLine = flat || node.live !== undefined;
   const stacked = threeLine || isMobile;
-  // Desktop compact rows deliberately keep the state word on a pending
-  // question, where the phone and flat layouts show the question's own
-  // words; the three-line reading target does not change that.
-  const showQuestionText = flat || isMobile;
+  const showQuestionText = threeLine || isMobile;
   const rowRef = useRef<HTMLSpanElement>(null);
   const focusTarget = useCallback(() => rowRef.current?.closest<HTMLElement>('[role="treeitem"]') ?? null, []);
   const host = node.liveHost;
@@ -1065,18 +1067,23 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
     ) : null;
   const project = session.project?.trim();
   const hasAge = !notStarted && relativeAge(session.updated_at, Date.now()) !== undefined;
-  const hasPrimaryMetadata = hasAge || Boolean(project);
+  const compactLive = node.live !== undefined && !flat;
+  const hasPrimaryMetadata = hasAge || (!compactLive && Boolean(project));
   const hasMetadata = hasPrimaryMetadata || host !== undefined;
-  const signalInMeta = threeLine && hasSignal;
+  const showSpinner = node.live !== undefined && signalState === "working";
+  const signalInMeta = threeLine && hasSignal && !showSpinner;
   const metadata =
-    threeLine && (hasMetadata || hasSignal) ? (
-      <span className={`${CLASS.meta} ${CLASS.flatMeta}`}>
+    threeLine && (hasMetadata || signalInMeta) ? (
+      <span className={`${CLASS.meta} ${CLASS.flatMeta}`} data-signal-only={!hasMetadata || undefined}>
         <MetadataSeparator />
         {signalInMeta && <Signal state={signalState} />}
         {signalInMeta && hasMetadata && <MetadataSeparator />}
         {hasMetadata && (
           <span className={CLASS.metaText}>
-            <RailAge updatedAt={notStarted ? undefined : session.updated_at} project={project} />
+            <RailAge
+              updatedAt={notStarted ? undefined : session.updated_at}
+              project={compactLive ? undefined : project}
+            />
           </span>
         )}
         {host && hasPrimaryMetadata && <MetadataSeparator />}
@@ -1095,6 +1102,8 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
       rowClassName={threeLine ? CLASS.flatSession : undefined}
       rowProps={{
         "data-session-ref": session.ref,
+        "data-live-compact": compactLive ? "true" : undefined,
+        "data-live-state": node.live !== undefined ? state : undefined,
         "data-row-focused": info.focused ? "true" : undefined,
       }}
       activateOnTextCol
@@ -1112,6 +1121,18 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
               <span data-testid="rail-row-status" className={CLASS.flatStatus}>
                 <MetadataSeparator />
                 <span className={CLASS.statusLine}>
+                  {showSpinner && (
+                    <>
+                      <Signal state={signalState} />
+                      <MetadataSeparator />
+                    </>
+                  )}
+                  {compactLive && project && (
+                    <>
+                      <span className={styles.compactProject}>{project}</span>
+                      <span className={styles.projectSeparator}>{" · "}</span>
+                    </>
+                  )}
                   <span className={CLASS.statusContent}>{dormant ?? detail}</span>
                   {managerBadge && <> {managerBadge}</>}
                 </span>
@@ -1164,6 +1185,11 @@ function ProjectRow({
 }) {
   const { project } = node;
   const attentionCount = project.rollup_attn ?? 0;
+  const displayName = node.displayName ?? project.name;
+  // Some checkouts use opaque run IDs as parent directories. Keep the
+  // disambiguator in the accessible name and expose the full label on hover.
+  const suffix = displayName.slice(project.name.length);
+  const opaqueParent = /^ \([0-9a-f-]{16,}\)$/i.test(suffix);
   // The project-wide rollup is an aggregate fact, so it reads ONCE: on the
   // rows that own the project's aggregate facts - every single-copy tier's
   // canonical row (flat, archived) or a hostless row (the
@@ -1178,6 +1204,10 @@ function ProjectRow({
   // copy nested under one must not offer a launch that would silently fall
   // back to this hub (with the remote working_dir).
   const canSpawn = useHostLaunchable(node.spawnHost);
+  const owner = project.sources?.length === 1 ? project.sources[0] : undefined;
+  const remote = useNavigationStore((state) =>
+    owner && owner !== LOCAL_HOST ? selectSources(state).find((source) => source.id === owner)?.label ?? owner : undefined,
+  );
   return (
     // Same title-line anatomy as SessionRow: outdented signal dot, name,
     // trailing chevron on a branch row.
@@ -1199,7 +1229,19 @@ function ProjectRow({
       // this project's name collides with a sibling's in the same list; it
       // falls back to the bare name otherwise (and for a hand-built test
       // double that omits it).
-      label={<span className={CLASS.label}>{node.displayName ?? project.name}</span>}
+      label={
+        <span className={CLASS.label} title={opaqueParent ? displayName : undefined}>
+          {remote && <span className="sessionHost">{remote}</span>}
+          {opaqueParent ? (
+            <>
+              {project.name}
+              <span data-project-suffix="">{suffix.slice(2, -1)}</span>
+            </>
+          ) : (
+            displayName
+          )}
+        </span>
+      }
       afterLabel={
         <>
           {showsRollup && attentionCount > 0 && <RailCount count={attentionCount} />}
@@ -1329,9 +1371,11 @@ const bandLabel = (band: RailBand): string =>
 
 function BandRow({ node, info }: { node: BandRailNode; info: TreeRowInfo }) {
   const flat = useContext(RailFlatContext);
+  const Icon = { needsYou: MessageCircleQuestion, working: Activity, waiting: Clock, idle: CirclePause }[node.band];
   return (
     <RailRowShell
       info={info}
+      leading={<Icon aria-hidden="true" size={15} strokeWidth={1.8} />}
       rowClassName={flat ? `${CLASS.bandRow} ${CLASS.bandRowFlat}` : CLASS.bandRow}
       rowProps={{ "data-testid": "rail-row-band", "data-band": node.band }}
       activateOnTextCol

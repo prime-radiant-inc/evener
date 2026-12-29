@@ -97,7 +97,7 @@ import {
   submitTooltipLabel,
 } from "./controlTooltips";
 import { FileCompletionMenu } from "./FileCompletionMenu";
-import { useDuoCoverLayout, useLandscapePhoneLayout } from "./narrowComposer";
+import { useLandscapePhoneLayout } from "./narrowComposer";
 import {
   editQueuedPendingTurn,
   refreshPendingTurnsProjection,
@@ -395,7 +395,6 @@ function ComposerWithSubmission({
   const [contentEngaged, setContentEngaged] = useState(false);
   const [focusEngaged, setFocusEngaged] = useState(false);
   const hasContentRef = useRef(false);
-  const duoCoverLayout = useDuoCoverLayout();
   const landscapePhoneLayout = useLandscapePhoneLayout();
   const phoneShellLayout = isMobile || landscapePhoneLayout;
   const composerRootRef = useRef<HTMLDivElement | null>(null);
@@ -602,7 +601,11 @@ function ComposerWithSubmission({
   // row's provenance is a built-in, plugin, project or user command. The model
   // is keyed by ref, so loading a different target never borrows old/global rows.
   const visibleSlashCatalog = model?.diagnostics?.commands ?? [];
-  const slashMenuCatalog = mergeSlashCommands(sessionBuiltins, visibleSlashCatalog, model?.skills ?? []);
+  const slashMenuCatalog = mergeSlashCommands(
+    sessionBuiltins.map((command) => (command.hint ? command : { ...command, hint: command.title })),
+    visibleSlashCatalog,
+    model?.skills ?? [],
+  );
 
   // Attachment marker edits update controlled text, selected references and
   // the persisted draft together. Prefer a pending cursor restoration over
@@ -1106,7 +1109,6 @@ function ComposerWithSubmission({
       ended,
     });
   }
-  // The strip's queue depth is what shows the effect of a queued Send.
   const submitTooltip = submitTooltipLabel({ canQueue: availability.canQueue, enterToSend });
   const canCompose = availability.canSend || availability.canQueue;
   // Whether the follow-up card renders at all is the capability's call, for the
@@ -1125,13 +1127,9 @@ function ComposerWithSubmission({
   // A resting composer folds to one line below; a draft or attachment keeps
   // the writing space it needs after blur.
   const followUpEngaged = fence.fencedLocal || fence.sendDriven || contentEngaged || hasContent;
-  // Focus alone never resizes desktop or tablet cards; narrow phones expand on
-  // tap/focus so Model and Effort stay reachable while keeping a 1-line editor
-  // until content arrives.
-  let minLines = 2;
-  if (folded || (appleComposer && phoneShellLayout)) minLines = 1;
-  else if (ended) minLines = followUpEngaged ? 3 : 1;
-  else if ((compactPhoneComposer || duoCoverLayout) && !followUpEngaged) minLines = 1;
+  // Let a live draft grow with its text. Only an engaged restart editor
+  // reserves more than one line before the user has typed that much.
+  const minLines = ended && followUpEngaged && !folded && !slashOpen && !(appleComposer && phoneShellLayout) ? 3 : 1;
 
   // Compact phones rest as a single menu-only pill and reveal the full Model
   // and Effort status row on tap/focus or draft; Duo inner views, tablets, and
@@ -1436,7 +1434,7 @@ function ComposerWithSubmission({
     </div>
   );
   const attachControl = acceptsAttachments && (
-    <div className={CLASS.attachSlot}>
+    <div className={CLASS.attachSlot} data-attachment-trigger="">
       <AttachControl inputRef={fileInputRef} testId="composer-attach" tooltip="Attach files" />
     </div>
   );
@@ -1639,7 +1637,7 @@ function ComposerWithSubmission({
                 folded={folded}
                 foldedCompact={controlsCollapsed}
                 field={
-                  <div className={CLASS.editorSlot} data-folded={folded ? "true" : undefined}>
+                  <div className={CLASS.editorSlot} data-writing-area="" data-folded={folded ? "true" : undefined}>
                     <SkillEditor
                       ref={editorRef}
                       value={{
@@ -1672,10 +1670,7 @@ function ComposerWithSubmission({
                 leading={leadingControls}
                 actions={
                   <>
-                    {/* Steer enters to the LEFT of Send/Stop when expanded, keeping the
-                        primary action's right edge fixed while leaving no blank gap beside
-                        Stop on an empty folded row. It is a wheel at every width; the
-                        word drops at the same pane rung as Send's and Stop's. */}
+                    {/* Steer sits before Send or Stop. Keep the action name accessible on touch. */}
                     {steerInline && (
                       <Tooltip
                         label={steerTooltipLabel({
@@ -1690,6 +1685,7 @@ function ComposerWithSubmission({
                           size="xs"
                           type="button"
                           data-testid="composer-steer"
+                          data-verb="steer"
                           aria-label="Steer"
                           icon={<SteerIcon />}
                           data-compact-action=""
@@ -1718,6 +1714,7 @@ function ComposerWithSubmission({
                           size="xs"
                           type="button"
                           data-testid="composer-stop"
+                          data-verb="stop"
                           data-compact-action=""
                           ref={alignRailAction}
                           aria-label="Stop"
@@ -1744,8 +1741,10 @@ function ComposerWithSubmission({
                           variant={showSteer ? "quiet" : "primary"}
                           size="xs"
                           data-testid="composer-submit"
+                          data-verb={availability.canQueue ? "queue" : "send"}
                           data-compact-action=""
                           aria-label="Send"
+                          aria-description={availability.canQueue ? "Queued until this turn ends" : undefined}
                           icon={<SendIcon />}
                           // canCompose comes from the availability table, which
                           // reports both-false for an idle finished session: it

@@ -1,8 +1,3 @@
-/* Each row is the same UserMessageView real messages render, so the
- * transcript's own rhythm styles the stack - beyond the list reset, only the
- * trailing-row column rule lives here. The provisional register itself
- * (dashed edge, opacity, railmark) belongs to usermessageitem.module.css,
- * applied by the `provisional` prop. */
 .stack {
   list-style: none;
   margin-block: 0;
@@ -15,4 +10,57 @@
    * carry for rows outside .turn. */
   composes: measureColumn from "../../../../styles/surface.module.css";
   min-width: 0;
+}
+
+.stack {container-type:inline-size;}
+.stack [data-provisional=true] {
+  opacity:1;
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:5px;
+  padding-block:12px 4px;
+  border:0;
+
+  & > span:first-child {display:none;}
+  & [data-message-body] {
+    padding:0;
+    background:none;
+    border:none;
+    box-shadow:none;
+    border-radius:0;
+    width:100%;
+    --prose-font-size:calc(15px * var(--font-scale));
+    --line-height-prose:1.5;
+  }
+  & [data-message-body]+div {gap:6px;padding:0;margin-left:0;}
+  & button:has([data-pending-action]) {
+    background:var(--paper);
+    border:1px solid var(--edge);
+    border-radius:var(--radius-pill);
+    color:var(--ink-hi);
+    width:auto;
+    padding-inline:11px;
+    min-height:max(28px,var(--tap-min,0px));
+    outline-offset:-2px;
+    font-size:var(--font-size-ui);
+    font-weight:500;
+    & > span {width:auto;display:flex;}
+    &:has([data-pending-action=steer]) {
+      color:var(--accent-ink);
+      background:color-mix(in srgb,var(--accent) 8%,var(--paper));
+      border-color:color-mix(in srgb,var(--accent) 32%,var(--paper));
+    }
+    &:hover:not(:disabled, [aria-disabled=true]) {background:var(--hover-1);}
+    &:has([data-pending-action=remove]):hover:not(:disabled, [aria-disabled=true]) {
+      background:var(--danger-bg);
+      color:var(--danger-ink);
+    }
+  }
+}
+@container(min-width:545px) {
+  .stack [data-provisional=true] {
+    grid-template-columns:minmax(0,1fr) auto;
+    padding-block:5px 8px;
+    & [data-message-body]+div:has([data-pending-action]) {grid-column:2;grid-row:1;margin-inline:0;}
+  }
 }

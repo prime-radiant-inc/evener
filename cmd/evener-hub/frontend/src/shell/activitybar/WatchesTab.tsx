@@ -7,6 +7,7 @@ import { ActivityCollectionGate } from "./ActivityCollectionGate";
 import { useActivityScrollProgress } from "./ActivityViewport";
 import { WatchRow } from "./activityRows";
 import type { ActivityTabBodyProps } from "./activityTabs";
+import layout from "./workLists.module.css";
 
 export function WatchesTab({ scope, now }: ActivityTabBodyProps) {
   const { snapshot, loadMore } = useSessionActivity(scope.leaf.ref, "session", "watches");
@@ -22,10 +23,12 @@ export function WatchesTab({ scope, now }: ActivityTabBodyProps) {
     collection?.hasMore ?? false,
   );
   return (
-    <ActivityCollectionGate noun="watches" collection={collection} summary={summary} loadMore={loadMore}>
-      {watchRows.map((row) => (
-        <WatchRow key={row.id} row={row} now={now} viewing={viewing} />
-      ))}
-    </ActivityCollectionGate>
+    <div className={layout.watches}>
+      <ActivityCollectionGate noun="watches" collection={collection} summary={summary} loadMore={loadMore}>
+        {watchRows.map((row) => (
+          <WatchRow key={row.id} row={row} now={now} viewing={viewing} />
+        ))}
+      </ActivityCollectionGate>
+    </div>
   );
 }

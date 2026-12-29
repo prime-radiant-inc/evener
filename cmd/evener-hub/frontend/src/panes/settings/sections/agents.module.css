@@ -14,3 +14,21 @@
   composes: listReset from "../../../styles/surface.module.css";
 }
 
+.list li > div {
+  padding-inline: 0;
+  border: none;
+  box-shadow: none;
+  background: none;
+}
+.root .list {
+  gap: 0;
+}
+.help {
+  text-wrap: pretty;
+}
+.list li > div > span > span:first-child {
+  font-size: var(--font-size-activity);
+  font-weight: 550;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

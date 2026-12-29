@@ -1,0 +1,105 @@
+/* Keep the app's live activity and disclosure behavior. The tree's own
+   type, indentation and controls establish its hierarchy. */
+.tree {
+  min-width: 0;
+}
+.tree[data-agent-tree] .branch {
+  border: 0;
+  margin-inline-start: 9px;
+  padding-inline-start: 0;
+}
+.tree div[data-agent-depth] [data-agent-name] {
+  font-weight: 600;
+}
+@media (min-width: 900px) {
+  [data-agent-tree],
+  [data-agent-tree] div:has(> [data-agent-depth]) {
+    gap: 1px;
+  }
+  [data-agent-tree] div[data-agent-depth] {
+    gap: 0;
+    padding: 0;
+  }
+  [data-agent-tree] button[data-agent-depth],
+  [data-agent-tree] [data-agent-depth] > button {
+    padding: 3px 6px;
+    column-gap: 6px;
+    min-height: 38px;
+    line-height: 1.3;
+  }
+  [data-agent-tree] button[aria-expanded] {
+    width: 32px;
+    height: 32px;
+  }
+}
+[data-agent-tree] [data-agent-depth="0"] [data-agent-name] {
+  font-size: var(--font-size-activity);
+  font-weight: 650;
+}
+[data-agent-tree] [data-agent-depth="0"]:not(:first-child) {
+  margin-top: 8px;
+}
+[data-agent-tree] button[data-agent-depth] [data-agent-name] {
+  font-weight: 500;
+}
+[data-agent-tree] button[aria-expanded] {
+  color: var(--ink-mid);
+}
+[data-agent-tree] button[aria-expanded] svg {
+  width: 15px;
+  height: 15px;
+}
+[data-agent-tree] [data-agent-depth] button > span:has(> [data-activity-meta]) {
+  white-space: normal;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+[data-agent-tree] button[aria-current] [data-agent-name] {
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+[data-agent-tree] button[aria-current] {
+  border-radius: 6px;
+  box-shadow: none;
+}
+[data-agent-tree] button:focus-visible {
+  border-radius: 6px;
+  scroll-margin-block: 12px;
+}
+[data-agent-tree] button[aria-current] [data-activity-meta] {
+  font-weight: 400;
+}
+[data-agent-tree] [data-agent-depth] [data-activity-meta][data-current-inside] {
+  color: var(--accent-ink);
+  font-weight: 550;
+}
+
+/* Let a long identifier wrap without pushing disclosure controls off-screen. */
+[data-agent-tree] [data-agent-depth] span:has(> [data-agent-name]) {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+/* Use the panel's existing gutter for the status dot. Text clears the
+   sidebar edge by 16px and shifts 9px per generation. */
+.tree[data-agent-tree] {
+  margin-inline-start: -16px;
+}
+.tree[data-agent-tree] button[data-agent-depth],
+.tree[data-agent-tree] [data-agent-depth] > button {
+  padding-inline-start: 2px;
+  column-gap: var(--space-1);
+}
+.tree[data-agent-tree] button span:has(> [data-shape="dot"]) {
+  width: 8px;
+}
+.tree[data-agent-tree] .branch:has([data-agent-depth]) {
+  margin-inline-start: 9px;
+  padding-inline-start: 0;
+}

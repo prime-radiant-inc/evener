@@ -1467,3 +1467,14 @@ test("says the recorded delegate and delegate_send calls as their rows' lines", 
     "Sent a message to delegate dlg_02wMz5TxvSettleRace001 · running",
   );
 });
+
+test("shell status shows reported fields and keeps the original job response", () => {
+  const Body = toolRendererFor("job_status").body!;
+  const raw = { type: "shell", status: "completed", exit_code: 0, description: "Run checks", duration_ms: 60 };
+  const output = JSON.stringify(raw);
+  render(<Body item={item({ toolName: "job_status", raw, output })} live={false} />);
+  expect(screen.getByText("Run checks")).toBeTruthy();
+  expect(screen.getByText(/Exit 0 · 60 ms/)).toBeTruthy();
+  screen.getByText("Job details").click();
+  expect(screen.getByText(output)).toBeTruthy();
+});

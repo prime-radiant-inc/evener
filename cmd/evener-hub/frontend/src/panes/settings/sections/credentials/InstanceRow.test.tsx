@@ -264,6 +264,7 @@ describe("credential state agrees with the meta line", () => {
       />,
     );
     expect(rowState()).toBe("configured");
+    expect(screen.getByText(/Configured via stored API key/)).toBeTruthy();
   });
 });
 
@@ -296,6 +297,7 @@ describe("the read-only variant", () => {
       />,
     );
     expect(screen.getByText("on-host")).toBeTruthy();
+    expect(screen.getByText(/Configured via stored API key/)).toBeTruthy();
     expect(chipKinds()).toEqual(["default"]);
     expect(rowState()).toBe("configured");
     expect(screen.getByText("openai-chat")).toBeTruthy();

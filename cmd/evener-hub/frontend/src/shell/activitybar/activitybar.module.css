@@ -252,3 +252,195 @@
   color: var(--ink-mid);
   font-size: var(--font-size-caption);
 }
+
+.sidebar {background:var(--surface-1);box-shadow:none}
+.sidebar .head {align-items:center;min-height:57px;justify-content:space-between}
+.sidebar .scope {font-size:var(--font-size-body);font-weight:600;min-width:0;flex:1}
+.sidebar .body {padding:12px 18px 24px}
+.body section:is([aria-label="Activity"],[aria-label="Timing"],[aria-label="Session"],[aria-label="Workspace"],[aria-label="Usage"])::before {
+ content:attr(aria-label);font-weight:600;color:var(--ink-hi);font-size:var(--font-size-activity);letter-spacing:-.015em;
+}
+.body section[aria-label="Usage"]::before{content:"Context window"}
+.body section[aria-label="Timing"]::before{content:"Time"}
+.body section[aria-label] {padding-block:16px;gap:10px}
+.body section[aria-label]:first-child {padding-top:4px}
+.body section dl dt,.body section dl dd {font-size:var(--font-size-ui);line-height:1.45}
+.body section dl dd {text-wrap:pretty;}
+.body section dl dd:not(:has(button)) {text-align:end}
+.body section dl > div {align-items:baseline;}
+.sidebar.sidebar {background:var(--surface-1);box-shadow:none}
+.sidebar .head{background:var(--surface-1)}
+
+.body section[aria-label="Timing"]::before {content:none}
+.body section[aria-label="Timing"] {border-top:0;padding-top:0}
+.body section[aria-label="Session"] {padding-bottom:9px}
+.body section[aria-label="Goal"] {padding-bottom:12px}
+.body section dl > div {grid-template-columns:86px minmax(0,1fr)}
+.body section dl dd {text-align:left!important}
+
+.sidebar[data-overview-overlay] {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: calc(var(--z-sticky-bar) + 2);
+  box-shadow: var(--shadow-overlay);
+}
+
+.overlayDismiss {
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--z-sticky-bar) + 1);
+  background: transparent;
+  border: 0;
+}
+
+/* Keep one motion cue in a busy tree. Other running rows retain a small,
+   quiet status mark, while error and attention indicators are unchanged. */
+[data-agent-tree] button:not([aria-current]) [data-state="fresh"] {
+  animation: none;
+  border: 0;
+  width: 6px;
+  height: 6px;
+  background: var(--alive);
+  opacity: .76;
+}
+
+[data-agent-tree] button[aria-current] {
+  background: var(--accent-bg);
+}
+
+[data-agent-tree] button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+[data-agent-tree] [data-agent-depth] {
+  scroll-margin-block: var(--space-2);
+}
+
+/* Tree rows preserve two readable lines and independent touch targets even
+   four generations deep on a compact phone. */
+@media (max-width: 899px) {
+  .sidebarMobile [data-agent-tree],
+  .sidebarMobile [data-agent-tree] .childBranch {
+    gap: 2px;
+  }
+
+  .sidebarMobile [data-agent-tree] .childBranch {
+    margin-left: 12px;
+    padding-left: 3px;
+  }
+
+  .sidebarMobile [data-agent-tree] div[data-agent-depth] {
+    padding: 0;
+    gap: 2px;
+  }
+
+  .sidebarMobile [data-agent-tree] button[data-agent-depth],
+  .sidebarMobile [data-agent-tree] [data-agent-depth] > button {
+    min-height: 52px;
+    padding: 6px 8px;
+    gap: 1px 6px;
+    font-size: var(--font-size-activity);
+    line-height: calc(1.43 * var(--density-scale, 1));
+    border-radius: 8px;
+    scroll-margin-block: 8px;
+  }
+
+  .sidebarMobile [data-agent-tree] [data-agent-name] {
+    font-weight: 550;
+  }
+
+  .sidebarMobile [data-agent-tree] [data-activity-meta] {
+    font-size: var(--font-size-ui);
+    line-height: calc(1.38 * var(--density-scale, 1));
+    color: var(--ink-mid);
+  }
+
+  .sidebarMobile [data-agent-tree] button[aria-expanded] {
+    width: 44px;
+    height: 44px;
+  }
+
+  .sidebarMobile [data-agent-tree] button[aria-current] {
+    color: var(--accent);
+    box-shadow: none;
+    background: var(--accent-bg);
+  }
+
+  .sidebarMobile [data-agent-tree] button[aria-current] [data-agent-name] {
+    font-weight: 650;
+  }
+}
+
+.focusBody { container: overview / inline-size; }
+.sidebar:not(.sidebarMobile) .head {
+  padding: 0 10px;
+  min-height: var(--desktop-title-height);
+  border-bottom: none;
+}
+.tabs {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr .9fr 1.11fr .83fr 1.33fr .93fr;
+  padding-inline: 5px;
+  border-bottom: 1px solid var(--edge);
+}
+.tabs button {
+  display: grid;
+  place-items: center;
+  position: relative;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  min-height: 42px;
+  background: none;
+  color: var(--ink-mid);
+  font: 500 calc(clamp(12px, 3.75cqi, 14px) * var(--font-scale))/1.3 var(--font-sans);
+  letter-spacing: -.012em;
+  cursor: pointer;
+}
+.sidebarMobile .tabs button { min-height: 46px; }
+.tabs button svg { display: none; }
+.tabs button[aria-selected=true] {
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+.tabs button[aria-selected=true]::after {
+  content: "";
+  position: absolute;
+  inset: auto 4px -1px;
+  height: 2px;
+  background: var(--accent);
+}
+.tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+@media (hover:hover) {
+  .tabs button:hover { color: var(--ink-hi); background: var(--hover-1); }
+}
+@container overview (width < 276px) {
+  .tabs { grid-template-columns: repeat(6, 1fr); }
+  .tabs button svg { display: block; }
+  .tabs button span { display: none; }
+}
+.summary {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 18px 0;
+  font: 500 var(--font-size-ui)/1.45 var(--font-sans);
+  color: var(--ink-mid);
+  font-variant-numeric: tabular-nums;
+}
+.summary strong {color: var(--ink-hi);font-weight: 650}
+.summary progress {
+  flex: 1;
+  height: 5px;
+  min-width: 0;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--edge);
+  accent-color: var(--accent);
+}
+.summary progress::-webkit-progress-bar {background: var(--edge)}
+.summary progress::-webkit-progress-value {background: var(--accent)}

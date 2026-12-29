@@ -11,7 +11,9 @@
 //     screen is shown by ToolCallItem's excerpt. A descriptor that bounds a
 //     long text can name the mounted subset with bodyPreviewTexts; the full
 //     text stays searchable, and a hit outside the preview keeps its excerpt.
-import { type ItemModel, parseAnsiLines, textMatchesFind } from "@evener/appwire-client";
+
+import { type ItemModel, parseAnsiLines, type TurnModel, textMatchesFind } from "@evener/appwire-client";
+import { fileCallOutcome } from "../transcript/fileCallOutcome";
 import { defaultToolBody, defaultToolBodyTexts, toolRendererFor } from "../transcript/toolRenderers";
 
 export interface ToolCallTexts {
@@ -31,6 +33,7 @@ export interface ToolCallContext {
   /** The intent line ToolCallItem paints (displayedIntentOf), read by that
    * renderer's own rule - a delegate's clipped brief included. */
   readonly intent?: string;
+  readonly turn?: TurnModel;
   /** The session's working directory: a shell summary reads at it. */
   readonly cwd?: string;
 }
@@ -82,7 +85,9 @@ export function toolCallTexts(item: ItemModel, context: ToolCallContext = {}): T
   } else if (output !== "") {
     body.push(outputAsShown(output));
   }
-  const summary = displayedSummaryOf(item, descriptor.summary(item, { cwd: context.cwd }));
+  const summary =
+    fileCallOutcome(item, context.turn, context.cwd)?.summary ??
+    displayedSummaryOf(item, descriptor.summary(item, { cwd: context.cwd }));
   return {
     intent: context.intent ?? "",
     summary,

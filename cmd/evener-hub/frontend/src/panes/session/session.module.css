@@ -16,26 +16,6 @@
   --floating-composer-reserve: 0px;
 }
 
-/* A dormant/empty transcript still floats the same attention control above
- * the composer, without mounting a fake transcript or a scroll overlay.
- * Both inline anchors, not just the trailing one: with `right` alone the dock
- * shrink-wrapped its content, so the control's own ceiling (min(18rem, 55vw) in
- * nextNeedsYou.module.css) is viewport-sized and grew the dock past the left
- * edge of a narrow pane, where the scaffold clipped part of Next away. The
- * contents align to the trailing edge so a short title still sits at the
- * corner rather than stretching across the pane. */
-.attentionDock {
-  composes: dock from "./overlayDock.module.css";
-  left: var(--space-3);
-  right: var(--space-3);
-  bottom: calc(var(--space-3) + var(--floating-composer-reserve));
-  align-items: flex-end;
-}
-
-.attentionDock > * {
-  max-width: 100%;
-}
-
 /* The end inset row (TranscriptBody): the scrollable reserve that lets the
  * last turn scroll clear of the floating composer. Zero on desktop - the
  * footer is in flow there and the pane body already ends above it. While a
@@ -52,7 +32,7 @@
  * when the Home Screen window is wide and the system occupies one edge.
  * Desktop sessions keep their status bar, and cascade columns stay in flow. */
 :global([data-pane-scaffold^="session:"]):not([data-has-edge-footer="true"]) .contentColumn {
-  --floating-composer-reserve: calc(var(--floating-chrome-height, 150px) + var(--dock-clearance));
+  --floating-composer-reserve: calc(var(--floating-chrome-height, 150px) + max(var(--dock-clearance), var(--space-2)) + var(--space-2));
 }
 
 /* The pane's transcript viewport (Session.tsx's transcriptContent): a flex
@@ -192,4 +172,63 @@
   .measure {
     gap: var(--space-1);
   }
+}
+
+.permission {
+  composes: measureColumn from "../../styles/surface.module.css";
+  border-top: 1px solid var(--edge);
+  padding-block: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.permission h3 {
+  margin: 0;
+  font: var(--font-weight-semibold) calc(18px * var(--font-scale)) / var(--line-height-ui) var(--font-sans);
+}
+
+.permissionChoices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.permissionChoices > button {
+  max-width: 100%;
+  min-height: var(--tap-min, 38px);
+}
+
+.permissionLabel {
+  color: var(--ink-mid);
+  margin-bottom: var(--space-1);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-medium);
+}
+
+/* Leave space for prompt backgrounds outside the shared text axis. */
+.transcriptList {margin-inline:-12px;}
+.transcriptRow {padding-inline:12px;max-width:calc(var(--session-measure) + 24px);}
+
+.decisionNavigation {
+  position: absolute;
+  z-index: var(--z-raised);
+  inset-inline: var(--space-3);
+  /* Anchor to the resting composer position while the question scrolls. */
+  bottom: 84px;
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.decisionNavigation > * {
+  pointer-events: auto;
+  border-radius: var(--radius-pill);
+}
+
+.contentColumn button[data-skip-decision][data-skip-decision] {
+  min-height: 44px;
+  color: var(--ink-mid);
+  font-weight: 500;
+  font-size: var(--font-size-activity);
+  padding-inline: 10px;
 }

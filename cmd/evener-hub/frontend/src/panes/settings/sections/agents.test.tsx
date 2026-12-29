@@ -37,6 +37,39 @@ describe("AgentsSection", () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
+  test("leaves the section title to the shared pane", () => {
+    const data = { agents: [{ name: "default" }] };
+    render(<AgentsSection sectionId="agents" useOverview={fixture({ data })} />);
+    expect(screen.queryByRole("heading")).toBeNull();
+  });
+
+  test("explains read-only definitions once without advertising plugin discovery or actions", () => {
+    const data = { agents: [{ name: "default" }, { name: "explorer" }] };
+    render(<AgentsSection sectionId="agents" useOverview={fixture({ data })} />);
+    expect(screen.getAllByText(/read-only/)).toHaveLength(1);
+    expect(screen.queryByText("Built-in")).toBeNull();
+    expect(screen.queryByText(/plugin/i)).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
+  });
+
+  test("describes each bundled agent, in the order returned by the hub", () => {
+    const data = { agents: ["doctor", "explorer", "default", "subagent"].map(name=>({ name })) };
+    render(<AgentsSection sectionId="agents" useOverview={fixture({ data })} />);
+    const rows = screen.getAllByRole("listitem");
+    for (const [index,fragment] of ["jobs, and watches", "without changing files", "changing code", "delegated task"].entries()) {
+      expect(rows[index]?.textContent).toContain(fragment);
+    }
+  });
+
+  test("does not invent roles for unknown or external agents", () => {
+    const data = {agents:[{name:"constructor"}, {name:"doctor",editPath:"editor://open?path=/doctor.md"}]};
+    render(<AgentsSection sectionId="agents" useOverview={fixture({data})}/>);
+    expect(screen.getByText("constructor")).toBeTruthy();
+    expect(screen.queryByText(/jobs, and watches/)).toBeNull();
+    expect(screen.queryByText("explorer")).toBeNull();
+  });
+
   test("shows a loading indicator while loading", () => {
     render(<AgentsSection sectionId="agents" useOverview={fixture({ loading: true })} />);
     expect(screen.getByRole("status", { name: "Loading" })).toBeTruthy();

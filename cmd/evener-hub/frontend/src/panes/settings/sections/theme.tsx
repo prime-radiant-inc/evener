@@ -1,13 +1,13 @@
 import { SESSION_ORDER_OPTIONS } from "../../../shell/sessionOrder";
 import { useWebLayout } from "../../../shell/useIsMobile";
 import {
-  defaultSessionListStyle,
   type ProjectSessionOrderPref,
   prefsStore,
   type SessionListStylePref,
+  useDefaultSessionListStyle,
   usePrefsStore,
 } from "../../../stores/prefs";
-import { RadioGroup, type RadioGroupOption, useToasts } from "../../../widgets";
+import { RadioGroup, type RadioGroupOption } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import styles from "./theme.module.css";
 
@@ -46,7 +46,7 @@ const SESSION_LIST_OPTIONS: RadioGroupOption[] = [
 ];
 
 // Appearance reads and writes browser preferences. System follows OS
-// color changes. Only a color theme change shows a toast.
+// color changes.
 export function ThemeSection() {
   const theme = usePrefsStore((s) => s.theme);
   const phoneDensity = usePrefsStore((s) => s.phoneDensity);
@@ -55,12 +55,11 @@ export function ThemeSection() {
   const layout = useWebLayout();
   const sessionListStyle = usePrefsStore((s) => s.sessionListStyle[layout]);
   const projectSessionOrder = usePrefsStore((s) => s.projectSessionOrder);
-  const automaticStyle = defaultSessionListStyle(layout) === "flat" ? "three lines" : "compact rows";
-  const { push } = useToasts();
+  const automaticStyle = useDefaultSessionListStyle(layout) === "flat" ? "three lines" : "compact rows";
 
   return (
     <div className={CLASS.root}>
-      <p className={CLASS.intro}>These choices are saved in this browser.</p>
+      <p className={CLASS.intro}>Saved in this browser.</p>
 
       <RadioGroup
         label="Color theme"
@@ -68,9 +67,8 @@ export function ThemeSection() {
         options={THEME_OPTIONS}
         onChange={(value) => {
           prefsStore.getState().setTheme(value as "system" | "dark" | "light");
-          push("success", `Theme: ${value}`);
         }}
-        description="Both palettes ship; default follows your OS preference."
+        description="System follows your device."
       />
 
       <RadioGroup
@@ -78,7 +76,7 @@ export function ThemeSection() {
         value={phoneDensity}
         options={PHONE_DENSITY_OPTIONS}
         onChange={(value) => prefsStore.getState().setPhoneDensity(value as "compact" | "comfortable")}
-        description="Scales line spacing on phones (≤899px). Compact is the default."
+        description="Line spacing on screens under 900px."
       />
 
       <RadioGroup
@@ -86,7 +84,7 @@ export function ThemeSection() {
         value={fontSize}
         options={FONT_SIZE_OPTIONS}
         onChange={(value) => prefsStore.getState().setFontSize(value as "s" | "m" | "l" | "xl")}
-        description="Scales all UI text. M is the default."
+        description="Applies across the app."
       />
 
       <RadioGroup
@@ -94,7 +92,7 @@ export function ThemeSection() {
         value={transcriptMeasure}
         options={TRANSCRIPT_MEASURE_OPTIONS}
         onChange={(value) => prefsStore.getState().setTranscriptMeasure(value as "reading" | "wide")}
-        description="Reading keeps lines near 90 characters. Wide uses more of the window."
+        description="Reading keeps lines near 90 characters."
       />
 
       <div data-testid="session-list-style" data-layout={layout}>
@@ -103,7 +101,7 @@ export function ThemeSection() {
           value={sessionListStyle}
           options={SESSION_LIST_OPTIONS}
           onChange={(value) => prefsStore.getState().setSessionListStyle(layout, value as SessionListStylePref)}
-          description={`Applies only to the ${layout} layout in this browser. Automatic uses ${automaticStyle}; Live rows always use three lines.`}
+          description={`Automatic uses ${automaticStyle} on ${layout}.`}
         />
       </div>
 
@@ -112,7 +110,7 @@ export function ThemeSection() {
         value={projectSessionOrder}
         options={SESSION_ORDER_OPTIONS}
         onChange={(value) => prefsStore.getState().setProjectSessionOrder(value as ProjectSessionOrderPref)}
-        description="How a project's sessions are ordered. Recent activity puts the sessions worked on most recently first."
+        description="Sort each project by creation or last activity."
       />
     </div>
   );

@@ -23,7 +23,11 @@ export function SpeakerHeader({
   testId?: string;
 }): JSX.Element {
   return (
-    <div className={className ? `${CLASS.header} ${className}` : CLASS.header} data-testid={testId}>
+    <div
+      className={className ? `${CLASS.header} ${className}` : CLASS.header}
+      data-testid={testId}
+      data-speaker-header=""
+    >
       <span className={CLASS.name}>{name}</span>
       {meta !== undefined && <span className={CLASS.meta}>{meta}</span>}
       {actions}

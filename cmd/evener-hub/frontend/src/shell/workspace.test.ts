@@ -3,6 +3,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test } from "vitest"
 import { retainedConversationComposer } from "../panes/session/composer/retainedComposer";
 import { parseZoomParams } from "../panes/zoom/intent";
 import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
+import { activitySidebarStore } from "./activitybar/activitySidebarStore";
 import { currentAttentionEntryToken, openAttentionSession } from "./attentionHistory";
 import {
   captureAttentionPlacement,
@@ -12,7 +13,7 @@ import {
 } from "./attentionPlacement";
 import { conversationPaneLifetime } from "./paneLifetime";
 import { type PaneTypeId, registerPaneForTests } from "./paneRegistry";
-import { openNestedSessionWithOwner } from "./sessionPlacement";
+import { focusRoutedSession, openNestedSessionWithOwner, openSessionByRef } from "./sessionPlacement";
 import {
   cancelPaneFocus,
   consumePaneFocus,
@@ -26,6 +27,7 @@ import {
   registerDockviewApi,
   requestPaneFocus,
   resetWorkspaceStoreForTests,
+  selectAgentColumn,
   workspaceStore,
 } from "./workspace";
 import { asDockviewApi, FakeDockviewApi, fixtureDescriptor } from "./workspaceTestUtils";
@@ -813,6 +815,23 @@ describe("replacePrimary", () => {
       },
       { id: secondaryId, type: "doc", params: { ref: "secondary" }, slot: "secondary" },
     ]);
+  });
+
+  test("a detached file stays mounted through Settings and a return to its session", () => {
+    const workspace = workspaceStore.getState();
+    workspace.replacePrimary("session", { ref: "local:session-a" });
+    const id = workspace.openPane("doc", { ref: "file", session: "local:session-a" });
+    const original = workspaceStore.getState().panes.find((pane) => pane.id === id);
+    expect(original).toBeDefined();
+    registerDockviewApi({
+      getPanel: (key: string) => (key === id ? { group: { api: { location: { type: "popout" } } } } : undefined),
+    } as unknown as DockviewApi);
+    const settingsId = workspace.replacePrimary("settings", { section: "theme" });
+    expect(workspaceStore.getState().focusedPaneId).toBe(settingsId);
+    expect(workspaceStore.getState().panes).toContain(original);
+    workspace.replacePrimary("session", { ref: "local:session-a" });
+    expect(workspaceStore.getState().panes).toContain(original);
+    expect(workspaceStore.getState().panes.filter((pane) => pane.type === "doc")).toHaveLength(1);
   });
 
   // Settings is a singleton whose section changes without changing its
@@ -1701,4 +1720,69 @@ test("a legacy transcript round trip keeps the pane's seat", () => {
   expect(workspaceStore.getState().retypePane(transcript, "session", { ref })).toBe(true);
   const returned = workspaceStore.getState().panes.find((pane) => pane.id === id);
   expect(returned?.composerSeatId).toBe(seat);
+});
+
+test("a returning root recovers its selected ancestor and full agent path until dismissed", () => {
+  const ref = "local:034MXwo6BpPH0QQCgdICSf";
+  const child = "local:02wMz5TxvEMoJEDTDGOTil";
+  const leaf = "local:01ZoomFixtureAAAAAAAAAAA";
+  const workspace = workspaceStore.getState();
+  const paneId = workspace.replacePrimary("session", { ref });
+  const zoom = workspace.openPane(
+    "sessionZoom",
+    {
+      ref: leaf,
+      source: { type: "session", params: { ref } },
+      edges: [
+        { ownerRef: ref, childRef: child, delegateId: "d1" },
+        { ownerRef: child, childRef: leaf, delegateId: "d2" },
+      ],
+      inspection: { origin: { paneId, type: "session", ref } },
+    },
+    { slot: "secondary" },
+  );
+  selectAgentColumn(zoom, child);
+  workspace.replacePrimary("session", { ref: "local:other" });
+  expect(workspaceStore.getState().panes).toHaveLength(1);
+  const returned = workspace.replacePrimary("session", { ref });
+  // A route reconciliation subscribes to pane changes. Reapplying this
+  // root with a resumed agent must not schedule another reconciliation.
+  const resumed = workspaceStore.getState();
+  expect(resumed.focusedPaneId).not.toBe(returned);
+  workspace.replacePrimary("session", { ref });
+  focusRoutedSession(ref);
+  expect(workspaceStore.getState()).toBe(resumed);
+  const state = workspaceStore.getState();
+  expect(currentSessionRef(state)).toBe(child);
+  const restored = state.panes.find((pane) => pane.type === "sessionZoom");
+  if (!restored) throw new Error("Missing agent");
+  expect(restored.params).toMatchObject({ ref: leaf, inspection: { origin: { paneId: returned } } });
+  workspace.closePane(restored.id);
+  workspace.replacePrimary("session", { ref: "local:other" });
+  workspace.replacePrimary("session", { ref });
+  expect(workspaceStore.getState().panes).toHaveLength(1);
+});
+
+test("an explicit session row focuses the root while keeping the previous agent available", () => {
+  const ref = "local:034MXwo6BpPH0QQCgdICSf";
+  const child = "local:02wMz5TxvEMoJEDTDGOTil";
+  const workspace = workspaceStore.getState();
+  const paneId = workspace.replacePrimary("session", { ref });
+  workspace.openPane(
+    "sessionZoom",
+    {
+      ref: child,
+      source: { type: "session", params: { ref } },
+      edges: [{ ownerRef: ref, childRef: child, delegateId: "d1" }],
+      inspection: { origin: { paneId, type: "session", ref } },
+    },
+    { slot: "secondary" },
+  );
+  workspace.replacePrimary("session", { ref: "local:other" });
+  openSessionByRef(ref, { topLevel: true });
+  focusRoutedSession(ref);
+  const restored = workspaceStore.getState();
+  expect(currentSessionRef(restored)).toBe(ref);
+  expect(activitySidebarStore.getState().dismissed?.ref).toBe(ref);
+  expect(restored.panes.find((p) => p.type === "sessionZoom")?.params).toMatchObject({ ref: child });
 });

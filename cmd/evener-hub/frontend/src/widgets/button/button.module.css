@@ -9,7 +9,7 @@
    * nowrap makes the label's min-content its full width, which a flex parent
    * then cannot shrink below (min-width:auto) - the label always fits. */
   white-space: nowrap;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-control);
   border: 1px solid transparent;
   font-family: var(--font-sans);
   font-weight: var(--font-weight-medium);
@@ -132,6 +132,12 @@
 .quiet {
   background: transparent;
   color: var(--quiet-ink, var(--ink-hi));
+}
+
+.quiet[aria-current="page"],
+.quiet[data-overview-toggle][aria-pressed="true"] {
+  background: var(--accent-bg);
+  color: var(--accent-ink);
 }
 
 .quiet:hover:not(:disabled):not([aria-disabled="true"]) {

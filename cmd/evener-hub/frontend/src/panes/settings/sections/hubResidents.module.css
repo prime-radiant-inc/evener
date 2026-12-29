@@ -124,3 +124,5 @@
   composes: helpMuted from "../../../styles/help.module.css";
   margin: 0;
 }
+.list .rowItem {padding-inline:0;}
+.metaLine {font-size:var(--font-size-caption);color:var(--ink-mid);}

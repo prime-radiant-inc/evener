@@ -10,7 +10,7 @@
   box-sizing: border-box;
   width: 100%;
   margin: 0;
-  border-radius: var(--radius-control);
+  border-radius: var(--collection-radius, var(--radius-control));
   color: var(--ink-hi);
   font-family: var(--font-sans);
   font-size: var(--font-size-ui);

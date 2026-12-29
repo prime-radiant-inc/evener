@@ -1,0 +1,183 @@
+/* Read commands in one column, with lifecycle and timing on a separate line. */
+.jobs [data-activity-anchor] {
+  min-width: 0;
+  align-items: start;
+  padding: 8px 4px;
+}
+.jobs [data-activity-anchor] > span:has([data-activity-word]) {
+  gap: 4px;
+}
+.jobs [data-activity-anchor] span:has(> [data-activity-word]) {
+  flex: 1 0 100%;
+  gap: 8px;
+}
+.tasks, .watches { min-width: 0; }
+
+.jobs [data-activity-anchor] [title] {
+  -webkit-line-clamp: 4;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.jobs button[data-activity-anchor]::after {
+  content: "";
+  grid-column: 3;
+  grid-row: 1;
+  margin: 6px 3px;
+  width: 6px;
+  height: 6px;
+  border-top: 1.5px solid currentColor;
+  border-right: 1.5px solid currentColor;
+  transform: rotate(45deg);
+  color: var(--ink-low);
+}
+.jobs button[data-activity-anchor]:hover::after {color: var(--accent-ink);}
+.jobs [data-activity-word] {
+  font-weight: 550;
+  color: var(--ink-mid);
+}
+.jobs [data-activity-word]::first-letter {text-transform: uppercase;}
+.jobs [data-activity-quiet] { color: var(--ink-mid); }
+
+.watches [data-activity-anchor] summary > span > div {
+  padding: 7px 4px;
+  align-items: start;
+  row-gap: 4px;
+}
+.watches [data-activity-anchor] summary > span > div > span:last-child {
+  color: var(--ink-mid);
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+.watches [data-activity-anchor] summary span[title] {
+  font-weight: 550;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.watches [data-activity-anchor] summary span:has(> span[title]) {
+  max-width: none;
+}
+
+.watches [data-activity-anchor] summary > span > div > span:last-child {
+  text-wrap: pretty;
+}
+.watches [data-activity-anchor] details[open] > summary:not(:hover) {
+  background: transparent;
+  color: var(--accent-ink);
+}
+.watches [data-activity-anchor] details > summary + div {
+  border: 0;
+  padding: 0 6px 10px 26px;
+  margin: 0;
+  background: none;
+}
+.watches [data-activity-anchor] [data-testid=watch-facts] {
+  overflow-wrap: anywhere;
+  color: var(--ink-hi);
+  line-height: 1.5;
+}
+.watches [data-activity-anchor] [data-testid=watch-no-schedule] {
+  color: var(--ink-low);
+  line-height: 1.45;
+}
+
+.watches [data-activity-anchor] div:has(> [data-testid=watch-facts]) {
+  background: transparent;
+  padding: 0;
+  border: 0;
+  margin: 0;
+  gap: 6px;
+}
+.watches [data-activity-anchor] [data-testid=watch-note] {
+  font-size: var(--font-size-caption);
+  color: var(--ink-mid);
+  overflow-wrap: anywhere;
+}
+
+.tasks [data-testid=task-row] summary span[data-struck],
+.tasks [data-testid=task-row] summary span:has(> time) > span:not(:first-child) {
+  line-height: 1.45;
+  white-space: normal;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.tasks [data-testid=task-row] summary span:has(> time) {
+  align-items: baseline;
+}
+.tasks [data-testid=task-row] details[open] summary span:has(> time) > span:not(:first-child) {
+  -webkit-line-clamp: unset;
+}
+
+
+.tasks [data-testid=task-group-live] {
+  padding: 5px 0 0;
+  margin: 0;
+  border: 0;
+  gap: 3px;
+}
+.tasks [data-testid=task-group-live] h4 {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 600;
+  font-size: var(--font-size-ui);
+  color: var(--ink-hi);
+}
+.tasks [data-status=in_progress] h4 { color: var(--accent-ink); }
+.tasks [data-testid=task-row] details > summary {padding-inline:4px;}
+.tasks details[data-testid=task-settled-group] > summary {padding-inline: 4px;}
+
+
+.tasks [data-testid=task-expanded] {
+  gap: 6px;
+  margin: 4px 4px 10px;
+  overflow-wrap: anywhere;
+}
+.tasks [data-testid=task-expanded] [data-testid=task-prompt-body] {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.tasks [data-testid=task-row] details[open] > summary:not(:hover) {
+  background: transparent;
+  color: var(--accent-ink);
+}
+.tasks [data-testid=task-latest] {
+  font-style: normal;
+  line-height: 1.45;
+}
+
+
+/* Suppress only the preview while its full prompt is already visible. */
+.tasks [data-testid=task-prompt][open] [data-testid=task-prompt-summary] > span:nth-child(2) {
+  display: none;
+}
+.tasks [data-testid=task-prompt][open] [data-testid=task-prompt-summary] > span:first-child {
+  color: var(--accent-ink);
+  font-weight: 550;
+}
+.tasks [data-testid=task-prompt-body] p {
+  margin-block: 0;
+}
+.tasks [data-testid=task-prompt-body] p + p {
+  margin-block-start: 5px;
+}
+
+
+/* Let short prompts read in full at sidebar widths. Keep longer Markdown
+   bounded until the user expands the disclosure. */
+.tasks [data-testid=task-prompt]:not([open]) [data-testid=task-prompt-summary] > span:nth-child(2) {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: 1.45;
+}
+
+.tasks details[open] > summary,
+.watches [data-activity-anchor] details[open] > summary {
+  background: transparent;
+}

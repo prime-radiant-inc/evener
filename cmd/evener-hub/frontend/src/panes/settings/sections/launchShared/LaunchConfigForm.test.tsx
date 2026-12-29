@@ -195,11 +195,10 @@ describe("rendering", () => {
         onSave={async () => RESOLVED}
       />,
     );
-    // "Agent" is both this schema's group name and its one field's label -
-    // both should render (the field via its own FormRow label, the group via
-    // the section header), hence getAllByText rather than getByText here.
-    expect(screen.getAllByText("Agent").length).toBe(2);
-    expect(screen.getByText("Model")).toBeTruthy(); // group header
+    // The section title gives context without repeating the first field.
+    expect(screen.getByText("Agent behavior")).toBeTruthy();
+    expect(screen.getByText("Agent")).toBeTruthy();
+    expect(screen.getByText("Model and reasoning")).toBeTruthy();
     expect(screen.getByLabelText("Reasoning effort")).toBeTruthy();
     expect(screen.queryByText("Verbose")).toBeNull(); // defaultableLayers: [] excludes it entirely
   });
@@ -282,7 +281,7 @@ describe("rendering", () => {
       />,
     );
     const select = screen.getByLabelText("Reasoning effort") as HTMLSelectElement;
-    expect(Array.from(select.options).map((o) => o.textContent)).toEqual(["(default)", "high"]);
+    expect(Array.from(select.options).map((o) => o.textContent)).toEqual(["Default", "high"]);
   });
 });
 

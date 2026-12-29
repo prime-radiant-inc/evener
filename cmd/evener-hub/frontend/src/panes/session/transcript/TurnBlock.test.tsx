@@ -12,6 +12,7 @@ import { memo, type ReactNode } from "react";
 import { afterEach, expect, test } from "vitest";
 import { accessibleName } from "../../../accessibleNameTestUtils";
 import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
+import { transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import { createTranscriptRenderContext, TranscriptRenderProvider } from "../../../transcriptDisplay/renderContext";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
 import { isItemLive, ProjectedIntentGroup } from "./TurnBlock";
@@ -611,6 +612,71 @@ test("Intent renders an open action group without a tool row (catches closed Int
   expect(screen.getByTestId("tool-call-item")).toBeTruthy();
 });
 
+test("a mounted mobile group can switch between Chat, Intent and streaming multiple actions", () => {
+  const viewport = transcriptDisplayStore.getState().viewport;
+  transcriptDisplayStore.setState({ viewport: "mobile" });
+  try {
+    const actions = [toolItem("first", "read_file"), toolItem("second", "read_file")];
+    const group = (level: "chat" | "intent", count: number) => {
+      const config = makeTranscriptDisplayConfig({ kind: "preset", level });
+      const projected = turn(actions.slice(0, count), {}, config);
+      const entries = projected.entries.filter((entry) => entry.kind === "intent");
+      return withConfig(
+        config,
+        <ProjectedIntentGroup rowId="stable-group" entries={entries} turns={entries.map(() => projected.source)} />,
+      );
+    };
+    const { rerender } = render(group("chat", 1));
+    expect(screen.getByTestId("intent-group").hasAttribute("open")).toBe(false);
+    rerender(group("intent", 1));
+    expect(screen.queryByTestId("intent-group")).toBeNull();
+    expect(screen.getByTestId("tool-call-item")).toBeTruthy();
+    rerender(group("intent", 2));
+    expect(screen.getAllByTestId("tool-call-item")).toHaveLength(2);
+    rerender(group("chat", 1));
+    expect(screen.getByTestId("intent-group").hasAttribute("open")).toBe(false);
+  } finally {
+    cleanup();
+    transcriptDisplayStore.setState({ viewport });
+  }
+});
+
+test("a mobile singleton keeps both tool disclosures without a redundant step count", () => {
+  const viewport = transcriptDisplayStore.getState().viewport;
+  transcriptDisplayStore.setState({ viewport: "mobile" });
+  try {
+    const config = makeTranscriptDisplayConfig({ kind: "preset", level: "intent" });
+    const action = item({
+      id: "mobile-action",
+      type: "commandExecution",
+      toolName: "shell",
+      argumentsJSON: JSON.stringify({ command: "echo hello" }),
+      description: "Run focused checks",
+      output: "hello world",
+      status: "completed",
+    });
+    const { unmount } = render(
+      withConfig(config, <TurnBlock turn={turn([action], { status: "completed" }, config)} />),
+    );
+    expect(screen.queryByTestId("intent-group")).toBeNull();
+    fireEvent.click(screen.getByTestId("tool-row-intent"));
+    expect(screen.queryByTestId("tool-call-body")).toBeNull();
+    fireEvent.click(screen.getByTestId("tool-row-body-trigger"));
+    expect(screen.getByTestId("tool-call-body").textContent).toContain("hello world");
+    unmount();
+    render(
+      withConfig(
+        config,
+        <TurnBlock turn={turn([action, { ...action, id: "second" }], { status: "completed" }, config)} />,
+      ),
+    );
+    expect(screen.getByTestId("intent-group").querySelector("summary")?.textContent).toBe("2 steps");
+  } finally {
+    cleanup();
+    transcriptDisplayStore.setState({ viewport });
+  }
+});
+
 test("Intent lists thoughts inside its action group and folds them with the group", () => {
   const config = makeTranscriptDisplayConfig({ kind: "preset", level: "intent" });
   const first = item({
@@ -639,7 +705,7 @@ test("Intent lists thoughts inside its action group and folds them with the grou
 
   const group = screen.getByTestId("intent-group");
   expect(group.hasAttribute("open")).toBe(true);
-  expect(group.querySelector(":scope > summary")?.textContent).toBe("2 actions");
+  expect(group.querySelector(":scope > summary")?.textContent).toBe("2 steps");
   const anchors = Array.from(container.querySelectorAll("[data-view-anchor-id]")).map((element) =>
     element.getAttribute("data-view-anchor-id"),
   );
@@ -864,7 +930,7 @@ test("a growing Chat group keeps its first-action identity and manually opened s
   rerender(withConfig(config, <TurnBlock turn={turn([first, second], { status: "completed" }, config)} />));
 
   expect(screen.getByTestId("intent-group")).toBe(group);
-  expect(group.textContent).toContain("2 actions");
+  expect(group.textContent).toContain("2 steps");
   expect(group.hasAttribute("open")).toBe(true);
 });
 
@@ -900,11 +966,11 @@ test("a growing Intent group keeps its first-action identity and manually closed
   rerender(withConfig(config, <TurnBlock turn={turn([first, second], { status: "completed" }, config)} />));
 
   expect(screen.getByTestId("intent-group")).toBe(group);
-  expect(group.textContent).toContain("2 actions");
+  expect(group.textContent).toContain("2 steps");
   expect(group.hasAttribute("open")).toBe(false);
 });
 
-test("hookExitsAll renders full hook rows; hookExitsNormal keeps success rows plus a compact failure", () => {
+test("All and Successful both keep successful exits and flag failures", () => {
   const items = [hookItem("clean", 0), hookItem("failed", 1)];
   const all = makeTranscriptDisplayConfig(
     { kind: "preset", level: "activity" },
@@ -943,7 +1009,7 @@ test("a configuration change re-renders the transcript through the provider", ()
 // disclosure whose summary counts them. Hiding an item any later would leave
 // the survivors wrongly grouped and the count overstated.
 test("a hidden item is excluded from system-run grouping, not merely from the output", () => {
-  const items = [systemItem("a"), hookItem("h", 1), systemItem("c")];
+  const items = [systemItem("a"), hookItem("h", 0), systemItem("c")];
   render(<TurnBlock turn={turn(items)} />);
 
   // Three adjacent system items minus the hidden hook leaves two - below the
@@ -954,7 +1020,7 @@ test("a hidden item is excluded from system-run grouping, not merely from the ou
 });
 
 test("the same three items DO group once the hidden one is shown again", () => {
-  const items = [systemItem("a"), hookItem("h", 1), systemItem("c")];
+  const items = [systemItem("a"), hookItem("h", 0), systemItem("c")];
   const all = makeTranscriptDisplayConfig(
     { kind: "preset", level: "activity" },
     { systemEvents: true, hookExits: "all" },
@@ -964,6 +1030,22 @@ test("the same three items DO group once the hidden one is shown again", () => {
   const group = screen.getByTestId("system-notice-group");
   expect(group.textContent).toContain("3 system events");
 });
+
+test.each(["none", "successful", "all"] as const)(
+  "a failed hook stays visible between notices with %s exits",
+  (hookExits) => {
+    const items = [systemItem("a"), systemItem("b"), hookItem("h", 1), systemItem("c"), systemItem("d")];
+    const config = makeTranscriptDisplayConfig(
+      { kind: "preset", level: "activity" },
+      { systemEvents: true, hookExits },
+    );
+    render(withConfig(config, <TurnBlock turn={turn(items, {}, config)} />));
+    expect(screen.queryByTestId("system-notice-group")).toBeNull();
+    expect(screen.getByTestId("system-notice-failure").textContent).toContain("hook h exit 1");
+    expect(screen.getByText("notice a")).toBeTruthy();
+    expect(screen.getByText("notice d")).toBeTruthy();
+  },
+);
 
 // Sets the provider config both ways explicitly rather than leaning on its
 // default: this asserts what the projected configuration does.
@@ -1190,13 +1272,13 @@ test("a settled turn folds three quiet tool calls into one row that opens to the
   expect(screen.getAllByTestId("tool-row")).toHaveLength(3);
 });
 
-test("the folded row counts the steps and names the consequential one", () => {
+test("the folded row shows only the step count", () => {
   renderTools([
     toolItem("a", "read_file"),
     toolItem("b", "write_file", { argumentsJSON: JSON.stringify({ file_path: "foo.py" }) }),
     toolItem("c", "read_file"),
   ]);
-  expect(screen.getByTestId("tool-run").textContent).toContain("3 steps · Wrote foo.py");
+  expect(screen.getByTestId("tool-run").querySelector("summary")?.textContent).toBe("3 steps");
 });
 
 test("a folded run's anchor lists the entries it stands in for", () => {

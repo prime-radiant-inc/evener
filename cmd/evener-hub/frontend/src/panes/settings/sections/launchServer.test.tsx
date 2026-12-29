@@ -140,7 +140,7 @@ describe("save", () => {
 describe("resolved-default labels", () => {
   // A boolean field is the readable case: its unset marker is the generic
   // "(default)", which the resolve's effective layer turns into
-  // "true (default)" / "false (default)".
+  // "On (default)" / "Off (default)".
   const BOOL_SCHEMA: LaunchOptionSchemaResponse = {
     options: [
       {
@@ -172,7 +172,7 @@ describe("resolved-default labels", () => {
     render(<LaunchServerSection sectionId="launch-evener" />);
 
     await screen.findByLabelText("Sandbox network egress");
-    await waitFor(() => expect(boolOptionLabels()).toEqual(["true (default)", "true", "false"]));
+    await waitFor(() => expect(boolOptionLabels()).toEqual(["On (default)", "On", "Off"]));
   });
 
   test("a failed resolve leaves the plain (default) marker", async () => {
@@ -185,7 +185,7 @@ describe("resolved-default labels", () => {
     render(<LaunchServerSection sectionId="launch-evener" />);
 
     await screen.findByLabelText("Sandbox network egress");
-    expect(boolOptionLabels()).toEqual(["(default)", "true", "false"]);
+    expect(boolOptionLabels()).toEqual(["Default", "On", "Off"]);
   });
 
   test("saving refreshes the labels from setLayer's own returned resolved config", async () => {
@@ -197,10 +197,10 @@ describe("resolved-default labels", () => {
     render(<LaunchServerSection sectionId="launch-evener" />);
 
     await screen.findByLabelText("Sandbox network egress");
-    await waitFor(() => expect(boolOptionLabels()).toEqual(["true (default)", "true", "false"]));
+    await waitFor(() => expect(boolOptionLabels()).toEqual(["On (default)", "On", "Off"]));
 
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
-    await waitFor(() => expect(boolOptionLabels()).toEqual(["false (default)", "true", "false"]));
+    await waitFor(() => expect(boolOptionLabels()).toEqual(["Off (default)", "On", "Off"]));
   });
 });

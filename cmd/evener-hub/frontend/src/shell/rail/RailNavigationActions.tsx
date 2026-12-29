@@ -3,6 +3,7 @@ import { iPhoneHost, tellIPhoneHost } from "../iPhoneHost";
 import { useDismissNavigationChrome } from "../navigationChrome";
 import { navigate } from "../routing";
 import { FINE_HOVER_POINTER_QUERY, useIsMobile, useMediaQuery } from "../useIsMobile";
+import { useWorkspaceStore } from "../workspace";
 import { GearIcon, HostGlyph, SearchIcon } from "./railIcons";
 
 export function useOpenRailDestination() {
@@ -20,6 +21,9 @@ export function RailNavigationActions() {
   const isMobile = useIsMobile();
   const fineHover = useMediaQuery(FINE_HOVER_POINTER_QUERY);
   const openRailDestination = useOpenRailDestination();
+  const inSettings = useWorkspaceStore((state) =>
+    state.panes.some((pane) => pane.id === state.focusedPaneId && pane.type === "settings"),
+  );
   const showSearch = !isMobile || fineHover;
   return (
     <>
@@ -35,6 +39,7 @@ export function RailNavigationActions() {
       <IconButton
         data-testid="rail-settings"
         label="Settings"
+        aria-current={inSettings ? "page" : undefined}
         icon={<GearIcon />}
         variant="quiet"
         size="md"

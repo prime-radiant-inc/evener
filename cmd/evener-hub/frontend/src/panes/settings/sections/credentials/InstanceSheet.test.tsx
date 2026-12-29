@@ -902,6 +902,22 @@ describe("the form", () => {
     expect(screen.queryByLabelText("BASE_URL")).toBeNull();
   });
 
+  test("a custom endpoint only shows a second URL when a template override exists", () => {
+    const endpoint = { name: "local", providerId: VERTEX.id, baseUrl: "http://127.0.0.1:19283/v1" };
+    renderSheet(instance(endpoint), {}, [VERTEX]);
+    expect(field("Base URL").value).toBe(endpoint.baseUrl);
+    expect(screen.queryByLabelText("GOOGLE_VERTEX_BASE_URL")).toBeNull();
+    expect(field("GOOGLE_VERTEX_PROJECT").value).toBe("");
+  });
+
+  test("a separately authored template URL remains editable alongside a custom endpoint", () => {
+    const vars = { BASE_URL: "https://vx.example.test" };
+    renderSheet(instance({ name: "local", providerId: VERTEX.id, baseUrl: "https://other.example.test", vars }), {}, [
+      VERTEX,
+    ]);
+    expect(field("GOOGLE_VERTEX_BASE_URL").value).toBe(vars.BASE_URL);
+  });
+
   test("a template var whose key differs from its label is sent under the KEY", async () => {
     const V = instance({ name: "v", providerId: "google-vertex-anthropic" });
     const fake = new FakeClient("ready");

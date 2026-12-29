@@ -47,6 +47,7 @@ import {
   currentAttentionEntryToken,
   restoreCurrentAttentionEntry,
   retireDeletedAttentionSession,
+  stepSessionHistory,
 } from "./attentionHistory";
 import { ConnectionBanner } from "./ConnectionBanner";
 import { CheatsheetOverlay } from "./cheatsheet/CheatsheetOverlay";
@@ -72,9 +73,11 @@ import {
 } from "./palette/paletteController";
 import { RailHost } from "./rail";
 import { liveCycleRefs } from "./rail/liveBands";
+import { type RailPlace, RailPlaceContext } from "./rail/railPlace";
 import {
   isAppDrivenNavigation,
   navigate,
+  OVERVIEW_HISTORY_KEY,
   observeRouteHistory,
   openSessionRoute,
   refParam,
@@ -97,8 +100,10 @@ import { useKeyboardInset } from "./useKeyboardInset";
 import {
   conversationOpenParentRef,
   documentPaneState,
+  jobLogOwnerRef,
   type OpenPaneRecord,
   presentedPanes,
+  reviewingAgent,
   sourcePaneSessionRef,
   workspaceStore,
 } from "./workspace";
@@ -200,6 +205,14 @@ function usePathname(interactiveNavigation: MutableRefObject<string | null>): re
       bumpHistoryRevision();
     };
     const onPopState = () => {
+      // Back from Overview can reveal the same job log at its owner's
+      // session URL. Routing that entry would focus the conversation and
+      // consume a second Back step before the sheet can dismiss itself.
+      const marker = window.history.state?.[OVERVIEW_HISTORY_KEY];
+      if (typeof marker === "string" && marker.startsWith("job:")) {
+        const { panes, focusedPaneId } = workspaceStore.getState();
+        if (jobLogOwnerRef(panes.find((pane) => pane.id === focusedPaneId))) return;
+      }
       // Every route reached through history - an app navigation, the rail, a
       // link, or the browser's Back/Forward - is an interactive placement. The
       // mount catch-up below is boot restoration, not one.
@@ -299,7 +312,9 @@ function routePlacementIsApplied(
   const rawFocused = workspace.panes.find((pane) => pane.id === workspace.focusedPaneId);
   const focusedIntent = rawFocused === undefined ? null : zoomIntentOf(rawFocused);
   const focusedSeparatedInspection =
-    (allowFocusedCompanion || allowRestoredInspection) &&
+    // Returning to a saved branch restores focus before the route effect
+    // settles. The matching root is already placed on that first pass.
+    (allowFocusedCompanion || allowRestoredInspection || reviewingAgent(mainRecord)) &&
     rawFocused?.slot === "secondary" &&
     !!focusedIntent?.inspection;
   const conversationRef = focusedPane?.type === "session" ? sessionRefOf(focusedPane) : null;
@@ -490,6 +505,7 @@ function reconcileWelcomeRouteWithLocation(location: NavigationSessionLocation |
 }
 
 function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateClient }: AppShellProps) {
+  const railPlace = useRef<RailPlace | null>(null);
   const { client, onClientReplaced } = useBrowserConnection({
     client: injectedClient,
     startBackground: startWorkspaceBackground,
@@ -507,7 +523,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
   // a session), and next-needs-you (⌘J: cycles the needs-you sessions, tree
   // order, wrapping from whichever session is currently focused, opening a
   // hit through the same top-level/nested seams the rail itself uses -
-  // needsYouCycle.ts). ⌘B (sidebar cycle) is RailHost's action, never
+  // needsYouCycle.ts). ⌘B (sidebar cycle) belongs to RailHost or StackHost, never
   // registered here (PIN-D).
   //
   // The chords' shared guards live on the bindings (keybindings/defaults.ts),
@@ -632,22 +648,10 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
     liveNavSeenPathnameRef.current = pathname;
     liveNavRouteEpochRef.current++;
   }
-  // Alt+ArrowLeft/Right cycle focus through the open session panes (Phase 3;
-  // cycling semantics live in sessionCycle.ts). Desktop only, following
-  // RailHost's rail.toggle pattern: with no action registered on mobile the
-  // bindings are inert there. The handlers CLAIM their chord even when
-  // cycling no-ops (fewer than two session panes): Alt+ArrowLeft is the
-  // browser's Back shortcut, and declining would navigate the SPA's history
-  // underneath a user who has one session open.
-  //
-  // ⌘, (settings.open, Phase 4a) joins this desktop-only group per the p4
-  // plan's mobile-inert constraint. Its behavior IS the palette "settings"
-  // command's - the action id reuses that command's id (keybindings/
-  // actions.ts), and navigate("/settings") is exactly its run body
-  // (shell/palette/commands.ts); same shared-seam precedent as
-  // next-needs-you above.
+  // Both workspace hosts use the focused pane and the same bounded session history.
+  // Keep these actions mounted across viewport changes so synced bindings stay live.
   useEffect(() => {
-    if (!viewportReady || isMobile) return undefined;
+    if (!viewportReady) return undefined;
     installKeybindings();
     const registry = keybindingsRegistry.getState();
     // Opens (or re-focuses) a live session by URL, then guarantees the session
@@ -695,9 +699,14 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
         paletteStore.getState().open || modalOpenInFocusedWindows() || isEditableTarget(document.activeElement),
       openLiveSession,
     });
+    const cycleOrReturn = (direction: "previous" | "next") => {
+      const count = presentedPanes(workspaceStore.getState().panes).filter((p) => p.type === "session").length;
+      if (count === 1) stepSessionHistory(direction);
+      else cycleSessionPane(direction);
+    };
     const unregister = [
-      registry.registerAction(ACTIONS.sessionNext, () => cycleSessionPane("next")),
-      registry.registerAction(ACTIONS.sessionPrevious, () => cycleSessionPane("previous")),
+      registry.registerAction(ACTIONS.sessionNext, () => cycleOrReturn("next")),
+      registry.registerAction(ACTIONS.sessionPrevious, () => cycleOrReturn("previous")),
       // Live shortcuts can open a new session in the rail's display order.
       registry.registerAction(ACTIONS.sessionLiveNext, () => liveSessions.next()),
       registry.registerAction(ACTIONS.sessionLivePrevious, () => liveSessions.previous()),
@@ -707,10 +716,15 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
       liveSessions.dispose();
       for (const dispose of unregister) dispose();
     };
-  }, [isMobile, viewportReady]);
+  }, [viewportReady]);
   // Keeps --keyboard-inset current for the mobile .shell rule; see
   // useKeyboardInset.ts's header for the why.
   const shellRef = useRef<HTMLDivElement>(null);
+  const rail = (
+    <RailPlaceContext.Provider value={railPlace}>
+      <RailHost />
+    </RailPlaceContext.Provider>
+  );
   useKeyboardInset(isMobile ? shellRef : undefined);
   const pendingSessionRef = useRef<string | null>(null);
   // Single-pane mode (the /thread/{ref} share link): the shell strips its own
@@ -1007,7 +1021,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
             registered and its trigger chords stay inert - RailHost's
             rail.toggle no-registration pattern - and no hold-hint listener
             is ever installed. */}
-          {viewportReady && !isMobile && <CheatsheetOverlay />}
+          {viewportReady && <CheatsheetOverlay mobile={isMobile} />}
           {viewportReady && !isMobile && <HoldHints />}
           <MobileOverlayPortalProvider value={mobileOverlayHost}>
             <div className={styles.content}>
@@ -1017,11 +1031,11 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
                 (TreeDrawer's children slot, threaded via railSlot), so the
                 flex sibling renders only on desktop. Both hosts read the
                 same pane registry and workspace store. */}
-              {viewportReady && !isMobile && route !== null && !singlePane && <RailHost />}
+              {viewportReady && !isMobile && route !== null && !singlePane && rail}
               {route === null ? (
                 <NotFound />
               ) : !viewportReady ? null : isMobile ? (
-                <StackHost railSlot={<RailHost />} routeDeferred={routeDeferred} singlePane={singlePane} />
+                <StackHost railSlot={rail} routeDeferred={routeDeferred} singlePane={singlePane} />
               ) : (
                 // The workspace column carries the dock host's row flex share by
                 // class, not by :last-child: the activity sidebar mounts as a

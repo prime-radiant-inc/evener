@@ -175,6 +175,48 @@ describe("toggleEffortValue and toggleInputModality", () => {
 describe("validateModelDraft", () => {
   const existing: InstanceModelEntry[] = [{ id: "deepseek/deepseek-4.1-flash" }, { id: "gpt-5.5" }];
 
+  test("checks effort defaults against selected and inherited levels without applying stale overrides", () => {
+    const draft = { ...seedModelDraft(), model: "m", defaultEffort: "high", effortValues: ["low"] };
+    expect(validateModelDraft(draft, null, [], "create").defaultEffort).toBeDefined();
+    expect(validateModelDraft({ ...draft, defaultEffort: "low" }, null, [], "create")).toEqual({});
+    const detail = baseDetail();
+    expect(
+      validateModelDraft({ ...seedModelDraft(detail), effortValues: ["high"] }, detail, [], "edit").defaultEffort,
+    ).toBeDefined();
+    expect(
+      validateModelDraft({ ...seedModelDraft(detail), defaultEffort: "max" }, detail, [], "edit").defaultEffort,
+    ).toBeDefined();
+    const reset = baseDetail({ authored: { effortValues: ["low", "medium", "high"] } });
+    expect(
+      validateModelDraft({ ...seedModelDraft(reset), effortValues: null, defaultEffort: "max" }, reset, [], "edit"),
+    ).toEqual({});
+    expect(
+      validateModelDraft({ ...seedModelDraft(detail), aliasOf: "other", defaultEffort: "max" }, detail, [], "edit"),
+    ).toEqual({});
+  });
+
+  test("reasoning off only permits inherited or explicitly off effort settings", () => {
+    const draft = { ...seedModelDraft(), model: "m", reasoning: false, defaultEffort: "high", effortValues: ["high"] };
+    expect(validateModelDraft(draft, null, [], "create")).toMatchObject({
+      defaultEffort: expect.any(String),
+      effortValues: expect.any(String),
+    });
+    expect(validateModelDraft({ ...draft, defaultEffort: "none", effortValues: ["none"] }, null, [], "create")).toEqual(
+      {},
+    );
+    expect(validateModelDraft({ ...seedModelDraft(baseDetail()), reasoning: false }, baseDetail(), [], "edit")).toEqual(
+      {},
+    );
+  });
+
+  test("rejects self aliases, respecting exact model IDs containing slashes", () => {
+    const draft = { ...seedModelDraft(), model: "m", aliasOf: " m " };
+    expect(validateModelDraft(draft, null, [], "create").aliasOf).toBeDefined();
+    const qualified = { ...draft, aliasOf: "work/m" };
+    expect(validateModelDraft(qualified, null, [], "create", undefined, "work").aliasOf).toBeDefined();
+    expect(validateModelDraft(qualified, null, [{ id: "work/m" }], "create", undefined, "work")).toEqual({});
+  });
+
   test("enforces compactionThreshold >= 4096 and strictly below hardCeiling of contextWindow and maxInputTokens", () => {
     const detail = baseDetail({
       effective: {
@@ -213,7 +255,7 @@ describe("validateModelDraft", () => {
     const base = seedModelDraft(detail);
 
     expect(validateModelDraft({ ...base, effortValues: [] }, detail, existing, "edit").effortValues).toBeDefined();
-    expect(validateModelDraft({ ...base, effortValues: ["high"] }, detail, existing, "edit")).toEqual({});
+    expect(validateModelDraft({ ...base, effortValues: ["medium"] }, detail, existing, "edit")).toEqual({});
     expect(
       validateModelDraft({ ...base, contextWindow: "invalid" }, detail, existing, "edit").contextWindow,
     ).toBeDefined();

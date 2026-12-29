@@ -334,3 +334,11 @@ test("thinkingOpenByDefault returns true only for the full preset", () => {
   );
   expect(thinkingOpenByDefault({ content: { kind: "preset", level: "full" } } as TranscriptDisplayConfigV1)).toBe(true);
 });
+
+test("switching off custom reasoning keeps traces closed despite saved expansion", () => {
+  const vector = contentVectorForConfig(namedFull);
+  expect(thinkingOpenByDefault(makeTranscriptDisplayConfig({ kind: "custom", ...vector, reasoning: false }))).toBe(
+    false,
+  );
+  expect(thinkingOpenByDefault(equivalentFull)).toBe(true);
+});

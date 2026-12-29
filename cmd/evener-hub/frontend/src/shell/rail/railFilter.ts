@@ -1,3 +1,4 @@
+import { matchesSessionIdentity } from "../sessionIdentity";
 import { LOCAL_HOST, type Source } from "@evener/appwire-client";
 import { boardState, hostLabeler, stateWord, wakeFacts, whyLine } from "@evener/appwire-client/state/navigation";
 import { cadenceStateFor, SIGNAL_STATES } from "../sessionStatus";
@@ -29,12 +30,12 @@ function hasMatch(query: string, ...values: readonly (string | undefined)[]): bo
 function matchesSession(node: SessionRailNode, ctx: RailFilterContext): boolean {
   const { session } = node;
   const { query } = ctx;
+  if (query === LOCAL_HOST) return session.host_id === LOCAL_HOST;
   const directMatch =
-    hasMatch(query, session.title, session.project, ctx.projectName, node.liveHost?.label, ctx.hostName) ||
+    matchesSessionIdentity(query, session, ctx.hostLabel, ctx.projectName, node.liveHost?.label, ctx.hostName) ||
     hasMatch(query, session.question?.text, session.tasks?.current, session.last_message, session.failure?.title) ||
     hasMatch(query, session.running_job_intent, session.running_job_command, session.approval_tool) ||
-    hasMatch(query, session.approval_target) ||
-    (session.host_id !== LOCAL_HOST && hasMatch(query, session.host_id, ctx.hostLabel(session.host_id)));
+    hasMatch(query, session.approval_target);
   if (directMatch) return true;
   const effectiveState = effectiveSessionState(session);
   // The wake facts keep the filtered verdict in step with the row's dot: a

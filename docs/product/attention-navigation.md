@@ -140,11 +140,14 @@ the rows offline. They contribute no attention to the project. The
 rail withholds Rename and Shut down until the host returns.
 
 Live groups sessions by attention in every Organize-by mode. Host
-grouping applies to the Hosts/Projects section below it. Each Live row
-shows a title, a reason, and metadata with the status, age, and project.
+grouping applies to the Hosts/Projects section below it. The session list
+style applies to both sections. Compact rows pair the title with the host
+or age, then activity with the project. Three-line rows place the age,
+project and host below the activity.
 An offline row names its host. When Live spans hosts, the rail assumes
 the local host if present, otherwise the most common host, and labels rows
 on other hosts.
+
 
 [`whyLine`](../../appwire-client/typescript/state/navigation/liveAttention.ts)
 gives a usage-limit wait priority. For a waiting session it otherwise names

@@ -2,7 +2,7 @@
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: var(--surface-0);
+  background: var(--paper);
   border: none;
   border-radius: 0;
   /* clips children to the rounded corners instead of squaring them off.
@@ -237,6 +237,7 @@
       position: absolute;
       inset-inline: 0;
       bottom: 0;
+      padding-bottom: max(var(--dock-clearance), var(--space-2));
       z-index: var(--z-sticky-bar);
       background: var(--composer-dock-scrim, linear-gradient(to bottom, transparent, var(--surface-0) var(--space-5)));
       pointer-events: none;
@@ -268,4 +269,31 @@
     padding-bottom: var(--dock-clearance);
   }
 
+}
+.pane[data-pane-scaffold-root^="session:"]>.header{container:sessionHeader / inline-size;min-height:56px;gap:14px}
+.pane[data-pane-scaffold-root^="session:"] .title{font-size:calc(17px * var(--font-scale));letter-spacing:-.025em;line-height:1.4}
+.pane[data-pane-scaffold-root^="session:"] .actions{gap:5px}
+
+/* The active agent supplies its own header. */
+:global([data-agent-header]) .pane[data-pane-scaffold-root="cascade"]::before {
+  display: none;
+}
+
+.pane[data-pane-scaffold-root="file-viewer"] > .header {
+  min-height: 56px;
+  padding-block: var(--space-2);
+}
+.pane[data-pane-scaffold-root="file-viewer"] > .header .title {
+  font-size: var(--font-size-ui);
+  font-weight: 600;
+}
+.pane[data-pane-scaffold-root="file-viewer"] > .body {
+  padding-top: var(--space-2);
+}
+
+@media (min-width: 900px) {
+  .pane[data-pane-scaffold-root] > .header {
+    min-height: var(--desktop-title-height);
+    padding-block: 6px;
+  }
 }

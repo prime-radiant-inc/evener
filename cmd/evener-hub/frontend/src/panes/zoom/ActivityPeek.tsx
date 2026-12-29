@@ -112,7 +112,7 @@ export function ScopeActivityControls({
 
 export function ScopeRuntimeState({ scope, compact = false }: { scope: ActivityScope; compact?: boolean }) {
   const state = scope.activity?.runtime?.status.type;
-  const label = state ? state.charAt(0).toUpperCase() + state.slice(1) : "State unknown";
+  const label = state === "notLoaded" ? "Not loaded" : state ? state.charAt(0).toUpperCase() + state.slice(1) : "State unknown";
   if (compact) {
     const signal = cadenceStateFor(state ?? "", {
       askPending: scope.leaf.ask_pending === true,
@@ -135,7 +135,7 @@ export function ScopeRuntimeState({ scope, compact = false }: { scope: ActivityS
   }
   return (
     <span className={CLASS.state} data-runtime-state={state ?? "unknown"}>
-      {label}
+      {state === "active" ? "Working" : label}
     </span>
   );
 }

@@ -17,8 +17,9 @@
 
 import type { ThreadModel } from "@evener/appwire-client";
 import { sessionActionError, sessionEffortLevels } from "@evener/appwire-client";
+import { useState } from "react";
 import { threadsStore } from "../../../stores/threads";
-import { Meter, useToasts } from "../../../widgets";
+import { Meter, Popover, useToasts } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { ModelSwitch } from "./ModelSwitch";
 import { ReasoningEffortControl } from "./ReasoningEffortControl";
@@ -88,6 +89,7 @@ function SessionEffortControl({ sessionRef, model }: { sessionRef: string; model
 }
 
 export function StatusRow({ sessionRef, model, now, align = "start" }: StatusRowProps) {
+  const [usageOpen, setUsageOpen] = useState(false);
   const workMs = totalWorkMillis(model.workMillis, model.activeTurnStartedAt, now);
   const status = effectiveContextStatus(model);
   const hasContext = status.ceiling > 0;
@@ -114,6 +116,44 @@ export function StatusRow({ sessionRef, model, now, align = "start" }: StatusRow
               tone={contextTone(status.pressure)}
               variant="ring"
             />
+            <Popover
+              autoFocus={false}
+              open={usageOpen}
+              onClose={() => setUsageOpen(false)}
+              trigger={
+                <button
+                  type="button"
+                  className={styles.contextButton}
+                  aria-label="Context usage"
+                  aria-expanded={usageOpen}
+                  onKeyDown={(event) => {
+                    if (!usageOpen) return;
+                    if (event.key === "Escape") {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setUsageOpen(false);
+                    } else if (event.key === "Tab") setUsageOpen(false);
+                  }}
+                  onClick={() => setUsageOpen((value) => !value)}
+                >
+                  {contextPercent}%
+                </button>
+              }
+            >
+              <div className={styles.usageDetails} role="status">
+                <strong>
+                  {contextPercent}% of {status.hasCustomThreshold ? "compaction threshold" : "context used"}
+                </strong>
+                <span>
+                  {model.contextUsed.toLocaleString()} of {capacityMark}
+                  {status.ceiling.toLocaleString()} tokens
+                </span>
+                {status.hasCustomThreshold && !model.contextAssumed && (
+                  <span>Context window · {model.contextWindow.toLocaleString()} tokens</span>
+                )}
+                {model.contextAssumed && !status.hasCustomThreshold && <span>Estimated context window</span>}
+              </div>
+            </Popover>
           </span>
         )}
         <ModelSwitch sessionRef={sessionRef} model={model} shrink />

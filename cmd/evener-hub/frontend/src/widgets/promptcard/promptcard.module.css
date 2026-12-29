@@ -38,7 +38,7 @@
 /* The folded one-line row is as tall as its controls plus the same inset
  * above and below: no deeper top inset, because no field sits above the row. */
 .card[data-folded="true"] {
-  padding-block: var(--space-2);
+  padding-block: var(--space-3);
 }
 
 /* While the card's height interpolates, its content is laid out at the new
@@ -66,7 +66,7 @@
  * so the two read as one line instead of a card outline inside a focus ring.
  * The soft halo glows under that line, in front of the card's resting lift. */
 .card:focus-within {
-  outline: var(--focus-ring);
+  outline: 1px solid var(--accent);
   outline-offset: 0;
   border-color: var(--accent);
   box-shadow:

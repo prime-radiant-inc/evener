@@ -33,11 +33,12 @@ import {
   joinedReasoningParagraphs,
   steeringNotificationFragments,
 } from "@evener/appwire-client";
-import { renderSystemRunFor, type SystemRun, shouldGroup } from "./messages/systemGrouping";
+import { type SystemRun, shouldGroup, systemRunFor } from "./messages/systemGrouping";
 import { isCurrentThought } from "./messages/thoughtState";
 import { hasVisibleTurnMeta } from "./messages/turnMeta";
 import { sourceItemIdFor, stableEntryKey } from "./stableEntryKey";
 import { actionGroupFacts, foldTurnEntries, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
+import { isHookFailure } from "./transcriptVisibility";
 import { asTurnError } from "./turnFailure";
 import "./tools";
 import { toolRendererFor } from "./toolRenderers";
@@ -175,7 +176,7 @@ function isQuietWakeSystemBoundary(item: ItemModel, turnStatus: string | undefin
   if (isErrorEvent(item) || attentionWarningNotice(item) !== null) return true;
   if (item.eventKind === APPROVAL_DECISION_EVENT_KIND) return true;
   if (item.eventKind !== undefined && QUIET_WAKE_BOUNDARY_EVENT_KINDS.has(item.eventKind)) return true;
-  if (item.eventKind === "hook_completed" && typeof item.exitCode === "number" && item.exitCode !== 0) return true;
+  if (isHookFailure(item)) return true;
   return hasItemFailure(item) || isActiveItem(item, turnStatus);
 }
 
@@ -605,7 +606,7 @@ function planTurn(
       // SystemNoticeItem groups over the turn it is handed, and TurnBlock hands
       // it `shownTurn` (visibleItems only), so a hidden notice can neither join
       // nor break a visible notice's run.
-      const run = renderSystemRunFor(displayed.items, laid.item.id, projection.metadata);
+      const run = systemRunFor(displayed.items, laid.item.id);
       if (run !== undefined && shouldGroup(run)) {
         if (!run.isFirst) continue;
         content.push(systemGroupRow(laid, run, displayed, turnIndex, entriesByItemId));

@@ -237,3 +237,13 @@ test("a line far wider than any real viewport still carries its full text conten
   const lines = lineElements(container);
   expect(contentTextOf(lines[0]!)).toBe("x".repeat(500));
 });
+
+test("a named edit hides only its repeated header pair and copies the entire patch", async () => {
+  const user = userEvent.setup();
+  const writeText = vi.spyOn(navigator.clipboard, "writeText");
+  const unified = "--- x.md\n+++ x.md\n--- text\n+++ text";
+  const { container } = render(<DiffBlock unified={unified} namedPath="x.md" />);
+  expect(lineElements(container).map(line => line.textContent)).toEqual(["--- text", "+++ text"]);
+  await user.click(screen.getByRole("button", { name: "Copy diff" }));
+  expect(writeText).toHaveBeenCalledWith(unified);
+});

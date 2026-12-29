@@ -30,6 +30,7 @@ export interface SelectProps {
   readout?: string;
   /** Names the native control when there is no visible <label>. */
   ariaLabel?: string;
+  "aria-describedby"?: string;
   /** Test hook for the native control (default) or the quiet trigger (quiet). */
   "data-testid"?: string;
   /** Test hook for the quiet variant's visible readout, which is aria-hidden
@@ -59,6 +60,7 @@ export function Select({
   variant = "default",
   readout,
   ariaLabel,
+  "aria-describedby": describedBy,
   "data-testid": testId,
   valueTestId,
 }: SelectProps) {
@@ -71,6 +73,7 @@ export function Select({
       onChange={onChange}
       disabled={disabled}
       aria-label={ariaLabel}
+      aria-describedby={describedBy}
       data-testid={variant === "default" ? testId : undefined}
     >
       {options.map((option) => (

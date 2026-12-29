@@ -6,6 +6,14 @@
   box-shadow: var(--shadow-overlay);
 }
 
+/* Command menus share a label scale and inset. A second line can grow
+ * naturally for descriptions. */
+.choice {
+  --choice-size: max(14px, var(--font-size-ui));
+  --choice-pad: var(--space-3);
+  --choice-height: max(36px, var(--tap-min, 0px));
+}
+
 :global(body[data-iphone-glass]) .panel {
   background: var(--glass-layer-fill, var(--glass-fill));
   background-image: var(--glass-sheen);

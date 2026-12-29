@@ -68,7 +68,7 @@
 @media (min-width: 900px) and (not (any-pointer: coarse)) {
   .identity {
     padding-inline: var(--space-1);
-    border-radius: var(--radius-pill);
+    border-radius: var(--radius-control);
     background: var(--field);
   }
 
@@ -194,5 +194,173 @@
    * alone stacks the card. */
   :global([data-composer-editing]) :global([data-folded="true"]) .identity > [data-effort-control] {
     display: inline-flex;
+  }
+}
+
+/* Session control changes */
+.identity[data-testid="status-row-identity"] {
+  background: color-mix(in srgb, var(--ink-hi) 6%, transparent);
+  border-radius: var(--radius-pill);
+  gap: 0;
+  /* Let the end highlights share the outer curve. */
+  padding-inline: 0;
+}
+
+.identity [data-testid=model-switch-value] {
+  font-size: var(--font-size-ui);
+  font-weight: var(--font-weight-medium);
+  color: var(--ink-hi);
+}
+.identity [data-testid=model-switch-trigger],
+.identity [data-effort-control] > span:last-child {
+  border-radius: var(--radius-pill);
+  background: transparent;
+  min-height: max(29px, var(--tap-min, 0px));
+  min-width: var(--tap-min, 0px);
+}
+
+
+.identity [data-testid="status-row-effort-value"] {
+  font-size: var(--font-size-ui);
+}
+
+/* Keep the spoken meter separate from its interactive detail trigger. */
+.identity .context {
+  position: relative;
+  padding: 0;
+}
+.context > [role=meter] {
+  position: absolute;
+  left: var(--space-1);
+  z-index: 1;
+  pointer-events: none;
+}
+.contextButton {
+  padding: 0 var(--space-1) 0 21px;
+  border: none;
+  background: transparent;
+  color: var(--ink-mid);
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+  min-height: max(29px,var(--tap-min,0px));
+  min-width: var(--tap-min,0px);
+  cursor: pointer;
+  border-radius: var(--radius-pill);
+}
+.contextButton:hover, .contextButton[aria-expanded=true] {
+  background: var(--hover-1);
+}
+.contextButton:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+.usageDetails {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--font-size-ui);
+  color: var(--ink-mid);
+  font-variant-numeric: tabular-nums;
+}
+.usageDetails strong { color: var(--ink-hi); }
+
+/* At the smallest phone rung the ring stays tappable whenever the two
+   pickers still have their own full touch targets. */
+@container (max-width: 154px) {
+  .identity .context { display: none; }
+}
+@container (max-width: 188px) {
+  .identity [data-testid="status-row-effort-value"] { font-size: var(--font-size-caption); }
+}
+
+@container (min-width: 155px) and (max-width: 176px) {
+  .identity .context { display: inline-flex; }
+  .identity .contextButton {
+    padding: 0;
+    font-size: 0;
+    width: max(28px, var(--tap-min, 0px));
+  }
+  .identity .context > [role=meter] { left: 50%; transform: translateX(-50%); }
+  .identity > span:not([data-effort-control]):not(.context) { min-width: var(--tap-min,0px); }
+  .identity > [data-effort-control] { min-width: var(--tap-min,0px); }
+}
+
+
+@container (max-width: 176px) {
+  .identity [data-effort-control] > span:last-child {
+    padding-inline: var(--space-half);
+    justify-content: center;
+  }
+  .identity [data-effort-control] > span:last-child {
+    gap: var(--space-half);
+  }
+  .identity [data-testid="status-row-effort-value"] + [aria-hidden="true"] svg {
+    width: 12px;
+    height: 12px;
+  }
+}
+
+
+@container (min-width: 220px) {
+  .identity [data-testid=model-switch-trigger],
+  .identity [data-effort-control] > span:last-child {
+    padding-inline: 9px;
+  }
+}
+@media (hover:hover) {
+  .identity [data-testid=model-switch-trigger]:hover,
+  .identity [data-effort-control] > span:last-child:hover {
+    background: color-mix(in srgb, var(--ink-hi) 11%, transparent);
+  }
+}
+
+/* A single shaded surface for the two adjacent, full-height phone targets. */
+@container (max-width: 188px) {
+  .identity[data-testid="status-row-identity"] {
+    position:relative;
+    isolation:isolate;
+    background:transparent;
+  }
+  .identity::before {
+    content:"";
+    position:absolute;
+    inset:5px 0;
+    border-radius:var(--radius-pill);
+    background:color-mix(in srgb,var(--ink-hi) 7%,transparent);
+    pointer-events:none;
+    z-index:-1;
+  }
+  .identity [data-testid=model-switch-trigger] {justify-content:center; gap: var(--space-half); padding-inline: 3px;}
+  .identity [data-testid=model-switch-trigger] [aria-hidden=true] svg {width: 12px; height: 12px;}
+  .identity [data-effort-control] > [aria-hidden=true] {display:none;}
+  .identity [data-effort-control] > span:last-child {padding-inline:0 4px;}
+  .identity > [data-effort-control] {
+    min-width: var(--tap-min, 0px);
+  }
+  .identity [data-effort-control] > span:last-child::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: 0;
+    height: 1em;
+    border-inline-start: 1px solid var(--edge);
+  }
+}
+:global([data-folded="true"]) .identity [data-testid=model-switch-trigger] {
+  padding-inline: 8px;
+}
+
+@media (hover:none) {
+  .identity[data-testid=status-row-identity] [data-effort-control] > span:last-child:hover,
+  .identity[data-testid=status-row-identity] [data-testid=model-switch-trigger]:hover {
+    background: transparent;
+  }
+}
+
+/* On the narrowest expanded cards preserve the value text and both tap targets. */
+@container (min-width: 189px) and (max-width: 250px) {
+  .identity [data-testid=model-switch-trigger],
+  .identity [data-effort-control] > span:last-child {
+    padding-inline: 4px;
+    gap: 2px;
   }
 }

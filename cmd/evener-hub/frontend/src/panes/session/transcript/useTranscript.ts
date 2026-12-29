@@ -329,6 +329,44 @@ function useTranscriptInternal(
     // A live fill has no reading position to restore over a newer warm tail.
     if (saved?.offEnd || saved?.hasNewer || view?.getCapture()?.followingBottom === false) return saved;
   });
+  // A reopened session has a new pane identity. The warm tail can start
+  // after the saved anchor. Hold its first render for at most one bounded,
+  // fenced cache read so the proportional fallback cannot consume it early.
+  const [bookmark, setBookmark] = useState(() =>
+    retained || held || !view || view.getCapture()?.followingBottom !== false ? undefined : view.getRange(),
+  );
+  const warm = tail?.history?.turns;
+  const hasTail = !!tail;
+  const missingPrefix = bookmark && (!hasTail || (session && warm &&
+    session.cacheKey === bookmark.cacheKey &&
+    session.incarnation === bookmark.incarnation &&
+    session.storedAuthority.epoch === bookmark.epoch &&
+    comparePositions(bookmark.first, outlineBounds(warm).first) < 0));
+  useLayoutEffect(() => {
+    if (!bookmark) return;
+    if (!missingPrefix) {
+      setBookmark(undefined);
+      return;
+    }
+    if (!session || !hasTail) return;
+    let active = true;
+    const before = { ...bookmark.last, sub: (bookmark.last.sub ?? 0) + 1 };
+    void readLocalOutlinePage(session, { before }, 2 * session.readerPageSize)
+      .catch(() => undefined)
+      .then((result) => {
+        if (!active) return;
+        if (result?.turns.length) {
+          const newest = threadsStore.getState().threads.get(session.ref)?.history?.turns;
+          const { first, last } = outlineBounds(result.turns);
+          if (first && last && comparePositions(first, bookmark.first) <= 0 && comparePositions(last, bookmark.first) >= 0) {
+            const newer = newest && comparePositions(outlineBounds(newest).last, last) > 0;
+            setPage(holdPage(session, viewId, result.turns, !!newer));
+          }
+        }
+        setBookmark(undefined);
+      });
+    return () => { active = false; };
+  }, [bookmark, missingPrefix, session, hasTail, viewId]);
   const restoring =
     retained?.session.ref === ref && retained.viewId === view?.id && (!tail || session) ? retained : undefined;
   useLayoutEffect(() => {
@@ -386,10 +424,15 @@ function useTranscriptInternal(
       readerSession.readers.delete(update);
     };
   }, [readerSession, holdsRows]);
-  const display = useReaderWindow(restoring ? undefined : tail, session?.oldest, held, setPage);
+  const display = useReaderWindow(restoring || missingPrefix ? undefined : tail, session?.oldest, held, setPage);
   const probeWindow = useReaderWindow(searching && tail, session?.oldest, searching, setProbe);
   const search = searching ? probeWindow : display;
   const { model, hasNewer, first, last, localKey } = display;
+  useLayoutEffect(() => {
+    if (view && session && first && last) {
+      view.setRange({ cacheKey: session.cacheKey, incarnation: session.incarnation, epoch: session.storedAuthority.epoch, first, last });
+    }
+  }, [view, session, first, last]);
   const tailTurns = model?.history?.turns;
   const olderPageKey = localKey ?? hubPageKey;
   const { state: connection } = useConnectionStore();

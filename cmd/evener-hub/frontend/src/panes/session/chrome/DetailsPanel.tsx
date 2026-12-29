@@ -216,8 +216,14 @@ function GoalSection({
 
   return (
     <section ref={groupRef} className={SESSION_ABOUT_GROUP_CLASS} aria-label="Goal">
-      <SessionGoalHeader status={hasGoal ? goalStatus : ""} />
-      <div ref={bodyRef} className={CLASS.goalBody}>
+      {!editing && !hasGoal ? (
+        <button type="button" className="startGoal" onClick={()=>{
+          setDraft("");
+          setEditingWithMotion(true);
+          requestAnimationFrame(()=>textareaRef.current?.focus());
+        }}>＋ Add a goal</button>
+      ) : <SessionGoalHeader status={hasGoal ? goalStatus : ""} />}
+      <div ref={bodyRef} className={CLASS.goalBody} hidden={!editing && !hasGoal}>
         <div className={CLASS.goalField} data-testid="session-details-goal" data-editing={editing ? "true" : undefined}>
           <Textarea
             ref={textareaRef}
@@ -299,7 +305,7 @@ export function DetailsPanelBody({
   const workspaceRows = [
     ...sessionGitRows(branch, model.gitOriginUrl, resolvedGit),
     model.cwd
-      ? sessionDetailRow("Directory", model.cwd, {
+      ? sessionDetailRow("Directory", model.cwd.length > 36 ? `…/${model.cwd.split("/").filter(Boolean).at(-1)}` : model.cwd, {
           testId: "session-details-cwd",
           mono: true,
           title: model.cwd,
@@ -310,15 +316,17 @@ export function DetailsPanelBody({
     host ? sessionDetailRow("Host", <SessionHostValue host={host} />, { testId: "session-details-host" }) : null,
   ];
 
+  const cadence = cadenceStateFor(model.status.type, {
+    askPending: model.askPending,
+    awaitingAnswer: model.awaitingAnswer,
+  });
+  const stateLabel = cadence === "working" ? "Working" : model.status.type;
   const sessionRows = [
     sessionDetailRow(
       "State",
       <SessionStateValue
-        state={cadenceStateFor(model.status.type, {
-          askPending: model.askPending,
-          awaitingAnswer: model.awaitingAnswer,
-        })}
-        text={model.status.type}
+        state={cadence}
+        text={model.askPending ? "Needs you" : model.awaitingAnswer ? "Awaiting reply" : stateLabel}
       />,
       { testId: "session-details-state" },
     ),
@@ -327,16 +335,17 @@ export function DetailsPanelBody({
       <SessionModelValue label={modelLabel(model.modelProvider, model.model)} effort={effort} />,
       { testId: "session-details-model", mono: true },
     ),
+    model.manager ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" }) : null,
+  ];
+
+  const launchRows = [
     sessionDetailRow("Session ID", model.threadId, {
       testId: "session-details-id",
       mono: true,
       title: model.threadId,
       copyAction: <CopyButton text={model.threadId} label="Copy session ID" size="xs" />,
     }),
-    model.manager ? sessionDetailRow("Role", "Manager", { testId: "session-details-manager" }) : null,
-  ];
 
-  const launchRows = [
     access ? sessionDetailRow("Sandbox", access.mode, { testId: "session-details-sandbox" }) : null,
     access ? sessionDetailRow("Network", access.network, { testId: "session-details-network" }) : null,
     sessionInventoryRow("Plugins", plugins, "session-details-plugins"),
@@ -354,13 +363,10 @@ export function DetailsPanelBody({
 
       {progress ? <SessionProgressGroup {...progress} /> : null}
 
-      <SessionUsageGroup model={model} />
-
-      <SessionTimingGroup createdAt={model.createdAt} updatedAt={updatedAt} work={model} now={now} />
-
-      <SessionAboutPropertyGroup label="Workspace" rows={workspaceRows} />
-
       <SessionAboutPropertyGroup label="Session" rows={sessionRows} />
+      <SessionTimingGroup createdAt={model.createdAt} updatedAt={updatedAt} work={model} now={now} />
+      <SessionUsageGroup model={model} />
+      <SessionAboutPropertyGroup label="Workspace" rows={workspaceRows} />
 
       {launchRows.length > 0 ? (
         <SessionAboutGroup label="Launch settings">

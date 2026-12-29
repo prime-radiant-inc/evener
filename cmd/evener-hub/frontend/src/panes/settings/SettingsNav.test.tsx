@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { SettingsNav } from "./SettingsNav";
@@ -160,4 +160,73 @@ test("a null activeId marks no link current - the mobile list has no active row"
   for (const link of screen.getAllByRole("button")) {
     expect(link.getAttribute("aria-current")).toBeNull();
   }
+});
+
+test("Enter opens the only match and Escape clears the filter", async () => {
+  const user = userEvent.setup();
+  const onNavigate = vi.fn();
+  render(<SettingsNav activeId="theme" onNavigate={onNavigate} />);
+  const input = screen.getByRole("searchbox", { name: "Filter settings" });
+  await user.type(input, "notifications{Enter}");
+  expect(onNavigate).toHaveBeenCalledWith("notifications");
+  await user.keyboard("{Escape}");
+  expect(screen.getAllByRole("button")).toHaveLength(SETTINGS_SECTIONS.length);
+});
+
+test.each([
+  ["  AGENTS ", "agents"],
+  ["AGENTS.md", "agents-md"],
+  ["default", "agents"],
+  ["explorer", "agents"],
+  ["defaults", "launch-evener"],
+])("Enter opens the exact match for %s", async (query, destination) => {
+  const user = userEvent.setup();
+  const onNavigate = vi.fn();
+  render(<SettingsNav activeId={null} onNavigate={onNavigate} />);
+  await user.type(screen.getByRole("searchbox"), query + "{Enter}");
+  expect(onNavigate).toHaveBeenCalledExactlyOnceWith(destination);
+});
+
+test.each(["agent", "sign in", "missing control", " "])("Enter does not guess a destination for %s", async (query) => {
+  const user = userEvent.setup();
+  const onNavigate = vi.fn();
+  render(<SettingsNav activeId="theme" onNavigate={onNavigate} />);
+  await user.type(screen.getByRole("searchbox"), query + "{Enter}");
+  expect(onNavigate).not.toHaveBeenCalled();
+});
+
+test.each([{ isComposing: true }, { keyCode: 229 }])(
+  "composition owns Enter and Escape during a settings search %o",
+  (composition) => {
+    const onNavigate = vi.fn();
+    render(<SettingsNav activeId="theme" onNavigate={onNavigate} />);
+    const filter = screen.getByRole("searchbox");
+    fireEvent.change(filter, { target: { value: "agents" } });
+    for (const key of ["Enter", "Escape"]) {
+      expect(fireEvent.keyDown(filter, { key, ...composition })).toBe(true);
+    }
+    expect(onNavigate).not.toHaveBeenCalled();
+    expect(filter).toHaveProperty("value", "agents");
+    expect(fireEvent.keyDown(filter, { key: "Enter" })).toBe(false);
+    expect(onNavigate).toHaveBeenCalledExactlyOnceWith("agents");
+  },
+);
+
+test("search explains the difference between the agent roster and the instructions file", async () => {
+  const user = userEvent.setup();
+  const onNavigate = vi.fn();
+  render(<SettingsNav activeId={null} onNavigate={onNavigate} />);
+  const input = screen.getByRole("searchbox");
+  await user.type(input, "agents");
+  for (const [label, hint] of [
+    ["Agents", "Agent roles"],
+    ["AGENTS.md", "Personal instructions"],
+  ] as const) {
+    const row = screen.getByRole("button", { name: label });
+    expect(row.getAttribute("aria-describedby")).toBe(within(row).getByText(hint).id);
+  }
+  await user.keyboard("{Escape}");
+  expect(screen.queryByText("Agent roles")).toBeNull();
+  expect(screen.queryByText("Personal instructions")).toBeNull();
+  expect(document.activeElement).toBe(input);
 });

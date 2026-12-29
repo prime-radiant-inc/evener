@@ -63,9 +63,11 @@ export function deriveScope(
   // Required, so no surface that shows the Agents count can leave it out.
   subagents: SessionActivitySummary["delegates"] | null,
   linksTotal: number | null = null,
+  taskProgress?: NavigationSessionSummary["tasks"],
 ): ActivityScope {
   const row = selectSessionSummary(ref, navigation);
   const rowMatches = row?.ref === ref;
+  const tasks = taskProgress ?? (rowMatches ? row.tasks : undefined);
   const runtime = activity?.runtime;
   const askPending = runtime?.askPending ?? (rowMatches ? row.ask_pending === true : false);
   const approvalPending = runtime?.approvalPending ?? (rowMatches ? row.approval_pending === true : false);
@@ -74,7 +76,7 @@ export function deriveScope(
     ref,
     title: rowMatches ? row.title : ref,
     ...(rowMatches ? { branch: row.branch, updated_at: row.updated_at } : {}),
-    ...(rowMatches && row.tasks ? { tasks: row.tasks } : {}),
+    ...(tasks ? { tasks } : {}),
     ...(askPending ? { ask_pending: true } : {}),
     ...(approvalPending ? { approval_pending: true } : {}),
     ...(awaitingAnswer ? { awaiting_answer: true } : {}),

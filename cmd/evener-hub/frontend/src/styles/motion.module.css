@@ -197,7 +197,7 @@
   .caret::after,
   .caretLast > div:not([data-stream-split]) > :last-child::after,
   .caretLast > div[data-stream-split] > :last-child > :last-child::after {
-    animation: streamingCaretBlink 1s step-end infinite;
+    animation: streamingCaretBlink var(--motion-duration-caret) var(--motion-easing-caret) infinite;
   }
 }
 

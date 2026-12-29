@@ -104,7 +104,7 @@ test("renders nothing when the shell has no needs-you owner", () => {
 
 test("hold opens once without navigating", () => {
   vi.useFakeTimers();
-  installRows();
+  installRows([row("local:a"), row("local:b"), row("local:c")]);
   const origin = seedSource();
   render(controlTree());
 
@@ -137,7 +137,7 @@ test("hold opens once without navigating", () => {
 
 test("a hold longer than the click window still consumes its release click", () => {
   vi.useFakeTimers();
-  installRows();
+  installRows([row("local:a"), row("local:b"), row("local:c")]);
   const origin = seedSource();
   render(controlTree());
   const next = nextTrigger();
@@ -159,7 +159,7 @@ test("a hold longer than the click window still consumes its release click", () 
 
 test("a completed hold keeps its suppression through a drift and a slow release", () => {
   vi.useFakeTimers();
-  installRows();
+  installRows([row("local:a"), row("local:b"), row("local:c")]);
   const origin = seedSource();
   render(controlTree());
   const next = nextTrigger();
@@ -185,7 +185,7 @@ test("a completed hold keeps its suppression through a drift and a slow release"
 
 test("cancellation does not poison the next click", () => {
   vi.useFakeTimers();
-  installRows();
+  installRows([row("local:a"), row("local:b"), row("local:c")]);
   seedSource();
   render(controlTree());
   const next = nextTrigger();
@@ -209,7 +209,7 @@ test("cancellation does not poison the next click", () => {
 // behaviorally by the cases around it.
 test("a hold listens for its gesture on the button's own document", ({ onTestFinished }) => {
   vi.useFakeTimers();
-  installRows();
+  installRows([row("local:a"), row("local:b"), row("local:c")]);
   seedSource();
   render(controlTree());
   const next = nextTrigger();
@@ -230,7 +230,7 @@ test("a hold listens for its gesture on the button's own document", ({ onTestFin
 
 test("a hidden document cancels a pending hold and never consumes the next click", () => {
   vi.useFakeTimers();
-  installRows();
+  installRows([row("local:a"), row("local:b"), row("local:c")]);
   seedSource();
   render(controlTree());
   const next = nextTrigger();
@@ -256,7 +256,7 @@ test.each(["release", "cancel", "lost-capture", "unmount"] as const)(
   "an early %s leaves the control usable and never opens the list",
   (ending) => {
     vi.useFakeTimers();
-    installRows();
+    installRows([row("local:a"), row("local:b"), row("local:c")]);
     seedSource();
     const view = render(controlTree());
     const next = nextTrigger();
@@ -307,7 +307,7 @@ test("More lists the other sessions with full accessible titles and restores the
 });
 
 test("outside dismissal leaves focus where the click put it", () => {
-  installRows();
+  installRows([row("local:a"), row("local:b"), row("local:c")]);
   seedSource();
   render(controlTree());
   const more = screen.getByTestId("next-needs-you-more");
@@ -327,13 +327,18 @@ test("outside dismissal leaves focus where the click put it", () => {
 });
 
 test("outer scroll dismisses the list while its own scrolling does not", () => {
-  installRows();
+  installRows([row("local:a"), row("local:b"), row("local:c")]);
   seedSource();
   render(controlTree());
   fireEvent.click(screen.getByTestId("next-needs-you-more"));
   const longRow = screen.getAllByTestId("next-needs-you-row")[0];
   if (!longRow) throw new Error("expected a list row");
 
+  const transcript = document.createElement("div");
+  document.body.append(transcript);
+  fireEvent.scroll(transcript);
+  transcript.remove();
+  expect(screen.getByTestId("next-needs-you-list")).toBeTruthy();
   fireEvent.scroll(longRow);
   expect(screen.getByTestId("next-needs-you-list")).toBeTruthy();
 
@@ -342,11 +347,11 @@ test("outer scroll dismisses the list while its own scrolling does not", () => {
 });
 
 test("a row whose page turns stale after render is refused and never navigates", () => {
-  installRows([row("local:a"), row("local:b")]);
+  installRows([row("local:a"), row("local:b"), row("local:c")]);
   const origin = seedSource();
   render(controlTree());
   fireEvent.click(screen.getByTestId("next-needs-you-more"));
-  const rowButton = screen.getByTestId("next-needs-you-row");
+  const rowButton = screen.getByRole("button", { name: /^local:b/ });
   expect(rowButton.getAttribute("data-ref")).toBe("local:b");
   expect(rowButton.getAttribute("aria-disabled")).toBeNull();
 
@@ -429,12 +434,12 @@ test("a refused page does not refuse rows from another current page", () => {
 });
 
 test("a selectable row closes the list and navigates", () => {
-  installRows([row("local:a"), row("local:b")]);
+  installRows([row("local:a"), row("local:b"), row("local:c")]);
   const origin = seedSource();
   render(controlTree());
   fireEvent.click(screen.getByTestId("next-needs-you-more"));
 
-  fireEvent.click(screen.getByTestId("next-needs-you-row"));
+  fireEvent.click(screen.getByRole("button", { name: /^local:b/ }));
 
   expect(window.location.pathname).toBe("/s/local%3Ab");
   expect(workspaceStore.getState().focusedPaneId).not.toBe(origin);
@@ -442,18 +447,18 @@ test("a selectable row closes the list and navigates", () => {
 });
 
 test("a refused row recovers when its page becomes current again", () => {
-  installRows([row("local:a"), row("local:b")]);
+  installRows([row("local:a"), row("local:b"), row("local:c")]);
   const origin = seedSource();
   render(controlTree());
   fireEvent.click(screen.getByTestId("next-needs-you-more"));
 
   act(() => updateNeedsYouPage(0, { stale: true, loading: true }));
-  const refused = screen.getByTestId("next-needs-you-row");
+  const refused = screen.getByRole("button", { name: /^local:b/ });
   expect(refused.getAttribute("aria-disabled")).toBe("true");
   expect(refused.getAttribute("data-refresh-state")).toBe("refreshing");
   act(() => updateNeedsYouPage(0, { stale: false, loading: false }));
 
-  const rowButton = screen.getByTestId("next-needs-you-row");
+  const rowButton = screen.getByRole("button", { name: /^local:b/ });
   expect(rowButton.getAttribute("aria-disabled")).toBeNull();
   fireEvent.click(rowButton);
 
@@ -646,7 +651,7 @@ test("More requests the next bounded page when more data exists", async () => {
 });
 
 test("a hidden transition cancels the open list and a later click still works", () => {
-  installRows();
+  installRows([row("local:a"), row("local:b"), row("local:c")]);
   const originId = seedSource();
   const view = render(controlTree());
   fireEvent.click(screen.getByTestId("next-needs-you-more"));
@@ -748,4 +753,41 @@ test("a failed row retaining awaiting_answer reports the same failure reason as 
   expect(failedWithAwaitMeta).not.toBe("");
   expect(failedWithAwaitMeta).toBe(failedOnlyMeta);
   expect(failedWithAwaitMeta).not.toBe(awaitingOnlyMeta);
+});
+
+test("a single destination has no dropdown or long-press menu", () => {
+  vi.useFakeTimers();
+  installRows();
+  seedSource();
+  render(controlTree());
+  expect(screen.queryByTestId("next-needs-you-more")).toBeNull();
+  fireEvent.pointerDown(nextTrigger(), { button: 0, clientX: 10, clientY: 10, pointerId: 6 });
+  act(() => vi.advanceTimersByTime(600));
+  expect(screen.queryByTestId("next-needs-you-list")).toBeNull();
+});
+
+test("keyboard focus follows the next available row when a session is resolved elsewhere", () => {
+  installRows([row("local:a"), row("local:b"), row("local:c"), row("local:d")]);
+  seedSource();
+  render(controlTree());
+  fireEvent.click(screen.getByTestId("next-needs-you-more"));
+  expect(document.activeElement?.getAttribute("data-ref")).toBe("local:b");
+
+  act(() => installRows([row("local:a"), row("local:c"), row("local:d")]));
+  expect(document.activeElement?.getAttribute("data-ref")).toBe("local:c");
+  act(() => installRows([row("local:a"), row("local:d")]));
+  expect(document.activeElement?.getAttribute("data-ref")).toBe("local:d");
+  fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" });
+  expect(screen.queryByTestId("next-needs-you-more")).toBeNull();
+  expect(document.activeElement).toBe(nextTrigger());
+});
+
+test("a focused dropdown returns to Next if another client clears its last alternative", () => {
+  installRows([row("local:a"), row("local:b"), row("local:c")]);
+  seedSource();
+  render(controlTree());
+  screen.getByTestId("next-needs-you-more").focus();
+  act(() => installRows([row("local:a"), row("local:c")]));
+  expect(screen.queryByTestId("next-needs-you-more")).toBeNull();
+  expect(document.activeElement).toBe(nextTrigger());
 });

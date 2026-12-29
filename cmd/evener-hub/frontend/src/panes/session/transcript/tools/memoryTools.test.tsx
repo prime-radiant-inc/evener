@@ -276,13 +276,11 @@ test("memory_edit removing a Markdown --- line renders with del class in flat an
     />,
   );
   const flatLines = diffLines(flat.container);
-  expect(flatLines).toHaveLength(4);
-  expect(flatLines[0]!.classList.contains(diffStyles.header)).toBe(true);
-  expect(flatLines[1]!.classList.contains(diffStyles.header)).toBe(true);
-  expect(flatLines[2]!.classList.contains(diffStyles.del)).toBe(true);
-  expect(flatLines[2]!.querySelector(`.${diffStyles.content}`)?.textContent).toBe("--");
-  expect(flatLines[3]!.classList.contains(diffStyles.add)).toBe(true);
-  expect(flatLines[3]!.querySelector(`.${diffStyles.content}`)?.textContent).toBe("++");
+  expect(flatLines).toHaveLength(2);
+  expect(flatLines[0]!.classList.contains(diffStyles.del)).toBe(true);
+  expect(flatLines[0]!.querySelector(`.${diffStyles.content}`)?.textContent).toBe("--");
+  expect(flatLines[1]!.classList.contains(diffStyles.add)).toBe(true);
+  expect(flatLines[1]!.querySelector(`.${diffStyles.content}`)?.textContent).toBe("++");
 
   const multi = render(
     <Body

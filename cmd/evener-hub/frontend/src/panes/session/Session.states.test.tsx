@@ -103,7 +103,7 @@ test("a loading session shows a skeleton, delays its recovery affordance, and ha
   await flushUntil(() => fake.calls.some((c) => c.method === "thread/read"));
   expect(screen.getByTestId("session-loading-skeleton")).toBeTruthy();
   expect(screen.queryByTestId("session-loading-recovery")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Verbosity" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Conversation display" })).toBeNull();
 
   await act(async () => {
     await vi.advanceTimersByTimeAsync(RECOVERY_HINT_DELAY_MS);

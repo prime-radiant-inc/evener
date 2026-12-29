@@ -168,7 +168,7 @@ test.each([
       expect(editorCursor(editor)).toBe(1);
       expect(card.style.height).toBe("");
       expect(card.hasAttribute("data-animating")).toBe(false);
-      expect(editor.style.minHeight).toBe(hosted || (safari && phone) ? "1lh" : "2lh");
+      expect(editor.style.minHeight).toBe("1lh");
       expect(card.hasAttribute("data-folded")).toBe(false);
       expect(card.hasAttribute("data-folded-compact")).toBe(false);
       expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
@@ -1069,7 +1069,7 @@ test("a phone composer leaves inspection actions to the top bar at rest and with
     await user.click(screen.getByRole("button", { name: "Session actions" }));
     expect(screen.queryByRole("menuitem", { name: /find/i })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: /Overview/ })).toBeNull();
-    expect(screen.getByRole("menuitem", { name: "Verbosity…" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Conversation display…" })).toBeTruthy();
     await user.keyboard("{Escape}");
   }
 });

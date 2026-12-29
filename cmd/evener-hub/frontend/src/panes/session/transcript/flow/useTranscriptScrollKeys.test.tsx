@@ -6,11 +6,10 @@
 // from Phase 2a, pinned here with a two-pane test. Chord dispatch goes
 // through the REAL dispatcher/defaults (installKeybindings) so these tests
 // also pin the Alt+Arrow chords themselves, the editable-target suppression,
-// and mobile inertness (rail.toggle's no-registration pattern).
+// and mobile hardware keyboards.
 import { ACTIONS, DEFAULT_BINDINGS } from "@evener/appwire-client";
 import { act, cleanup, fireEvent, renderHook, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { keybindingsRegistry } from "../../../../keybindings/appRegistry";
 import { installKeybindings } from "../../../../shell/installKeybindings";
 import { MOBILE_QUERY, resetMobileViewportForTests } from "../../../../shell/useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../../../shell/workspace";
@@ -286,16 +285,16 @@ function installMobileViewport(): void {
   );
 }
 
-test("mobile: no transcript scroll handlers register at all (the rail.toggle inertness pattern)", () => {
+test("mobile: Alt+Down scrolls the focused transcript with a hardware keyboard", () => {
   installMobileViewport();
   const a = renderPaneKeys("pane_a");
   workspaceStore.setState({ focusedPaneId: "pane_a" });
 
-  expect(keybindingsRegistry.getState().actions.get(ACTIONS.transcriptLineDown)).toBeUndefined();
+  clampScrollTop(a.el, 4000);
   const event = keydown({ key: "ArrowDown", code: "ArrowDown", altKey: true });
   window.dispatchEvent(event);
-  expect(a.el.scrollTop).toBe(0);
-  expect(event.defaultPrevented).toBe(false);
+  expect(a.el.scrollTop).toBe(TRANSCRIPT_LINE_SCROLL_PX);
+  expect(event.defaultPrevented).toBe(true);
 });
 
 // useTranscriptScroll's bottom-hold correction refuses to re-pin a transcript

@@ -451,7 +451,7 @@ test("Escape in Settings exits to welcome and the URL stays there, not reinstate
 // --- Alt+ArrowLeft/Right session-pane cycling (webui-keybindings-p3 Task 1)
 //
 // AppShell registers session.next/session.previous against the keybindings
-// registry (desktop only - the rail.toggle inertness pattern); the actions
+// registry on both hosts; the actions
 // drive workspaceStore.focusPane through shell/sessionCycle.ts. These tests
 // pin the WIRING (real dispatcher, real defaults, real shell); the cycling
 // order/wrap/no-op semantics themselves are sessionCycle.test.ts's.
@@ -522,22 +522,23 @@ test("Alt+Arrow cycling is suppressed from an editable target", async () => {
   }
 });
 
-test("mobile: Alt+Arrow cycling registers nothing and is inert", async () => {
+test("mobile: Alt+Arrow cycling focuses the next open session pane", async () => {
   installMobileViewport();
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
   await findShellLandmark("welcome");
 
   let a = "";
+  let b = "";
   act(() => {
     a = workspaceStore.getState().openPane("session", { ref: "local:cycle-a" });
-    workspaceStore.getState().openPane("session", { ref: "local:cycle-b" });
+    b = workspaceStore.getState().openPane("session", { ref: "local:cycle-b" });
     workspaceStore.getState().focusPane(a);
   });
   await waitFor(() => expect(workspaceStore.getState().panes).toHaveLength(2));
 
   await user.keyboard("{Alt>}{ArrowRight}{/Alt}");
-  expect(workspaceStore.getState().focusedPaneId).toBe(a);
+  expect(workspaceStore.getState().focusedPaneId).toBe(b);
   vi.unstubAllGlobals();
 });
 
@@ -597,7 +598,7 @@ test("Alt+Shift+Arrow live-session navigation is suppressed from an editable tar
   }
 });
 
-test("mobile: Alt+Shift+Arrow live-session navigation registers nothing and is inert", async () => {
+test("mobile: Alt+Shift+Arrow live-session navigation opens the next session", async () => {
   installMobileViewport();
   const user = userEvent.setup();
   render(<AppShell client={navClientWithLive([LIVE_CYCLE_A, LIVE_CYCLE_B])} />);
@@ -607,7 +608,23 @@ test("mobile: Alt+Shift+Arrow live-session navigation registers nothing and is i
   expect(window.location.pathname).toBe("/s/local%3Alive-a");
 
   await user.keyboard("{Alt>}{Shift>}{ArrowRight}{/Shift}{/Alt}");
-  expect(window.location.pathname).toBe("/s/local%3Alive-a");
+  expect(window.location.pathname).toBe("/s/local%3Alive-b");
+  vi.unstubAllGlobals();
+});
+
+test("mobile: Ctrl+B toggles Sessions and Ctrl+, opens settings with a hardware keyboard", async () => {
+  installMobileViewport();
+  window.history.pushState({}, "", "/s/local:ref_abc123");
+  installLocationForRoute("local:ref_abc123");
+  const user = userEvent.setup();
+  render(<AppShell client={navClient()} />);
+  await screen.findByRole("button", { name: "Sessions" });
+  await user.keyboard("{Control>}b{/Control}");
+  await screen.findByRole("dialog", { name: "Sessions" });
+  await user.keyboard("{Control>}b{/Control}");
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Sessions" })).toBeNull());
+  await user.keyboard("{Control>},{/Control}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
   vi.unstubAllGlobals();
 });
 

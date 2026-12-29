@@ -62,3 +62,18 @@ a.card:focus-visible {
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+
+/* Fetched pages already sit on the transcript's shared tool surface. */
+[data-tool-body] .card {
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+[data-tool-body] a.card .source {
+  color: var(--accent);
+}
+
+[data-tool-body] a.card:hover .source {
+  text-decoration: underline;
+}

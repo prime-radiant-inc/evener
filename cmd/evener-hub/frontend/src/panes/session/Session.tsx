@@ -20,6 +20,7 @@ import { ForceStopDialog } from "../../shell/sessionMenu/ForceStopDialog";
 import { StatusBar } from "../../shell/statusbar/StatusBar";
 import { useIsMobile } from "../../shell/useIsMobile";
 import { carryComposerSeatForPlacement, workspaceStore } from "../../shell/workspace";
+import { useRemoteHost } from "../../shell/sessionIdentity";
 import { useNavigationStore } from "../../stores/navigation/store";
 import { useThreadsStore } from "../../stores/threads";
 import { Button, InlineNotice, Loader, PaneScaffold, Skeleton } from "../../widgets";
@@ -28,6 +29,9 @@ import { SessionInspectionActions } from "./chrome/SessionInspectionActions";
 import { RepoLocation } from "./composer/RepoLocation";
 import { forceStopAndRefresh } from "./forceStop";
 import styles from "./session.module.css";
+import { useSessionActivitySelector } from "../../stores/sessionActivity";
+import { openTranscript } from "./transcript/openTranscript";
+import { useAgentName } from "../zoom/agentName";
 import { resolveThreadName } from "./threadTitle";
 import { retainedTranscriptReadView } from "./transcript/transcriptReadView";
 
@@ -108,7 +112,8 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
   // tree store title, else the raw ref. Never the raw ref while the deleted
   // state is showing: the ref is the one thing about a gone session that
   // means nothing to a person reading the pane's own header.
-  const title = deletedRef ? "Session deleted" : (resolvedTitle ?? ref);
+  const delegateName = useAgentName(deletedRef ? undefined : ref);
+  const title = deletedRef ? "Session deleted" : (delegateName ?? resolvedTitle ?? ref);
 
   // Closing follows Settings.tsx's own handleClose seam exactly: navigate()
   // to "/" FIRST, then closePane. AppShell reconciles the CURRENT pathname
@@ -122,17 +127,20 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
   }
 
   const footerCwd = deletedRef ? null : (cwd ?? null);
-  const edgeFooter = useMemo(() => {
+  const location = useMemo(() => {
     // The phone layout keeps one bottom surface, the composer: the activity
     // counts live in the top bar's Overview sheet, and the working-directory
     // line stays a desktop-line concern (a phone reads the working directory
     // and branch through that sheet's session facts), so a landscape phone
     // spends its height on content rather than chrome strips.
     if (isMobile) return undefined;
-    const location = footerCwd === null ? null : <RepoLocation cwd={footerCwd} local={ref.startsWith("local:")} />;
-    return <StatusBar sessionRef={ref} paneId={paneId} leading={location} />;
-  }, [footerCwd, isMobile, paneId, ref]);
+    return footerCwd === null ? null : <RepoLocation cwd={footerCwd} local={ref.startsWith("local:")} />;
+  }, [footerCwd, isMobile, ref]);
 
+  // Mobile links open standalone sessions. The recovery owner can be the
+  // top-level session, whereas Open parent must move exactly one level.
+  const { snapshot: agentContext } = useSessionActivitySelector(isMobile ? ref : null, "session", (s) => s?.context);
+  const parent = agentContext?.parentRef;
   const seat = useMemo<ConversationSeat>(
     () => ({
       readView,
@@ -168,16 +176,21 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
       },
       keyboardScrollPaneId: paneId,
       sessionMenu: true,
+      mobileAgent: parent ? { parentRef: parent, canonicalRef: agentContext?.ref } : undefined,
+      openParent: parent ? () => openTranscript(parent) : undefined,
     }),
-    [readView, composerSource, paneId, paneFocused, ref],
+    [readView, composerSource, paneId, paneFocused, ref, parent, agentContext?.ref],
   );
 
+  const host = useRemoteHost(ref);
   const scaffold = {
+    host,
     paneId,
     focused: paneFocused,
     scaffoldMarker: `session:${ref}`,
+    projectName: footerCwd?.split("/").filter(Boolean).at(-1),
     title,
-    edgeFooter,
+    edgeFooter: isMobile ? undefined : <StatusBar sessionRef={ref} paneId={paneId} leading={location} />,
   };
 
   return (
@@ -214,7 +227,7 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
             {...scaffold}
             focusSelector='[data-composer] [role="textbox"]'
             cadence={cadence}
-            actions={isMobile ? undefined : <SessionInspectionActions sessionRef={ref} paneId={paneId} />}
+            actions={isMobile ? undefined : <SessionInspectionActions sessionRef={ref} paneId={paneId} ownerName={title} />}
             footer={footer}
           >
             {content}

@@ -667,7 +667,7 @@ test.each(["active", "idle"])("retained %s child preserves uncertainty until its
   expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(0);
 });
 
-test("a retained child keeps Verbosity reachable while the handoff replaces its composer", async () => {
+test("a retained child keeps Conversation display reachable while the handoff replaces its composer", async () => {
   vi.mocked(SessionChromeModule.SessionChrome).mockRestore();
   vi.mocked(ComposerModule.Composer).mockRestore();
   const fake = connectReadyFakeClient();
@@ -679,8 +679,8 @@ test("a retained child keeps Verbosity reachable while the handoff replaces its 
   const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: /session actions/i }));
   expect(screen.getByRole("menuitem", { name: /Find in session/ })).toBeTruthy();
-  await user.click(screen.getByRole("menuitem", { name: /Verbosity/ }));
-  expect(screen.getByRole("dialog", { name: "Verbosity" })).toBeTruthy();
+  await user.click(screen.getByRole("menuitem", { name: /Conversation display/ }));
+  expect(screen.getByRole("dialog", { name: "Conversation display" })).toBeTruthy();
 });
 
 test("Open parent focuses an existing parent pane while the address bar already names it", async () => {

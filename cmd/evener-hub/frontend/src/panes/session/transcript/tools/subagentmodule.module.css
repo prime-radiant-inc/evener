@@ -25,16 +25,7 @@
   min-width: 0;
   max-width: 100%;
   gap: var(--rhythm-line);
-  padding: var(--space-1) 0 var(--space-1) var(--space-3);
-  border-left: 2px solid var(--edge-strong);
-  border-radius: 0; /* square corners are the design, not an omission */
-}
-
-.card[data-kind="running"] {
-  border-left-color: var(--alive);
-}
-.card[data-kind="failed"] {
-  border-left-color: var(--danger);
+  padding-block: var(--space-1);
 }
 
 .quote {
@@ -43,9 +34,9 @@
   font-family: var(--font-prose);
   /* The child's latest words are secondary content below the status line -
      UI-sized, a step below reading prose. */
-  font-size: var(--font-size-ui);
+  font-size: var(--font-size-body);
   line-height: var(--line-height-body);
-  font-style: italic;
+  font-style: normal;
   color: var(--ink-hi);
   overflow-wrap: anywhere;
 }

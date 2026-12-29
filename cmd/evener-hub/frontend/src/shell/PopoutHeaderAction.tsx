@@ -1,5 +1,7 @@
 import type { IDockviewHeaderActionsProps } from "dockview-core";
-import { IconButton, OpenIcon } from "../widgets";
+import { List } from "lucide-react";
+import { IconButton, Menu, OpenIcon } from "../widgets";
+import { useChromeStore } from "./chromeStore";
 import { popOutPane } from "./paneActions";
 
 // PopoutHeaderAction is the desktop workspace's per-group "Pop out" affordance:
@@ -12,16 +14,34 @@ import { popOutPane } from "./paneActions";
 // It is absent when there is no focused pane to pop out, and for a group that
 // is already in its own popout (or a floating) window, where re-popping out is
 // meaningless.
-export function PopoutHeaderAction({ activePanel, location }: IDockviewHeaderActionsProps) {
+export function PopoutHeaderAction({ activePanel, location, panels = [] }: IDockviewHeaderActionsProps) {
+  // Dockview does not recreate the menu when a newly opened log hydrates.
+  const titles = useChromeStore((state) => state.paneTitles);
   if (!activePanel) return null;
-  if (location?.type === "popout" || location?.type === "floating") return null;
+  const canPop = location?.type !== "popout" && location?.type !== "floating";
   return (
-    <IconButton
-      label="Pop out"
-      icon={<OpenIcon size={16} />}
-      variant="quiet"
-      size="sm"
-      onClick={() => popOutPane(activePanel.id)}
-    />
+    <>
+      {panels.length > 1 && (
+        <Menu
+          variant="quiet"
+          label={`Open tabs (${panels.length})`}
+          icon={<List size={16} aria-hidden />}
+          items={panels.map((panel) => ({
+            id: panel.id,
+            label: (panel.id === activePanel.id ? "✓ " : "") + (titles.get(panel.id) || panel.title || panel.id),
+            onSelect: () => panel.api.setActive(),
+          }))}
+        />
+      )}
+      {canPop && (
+        <IconButton
+          label="Pop out"
+          icon={<OpenIcon size={16} />}
+          variant="quiet"
+          size="sm"
+          onClick={() => popOutPane(activePanel.id)}
+        />
+      )}
+    </>
   );
 }

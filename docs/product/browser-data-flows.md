@@ -681,3 +681,12 @@ for the background queue.
   again every ten seconds while they reconnect. A browser
   that signs itself out reloads. After an update the [restart watcher](../../cmd/evener-hub/frontend/src/stores/hubUpdate.ts)
   probes `/api/health` independently of the socket.
+
+### Provider setup in the interactive site preview
+
+The site preview simulates provider configuration in memory until reload.
+Its key handler records only whether a dummy key was set. Connection tests
+are simulated locally. Use dummy values only. The connected Hub uses the
+provider and authentication requests instead. While an endpoint edit is
+pending, save or discard it before entering credentials. The provider list
+shows the credential source without exposing the key.

@@ -2276,6 +2276,7 @@ test("a pending ask closes an open slash completion menu", async () => {
   if (!editor) throw new Error("composer editor did not mount");
   replaceEditorText(editor, "Run /skill-1");
   expect(screen.getByTestId("composer-slash-menu")).toBeTruthy();
+  expect(editor.style.minHeight).toBe("1lh");
 
   act(() => {
     fake.emitNotification({

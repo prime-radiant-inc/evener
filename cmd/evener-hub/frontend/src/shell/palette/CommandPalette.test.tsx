@@ -1422,7 +1422,7 @@ test('typing past a bare "?" leaves the help view and resumes filtering, same as
 // advance it, so the debounce costs a poll rather than real time.
 describe("remote search results", () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     vi.stubGlobal("jest", { advanceTimersByTime: vi.advanceTimersByTime });
   });
   afterEach(() => {
@@ -1431,10 +1431,11 @@ describe("remote search results", () => {
 
   test("search mode renders Live and Past sections from AppWire with highlighting", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    setNeedsYouRows(
+      needsYouRows().map((row) => ({ ...row, updated_at: new Date(Date.now() - 28 * 60_000).toISOString() })),
+    );
     scriptSearch({
-      live: [
-        { id: "local:a", ref: "local:local:a", title: "frobnitz worker", project: "proj", state: "active", age: "now" },
-      ],
+      live: [{ id: "ny1", ref: "local:ny1", title: "frobnitz worker", project: "proj", state: "active", age: "now" }],
       past: [{ id: "p1", ref: "local:p1", title: "old frobnitz run", project: "old", state: "ended", age: "2h" }],
     });
 
@@ -1447,6 +1448,10 @@ describe("remote search results", () => {
     expect(paletteRowsOfKind("past")).toHaveLength(1);
     const [live] = paletteRowsOfKind("live");
     expect(live?.textContent).toContain("frobnitz worker");
+    expect(live?.textContent).toContain("28m");
+    expect(paletteRowsOfKind("past")[0]?.textContent).toContain("2h");
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(live?.textContent).toContain("29m");
     // The matched substring is wrapped in <mark> (highlighting).
     expect(within(live as HTMLElement).getByText("frobnitz").tagName).toBe("MARK");
   });

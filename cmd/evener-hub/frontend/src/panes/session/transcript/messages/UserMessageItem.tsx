@@ -33,6 +33,7 @@ import { SpeakerHeader } from "./SpeakerHeader";
 import styles from "./usermessageitem.module.css";
 
 const CLASS = {
+  answers: requireClass(styles.answers, "usermessageitem.module.css", "answers"),
   message: requireClass(styles.message, "usermessageitem.module.css", "message"),
   avatar: requireClass(styles.avatar, "usermessageitem.module.css", "avatar"),
   content: requireClass(styles.content, "usermessageitem.module.css", "content"),
@@ -101,6 +102,47 @@ function ForkFromHereButton({ sessionRef, transcriptKey, item }: ForkFromHereBut
   );
 }
 
+// Show submitted choices and notes as a receipt. Keep the original item
+// intact for quoting, copying, and forking. Unrecognized lines, including
+// any free prose added beside the generated reply, go through Markdown.
+function answerReceipt(text: string): ReactNode {
+  if (!text.startsWith("[answers]\n")) return null;
+  const lines = text.slice("[answers]\n".length).split("\n");
+  const entries: ReactNode[] = [];
+  for (const line of lines) {
+    const match = /^(\d+)\. \[([^\]\n]+)\] → (.+)$/.exec(line);
+    if (!match || Number(match[1]) !== entries.length + 1) return null;
+    const [, number, header, rest] = match;
+    if (!rest || !header) return null;
+    const parts = /^(.*?)(?: — note: ("(?:[^"\\]|\\.)*"))?$/.exec(rest);
+    if (!parts?.[1]) return null;
+    const answer = parts[1];
+    entries.push(
+      <div key={number}>
+        <dt>{unquote(header)}</dt>
+        <dd>{unquote(answer)}</dd>
+        {parts[2] && <dd>Note · {unquote(parts[2])}</dd>}
+      </div>,
+    );
+  }
+  return (
+    <dl className={CLASS.answers} data-answer-receipt="">
+      {entries}
+    </dl>
+  );
+}
+
+function unquote(text: string): string {
+  if (!text.startsWith('"')) return text;
+  try {
+    const value: unknown = JSON.parse(text);
+    if (typeof value === "string" && value.trim()) return value;
+  } catch {
+    // Multiple quoted choices or a Go-specific escape retain their spelling.
+  }
+  return text;
+}
+
 export function UserMessageView({
   item,
   actions,
@@ -145,17 +187,21 @@ export function UserMessageView({
   }
   let body: ReactNode = null;
   if (!markdown) body = <div className={CLASS.text}>{item.text}</div>;
-  else if (item.text) body = <AgentMarkdown source={item.text} breaks />;
+  else if (item.text) {
+    const receipt = speaker === "user" ? answerReceipt(item.text) : null;
+    body = receipt ?? <AgentMarkdown source={item.text} breaks />;
+  }
   return (
     <div
       className={provisional === undefined ? CLASS.message : `${CLASS.message} ${CLASS.provisional}`}
       data-testid="user-message-item"
       data-speaker={speaker}
+      data-actor={item.actor?.kind}
       data-opens-exchange={opensExchange ? "true" : undefined}
       data-provisional={provisional !== undefined ? "true" : undefined}
     >
       <span className={CLASS.avatar}>
-        <SpeakerAvatar speaker={speaker} />
+        <SpeakerAvatar speaker={speaker} size={20} />
       </span>
       <div className={CLASS.content}>
         <SpeakerHeader

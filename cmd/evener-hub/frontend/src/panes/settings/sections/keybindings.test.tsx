@@ -165,10 +165,10 @@ test.each([false, true])("retained capture can be resumed from search by keyboar
     const toggle = screen.getByRole("button", { name: "Customize shortcuts" });
     await user.click(toggle);
     await user.keyboard("{Enter}");
-    await user.tab();
+  } else {
     expect(document.activeElement).toBe(search);
+    await user.tab();
   }
-  await user.tab();
   expect(document.activeElement).toBe(box);
   await user.keyboard("{Enter}");
   await waitFor(() => expect(patchCallsOf(client)).toHaveLength(1));
@@ -1320,7 +1320,9 @@ test("a conflicting chord is rejected pre-flight: inline message, no hub write, 
   fireEvent.keyDown(box, { key: "p", ctrlKey: true });
   fireEvent.keyDown(box, { key: "Enter" });
 
-  await within(rowFor("Focus the composer")).findByRole("alert");
+  const message = await within(rowFor("Focus the composer")).findByRole("alert");
+  expect(message.textContent).toContain("Ctrl+P already runs “Open the command palette”");
+  expect(message.textContent).not.toContain(ACTIONS.paletteOpen);
   expect(patchCallsOf(client)).toHaveLength(0);
   // The capture stays open so the user can try another chord or cancel...
   expect(captureBox()).toBeTruthy();
@@ -1909,4 +1911,49 @@ test.each([
 
   expect(screen.getByRole("alert").textContent).toContain(friendlyErrorMessage(err));
   expect(screen.queryByText(/AppwireClient/)).toBeNull();
+});
+
+test("Escape clears shortcut search first and restores the list without moving focus", async () => {
+  await wireEditableClient();
+  renderEditor();
+  const search = screen.getByRole("textbox", { name: "Search shortcuts" });
+  const user = userEvent.setup();
+  await user.type(search, "no matching shortcut");
+  expect(screen.queryAllByRole("listitem")).toHaveLength(0);
+  expect(fireEvent.keyDown(search, { key: "Escape" })).toBe(false);
+  expect(screen.queryAllByRole("listitem").length).toBeGreaterThan(1);
+  expect(document.activeElement).toBe(search);
+  expect(fireEvent.keyDown(search, { key: "Escape" })).toBe(true);
+});
+
+test("touch controls cancel, then save a complete shortcut without physical keys", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  try {
+    const client = await wireEditableClient();
+    const user = userEvent.setup();
+    renderEditor();
+    await enterCapture("Focus the composer");
+    const key = screen.getByRole("combobox", { name: "Shortcut key" });
+    const modifier = screen.getByRole("button", { name: "Ctrl" });
+    const save = screen.getByRole("button", { name: "Save" });
+    expect(within(key).queryByRole("option", { name: "Escape" })).toBeNull();
+    expect(within(key).queryByRole("option", { name: "Enter" })).toBeNull();
+    await user.click(modifier);
+    await user.selectOptions(key, "Escape");
+    expect(keysOf(captureBox())).toEqual(["Ctrl", "Escape"]);
+    await user.click(modifier);
+    expect(save.hasAttribute("disabled")).toBe(true);
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(patchCallsOf(client)).toHaveLength(0);
+    await enterCapture("Focus the composer");
+    await user.click(screen.getByRole("button", { name: "Ctrl" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Shortcut key" }), "Y");
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(keybindingsStore.getState().rawOverrides).toEqual([{ action: ACTIONS.composerFocus, chord: "Control+Y" }]),
+    );
+    expect(patchCallsOf(client)).toHaveLength(1);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

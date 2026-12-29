@@ -1359,7 +1359,7 @@ describe("createTranscriptRowPlanner row reuse", () => {
     expect(timedRows[0]).not.toBe(initial[0]);
     expectMatchesFreshRows(timedRows, timed);
 
-    const groupedProjection = projectThread(
+    const allExits = projectThread(
       threadWith([
         turn("turn_1", [
           item("system_1", "systemMessage", { transcriptKey: "key-1", eventKind: "environment", text: "one" }),
@@ -1375,15 +1375,16 @@ describe("createTranscriptRowPlanner row reuse", () => {
       preset("full", { hookExits: "all" }),
     );
     const hookPlan = createTranscriptRowPlanner();
-    const groupedRows = hookPlan(groupedProjection);
-    expect(groupedRows.map((row) => row.kind)).toEqual(["systemGroup"]);
+    const allRows = hookPlan(allExits);
+    expect(allRows.map((row) => row.kind)).toEqual(["item", "item", "item"]);
+    expectMatchesFreshRows(allRows, allExits);
     const compact: TranscriptProjection = {
-      ...groupedProjection,
-      metadata: { ...groupedProjection.metadata, hookExits: "none" },
+      ...allExits,
+      metadata: { ...allExits.metadata, hookExits: "none" },
     };
     const splitRows = hookPlan(compact);
     expect(splitRows.map((row) => row.kind)).toEqual(["item", "item", "item"]);
-    expect(splitRows[0]).not.toBe(groupedRows[0]);
+    expect(splitRows[0]).not.toBe(allRows[0]);
     expectMatchesFreshRows(splitRows, compact);
   });
 });

@@ -4,3 +4,10 @@
   composes: helpMuted from "../../../../styles/help.module.css";
   margin-bottom: var(--space-1);
 }
+
+.prose {
+  --markdown-heading-size: var(--font-size-body);
+  font-size: var(--font-size-ui);
+  overflow-wrap: anywhere;
+}
+.details { composes: details from "./toolDetails.module.css"; }

@@ -1,3 +1,4 @@
+import { useRemoteHost } from "../sessionIdentity";
 // The <900px workspace host: exactly one pane, full-screen, with its own
 // slim back/drawer top bar - the mobile counterpart to DockHost's
 // multi-pane dockview desktop layout. Both hosts read the SAME
@@ -37,6 +38,7 @@
 // restored anywhere. A reload lands wherever the URL says (see the URL-
 // sync effect below), the same as any other fresh navigation - there is no
 // separate "last mobile screen" memory to restore independently of that.
+import { ACTIONS } from "@evener/appwire-client";
 import {
   type CSSProperties,
   createContext,
@@ -51,8 +53,9 @@ import {
   useRef,
   useState,
 } from "react";
+import { keybindingsRegistry } from "../../keybindings/appRegistry";
 import { m, ReducedMotionPresence, spatialExitTransition, spatialTransition, useReducedMotion } from "../../motion";
-import { openSessionOverview, SessionInspectionActions } from "../../panes/session/chrome/SessionInspectionActions";
+import { MobileOverviewButton, openSessionOverview, SessionInspectionActions } from "../../panes/session/chrome/SessionInspectionActions";
 import { readerScrollInput } from "../../panes/session/transcript/flow/useReaderGestures";
 import { returnFromAgentCascade } from "../../panes/zoom/actions";
 import { isCascadeReturnedOrigin } from "../../panes/zoom/inspectionOrigin";
@@ -72,6 +75,7 @@ import {
   SIDEBAR_WIDTH_MIN_TOUCH,
   usePrefsStore,
 } from "../../stores/prefs";
+import { useSessionActivitySelector } from "../../stores/sessionActivity";
 import { useTopNotesExpanded } from "../../stores/topNotes";
 import { Chevron, IconButton } from "../../widgets";
 import { ActivitySidebar } from "../activitybar/ActivitySidebar";
@@ -92,6 +96,7 @@ import {
   tellIPhoneHost,
   useIPhoneEdgeToolbar,
 } from "../iPhoneHost";
+import { installKeybindings } from "../installKeybindings";
 import { openSearchPalette, openSearchPaletteFromTrigger } from "../palette/paletteController";
 import { paneFor } from "../paneRegistry";
 import { PaneVisibilityContext } from "../paneVisibility";
@@ -112,6 +117,7 @@ import {
 import {
   conversationOpenParentRef,
   documentPaneState,
+  jobLogOwnerRef,
   type OpenPaneRecord,
   presentedPanes,
   transcriptOpenOrigin,
@@ -121,6 +127,7 @@ import {
 import { type EdgeGutterMode, EdgeGutterRail } from "./EdgeGutterRail";
 import { IPhoneSessionHeader } from "./IPhoneSessionHeader";
 import { IPhoneSessionsToolbar } from "./IPhoneSessionsToolbar";
+import { type LastAgent, LastAgentContext } from "./lastAgent";
 import { MobilePanel } from "./MobilePanel";
 import styles from "./StackHost.module.css";
 import {
@@ -138,7 +145,7 @@ const TRANSITION_CLASSES = {
 };
 
 // Floating-header thresholds (docs/web-ui/design-system.md §12): collapse
-// once a session-family pane's body scrolls past 48px going down; reveal on
+// once a standalone transcript scrolls past 48px going down; reveal on
 // an 8px upward step or at the very top.
 const FLOAT_COLLAPSE_PAST = 48;
 const FLOAT_REVEAL_STEP = 8;
@@ -461,10 +468,24 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const boardTransition = useMemo(() => spatialTransition(), []);
   const boardExitTransition = useMemo(() => spatialExitTransition(), []);
 
-  function toggleBoard() {
+  const toggleBoard = useCallback(() => {
     restoreToggleFocusRef.current = boardToggleRef.current === document.activeElement;
     setBoardCollapsed((collapsed) => !collapsed);
-  }
+  }, []);
+
+  // Toggle this host's own sessions UI without changing the desktop rail preference.
+  useEffect(() => {
+    if (singlePane) return;
+    installKeybindings();
+    return keybindingsRegistry.getState().registerAction(ACTIONS.railToggle, () => {
+      if (activitySidebarStore.getState().open) {
+        activitySidebarStore.getState().close();
+        if (tabletSplit) setBoardCollapsed(false);
+        else setPanelOpen(true);
+      } else if (tabletSplit) toggleBoard();
+      else setPanelOpen((open) => !open);
+    });
+  }, [singlePane, tabletSplit, toggleBoard]);
 
   useLayoutEffect(() => {
     if (!restoreToggleFocusRef.current) return;
@@ -556,7 +577,13 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   // reports false - see setLastPopstateWasTrustedForTests's own comment).
   useEffect(() => {
     const onPopState = (e: PopStateEvent) => {
-      lastPopstateWasTrusted = e.isTrusted;
+      // Dismissing a sheet also traverses history. If the conversation
+      // already matches that URL there is no pane transition to consume
+      // this flag. Leaving it armed drops the next sibling from Back.
+      const current = focusedPaneRef.current;
+      const sameSession =
+        current?.type === "session" && paneToURL(current.type, current.params) === window.location.pathname;
+      lastPopstateWasTrusted = e.isTrusted && !sameSession;
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -789,7 +816,11 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
         notes = "resting";
         notesReadingDirectionRef.current = 0;
       } else {
-        if (step > 0 && scrollTop > FLOAT_COLLAPSE_PAST && !current.keepTitleDocked) floating = true;
+        // The session name is the reader's orientation when switching rapidly.
+        // Keep the title in flow while answers land and the composer resizes.
+        // Standalone transcript panes can still tuck away their navigation.
+        if (type === "transcript" && step > 0 && scrollTop > FLOAT_COLLAPSE_PAST && !current.keepTitleDocked)
+          floating = true;
         if (run <= -FLOAT_REVEAL_STEP) floating = false;
         if (
           Math.abs(run) >= FLOAT_REVEAL_STEP &&
@@ -812,7 +843,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       let keepTitleDocked = current.keepTitleDocked && notes !== "resting";
       if (current.notes === "resting" && notes === "hidden" && !current.floating && heights.notes > 0) {
         const headroom = direction < 0 ? scrollTop : target.scrollHeight - target.clientHeight;
-        keepTitleDocked = headroom - heights.notes - heights.bar <= FLOAT_REVEAL_AT_TOP;
+        keepTitleDocked = type !== "transcript" || headroom - heights.notes - heights.bar <= FLOAT_REVEAL_AT_TOP;
       }
       const next = { floating: floating && !keepTitleDocked, notes, keepTitleDocked };
       const delta = readingChromeHeightChange(current, next, heights);
@@ -1107,6 +1138,11 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const panelPaneTypes = new Set(["sessionTasks", "sessionDetails"]);
   const isPanelPane = focusedPane !== null && panelPaneTypes.has(focusedPane.type);
   const focusedSessionRef = focusedPane?.type === "session" ? (refParam(focusedPane.params) ?? undefined) : undefined;
+  // Job logs keep their own Back history and title. Only the Overview
+  // controls inherit the owning conversation's scope.
+  const logOwner = jobLogOwnerRef(focusedPane);
+  const inspectionRef = focusedSessionRef ?? logOwner;
+  const sessionHost = useRemoteHost(inspectionRef);
   const origin =
     focusedPane?.type === "doc" && (focusedPane.params as { kind?: string }).kind === "snapshot"
       ? documentPaneState(focusedPane)?.origin
@@ -1145,6 +1181,38 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       retainedParentAvailable ||
       attentionEntryOwnsPane(focusedPane) ||
       backStackRef.current.some((id) => id !== focusedPane.id && livePaneIds.has(id)));
+  const generation = useNavigationStore((state) => state.clientGenerationID);
+  const { snapshot: inspected } = useSessionActivitySelector(
+    !tabletSplit && !singlePane ? (focusedSessionRef ?? null) : null,
+    "session",
+    (snapshot) => snapshot?.context,
+  );
+  const [lastAgent, setLastAgent] = useState<LastAgent | null>(null);
+  useEffect(() => {
+    if (
+      !focusedSessionRef ||
+      !generation ||
+      !inspected?.parentRef ||
+      !inspected.delegateName ||
+      !inspected.ancestryKnown
+    )
+      return;
+    setLastAgent({
+      ref: focusedSessionRef,
+      label: inspected.delegateName,
+      root: inspected.ancestors[0]?.title ?? "",
+      rootRef: inspected.rootRef,
+      generation,
+    });
+  }, [generation, focusedSessionRef, inspected]);
+  const resumeAgent = lastAgent?.generation === generation && lastAgent?.ref !== focusedSessionRef ? lastAgent : null;
+  const agentNavigation = useMemo(
+    () => ({
+      resume: resumeAgent,
+      selectedRoot: inspected?.ancestryKnown && inspected.parentRef ? inspected.rootRef : undefined,
+    }),
+    [resumeAgent, inspected],
+  );
   const showBack =
     focusedPane !== null && focusedPane.type !== "welcome" && (focusedSessionRef === undefined || sessionBackAvailable);
   const paneEdge = sessionsEdge && !hostedSession && hasIPhonePaneNavigation() && (showBack || tabletSplit);
@@ -1179,7 +1247,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
 
   const goBack = isPanelPane ? handlePanelBack : (paneBack ?? handleBack);
   let workspaceGutterMode: EdgeGutterMode = "welcome";
-  if (focusedSessionRef !== undefined) workspaceGutterMode = "session";
+  if (inspectionRef !== undefined) workspaceGutterMode = "session";
   else if (showBack) workspaceGutterMode = "navigation";
   const closeOverviewFromGutter = () => {
     activitySidebarStore.getState().close();
@@ -1209,7 +1277,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
     closePanel();
     navigate("/new");
   };
-  const drawerLeads = !actionsAtEdge && drawer !== null && !showBack && focusedSessionRef === undefined;
+  const drawerLeads = !actionsAtEdge && drawer !== null && !showBack && inspectionRef === undefined;
   const paletteTrigger = !singlePane ? (
     <IconButton
       label="Search"
@@ -1221,11 +1289,10 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const leading = (
     <div className={styles.leading}>
       {!boardVisible && boardToggle}
-      {showBack ? (
+      {showBack && (
         <IconButton label="Back" icon={<Chevron direction="left" size={24} />} variant="quiet" onClick={goBack} />
-      ) : (
-        focusedSessionRef !== undefined && drawer
       )}
+      {inspectionRef !== undefined && drawer}
       {drawerLeads && paletteTrigger}
     </div>
   );
@@ -1235,7 +1302,8 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
         <SessionInspectionActions sessionRef={focusedSessionRef} paneId={focusedPane?.id} singlePane={singlePane} />
       )}
       {focusedSessionRef === undefined && !drawerLeads && paletteTrigger}
-      {focusedSessionRef === undefined && drawer}
+      {logOwner && <MobileOverviewButton sessionRef={logOwner} paneId={focusedPane?.id} />}
+      {inspectionRef === undefined && drawer}
     </div>
   );
 
@@ -1295,12 +1363,13 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
             data-system-edge-actions={systemEdge ? "" : undefined}
             data-testid="topbar"
             data-collapsed={topBarCollapsed ? "true" : undefined}
-            data-session={focusedSessionRef === undefined ? undefined : "true"}
+            data-session={inspectionRef === undefined ? undefined : "true"}
             data-drawer-leads={drawerLeads ? "" : undefined}
           >
             {!boardVisible && <EvenerMark className={styles.topBarMark} testId="topbar-mark" />}
             {!actionsAtEdge && leading}
             <Title className={styles.stackTitle} data-testid="topbar-title">
+              {sessionHost && <span className="sessionHost">{sessionHost}</span>}
               {paneTitle}
             </Title>
             {!actionsAtEdge && trailing}
@@ -1378,8 +1447,8 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
           needsYou={needsYou}
           onToggleSessions={tabletSplit ? toggleBoard : () => setPanelOpen((v) => !v)}
           onToggleOverview={
-            focusedSessionRef !== undefined
-              ? (opener) => openSessionOverview(focusedSessionRef, focusedPane?.id, true, opener)
+            inspectionRef !== undefined
+              ? (opener) => openSessionOverview(inspectionRef, focusedPane?.id, true, opener)
               : undefined
           }
           onSearch={(trigger) => openSearchPaletteFromTrigger(trigger)}
@@ -1417,7 +1486,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       )}
       {!tabletSplit && (
         <MobilePanel
-          rail={railSlot}
+          rail={<LastAgentContext.Provider value={agentNavigation}>{railSlot}</LastAgentContext.Provider>}
           open={panelOpen}
           onClose={closePanel}
           toolbarEdge={sessionsEdge ? "system" : null}

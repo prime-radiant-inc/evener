@@ -267,12 +267,12 @@ test("renders stable delegate identity as Delegate while shell identity remains 
   expect(screen.getByTestId("notification-card").textContent).toContain("Job completed");
 });
 
-// The delegate card: the head names the delegate and the outcome; the body
-// is the report - the message as a sans-serif bubble and the structured
-// result as a table - with no echo metadata row and no raw disclosure (the
-// hover card carries identity, and the daemon's frame keeps the verbatim
-// wire text).
-test("a delegate report renders its message as a bubble and its structured result as a table", () => {
+// The delegate card: the head names
+// the delegate and the outcome; the body is the report - the message as
+// inline prose and the structured result as a table - with no echo
+// metadata row and no raw disclosure (the hover card carries identity, and
+// the daemon's frame keeps the verbatim wire text).
+test("a delegate report renders its message inline and its structured result as a table", () => {
   render(
     <NotificationCard
       notification={delegateNotif({
@@ -709,10 +709,10 @@ test("a real delegate frame without a transcript_ref opens the subagent resolved
     />,
   );
   await user.click(screen.getByRole("button", { name: "Open subagent" }));
-  const opened = workspaceStore
-    .getState()
-    .panes.find((pane) => pane.type === "session" && (pane.params as { ref?: unknown }).ref === "local:child");
-  expect(opened?.params).toEqual({ ref: "local:child" });
+  expect(workspaceStore.getState().panes.find((pane) => pane.type === "sessionZoom")).toMatchObject({
+    slot: "secondary",
+    params: { edges: [{ ownerRef: "local:s", childRef: "local:child", delegateId: ENTITY_DELEGATE }] },
+  });
 });
 
 test("a delegate frame whose delegate id the entity map cannot answer shows no dead Open control", () => {
@@ -1179,6 +1179,10 @@ test("a job-targeted watch card names the watched job id and nothing else", () =
       })}
     />,
   );
+  const head = screen.getByText("Output matched").parentElement;
+  expect(head?.textContent).toContain("ready");
+  expect(head?.textContent).not.toContain("job_a1b2");
+  expect(head?.textContent).not.toContain("output_match:");
   // At activity level the card auto-expands (expandByDefault=true).
   expect(screen.getByTestId("notification-field-job-id").textContent).toContain("job_a1b2");
   expect(screen.queryByTestId("notification-field-watch-id")).toBeNull();

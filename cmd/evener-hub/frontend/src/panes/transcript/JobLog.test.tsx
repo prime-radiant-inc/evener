@@ -6,15 +6,18 @@ import { connectJobOutputPeer, type JobOutputPeer } from "@evener/appwire-client
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { StubResizeObserver } from "../../resizeObserverTestUtils";
+import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
 import { chromeStore, resetChromeStoreForTests } from "../../shell/chromeStore";
 import { DockHost } from "../../shell/DockHost";
 import { conversationPaneLifetime } from "../../shell/paneLifetime";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
 import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
+import { activityClient, activitySummary } from "../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
 import { emptyStateReasons } from "../../widgets/emptystate/emptyStateTestUtils";
 import virtualStyles from "../../widgets/virtuallist/virtuallist.module.css";
+import { DesktopOverviewButton } from "../session/chrome/SessionInspectionActions";
 import { installJobLogGeometry, jobLogCommandText, jobLogOutputText, jobOutputMetadata } from "./JobLogTestUtils";
 import { retainedJobLogReader } from "./jobLogReader";
 import Transcript from "./Transcript";
@@ -34,6 +37,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   cleanup();
+  resetActivitySidebarStoreForTests();
   resetWorkspaceStoreForTests();
   client.close();
   resetChromeStoreForTests();
@@ -105,6 +109,54 @@ const HELLO = {
 };
 
 describe("JobLog", () => {
+  test("the stationary desktop toggle restores Jobs for the displayed child's log instead of parent Tasks", async () => {
+    const main = { id: "main", type: "session" as const, slot: "main" as const, params: { ref: "local:root" } };
+    const log = {
+      id: "log",
+      type: "transcript" as const,
+      slot: "secondary" as const,
+      params: { ref: "job:job_x", parentRef: "ref_root" },
+    };
+    workspaceStore.setState({ panes: [main, log], focusedPaneId: "log" });
+    const sidebar = activitySidebarStore.getState();
+    sidebar.openFor("local:root", "tasks", undefined, "main");
+    workspaceStore.getState().focusPane("log");
+    sidebar.openFor("ref_root", "jobs", undefined, "log");
+    render(
+      <>
+        <DesktopOverviewButton sessionRef="local:root" paneId="main" />
+        <Transcript params={log.params} paneId={log.id} focused />
+      </>,
+    );
+    await respond(HELLO);
+    const toggle = () => screen.getByRole("button", { name: /^(Hide|Show) Overview/i });
+    fireEvent.click(toggle());
+    expect(activitySidebarStore.getState().open).toBe(false);
+    fireEvent.click(toggle());
+    expect(activitySidebarStore.getState()).toMatchObject({ ref: "ref_root", tab: "jobs", open: true });
+    expect(workspaceStore.getState().focusedPaneId).toBe("log");
+  });
+  test.each(["round-up", "round-down"])(
+    "identifies %s in the log, mobile title and tab even for identical commands",
+    async (owner) => {
+      const fake = activityClient();
+      fake.on("evener/thread/activity/read", ({ ref }) => {
+        const summary = activitySummary(ref);
+        return { ...summary, context: { ...summary.context, delegateName: owner } };
+      });
+      fake.on("evener/jobs/output", () => ({ data: HELLO }));
+      fake.on("evener/jobs/get", () => ({
+        data: jobOutputMetadata({ description: "", command: "make lint", terminal: true }),
+      }));
+      connectionStore.getState().connect(fake);
+      mountJob();
+      await screen.findByTestId("joblog-command");
+      expect((await screen.findByTestId("pane-title-desktop")).textContent).toBe(`${owner} · Job log`);
+      expect(chromeStore.getState().paneTitle).toBe(`${owner} · Job`);
+      expect(chromeStore.getState().paneTitles.get("output-pane")).toBe(`${owner} · make lint`);
+    },
+  );
+
   test("shows the job's full command above its output", async () => {
     // Keep the running job's one-second poll from racing the DOM assertions.
     vi.useFakeTimers();
@@ -803,6 +855,7 @@ test("the command is the log's scroll-away preamble inside the output's scroll s
   // preamble (the stylesheet-loaded browser suites own the scrollbar check;
   // jsdom's computed styles stay empty).
   expect(command.querySelector("pre")).not.toBeNull();
+  expect(screen.getByRole("button", { name: "Copy command" }).parentElement).toBe(command);
   expect(jobLogCommandText(content)).toContain("go test");
 });
 
@@ -832,7 +885,7 @@ test("the metadata line carries refresh, copy job id, and jump to latest", async
   mountJob();
   await respond(textPage(0, "line\n".repeat(8)));
   expect(screen.getByRole("button", { name: /refresh/i })).toBeTruthy();
-  expect(screen.getByRole("button", { name: /copy job id/i })).toBeTruthy();
+  expect(screen.getByRole("button", { name: /copy job id/i }).textContent).toBe("Copy job ID");
   const scroller = port();
   await act(async () => scroll(scroller, 0));
   expect(scroller.scrollTop).toBe(0);

@@ -3,6 +3,8 @@ import { useState } from "react";
 import { useClient } from "../../shell/clientContext";
 import { useConnectionStore } from "../../stores/connection";
 import { Button, InlineNotice } from "../../widgets";
+import { SkipDecision } from "./SkipDecision";
+import styles from "./session.module.css";
 
 export function ACPPermissionCard({ sessionRef, card }: { sessionRef: string; card: ACPPermission }) {
   const client = useClient();
@@ -21,20 +23,22 @@ export function ACPPermissionCard({ sessionRef, card }: { sessionRef: string; ca
     }
   }
   return (
-    <>
-      <InlineNotice title="ACP permission">
-        <p>{card.title}</p>
+    <section className={styles.permission} aria-label="ACP permission">
+      <div className={styles.permissionLabel}>ACP permission</div>
+      <h3>{card.title}</h3>
+      <div className={styles.permissionChoices}>
         {card.options.map((option) => (
-          <Button key={option.optionId} disabled={!ready || sent} onClick={() => void select(option.optionId)}>
+          <Button key={option.optionId} wrap disabled={!ready || sent} onClick={() => void select(option.optionId)}>
             {option.name}
           </Button>
         ))}
-      </InlineNotice>
+        <SkipDecision disabled={sent} />
+      </div>
       {error && (
         <InlineNotice tone="danger" live="alert">
           <p>{error}</p>
         </InlineNotice>
       )}
-    </>
+    </section>
   );
 }

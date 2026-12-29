@@ -133,7 +133,24 @@
   flex: none;
 }
 
+.body > .title {
+  font-size: var(--font-size-activity);
+  font-weight: 600;
+}
+
+.metadata {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  max-width: 34%;
+  min-width: 0;
+  align-self: flex-start;
+}
+
 .project {
+  composes: truncate from "../../styles/text.module.css";
+  max-width: 100%;
   flex: none;
   color: var(--ink-mid);
   font-size: var(--font-size-caption);
@@ -164,6 +181,29 @@
 }
 
 @media (max-width: 599px) {
+  /* Keep the action name readable, even for long slash commands. */
+  .row[data-kind="command"] {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    text-align: start;
+  }
+
+  .row[data-kind="command"] .glyph,
+  .row[data-kind="command"] .hint {
+    display: none;
+  }
+
+  .row[data-kind="command"] :is(.title, .cmdId, .unavailable) {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .row[data-kind="command"] .title {
+    font-size: var(--font-size-activity);
+    font-weight: 600;
+  }
+
   /* A phone-width row's snippet gives both of its lines to the matched words:
    * the leading context alone can fill them. */
   .snippetLead {

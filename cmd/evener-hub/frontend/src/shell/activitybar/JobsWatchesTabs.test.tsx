@@ -1,3 +1,7 @@
+import { installMobileViewport } from "../../panes/session/testing/mobileViewport";
+import { OVERVIEW_HISTORY_KEY } from "../routing";
+import { openActivityJob } from "./openActivityJob";
+import "../../panes/session";
 import { jobStatusDisplay } from "@evener/appwire-client";
 import { createNavigationStore } from "@evener/appwire-client/state/navigation";
 import { memoryNavigationPersistence } from "@evener/appwire-client/testing/navigationPersistence";
@@ -64,8 +68,8 @@ test("jobs show supplied terminal status and have no invented transcript action"
   }));
   connectionStore.getState().connect(client);
   render(<JobsTab now={NOW} scope={scope()} />);
-  fireEvent.click(await screen.findByText("1 completed job"));
-  expect(screen.getByText("real status")).toBeTruthy();
+  expect(await screen.findByText("real status")).toBeTruthy();
+  expect(screen.queryByText("1 completed job")).toBeNull();
   const row = screen.getByText("real status").closest("[aria-description]");
   expect(row?.getAttribute("aria-description")).toBe("Command failed");
   // The strip states the failed word visibly, in the row's own status voice.
@@ -152,7 +156,8 @@ test("watch disclosure reveals its complete condition and keeps equal IDs in dif
   const summary = await screen.findByText(note);
   expect(screen.queryByTestId("watch-facts")).toBeNull();
   fireEvent.click(summary);
-  expect(screen.getByTestId("watch-note").textContent).toBe(note);
+  expect(screen.getAllByText(note)).toHaveLength(1);
+  expect(screen.queryByTestId("watch-no-schedule")).toBeNull();
   expect(screen.getByTestId("watch-facts").textContent).toContain("READY_FOR_REVIEW");
   expect(screen.getByTestId("watch-facts").textContent).toContain("release-monitor");
   expect(client.calls.filter((call) => call.method === "evener/thread/watches/list")).toHaveLength(1);
@@ -244,26 +249,27 @@ test("job history disclosure survives remount only for its selected session", as
   const client = activityClient();
   client.on("evener/thread/activity/read", ({ ref, scope }) => ({
     ...activitySummary(ref, scope),
-    jobs: { known: true, total: 1, active: 0, completed: 1, failed: 0 },
+    jobs: { known: true, total: 6, active: 0, completed: 6, failed: 0 },
   }));
   client.on("evener/thread/jobs/list", ({ ref, scope }) => ({
     context: activityContext(ref),
     scope: scope ?? "session",
-    jobs: [
+    jobs: Array.from({ length: 6 }, (_, index) =>
       activityJob({
+        jobId: String(index),
         description: "",
         ownerRef: ref,
-        command: ref,
+        command: index === 0 ? ref : `${ref} job ${index}`,
         terminal: true,
         outcome: "success",
         status: "completed",
       }),
-    ],
+    ),
     page: { complete: true, issues: [] },
   }));
   connectionStore.getState().connect(client);
   const view = render(<JobsTab now={NOW} scope={scope()} />);
-  fireEvent.click(await screen.findByText("1 completed job"));
+  fireEvent.click(await screen.findByText("6 completed jobs"));
   expect(screen.getByText("remote:owner")).toBeTruthy();
   view.unmount();
   const again = render(<JobsTab now={NOW} scope={scope()} />);
@@ -279,7 +285,7 @@ test("job history disclosure survives remount only for its selected session", as
       )}
     />,
   );
-  await screen.findByText("1 completed job");
+  await screen.findByText("6 completed jobs");
   expect(screen.queryByText("other:owner")).toBeNull();
 });
 
@@ -370,5 +376,51 @@ test("closed terminal history discovers page-three live work and keeps its settl
     expect(workspaceStore.getState().focusedPaneId).toBe(opened?.id);
   } finally {
     vi.unstubAllGlobals();
+  }
+});
+test("an ended watch describes its condition once in past tense", async () => {
+  const client = activityClient();
+  client.on("evener/thread/watches/list", ({ ref, scope }) => ({
+    context: activityContext(ref),
+    scope: scope ?? "session",
+    watches: [
+      activityWatch(
+        {
+          note: "Check regression",
+          active: false,
+          endReason: "completed",
+          deliveries: 1,
+          outputMatch: "READY",
+          target: "release-monitor",
+        },
+        ref,
+      ),
+    ],
+    page: { complete: true, issues: [] },
+  }));
+  connectionStore.getState().connect(client);
+  render(<WatchesTab now={NOW} scope={scope()} />);
+  fireEvent.click(await screen.findByText("Check regression"));
+  expect(screen.getByTestId("watch-facts").textContent).toBe("Watched release-monitor, matching READY");
+  expect(screen.getAllByText("Check regression")).toHaveLength(1);
+});
+test("mobile toolbar Back from a job consumes the sheet history entry once", () => {
+  const restore = installMobileViewport();
+  const prior = window.history.state;
+  try {
+    const ws = workspaceStore.getState();
+    const id = ws.openPane("session", { ref: "remote:owner" });
+    activitySidebarStore.getState().openFor("remote:owner", "jobs");
+    window.history.replaceState({ [OVERVIEW_HISTORY_KEY]: "overlay" }, "");
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    openActivityJob("job:output", "remote:owner");
+    expect(activitySidebarStore.getState().open).toBe(false);
+    expect(workspaceStore.getState().focusedPaneId).not.toBe(id);
+    expect(back).not.toHaveBeenCalled();
+    ws.focusPane(id);
+    expect(back).toHaveBeenCalledOnce();
+  } finally {
+    restore();
+    window.history.replaceState(prior, "");
   }
 });

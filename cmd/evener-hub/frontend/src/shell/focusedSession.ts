@@ -16,10 +16,9 @@
 // and a pure focus switch re-renders the hook's readers (the workspace store
 // subscription does it; nothing reads a stale imperative value).
 
-import { parseZoomParams } from "../panes/zoom/intent";
 import { chromeStore } from "./chromeStore";
 import { refParam } from "./routing";
-import { currentSessionRef, useWorkspaceStore, workspaceStore } from "./workspace";
+import { activeAgentColumn, currentSessionRef, useWorkspaceStore, workspaceStore } from "./workspace";
 
 export function focusedSessionRef(): string | null {
   const state = workspaceStore.getState();
@@ -28,7 +27,7 @@ export function focusedSessionRef(): string | null {
   // A focused cascade is showing its leaf conversation, under the pane that
   // hosts its column (Zoom's seats carry viewFallbackId: pane.id) - the same
   // scope the workspace shows for that pane.
-  if (pane?.type === "sessionZoom") return parseZoomParams(pane.params)?.ref ?? null;
+  if (pane?.type === "sessionZoom") return activeAgentColumn(pane);
   return null;
 }
 

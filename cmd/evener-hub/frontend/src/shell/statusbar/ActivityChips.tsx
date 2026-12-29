@@ -19,11 +19,12 @@ const CLASS = {
 
 export interface ActivityChipsProps {
   sessionRef: string;
+  agentTreeRef?: string;
   paneId?: string;
 }
 
-export const ActivityChips = memo(function ActivityChips({ sessionRef, paneId }: ActivityChipsProps) {
-  const { counts } = useActivityScope(sessionRef);
+export const ActivityChips = memo(function ActivityChips({ sessionRef, agentTreeRef, paneId }: ActivityChipsProps) {
+  const { counts } = useActivityScope(sessionRef, agentTreeRef);
   return (
     <div className={CLASS.chips}>
       {ACTIVITY_TABS.filter((tab) => tab.chipVisible(counts)).map((tab) => (
@@ -33,11 +34,11 @@ export const ActivityChips = memo(function ActivityChips({ sessionRef, paneId }:
           data-pane-id={paneId}
           data-session-ref={sessionRef}
           glyph={tab.glyph}
-          label={tab.label}
+          label={tab.id === "agents" ? "All agents" : tab.label}
           count={tab.chipCount(counts)}
-          accessibleLabel={`${tab.chipLabel(counts)} - open Overview`}
-          title={tab.chipLabel(counts)}
-          chrome="pill"
+          accessibleLabel={`${tab.chipLabel(counts)}${tab.id === "agents" ? " across the session" : ""} - open Overview`}
+          title={tab.id === "agents" ? `All agents · ${tab.chipCount(counts)}` : tab.chipLabel(counts)}
+          chrome="wash"
           onClick={(event) => {
             if (paneId) workspaceStore.getState().focusPane(paneId);
             // A chip is a focus-based request: it releases any held column

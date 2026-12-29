@@ -40,8 +40,9 @@
 .quietTrigger:disabled,
 .quietTrigger[data-disabled="true"] {
   cursor: not-allowed;
-  opacity: 0.5;
+  background: var(--surface-inset);
 }
+
 
 /* The current value, ellipsizing rather than widening the trigger. */
 .quietValue {
@@ -59,3 +60,4 @@
   flex: none;
   color: var(--ink-mid);
 }
+.quietTrigger:is(:disabled, [data-disabled="true"]) .quietChevron { opacity: 0.5; }

@@ -203,10 +203,14 @@ test("a hosted remote text preview offers only actions its hub can serve", async
 });
 test("a long text file shows every line, never folded to its tail", async () => {
   // Well past CodeBlock's fold threshold, so a fold would hide the head.
-  respond(Array.from({ length: 250 }, (_, i) => `line ${i + 1}`).join("\n"));
-  renderDoc("src/long.txt");
-  expect(await screen.findByText("line 1")).toBeTruthy();
-  expect(screen.getByText("line 250")).toBeTruthy();
+  const source = Array.from({ length: 250 }, (_, i) => `line ${i + 1}`).join("\n");
+  respond(source);
+  const { container } = renderDoc("src/long.txt");
+  await waitFor(() => expect(container.querySelector("pre")?.textContent).toBe(source));
+  const actions = screen.getByTestId("doc-actions");
+  for (const name of ["Download", "Reload", "Copy"]) {
+    expect(actions.contains(screen.getByRole("button", { name }))).toBe(true);
+  }
   expect(screen.queryByRole("button", { name: /earlier line/ })).toBeNull();
 });
 test("a markdown file uses the sanitizing Markdown widget and prose host", async () => {

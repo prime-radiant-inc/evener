@@ -12,6 +12,7 @@
 }
 
 .field {
+  --form-row-inset: 0px;
   display: flex;
   flex-direction: column;
 }

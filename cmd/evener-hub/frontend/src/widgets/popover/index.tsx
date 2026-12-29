@@ -43,6 +43,7 @@ export interface PopoverProps {
    * control (the model picker) and so must line up with the Input/Select
    * fields beside it. Default false (hug — Menu, Tooltip, chrome triggers). */
   stretchTrigger?: boolean;
+  preferAbove?: boolean;
   "data-testid"?: string;
 }
 
@@ -70,6 +71,7 @@ export function Popover({
   autoFocus = true,
   closeOnScroll = true,
   stretchTrigger = false,
+  preferAbove = false,
   ...rest
 }: PopoverProps) {
   const triggerRef = useRef<HTMLSpanElement>(null);
@@ -130,6 +132,7 @@ export function Popover({
           height: panelEl.offsetHeight,
         },
         viewport,
+        preferAbove,
       );
       const position = positionFromVisibleViewport(placed, viewport);
       setPosition(position);
@@ -153,8 +156,17 @@ export function Popover({
     if (typeof Observer === "undefined") return;
     const observer = new Observer(measure);
     observer.observe(panelEl);
-    return () => observer.disconnect();
-  }, [open, panelWindow]);
+    // A queue menu can open while the editor below it loses focus and
+    // shrinks. Follow its footer and the soft keyboard through that layout.
+    const footer = preferAbove && triggerEl.closest("[data-composer-footer]");
+    if (footer) observer.observe(footer);
+    const viewport = preferAbove ? panelWindow?.visualViewport : undefined;
+    viewport?.addEventListener("resize", measure);
+    return () => {
+      observer.disconnect();
+      viewport?.removeEventListener("resize", measure);
+    };
+  }, [open, panelWindow, preferAbove]);
 
   // Outside press closes. A press on the trigger is inside triggerRef, so this
   // never fights the consumer's own trigger toggle; a press inside the panel

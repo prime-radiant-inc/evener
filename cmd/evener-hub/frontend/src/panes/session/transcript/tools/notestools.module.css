@@ -5,3 +5,4 @@
 .note {
   composes: proseLines from "../../../../styles/text.module.css";
 }
+.details { composes: details from "./toolDetails.module.css"; }

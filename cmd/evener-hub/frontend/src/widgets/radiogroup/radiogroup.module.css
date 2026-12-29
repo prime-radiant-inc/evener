@@ -5,14 +5,14 @@
 }
 
 .legend {
-  font-size: var(--font-size-ui);
-  font-weight: var(--font-weight-medium);
+  font-size: var(--font-size-body);
+  font-weight: var(--font-weight-semibold);
   color: var(--ink-hi);
 }
 
 .options {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
   gap: var(--space-1);
 }
 
@@ -34,6 +34,7 @@
 .option {
   composes: tapFloor from "../../styles/tapfloor.module.css";
   display: inline-flex;
+  max-width: 100%;
   align-items: center;
   gap: var(--space-2);
   border: none;
@@ -45,6 +46,10 @@
   font-size: var(--font-size-ui);
   cursor: pointer;
   transition: background-color var(--motion-duration-hover) var(--motion-easing-standard);
+}
+
+.option[aria-checked="true"] {
+  background: var(--accent-bg);
 }
 
 .option:not([aria-checked="true"]):hover:not(:disabled) {
@@ -69,7 +74,7 @@
   height: 16px;
   flex-shrink: 0;
   border-radius: 50%;
-  border: 1px solid var(--edge);
+  border: 1px solid var(--ink-low);
   background: var(--surface-1);
 }
 
@@ -95,5 +100,6 @@
 }
 
 .optionLabel {
-  composes: truncate from "../../styles/text.module.css";
+  text-align: start;
+  overflow-wrap: anywhere;
 }

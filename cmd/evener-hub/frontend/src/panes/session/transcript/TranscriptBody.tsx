@@ -1,3 +1,5 @@
+import { usePrefsStore } from "../../../stores/prefs";
+import { activitySidebarStore } from "../../../shell/activitybar/activitySidebarStore";
 import type {
   ItemModel,
   ThreadItemPosition,
@@ -512,12 +514,14 @@ export function TranscriptBody({
   // append-following and measurement treat it like any other row.
   const isTrailingRowIndex = (index: number) => trailingRow !== undefined && index === rows.length;
 
+  // Typography changes invalidate measured heights without resetting the reading position.
+  const appearanceKey = usePrefsStore((s) => [s.fontSize, s.phoneDensity, s.transcriptMeasure].join(":"));
   const heightContext = useMemo(
     () => ({
       sessionKey: sessionRef ?? model.ref,
-      configFingerprint: configFingerprint(config),
+      configFingerprint: JSON.stringify([configFingerprint(config), appearanceKey]),
     }),
-    [sessionRef, model.ref, config],
+    [sessionRef, model.ref, config, appearanceKey],
   );
   const disclosureScopeId = useMemo(
     () => disclosureScopeForSession(itemRenderContext, sessionRef),
@@ -912,6 +916,10 @@ export function TranscriptBody({
       className={styles.transcriptList}
       data-testid="transcript-virtual-list"
       data-reading-scroll-host=""
+      onPointerDownCapture={(event) => {
+        const sidebar = activitySidebarStore.getState();
+        if (event.button === 0 && !sidebar.open) sidebar.selectOwner(sessionRef ?? model.ref);
+      }}
       aria-label="Transcript"
       tabIndex={-1}
     >

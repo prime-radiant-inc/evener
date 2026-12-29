@@ -928,3 +928,20 @@ test("shows no queue readout when the wire carries no queue at all", () => {
   render(<StatusRow sessionRef="ref_a" model={runningModel({ queue: null })} now={1_000_000} />);
   expect(screen.queryByTestId("status-row-queue")).toBeNull();
 });
+
+test("context details open on demand and escape closes with focus still on the trigger", async () => {
+  const user = userEvent.setup();
+  render(
+    <StatusRow
+      sessionRef="ref_a"
+      model={runningModel({ contextUsed: 64000, contextWindow: 128000, contextPressure: 0.5 })}
+      now={1_000_000}
+    />,
+  );
+  const trigger = screen.getByRole("button", { name: "Context usage" });
+  await user.click(trigger);
+  expect(screen.getByText("50% of context used")).toBeTruthy();
+  expect(document.activeElement).toBe(trigger);
+  await user.keyboard("{Escape}");
+  expect(trigger.getAttribute("aria-expanded")).toBe("false");
+});

@@ -149,6 +149,7 @@ test("rows group by status: the collapsed settled group first, then in progress,
   expect(liveGroups.map((group) => group.getAttribute("data-status"))).toEqual(["in_progress", "open"]);
   expect(within(liveGroups[0]!).getByRole("heading", { level: 4 })).toBeTruthy();
   const settled = screen.getByTestId("task-settled-group");
+  expect(settled.dataset.variant).toBe("quiet");
   expect(settled.textContent).toContain("1");
   // The folded-away settled group sits above the current work, not at the bottom.
   const body = settled.parentElement;
@@ -436,6 +437,7 @@ test("the prompt disclosure shows a one-line markdown preview collapsed and the 
   await user.click(await screen.findByText("Wire up expand/collapse"));
 
   const prompt = screen.getByTestId("task-prompt");
+  expect(prompt.dataset.variant).toBe("quiet");
   expect(prompt.querySelector(".promptPreview strong, [class*='promptPreview'] strong")).toBeTruthy();
   expect(prompt.textContent).not.toContain("**");
   // The disclosure turns the shared Chevron icon, not a text triangle.

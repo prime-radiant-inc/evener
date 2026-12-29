@@ -408,8 +408,10 @@ export function LaunchConfigForm({
       {groups.map((group, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: group.group repeats when the legacy header-per-change rule re-opens the same name non-contiguously (see groupOptions) - the segment's position is the only stable identity.
         <div key={`${group.group}-${index}`} className={CLASS.group}>
-          <div className={CLASS.groupHeader}>
-            <Eyebrow>{group.group}</Eyebrow>
+          <div className={CLASS.groupHeader} data-launch-group="">
+            <Eyebrow>
+              {group.group === "Agent" ? "Agent behavior" : group.group === "Model" ? "Model and reasoning" : group.group}
+            </Eyebrow>
           </div>
           {group.options.map((opt) => (
             <div key={opt.field} className={CLASS.field}>

@@ -1,8 +1,10 @@
+import { ChevronRight, Ellipsis } from "lucide-react";
+import { useAgentName } from "../../panes/zoom/agentName";
 // The activity sidebar's scope breadcrumb: the path from the root session to
 // the scope you're reading. Crumbs above the leaf open their session; the leaf
 // is current text, never a link to itself.
 
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo, useRef } from "react";
 import { resolveThreadName } from "../../panes/session/threadTitle";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
 import { useThreadsStore } from "../../stores/threads";
@@ -44,7 +46,8 @@ function ScopeCrumbLabel({
   hierarchy: boolean;
   onNavigate?: (ref: string) => void;
 }) {
-  const title = useScopeTitle(crumb.ref, crumb.title);
+  const threadTitle = useScopeTitle(crumb.ref, crumb.title);
+  const title = useAgentName(crumb.ref) ?? threadTitle;
   const navigate = () => {
     if (onNavigate) {
       onNavigate(crumb.ref);
@@ -76,13 +79,26 @@ function ScopeCrumbLabel({
 export function ScopeCrumbs({
   path,
   hierarchy = false,
+  compact = false,
   onNavigate,
 }: {
   path: ScopeCrumb[];
   hierarchy?: boolean;
+  compact?: boolean;
   onNavigate?: (ref: string) => void;
 }) {
   useNavigationStore((state) => state.resources);
+  const current = path.at(-1);
+  const parent = path.at(-2);
+  if (compact && current) {
+    if (!parent)
+      return (
+        <div className={styles.phoneName}>
+          <PathTitle crumb={current} />
+        </div>
+      );
+    return <AgentPath key={current.ref} current={current} ancestors={path.slice(0, -1)} onNavigate={onNavigate} />;
+  }
   return (
     <nav className={`${CLASS.crumbs}${hierarchy ? ` ${CLASS.hierarchy}` : ""}`} aria-label="Scope">
       {path.map((crumb, depth) => (
@@ -95,6 +111,92 @@ export function ScopeCrumbs({
           onNavigate={onNavigate}
         />
       ))}
+    </nav>
+  );
+}
+
+function PathTitle({ crumb }: { crumb: ScopeCrumb }) {
+  const fallback = useScopeTitle(crumb.ref, crumb.title);
+  const name = useAgentName(crumb.ref) ?? fallback;
+  return <span title={name}>{name}</span>;
+}
+
+function AgentPath({
+  current,
+  ancestors,
+  onNavigate,
+}: {
+  current: ScopeCrumb;
+  ancestors: ScopeCrumb[];
+  onNavigate?: (ref: string) => void;
+}) {
+  const ref = useRef<HTMLDetailsElement>(null);
+  useLayoutEffect(() => {
+    if (ancestors.length < 3) return;
+    const element = ref.current;
+    if (!element) return;
+    const doc = element.ownerDocument;
+    const dismiss = (e: Event) => {
+      if (element.open && !element.contains(e.target as Node)) element.open = false;
+    };
+    const onEscape = (e: KeyboardEvent) => {
+      if (!element.open || e.key !== "Escape") return;
+      e.stopPropagation();
+      e.preventDefault();
+      element.open = false;
+      element.querySelector("summary")?.focus();
+    };
+    doc.addEventListener("pointerdown", dismiss, true);
+    doc.addEventListener("focusin", dismiss, true);
+    doc.defaultView?.addEventListener("keydown", onEscape, true);
+    return () => {
+      doc.removeEventListener("pointerdown", dismiss, true);
+      doc.removeEventListener("focusin", dismiss, true);
+      doc.defaultView?.removeEventListener("keydown", onEscape, true);
+    };
+  }, [ancestors.length]);
+  const top = ancestors[0];
+  const parent = ancestors.at(-1);
+  const middle = ancestors.slice(1, -1);
+  const destination = (crumb: ScopeCrumb) => (
+    <button
+      type="button"
+      key={crumb.ref}
+      data-session-navigation-ref={crumb.ref}
+      onClick={() => {
+        if (ref.current) ref.current.open = false;
+        if (onNavigate) onNavigate(crumb.ref);
+        else openSessionByRef(crumb.ref);
+      }}
+    >
+      <PathTitle crumb={crumb} />
+    </button>
+  );
+  return (
+    <nav className={styles.agentPath} aria-label="Scope">
+      <div className={styles.trail}>
+        {top && destination(top)}
+        {middle.length > 0 && (
+          <>
+            <ChevronRight size={13} aria-hidden />
+            <details ref={ref}>
+              <summary aria-label="Show intermediate agents" title="Show intermediate agents">
+                <Ellipsis size={16} aria-hidden />
+              </summary>
+              <div className={styles.intermediate}>{middle.map(destination)}</div>
+            </details>
+          </>
+        )}
+        {parent && parent !== top && (
+          <>
+            <ChevronRight size={13} aria-hidden />
+            {destination(parent)}
+          </>
+        )}
+      </div>
+      <div className={styles.currentName} aria-current="page">
+        <PathTitle crumb={current} />
+      </div>
     </nav>
   );
 }

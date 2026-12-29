@@ -38,7 +38,7 @@ import {
   warmRoute,
 } from "./appShellTestUtils";
 import { paletteStore } from "./palette/paletteController";
-import { navigate } from "./routing";
+import { navigate, OVERVIEW_HISTORY_KEY } from "./routing";
 import { getDockviewApi, resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
 
 const paneFor = (ref: string) =>
@@ -627,6 +627,29 @@ test("Opening the conversation retains focused child on desktop until explicit n
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:next" }));
   expect(workspaceStore.getState().focusedPaneId).toBe(workspaceStore.getState().mainPane()?.id);
   expect(paneFor("local:child")).toBeUndefined();
+});
+
+test("Back to an owner-backed job entry does not route straight through it to the session", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  installMobileViewport();
+  window.history.pushState({}, "", "/s/local:owner");
+  installLocationForRoute("local:owner");
+  render(<AppShell client={navClient()} />);
+  await screen.findByText(/loading transcript/i);
+  const owner = paneFor("local:owner");
+  await act(async () => {
+    workspaceStore.getState().openPane("transcript", { ref: "job:run", parentRef: "local:owner" }, { slot: "secondary" });
+  });
+  const log = paneFor("job:run");
+  expect(workspaceStore.getState().focusedPaneId).toBe(log?.id);
+  const pop = (state: Record<string, string>) => act(async () => {
+    window.history.replaceState(state, "");
+    window.dispatchEvent(new PopStateEvent("popstate", { state }));
+  });
+  await pop({ [OVERVIEW_HISTORY_KEY]: "job:inspection" });
+  expect(workspaceStore.getState().focusedPaneId).toBe(log?.id);
+  await pop({});
+  expect(workspaceStore.getState().focusedPaneId).toBe(owner?.id);
 });
 
 test("Opening a nested conversation's job log retains focus on the settled parent route", async () => {

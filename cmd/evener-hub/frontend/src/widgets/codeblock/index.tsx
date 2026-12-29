@@ -129,7 +129,7 @@ export function CodeBlock({
   const visibleLines = folded ? allLines.slice(tailStart) : allLines;
   const hiddenCount = tailStart;
   return (
-    <div className={CLASS.root}>
+    <div className={CLASS.root} data-code-block="">
       {/* The banner sits ABOVE the tail it's folding away: the hidden lines
           would render here if revealed, so this is where "reveal them" belongs -
           not a footer, which would put the control past the content it's about. */}

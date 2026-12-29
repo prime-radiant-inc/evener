@@ -11,6 +11,8 @@ import {
 } from "../../../shell/workspace";
 import { selectLocation } from "../../../stores/navigation/selectors";
 import { navigationStore } from "../../../stores/navigation/store";
+import { isMobileViewport } from "../../../shell/useIsMobile";
+import { enterAgentLink } from "../../zoom/actions";
 import { OpenButton } from "../../../widgets";
 
 function transcriptRefOf(params: unknown): string | undefined {
@@ -73,11 +75,12 @@ function canonicalTranscriptPane(ref: string, params: { ref: string; parentRef?:
 // "job:" ref keeps the job-log transcript pane. Both go through the
 // workspace action so desktop beside-placement, mobile fallback, and pane
 // deduplication stay one behavior for every link.
-export function openTranscript(ref: string, parentRef?: string): void {
+export function openTranscript(ref: string, parentRef?: string, delegateId?: string, peer = false): void {
   // Capture before owner placement changes selection. The workspace validates
   // this against parentRef and the surviving pane lifetime.
   const workspace = workspaceStore.getState();
   const origin = presentedPanes(workspace.panes).find((pane) => pane.id === workspace.focusedPaneId);
+  if (!peer && parentRef && !ref.startsWith("job:") && !isMobileViewport() && enterAgentLink(ref, parentRef, delegateId)) return;
   const params = parentRef === undefined ? { ref } : { ref, parentRef };
   if (parentRef !== undefined) {
     const main = workspaceStore.getState().mainPane();
@@ -168,11 +171,15 @@ export function openTranscript(ref: string, parentRef?: string): void {
 // the transcript for a job log.
 export function OpenTranscriptButton({
   transcriptRef,
+  delegateId,
+  peer,
   parentRef,
   label,
   tabIndex,
 }: {
   transcriptRef: string;
+  delegateId?: string;
+  peer?: boolean;
   parentRef?: string;
   label?: string;
   tabIndex?: number;
@@ -181,7 +188,7 @@ export function OpenTranscriptButton({
     <OpenButton
       label={label ?? (transcriptRef.startsWith("job:") ? "Open transcript" : "Open conversation")}
       tabIndex={tabIndex}
-      onClick={() => openTranscript(transcriptRef, parentRef)}
+      onClick={() => openTranscript(transcriptRef, parentRef, delegateId, peer)}
     />
   );
 }

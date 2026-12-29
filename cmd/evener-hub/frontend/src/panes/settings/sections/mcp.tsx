@@ -535,11 +535,11 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
   return (
     <section className={CLASS.page}>
       <h2 className={PANE_HEADING}>MCP servers</h2>
-      <p className={CLASS.help}>MCP servers evener spawns alongside each session. Stored in the global launch layer.</p>
+      <p className={CLASS.help}>Choose which MCP servers Evener starts with each session. These settings apply across projects.</p>
 
       <section className={CLASS.section} data-section="mcp-discovered">
         <h3 className={BODY_HEADING}>Discovered servers</h3>
-        <p className={CLASS.sectionHelp}>Reachability and sign-in state, as probed from the selected host.</p>
+        <p className={CLASS.sectionHelp}>Connection and sign-in status from the selected host.</p>
         {overview.error !== null && (
           <InlineNotice
             tone="danger"
@@ -667,7 +667,7 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
               emptyMessage="No MCP config files. Add one below."
               removeConfirmTitle="Remove config file"
               removeConfirmBody={(path) => `Remove "${path}" from MCP config files?`}
-              addPlaceholder="/absolute/path/to/mcp.json"
+              addPlaceholder="/path/mcp.json"
             />
           </section>
 

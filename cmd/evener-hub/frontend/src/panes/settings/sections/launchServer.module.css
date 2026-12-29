@@ -7,3 +7,17 @@
 .help {
   composes: helpUi from "../../../styles/help.module.css";
 }
+
+.root [data-launch-group] {
+  border: none;
+  padding-top: 0;
+}
+.root [data-launch-group] > * {
+  font-size: var(--font-size-body);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--ink-hi);
+}
+.root div:has(> [data-launch-group]) {
+  gap: 12px;
+}

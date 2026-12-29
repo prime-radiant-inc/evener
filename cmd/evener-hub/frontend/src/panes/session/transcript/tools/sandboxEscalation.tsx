@@ -51,6 +51,7 @@ import { useCardPrimaryAction } from "../../../../keybindings/cardPrimaryAction"
 import { threadsStore, useThreadsStore } from "../../../../stores/threads";
 import { Button, Card, InlineNotice } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
+import { SkipDecision } from "../../SkipDecision";
 import styles from "./sandboxescalation.module.css";
 
 const CLASS = {
@@ -131,6 +132,7 @@ export function SandboxEscalationCard({ escalation, onApprove, onDeny, resolved,
           <Button variant="danger" size="sm" onClick={onDeny} disabled={resolved}>
             Deny
           </Button>
+          <SkipDecision disabled={resolved} />
         </div>
       </div>
     </Card>

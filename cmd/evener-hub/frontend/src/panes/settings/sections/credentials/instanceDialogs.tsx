@@ -100,8 +100,8 @@ interface CredentialValueDialogProps {
 }
 
 // CredentialValueDialog is the submit/refresh/toast/error flow shared by
-// ApiKeyDialog and CredentialJsonDialog - a trimmed-empty value silently
-// cancels (no RPC), otherwise it calls `submit`, refetches the instance
+// ApiKeyDialog and CredentialJsonDialog - a blank value gets an inline
+// error (no RPC), otherwise it calls `submit`, refetches the instance
 // list, toasts, and calls onSuccess, or shows the server's rejection inline
 // and as a "Save failed" toast. ApiKeyDialog/CredentialJsonDialog are thin
 // wrappers that supply this component's copy, field id/kind, and which
@@ -134,11 +134,19 @@ function CredentialValueDialog({
     expected.current = expectedEndpointFingerprint;
   }, [expectedEndpointFingerprint]);
 
+  const [requiredError, setRequiredError] = useState<string>();
+  function updateValue(next: string) {
+    setValue(next);
+    if (next.trim()) setRequiredError(undefined);
+  }
+
   async function handleSubmit(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
     const trimmed = value.trim();
     if (!trimmed) {
-      onCancel(); // empty submit silently cancels, no RPC
+      setValue("");
+      setRequiredError(input === "password" ? "Enter an API key." : "Enter credential JSON.");
+      document.getElementById(inputId)?.focus();
       return;
     }
     // The typed value belongs to the endpoint this dialog opened against. If
@@ -259,12 +267,12 @@ function CredentialValueDialog({
   return (
     <Dialog open onClose={onCancel} title={title}>
       <form className={CLASS.body} onSubmit={(event) => void handleSubmit(event)}>
-        <FormRow label={label} htmlFor={inputId}>
+        <FormRow label={label} htmlFor={inputId} error={requiredError}>
           {input === "textarea" ? (
             <Textarea
               id={inputId}
               value={value}
-              onChange={(event) => setValue(event.target.value)}
+              onChange={(event) => updateValue(event.target.value)}
               placeholder={placeholder}
               disabled={busy}
               rows={8}
@@ -276,8 +284,10 @@ function CredentialValueDialog({
             <Input
               id={inputId}
               type="password"
+              autoComplete="off"
+              aria-describedby={requiredError ? `${inputId}-error` : undefined}
               value={value}
-              onChange={(event) => setValue(event.target.value)}
+              onChange={(event) => updateValue(event.target.value)}
               placeholder={placeholder}
               disabled={busy}
             />

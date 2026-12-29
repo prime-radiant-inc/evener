@@ -201,7 +201,7 @@ export function TopNotesPanel({ sessionRef, model, sourcePaneId }: TopNotesPanel
       className={CLASS.topNotesPanel}
       data-expanded={expanded ? "true" : undefined}
       data-notes-panel-ref={sessionRef}
-      data-testid="top-notes-panel"
+      data-testid="top-notes-panel" data-blank={isPlaceholder||undefined}
       onKeyDown={handleKeyDown}
     >
       {/* On desktop, the collapsed preview IS the accessible name; on mobile,
@@ -218,7 +218,7 @@ export function TopNotesPanel({ sessionRef, model, sourcePaneId }: TopNotesPanel
               <Eyebrow as="span">Session notes</Eyebrow>
             ) : isMobile ? (
               <span className={CLASS.summaryLine} data-reason={placeholderReason}>
-                {`— ${lineText} —`}
+                {isPlaceholder?"Session notes":lineText}
               </span>
             ) : (
               <>

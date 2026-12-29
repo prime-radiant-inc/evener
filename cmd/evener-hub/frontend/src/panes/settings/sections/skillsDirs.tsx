@@ -110,8 +110,7 @@ function BuiltInSkillDirs({ host }: { host: string }) {
     <div className={styles.builtins}>
       <h3>Built-in locations</h3>
       <p className={styles.help}>
-        Session defaults, scanned automatically at launch in increasing precedence. Project and per-launch settings can
-        add locations.
+        Evener always checks these locations. Project and launch settings can add others.
       </p>
       <SectionGate loading={pending} error={null}>
         <PropertyList layout="stacked" rows={rows} />
@@ -133,7 +132,7 @@ export function SkillsDirsSection({ host = LOCAL_HOST }: SkillsDirsSectionProps)
     <DirListSetting
       wireField="skillsDirs"
       label="Skill directories"
-      copy="Locations evener scans for skills at launch, in increasing precedence. Built-in locations are always scanned; extra directories are added between project skills and plugin skills."
+      copy="Evener scans these locations in order at launch. Later locations take precedence."
       host={host}
       intro={<BuiltInSkillDirs host={host} />}
       outro={PLUGIN_SKILLS_NOTE}

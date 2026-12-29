@@ -301,54 +301,17 @@ describe("reveal seam (railController /project)", () => {
   });
 });
 
-describe("slide transition", () => {
-  test("desktop rail slides in from the left edge and exits back to it without sliding on initial mount", async () => {
-    const first = render(
-      <MotionProvider>
-        <RailHost />
-      </MotionProvider>,
-    );
-    const initialFrame = screen.getByRole("complementary", { name: "Sessions" });
-    expect(initialFrame.style.transform).not.toMatch(/translateX\(-100%\)/);
-    first.unmount();
-
-    prefsStore.getState().setSidebarHidden(true);
-    render(
-      <MotionProvider>
-        <RailHost />
-      </MotionProvider>,
-    );
-    expect(screen.queryByRole("complementary", { name: "Sessions" })).toBeNull();
-
-    act(() => prefsStore.getState().setSidebarHidden(false));
-    const frame = screen.getByRole("complementary", { name: "Sessions" });
-    expect(frame.style.transform).toMatch(/translateX\(-100%\)/);
-
-    act(() => prefsStore.getState().setSidebarHidden(true));
-    expect(screen.getByRole("button", { name: /show sidebar/i })).toBeTruthy();
-    expect(frame.isConnected).toBe(true);
-    expect(frame.hasAttribute("inert")).toBe(true);
-    await waitFor(() => expect(screen.queryByRole("complementary", { name: "Sessions" })).toBeNull());
-  });
-
-  test("clicking Show sidebar mid-exit interrupts the slide and keeps the rail mounted", () => {
-    render(
-      <MotionProvider>
-        <RailHost />
-      </MotionProvider>,
-    );
-    const frame = screen.getByRole("complementary", { name: "Sessions" });
-
-    act(() => fireEvent.click(screen.getByRole("button", { name: /hide sidebar/i })));
-    expect(prefsStore.getState().sidebarHidden).toBe(true);
-    expect(frame.isConnected).toBe(true);
-    expect(frame.hasAttribute("inert")).toBe(true);
-
-    act(() => fireEvent.click(screen.getByRole("button", { name: /show sidebar/i })));
-    expect(prefsStore.getState().sidebarHidden).toBe(false);
-    expect(screen.getByRole("complementary", { name: "Sessions" })).toBe(frame);
-    expect(frame.hasAttribute("inert")).toBe(false);
-    expect(screen.queryByRole("button", { name: /show sidebar/i })).toBeNull();
+describe("desktop dock visibility", () => {
+  test("rapid toggles leave one usable frame with no exiting copy over the workspace", () => {
+    render(<MotionProvider><RailHost /></MotionProvider>);
+    for (let i = 0; i < 3; i++) {
+      const frame = screen.getByRole("complementary", { name: "Sessions" });
+      expect(frame.style.transform).toBe("");
+      fireEvent.click(screen.getByRole("button", { name: /hide sidebar/i }));
+      expect(frame.isConnected).toBe(false);
+      fireEvent.click(screen.getByRole("button", { name: /show sidebar/i }));
+      expect(screen.getAllByRole("complementary", { name: "Sessions" })).toHaveLength(1);
+    }
   });
 
   test("prefers-reduced-motion swaps the desktop rail without translating from offscreen", () => {

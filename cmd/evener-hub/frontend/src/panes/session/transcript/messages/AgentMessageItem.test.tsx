@@ -193,6 +193,7 @@ test("exchange-opening agent message shows the speaker header: name, meta, and a
   const root = screen.getByTestId("agent-message-item");
   expect(root.dataset.opensExchange).toBe("true");
   expect(speakerHeader()).toMatchObject({ named: true, label: "k3", time: STARTED_ISO });
+  expect(screen.getByTitle("Model · k3").textContent).toBe("k3");
   // The avatar is decorative - the header names the speaker in words, so
   // exposing the tile would announce the same fact twice.
   const avatar = within(root).getByTestId("speaker-avatar");

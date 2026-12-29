@@ -14,9 +14,8 @@ import {
   MEMORY_CONTEXT_EVENT_KIND,
   systemEventWords,
   type ThreadItemEventKind,
-  type TranscriptMetadataVisibility,
 } from "@evener/appwire-client";
-import { SYSTEM_PROMPT_ITEM_ID } from "../transcriptVisibility";
+import { isHookFailure, SYSTEM_PROMPT_ITEM_ID } from "../transcriptVisibility";
 
 export interface SystemRun {
   items: ItemModel[];
@@ -67,18 +66,6 @@ export function noticeText(item: ItemModel): string {
   return systemEventWords(item).text || FALLBACK_LABEL;
 }
 
-// A compact hook failure is a failed hook the metadata detail leaves on
-// screen: at "all" every exit is routine (a notice), otherwise a nonzero exit
-// is the row a reader hunts for and gets the failure treatment.
-export function isCompactHookFailure(item: ItemModel, hookExits: TranscriptMetadataVisibility["hookExits"]): boolean {
-  return (
-    item.eventKind === "hook_completed" &&
-    hookExits !== "all" &&
-    typeof item.exitCode === "number" &&
-    item.exitCode !== 0
-  );
-}
-
 // A persisted turn failure arrives as a systemMessage item carrying the wire's
 // typed "error" eventKind (appwire.ThreadItemEventKindError; the package's
 // isErrorEvent). It is the one system item that is not lifecycle churn, and
@@ -112,6 +99,7 @@ function joinsRun(item: ItemModel): boolean {
     !isQuietYield(item) &&
     item.eventKind !== INTERRUPTED_EVENT_KIND &&
     !isErrorEvent(item) &&
+    !isHookFailure(item) &&
     attentionWarningNotice(item) === null
   );
 }
@@ -148,38 +136,4 @@ export function systemRunFor(turnItems: readonly ItemModel[], itemId: string): S
 
 export function shouldGroup(run: SystemRun): boolean {
   return run.items.length >= MIN_GROUP_SIZE;
-}
-
-// The run as SystemNoticeItem renders it: a compact hook failure never joins
-// its neighbours' group, and breaks the run around itself, so a group never
-// hides the failure behind a summary naming a different item.
-export function renderSystemRunFor(
-  turnItems: readonly ItemModel[],
-  itemId: string,
-  metadata: TranscriptMetadataVisibility,
-): SystemRun | undefined {
-  const run = systemRunFor(turnItems, itemId);
-  if (!run) return undefined;
-  const index = run.items.findIndex((candidate) => candidate.id === itemId);
-  if (index < 0) return undefined;
-  const current = run.items[index];
-  if (!current) return undefined;
-
-  const isCritical = (candidate: ItemModel) => isCompactHookFailure(candidate, metadata.hookExits);
-  if (!run.items.some(isCritical)) return run;
-  if (isCritical(current)) return { items: [current], isFirst: true };
-
-  let start = index;
-  while (start > 0) {
-    const previous = run.items[start - 1];
-    if (!previous || isCritical(previous)) break;
-    start -= 1;
-  }
-  let end = index;
-  while (end < run.items.length - 1) {
-    const next = run.items[end + 1];
-    if (!next || isCritical(next)) break;
-    end += 1;
-  }
-  return { items: run.items.slice(start, end + 1), isFirst: start === index };
 }

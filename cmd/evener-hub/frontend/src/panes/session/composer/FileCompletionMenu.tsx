@@ -1,4 +1,5 @@
 import { type FileSearchItem, matchFileMentionPositions } from "@evener/appwire-client";
+import { FileText, Folder } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Loader } from "../../../widgets";
 import styles from "./filecompletionmenu.module.css";
@@ -103,6 +104,7 @@ export function FileCompletionMenu({
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => onSelect(item)}
           >
+            {item.kind === "dir" ? <Folder aria-hidden size={16} /> : <FileText aria-hidden size={16} />}
             <span className={styles.basename}>{renderHighlightedSegment(basePart, baseStart, posSet)}</span>
             {dirPart && <span className={styles.directory}>{renderHighlightedSegment(dirPart, 0, posSet)}</span>}
           </div>

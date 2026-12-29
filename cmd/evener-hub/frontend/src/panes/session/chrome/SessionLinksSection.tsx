@@ -23,6 +23,7 @@ type LinkCategory = "Artifacts & Docs" | "Pull Requests" | "Issues" | "Local fil
 
 interface PreparedLink {
   entry: SessionURL;
+  host: string | undefined;
   category: LinkCategory;
   categoryLower: string;
   labelLower: string;
@@ -90,6 +91,18 @@ function linkCategory(rawUrl: string): LinkCategory {
   }
 }
 
+// Preview the host only. Leave paths, credentials, queries and fragments
+// to destination inspection, and avoid repeating an unlabelled URL.
+function previewHost(entry: SessionURL) {
+  if (!entry.label || entry.label === entry.url) return undefined;
+  try {
+    const host = new URL(entry.url).host;
+    return host && host !== entry.label ? host : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function prepareLinksByRecency(urls: readonly SessionURL[]): PreparedLink[] {
   return urls
     .map((entry, index) => ({ entry, index }))
@@ -103,6 +116,7 @@ function prepareLinksByRecency(urls: readonly SessionURL[]): PreparedLink[] {
       const category = linkCategory(entry.url);
       return {
         entry,
+        host: previewHost(entry),
         category,
         categoryLower: category.toLowerCase(),
         labelLower: (entry.label ?? "").toLowerCase(),
@@ -182,7 +196,7 @@ export function SessionLinksSection({
     },
   };
 
-  function renderItem({ entry, addedTime }: PreparedLink, showTime: boolean) {
+  function renderItem({ entry, host, addedTime }: PreparedLink, showTime: boolean) {
     const title = entry.label || entry.url;
     const timestamp = showTime && addedTime ? <ActivityTime value={addedTime} now={now} /> : null;
 
@@ -191,6 +205,7 @@ export function SessionLinksSection({
         <li key={entry.id} data-link-url={entry.url}>
           <a
             className={CLASS.webLink}
+            data-link-host={host}
             data-testid={`about-link-${entry.id}`}
             href={entry.url}
             title={entry.url}

@@ -49,11 +49,22 @@ test.each([
   [false, true],
   [true, true],
 ])("notification scope is available only for enabled channels, sound=%s desktop=%s", (sound, os) => {
+  FakeNotification.permission = "granted";
   prefsStore.getState().setNotification("sound", sound);
   prefsStore.getState().setNotification("os", os);
   renderWithToasts(<NotificationsSection />);
   expect(screen.queryAllByRole("radio").length > 0).toBe(sound || os);
 });
+
+test.each(["default", "denied"] as const)(
+  "a saved but unavailable desktop channel hides alert scope (%s)",
+  (permission) => {
+    FakeNotification.permission = permission;
+    prefsStore.getState().setNotification("os", true);
+    renderWithToasts(<NotificationsSection />);
+    expect(screen.queryByRole("radiogroup")).toBeNull();
+  },
+);
 
 test("hiding and restoring sound options preserves the chosen notification scope", async () => {
   prefsStore.getState().setNotification("sound", true);
@@ -94,6 +105,11 @@ describe("native iPhone alert preferences", () => {
     });
 
     const failureSwitch = screen.getByRole("switch", { name: "A session fails" });
+    expect(screen.getByRole("region", { name: "In-app alerts on this iPhone" }).contains(failureSwitch)).toBe(true);
+    expect(
+      screen.getByRole("region", { name: "In this browser" }).contains(screen.getByRole("switch", { name: "Sound" })),
+    ).toBe(true);
+    expect(screen.queryByText("Saved in this browser.")).toBeNull();
     expect(failureSwitch.getAttribute("aria-checked")).toBe("false");
     expect(
       screen
@@ -133,7 +149,7 @@ describe("native iPhone alert preferences", () => {
   });
 });
 
-test("title bar count defaults checked; favicon/OS/sound default unchecked; Loud for defaults to Questions, reply requests, approvals & errors", () => {
+test("title bar count defaults checked; favicon/OS/sound default unchecked; Alert for defaults to Questions, reply requests, approvals & errors", () => {
   renderWithToasts(<NotificationsSection />);
   expect(screen.getByRole("switch", { name: "Title bar count" }).getAttribute("aria-checked")).toBe("true");
   expect(screen.getByRole("switch", { name: "Browser tab indicator" }).getAttribute("aria-checked")).toBe("false");
@@ -146,15 +162,15 @@ test("title bar count defaults checked; favicon/OS/sound default unchecked; Loud
 describe("Title bar count / Browser tab indicator / Sound - plain toggles, no permission gate", () => {
   // Title bar count now defaults ON, so the first click turns it OFF - the
   // opposite direction of every other toggle in this file, but the same
-  // persist-and-toast behavior.
-  test("Title bar count persists independently and toasts Settings saved", async () => {
+  // persistence behavior.
+  test("Title bar count persists independently without a toast", async () => {
     const user = userEvent.setup();
     renderWithToasts(<NotificationsSection />);
 
     await user.click(screen.getByRole("switch", { name: "Title bar count" }));
 
     expect(prefsStore.getState().notifications).toEqual({ title: false, favicon: false, os: false, sound: false });
-    await waitFor(() => expect(toastKinds()).toEqual(["success"]));
+    expect(toastKinds()).toEqual([]);
   });
 
   test("Sound persists independently", async () => {
@@ -170,6 +186,57 @@ describe("Title bar count / Browser tab indicator / Sound - plain toggles, no pe
 });
 
 describe("Desktop notifications - permission-gated toggle", () => {
+  test("browser permission changes update both the switch and alert scope without reload", async () => {
+    const status = new EventTarget();
+    const query = vi.fn().mockResolvedValue(status);
+    Object.defineProperty(navigator, "permissions", { configurable: true, value: { query } });
+    try {
+      prefsStore.getState().setNotification("os", true);
+      FakeNotification.permission = "granted";
+      await act(async () => {
+        renderWithToasts(<NotificationsSection />);
+      });
+      expect(query).toHaveBeenCalledWith({ name: "notifications" });
+      const desktop = screen.getByRole("switch", { name: "Desktop notifications" });
+      expect(desktop.getAttribute("aria-checked")).toBe("true");
+      FakeNotification.permission = "denied";
+      act(() => {
+        status.dispatchEvent(new Event("change"));
+      });
+      expect(desktop.getAttribute("aria-checked")).toBe("false");
+      expect(desktop.hasAttribute("disabled")).toBe(true);
+      expect(screen.queryAllByRole("radio")).toEqual([]);
+      expect(screen.getByTestId("notification-availability").textContent).toContain("resume");
+      expect(prefsStore.getState().notifications.os).toBe(true);
+      FakeNotification.permission = "granted";
+      act(() => {
+        status.dispatchEvent(new Event("change"));
+      });
+      expect(desktop.getAttribute("aria-checked")).toBe("true");
+      expect(screen.queryByTestId("notification-availability")).toBeNull();
+      expect(screen.getAllByRole("radio")).toHaveLength(2);
+    } finally {
+      Reflect.deleteProperty(navigator, "permissions");
+    }
+  });
+
+  test("a saved choice can be cancelled while blocked, with a focus fallback for browser changes", async () => {
+    prefsStore.getState().setNotification("os", true);
+    FakeNotification.permission = "denied";
+    renderWithToasts(<NotificationsSection />);
+    await userEvent.setup().click(screen.getByRole("button", { name: "Keep off" }));
+    expect(prefsStore.getState().notifications.os).toBe(false);
+    FakeNotification.permission = "granted";
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+    expect(screen.queryByTestId("notification-availability")).toBeNull();
+    const desktop = screen.getByRole("switch", { name: "Desktop notifications" });
+    expect(desktop.hasAttribute("disabled")).toBe(false);
+    expect(desktop.getAttribute("aria-checked")).toBe("false");
+    expect(FakeNotification.requestPermission).not.toHaveBeenCalled();
+  });
+
   test("a pending permission decision prevents duplicate requests without blocking other preferences", async () => {
     let resolve!: (value: NotificationPermission) => void;
     const decision = new Promise<NotificationPermission>((resolvePromise) => {
@@ -206,7 +273,7 @@ describe("Desktop notifications - permission-gated toggle", () => {
     expect(toastKinds()).toEqual(["warning"]);
   });
 
-  test("turning ON while permission is 'default' requests permission; granted commits true and toasts success", async () => {
+  test("turning ON while permission is 'default' requests permission; granted commits true without a toast", async () => {
     FakeNotification.permission = "default";
     FakeNotification.requestPermission.mockImplementation(async () => {
       FakeNotification.permission = "granted";
@@ -218,8 +285,8 @@ describe("Desktop notifications - permission-gated toggle", () => {
     await user.click(screen.getByRole("switch", { name: "Desktop notifications" }));
 
     expect(FakeNotification.requestPermission).toHaveBeenCalledTimes(1);
-    await waitFor(() => expect(toastKinds()).toEqual(["success"]));
-    expect(prefsStore.getState().notifications.os).toBe(true);
+    await waitFor(() => expect(prefsStore.getState().notifications.os).toBe(true));
+    expect(toastKinds()).toEqual([]);
     expect(screen.queryByRole("alert")).toBeNull();
     await user.click(screen.getByRole("switch", { name: "Desktop notifications" }));
     await user.click(screen.getByRole("switch", { name: "Desktop notifications" }));
@@ -243,7 +310,7 @@ describe("Desktop notifications - permission-gated toggle", () => {
     expect(screen.getByTestId("notification-availability").getAttribute("role")).toBe("status");
     await user.click(screen.getByRole("switch", { name: "Desktop notifications" }));
     expect(FakeNotification.requestPermission).toHaveBeenCalledTimes(1);
-    expect(prefsStore.getState().notifications.os).toBe(true);
+    expect(prefsStore.getState().notifications.os).toBe(false);
   });
 
   test("a rejected permission request rolls back with visible alert and supports an explicit retry", async () => {
@@ -276,10 +343,10 @@ describe("Desktop notifications - permission-gated toggle", () => {
 
     expect(FakeNotification.requestPermission).not.toHaveBeenCalled();
     expect(prefsStore.getState().notifications.os).toBe(true);
-    await waitFor(() => expect(toastKinds()).toEqual(["success"]));
+    expect(toastKinds()).toEqual([]);
   });
 
-  test("turning ON when permission is already 'denied' commits unconditionally (turning on never re-prompts)", async () => {
+  test("blocked permissions disable the switch and prevent saving or re-prompting", async () => {
     FakeNotification.permission = "denied";
     const user = userEvent.setup();
     renderWithToasts(<NotificationsSection />);
@@ -288,8 +355,9 @@ describe("Desktop notifications - permission-gated toggle", () => {
     await user.click(screen.getByRole("switch", { name: "Desktop notifications" }));
 
     expect(FakeNotification.requestPermission).not.toHaveBeenCalled();
-    expect(prefsStore.getState().notifications.os).toBe(true);
-    expect(toastKinds()).toEqual(["warning"]);
+    expect(prefsStore.getState().notifications.os).toBe(false);
+    expect(screen.getByRole("switch", { name: "Desktop notifications" }).hasAttribute("disabled")).toBe(true);
+    expect(toastKinds()).toEqual([]);
   });
 
   test("turning OFF never requests permission, and commits unconditionally", async () => {
@@ -302,10 +370,10 @@ describe("Desktop notifications - permission-gated toggle", () => {
 
     expect(FakeNotification.requestPermission).not.toHaveBeenCalled();
     expect(prefsStore.getState().notifications.os).toBe(false);
-    await waitFor(() => expect(toastKinds()).toEqual(["success"]));
+    expect(toastKinds()).toEqual([]);
   });
 
-  test("if the Notification API doesn't exist in this browser at all, turning on just commits (no crash)", async () => {
+  test("unsupported browsers disable the switch and hide desktop-only scope", async () => {
     // @ts-expect-error simulate a browser with no Notification global
     delete globalThis.Notification;
     const user = userEvent.setup();
@@ -313,14 +381,16 @@ describe("Desktop notifications - permission-gated toggle", () => {
 
     await user.click(screen.getByRole("switch", { name: "Desktop notifications" }));
 
-    expect(prefsStore.getState().notifications.os).toBe(true);
+    expect(prefsStore.getState().notifications.os).toBe(false);
+    expect(screen.getByRole("switch", { name: "Desktop notifications" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.queryAllByRole("radio")).toEqual([]);
     expect(screen.getByTestId("notification-availability").getAttribute("role")).toBe("status");
-    expect(toastKinds()).toEqual(["warning"]);
+    expect(toastKinds()).toEqual([]);
   });
 });
 
-describe("Loud for", () => {
-  test("choosing Everything needing me persists and toasts Settings saved", async () => {
+describe("Alert for", () => {
+  test("choosing Everything needing me persists without a toast", async () => {
     prefsStore.getState().setNotification("sound", true);
     const user = userEvent.setup();
     renderWithToasts(<NotificationsSection />);
@@ -328,6 +398,6 @@ describe("Loud for", () => {
     await user.click(screen.getByRole("radio", { name: "Everything needing me" }));
 
     expect(prefsStore.getState().notificationsLoudScope).toBe("all");
-    await waitFor(() => expect(toastKinds()).toEqual(["success"]));
+    expect(toastKinds()).toEqual([]);
   });
 });

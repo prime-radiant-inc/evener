@@ -17,7 +17,7 @@ import {
   parseArgs,
   str,
 } from "@evener/appwire-client";
-import { CopyButton, EmptyState, ListRow } from "../../../../widgets";
+import { CopyButton, EmptyState } from "../../../../widgets";
 import { jobStatusDisplay } from "../../chrome/activityFormat";
 import { EntityRef } from "../EntityRef";
 import { UserMessageView } from "../messages/UserMessageItem";
@@ -87,20 +87,49 @@ function JobListBody({ item, live }: ToolRenderProps) {
           const fields = [
             textField(job, "type"),
             rawStatus === undefined ? undefined : jobStatusDisplay(rawStatus, reason),
-            textField(job, "phase"),
+            textField(job, "phase")?.replaceAll("_", " "),
           ].filter((field): field is string => field !== undefined);
           const description = textField(job, "description") || textField(job, "task");
           return (
-            <div key={identity} data-testid="job-list-row">
-              <ListRow variant="plain" label={<EntityRef id={identity} />} meta={fields.join(" · ") || undefined} />
+            <div key={identity} data-testid="job-list-row" className={styles.row}>
               {description ? <div className={styles.description}>{description}</div> : null}
+              {fields.length > 0 && <div className={styles.meta}>{fields.join(" · ")}</div>}
+              <div className={styles.identity}>
+                <EntityRef id={identity} />
+              </div>
             </div>
           );
         })
       )}
-      <div data-testid="job-list-total">
-        {state.items.length} of {state.total} jobs
+      <div className={styles.total} data-testid="job-list-total">
+        {state.items.length} of {state.total} {state.total === 1 ? "job" : "jobs"}
       </div>
+    </div>
+  );
+}
+
+// Only project fields supplied by the shell job. Keep the original output
+// available for copying, including any annotations attached by the hub.
+function JobStatusBody(props: ToolRenderProps) {
+  const { item } = props;
+  const state = asJsonObject(item.raw);
+  const status = state && textField(state, "status");
+  if (item.toolName !== "job_status" || state?.type !== "shell" || !status || !item.output) {
+    return <DelegateStatusBody {...props} />;
+  }
+  const facts = [
+    jobStatusDisplay(status, textField(state, "reason")),
+    typeof state.exit_code === "number" ? `Exit ${state.exit_code}` : undefined,
+    typeof state.duration_ms === "number" ? `${state.duration_ms.toLocaleString()} ms` : undefined,
+  ];
+  return (
+    <div className={styles.row}>
+      <div className={styles.description}>{textField(state, "description")}</div>
+      <div className={styles.meta}>{facts.filter(Boolean).join(" · ")}</div>
+      <details className={styles.details}>
+        <summary>Job details</summary>
+        <HeadClippedOutputBody item={item} live={props.live} />
+      </details>
     </div>
   );
 }
@@ -112,7 +141,7 @@ registerToolRenderer({
   // row stays on its own line rather than folding into a run.
   fold: "never",
   summary: jobStatusSummary,
-  body: DelegateStatusBody,
+  body: JobStatusBody,
 });
 
 registerToolRenderer({

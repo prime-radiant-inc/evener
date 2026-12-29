@@ -6,6 +6,8 @@ import styles from "./diffblock.module.css";
 
 export interface DiffBlockProps {
   unified: string;
+  /** File already identified by the enclosing edit summary. */
+  namedPath?: string;
 }
 
 type DiffLineKind = "header" | "add" | "del" | "context" | "meta";
@@ -105,8 +107,16 @@ function parseUnifiedDiff(unified: string): DiffLine[] {
  * diff library - this only classifies already-diffed text; it doesn't compute
  * a diff of its own.
  */
-export function DiffBlock({ unified }: DiffBlockProps) {
-  const lines = useMemo(() => parseUnifiedDiff(unified), [unified]);
+export function DiffBlock({ unified, namedPath }: DiffBlockProps) {
+  const lines = useMemo(() => {
+    const parsed = parseUnifiedDiff(unified);
+    // Classify before omitting the redundant pair. Actual changes can also
+    // begin with --- or +++, and the clipboard still needs the file names.
+    if (namedPath && parsed[0]?.content === `--- ${namedPath}` && parsed[1]?.content === `+++ ${namedPath}`) {
+      return parsed.slice(2);
+    }
+    return parsed;
+  }, [unified, namedPath]);
 
   return (
     <div className={CLASS.root}>

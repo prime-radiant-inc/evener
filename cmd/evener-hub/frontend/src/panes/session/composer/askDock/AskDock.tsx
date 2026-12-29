@@ -73,9 +73,11 @@ import type { AskBatch, AskResolution } from "@evener/appwire-client";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useCardPrimaryAction } from "../../../../keybindings/cardPrimaryAction";
 import { isIMECompositionKeydown } from "../../../../keybindings/dispatcher";
-import { Button, Card, StatusDot, ToolIcon, useToasts, VisuallyHidden } from "../../../../widgets";
+import { useThreadsStore } from "../../../../stores/threads";
+import { Button, Card, ToolIcon, useToasts, VisuallyHidden } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { useRovingRadio } from "../../../../widgets/internal/rovingRadio";
+import { SkipDecision } from "../../SkipDecision";
 import { requestComposerFocus } from "../composerFocus";
 import { AskQuestionCard } from "./AskQuestionCard";
 import {
@@ -89,7 +91,6 @@ import styles from "./askdock.module.css";
 
 const CLASS = {
   dock: requireClass(styles.dock, "askdock.module.css", "dock"),
-  attentionCue: requireClass(styles.attentionCue, "askdock.module.css", "attentionCue"),
   batch: requireClass(styles.batch, "askdock.module.css", "batch"),
   tabs: requireClass(styles.tabs, "askdock.module.css", "tabs"),
   tab: requireClass(styles.tab, "askdock.module.css", "tab"),
@@ -161,6 +162,7 @@ interface AskBatchCardProps {
 
 function AskBatchCard({ sessionRef, batch, answers, onSend }: AskBatchCardProps) {
   const answeredCount = batch.questions.filter((q) => answerFor(answers, q.key).resolution !== null).length;
+  const sessionName = useThreadsStore((state) => state.threads.get(sessionRef)?.name);
   const total = batch.questions.length;
   const baseId = useId();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
@@ -225,8 +227,8 @@ function AskBatchCard({ sessionRef, batch, answers, onSend }: AskBatchCardProps)
   // Keyboard submit (UX fix): Mod+Enter anywhere in the batch invokes the
   // SAME primary action the footer button does (send, or advance to the next
   // question in the walk); a bare Enter does so only from the question's own
-  // free-text answer input (data-ask-free-input) because it is a plain
-  // <input>, not a <textarea>. The shared hook owns the IME guard and the
+  // free-text answer (data-ask-free-input). Shift+Enter inserts a line
+  // break there. The shared hook owns the IME guard and the
   // stopPropagation that keeps a remapped window-level binding from firing
   // alongside the send.
   const handleBatchKeyDown = useCardPrimaryAction({
@@ -252,6 +254,29 @@ function AskBatchCard({ sessionRef, batch, answers, onSend }: AskBatchCardProps)
     moveTab(event, activeIndex >= 0 ? activeIndex : 0);
   }
 
+  // A single question keeps the submit action beside its one text field.
+  // Multi-step batches keep the button outside the changing tabpanel so
+  // advancing between questions preserves focus.
+  const progress = (
+    <span className={CLASS.count} data-testid="ask-dock-count" data-answered={answeredCount} data-total={total}>
+      {answeredCount} of {total} {total === 1 ? "question" : "questions"} answered
+    </span>
+  );
+  const primaryAction = (
+    <>
+      <SkipDecision disabled={batch.sending} />
+      <Button
+        variant="primary"
+        size="md"
+        aria-keyshortcuts="Control+Enter Meta+Enter"
+        disabled={sendDisabled}
+        onClick={handlePrimaryAction}
+      >
+        {advanceTarget !== undefined ? "Next question" : "Send answers"}
+      </Button>
+    </>
+  );
+
   function renderCard(question: AskBatch["questions"][number]) {
     return (
       <AskQuestionCard
@@ -259,6 +284,8 @@ function AskBatchCard({ sessionRef, batch, answers, onSend }: AskBatchCardProps)
         question={question}
         answer={answerFor(answers, question.key)}
         disabled={batch.sending}
+        hideHeader={total > 1 || question.header === sessionName || question.header === question.question}
+        primaryAction={total === 1 ? primaryAction : null}
         onResolutionChange={(resolution: AskResolution | null) =>
           askDockStore.setAnswer(sessionRef, question.key, resolution)
         }
@@ -278,16 +305,11 @@ function AskBatchCard({ sessionRef, batch, answers, onSend }: AskBatchCardProps)
     // input); the card is a container, not itself interactive.
     <Card
       variant="outlined"
+      padding="none"
       onKeyDown={handleBatchKeyDown}
       data-ask-batch={batch.id}
       tabIndex={batch.sending ? -1 : undefined}
     >
-      {/* Visual caption only: the external announcements component owns the
-          live-region transitions for this virtualized row. */}
-      <div className={CLASS.attentionCue}>
-        <StatusDot state="needs-you" decorative />
-        <span>Question</span>
-      </div>
       <div className={CLASS.batch}>
         {total > 1 && (
           // key="tabs"/key="panel" on both siblings: when a late ask_user call
@@ -352,24 +374,13 @@ function AskBatchCard({ sessionRef, batch, answers, onSend }: AskBatchCardProps)
         ) : (
           <div key="panel">{batch.questions.map((question) => renderCard(question))}</div>
         )}
-        <div className={CLASS.batchFooter}>
-          {/* Visual count only - NOT a live region (virtualized remounts would
-            re-announce it; AskDockAnnouncements owns count announcements). */}
-          <span className={CLASS.count} data-testid="ask-dock-count" data-answered={answeredCount} data-total={total}>
-            {answeredCount} of {total} {total === 1 ? "question" : "questions"} answered
-          </span>
-          {/* Accent primary, same pattern as sandboxEscalation's Allow button
-            (the small cue owns attention, accent owns the one
-            action that resolves it) - Button's own primary variant is the
-            token-contract-ungated --accent, so this needs no allowlisting.
-            Label follows advanceTarget so the button never claims
-            "Send answers" while actually just moving the reader to another
-            question, and Send stays disabled while a multi-question batch
-            still has an unanswered question nobody is being walked to. */}
-          <Button variant="primary" size="sm" disabled={sendDisabled} onClick={handlePrimaryAction}>
-            {advanceTarget !== undefined ? "Next question" : "Send answers"}
-          </Button>
-        </div>
+        {total === 1 && <VisuallyHidden>{progress}</VisuallyHidden>}
+        {total > 1 && (
+          <div className={CLASS.batchFooter}>
+            {progress}
+            {primaryAction}
+          </div>
+        )}
       </div>
     </Card>
   );

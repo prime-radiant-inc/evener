@@ -28,8 +28,15 @@
 // not a transcript - a different renderer's job. It has its own descriptor
 // (worktreeTool.tsx's findSessionsSummary registration), not this one.
 
-import { clip, readTranscriptEnvelope, readTranscriptSummary, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
-import { CodeBlock } from "../../../../widgets";
+import {
+  clip,
+  toolJSONResult,
+  readTranscriptEnvelope,
+  readTranscriptSummary,
+  TOOL_BODY_MAX_CHARS,
+} from "@evener/appwire-client";
+import { useState } from "react";
+import { Button, CodeBlock, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { MCPToolArguments } from "../MCPToolArguments";
 import type { ToolRenderProps } from "../toolRenderers";
@@ -39,6 +46,23 @@ import styles from "./readtranscript.module.css";
 const CLASS = {
   elision: requireClass(styles.elision, "readtranscript.module.css", "elision"),
 };
+
+function TranscriptExcerpt({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const long = text.length > 1000;
+  const end = text.lastIndexOf("\n\n", 550);
+  const preview = end > 160 ? text.slice(0, end) : clip(text, 500);
+  return (
+    <div className={styles.prose}>
+      <Markdown source={long && !expanded ? preview : text} />
+      {long && (
+        <Button variant="quiet" size="sm" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Show less" : "Show more"}
+        </Button>
+      )}
+    </div>
+  );
+}
 
 function ReadTranscriptBody(props: ToolRenderProps) {
   const { item } = props;
@@ -54,16 +78,34 @@ function ReadTranscriptBody(props: ToolRenderProps) {
         <CodeBlock text={output} copyLabel="Copy output" />
       </>
     );
+  const result = toolJSONResult(output);
+  const markdown = result?.format === "markdown" && result.content_type === "text/markdown";
+  const text = clip(envelope.content, TOOL_BODY_MAX_CHARS);
   const elided = envelope.elidedTurns ?? 0;
   return (
     <div>
-      <MCPToolArguments {...props} />
+      {item.argumentsJSON?.trim() && (
+        <details className={styles.details}>
+          <summary>Arguments</summary>
+          <MCPToolArguments {...props} />
+        </details>
+      )}
       {elided > 0 && (
         <div className={CLASS.elision} data-testid="read-transcript-elision">
           {elided} turn{elided === 1 ? "" : "s"} elided by the read's own budget
         </div>
       )}
-      <CodeBlock text={clip(envelope.content, TOOL_BODY_MAX_CHARS)} copyLabel="Copy transcript" />
+      {markdown ? (
+        <>
+          <TranscriptExcerpt text={text} />
+          <details className={styles.details}>
+            <summary>Transcript source</summary>
+            <CodeBlock text={text} copyLabel="Copy transcript" />
+          </details>
+        </>
+      ) : (
+        <CodeBlock text={text} copyLabel="Copy transcript" />
+      )}
     </div>
   );
 }

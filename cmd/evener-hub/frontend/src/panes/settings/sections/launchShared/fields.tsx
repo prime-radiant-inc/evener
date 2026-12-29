@@ -34,6 +34,7 @@ import {
   PROMPT_COMPOSITE_SPECS,
   resolvedDefaultLabel,
   resolvedEmptyChoice,
+  resolvedValue,
 } from "@evener/appwire-client";
 import {
   browsablePathKind,
@@ -66,6 +67,12 @@ const CLASS = {
   radioBlock: requireClass(styles.radioBlock, "fields.module.css", "radioBlock"),
   compositeControls: requireClass(styles.compositeControls, "fields.module.css", "compositeControls"),
 };
+
+function markerLabel(label: string): string {
+  if (label === "(default)" || label === "default (default)") return "Default";
+  if (label === "(inherit)") return "Inherited";
+  return label;
+}
 
 function nonEmptyChoices(option: LaunchOption): RadioGroupOption[] {
   return (option.choices ?? [])
@@ -178,12 +185,13 @@ export function ScalarField({
   // The resolved-default label for this field's empty marker, or undefined
   // when there is nothing to name (resolvedDefaultLabel owns the rules; the
   // custom-wording markers stay exactly as they were).
-  const resolvedLabel = resolvedDefaultLabel(option, layer, resolvedDefaults);
+  const defaultLabel = resolvedDefaultLabel(option, layer, resolvedDefaults);
+  const resolvedLabel = defaultLabel && markerLabel(defaultLabel);
 
   if (option.kind === "radio") {
     const empty = resolvedEmptyChoice(option, layer);
     const options: RadioGroupOption[] = [
-      { value: "", label: resolvedLabel ?? empty.label },
+      { value: "", label: resolvedLabel ?? markerLabel(empty.label) },
       ...nonEmptyChoices(option),
     ];
     return (
@@ -202,14 +210,20 @@ export function ScalarField({
 
   if (option.kind === "select" || option.kind === "boolean") {
     const empty = resolvedEmptyChoice(option, layer);
+    const effective = option.kind === "boolean" ? resolvedValue(option, resolvedDefaults) : undefined;
     const options: SelectOption[] =
       option.kind === "boolean"
         ? [
-            { value: "", label: resolvedLabel ?? empty.label },
-            { value: "true", label: "true" },
-            { value: "false", label: "false" },
+            {
+              value: "",
+              label: resolvedLabel && typeof effective === "boolean"
+                ? `${effective ? "On" : "Off"} ${emptyChoiceLabel(layer)}`
+                : resolvedLabel ?? markerLabel(empty.label),
+            },
+            { value: "true", label: "On" },
+            { value: "false", label: "Off" },
           ]
-        : [{ value: "", label: resolvedLabel ?? empty.label }, ...nonEmptyChoices(option)];
+        : [{ value: "", label: resolvedLabel ?? markerLabel(empty.label) }, ...nonEmptyChoices(option)];
     return (
       <FormRow label={option.label} htmlFor={fieldId} help={option.description}>
         <Select id={fieldId} value={value} onChange={(e) => onChange(e.target.value)} options={options} />
@@ -235,7 +249,7 @@ export function ScalarField({
     // evener/host/request.
     return (
       <FormRow label={option.label} help={option.description || undefined}>
-        <SettingsModelCatalog host={host} value={value} onChange={onChange} emptyLabel={resolvedLabel} />
+        <SettingsModelCatalog host={host} value={value} onChange={onChange} emptyLabel={resolvedLabel ?? "Default"} />
         <DefaultHint text={globalDefaultHint} />
       </FormRow>
     );
@@ -253,7 +267,7 @@ export function ScalarField({
           onChange={onChange}
           help={option.description}
           error={error}
-          placeholder={emptyChoiceLabel(layer)}
+          placeholder={markerLabel(emptyChoiceLabel(layer))}
           globalDefaultHint={globalDefaultHint}
           paths={formPaths}
         />
@@ -272,7 +286,7 @@ export function ScalarField({
         type={option.kind === "integer" ? "number" : "text"}
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        placeholder={resolvedLabel ?? emptyChoiceLabel(layer)}
+        placeholder={resolvedLabel ?? markerLabel(emptyChoiceLabel(layer))}
       />
       <DefaultHint text={globalDefaultHint} />
     </FormRow>
@@ -329,7 +343,8 @@ export function PromptCompositeField({
   const spec = PROMPT_COMPOSITE_SPECS[option.wireField];
   const formPaths = paths ?? controllerLaunchFormPaths;
   if (!spec) throw new Error(`PromptCompositeField: "${option.wireField}" is not a known prompt-composite wire field`);
-  const modeOptions: RadioGroupOption[] = [resolvedEmptyChoice(option, layer), ...nonEmptyChoices(option)];
+  const empty = resolvedEmptyChoice(option, layer);
+  const modeOptions: RadioGroupOption[] = [{ ...empty, label: markerLabel(empty.label) }, ...nonEmptyChoices(option)];
   const fileFieldId = `launch-field-${option.field}-file`;
   const textFieldId = `launch-field-${option.field}-text`;
 
@@ -354,7 +369,7 @@ export function PromptCompositeField({
           value={fileValue}
           onChange={onFileChange}
           error={fileError}
-          placeholder={emptyChoiceLabel(layer)}
+          placeholder={markerLabel(emptyChoiceLabel(layer))}
           globalDefaultHint={fileGlobalDefaultHint}
           paths={formPaths}
         />

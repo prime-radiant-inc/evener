@@ -14,18 +14,16 @@
 // reconcile). Escape closes through the OverlayPanel's own handler, with the
 // scope-gated cheatsheet.close binding as the window-level backstop - the
 // Settings pane's SETTINGS_SCOPE precedent.
-//
-// Desktop-only: AppShell mounts this component only off mobile, so no action
-// is ever registered on a touch viewport and the trigger chords stay inert
-// there (RailHost's rail.toggle no-registration pattern).
 
 import { ACTION_DISPLAY_ROWS, ACTIONS, CHEATSHEET_SCOPE, displayBindingsFor } from "@evener/appwire-client";
 import { useEffect } from "react";
 import { useStore } from "zustand";
 import { keybindingsRegistry } from "../../keybindings/appRegistry";
-import { Dialog, Eyebrow, KeyHint, ShortcutList } from "../../widgets";
+import { shortcutTitle } from "../../keybindings/shortcutTitle";
+import { Eyebrow, KeyHint, ShortcutList } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { installKeybindings } from "../installKeybindings";
+import { ResponsiveModal } from "../ResponsiveModal";
 import styles from "./cheatsheet.module.css";
 import { closeCheatsheet, toggleCheatsheet, useCheatsheetStore } from "./cheatsheetController";
 
@@ -50,6 +48,8 @@ const GROUPS: readonly { id: GroupId; title: string }[] = [
 const GROUP_BY_ACTION: Readonly<Record<string, GroupId>> = {
   [ACTIONS.sessionNext]: "sessions",
   [ACTIONS.sessionPrevious]: "sessions",
+  [ACTIONS.sessionLiveNext]: "sessions",
+  [ACTIONS.sessionLivePrevious]: "sessions",
   [ACTIONS.nextNeedsYou]: "sessions",
   [ACTIONS.transcriptLineUp]: "transcript",
   [ACTIONS.transcriptLineDown]: "transcript",
@@ -66,13 +66,12 @@ function groupOf(actionId: string): GroupId {
   return GROUP_BY_ACTION[actionId] ?? "general";
 }
 
-export function CheatsheetOverlay() {
+export function CheatsheetOverlay({ mobile = false }: { mobile?: boolean }) {
   const open = useCheatsheetStore((s) => s.open);
   const bindings = useStore(keybindingsRegistry, (s) => s.bindings);
 
   // Registers the toggle action (the chord→handler half; the chords
   // themselves are the default map's, registered by installKeybindings).
-  // Desktop-only by virtue of the mount site, per this file's header.
   useEffect(() => {
     installKeybindings();
     const unregister = keybindingsRegistry
@@ -80,10 +79,6 @@ export function CheatsheetOverlay() {
       .registerAction(ACTIONS.cheatsheetToggle, () => toggleCheatsheet());
     return () => {
       unregister();
-      // Unmount is the mobile/desktop breakpoint swap (AppShell gates this
-      // component on !isMobile), and the store is a singleton: an overlay
-      // left open on the way to mobile would otherwise REAPPEAR already open
-      // on the way back to desktop (roborev PR #884 round 4).
       closeCheatsheet();
     };
   }, []);
@@ -104,26 +99,27 @@ export function CheatsheetOverlay() {
   }, [open]);
 
   return (
-    <Dialog
+    <ResponsiveModal
+      mobile={mobile}
+      sheetSize="wide"
       open={open}
       onClose={closeCheatsheet}
       title="Keyboard shortcuts"
       footer={
-        // The hold-hints feature itself is Phase 4a's next task; this line
-        // is its discoverability hook (Design decision 4). "Mod" renders ⌘
-        // on Apple platforms and Ctrl elsewhere (widgets/keyhint).
-        <span className={CLASS.footerHint}>
-          Hold <KeyHint keys={["Mod"]} /> to see hints
-        </span>
+        mobile ? undefined : (
+          <span className={CLASS.footerHint}>
+            Hold <KeyHint keys={["Mod"]} /> to see hints
+          </span>
+        )
       }
     >
-      <div className={CLASS.groups}>
+      <div className={CLASS.groups} data-mobile={mobile || undefined}>
         {GROUPS.map((group) => (
           <section className={CLASS.group} key={group.id}>
             <Eyebrow as="h3">{group.title}</Eyebrow>
             <ShortcutList
               items={ACTION_DISPLAY_ROWS.filter((row) => groupOf(row.actionId) === group.id).map((row) => ({
-                label: row.title,
+                label: shortcutTitle(row, mobile),
                 sequences: displayBindingsFor(bindings, row.actionId).map((binding) => binding.chord),
                 unbound: "Unbound",
               }))}
@@ -131,6 +127,6 @@ export function CheatsheetOverlay() {
           </section>
         ))}
       </div>
-    </Dialog>
+    </ResponsiveModal>
   );
 }

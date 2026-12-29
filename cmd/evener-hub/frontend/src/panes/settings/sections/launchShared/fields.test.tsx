@@ -395,7 +395,7 @@ describe("ScalarField: select dedups the schema's own empty choice against the g
     render(<ScalarField option={reasoningOption} layer="global" value="" onChange={() => {}} />);
     const select = screen.getByLabelText("Reasoning effort") as HTMLSelectElement;
     const optionLabels = Array.from(select.options).map((o) => o.textContent);
-    expect(optionLabels).toEqual(["(default)", "high", "max"]);
+    expect(optionLabels).toEqual(["Default", "high", "max"]);
   });
 
   test("project layer uses '(use global default)' as the fallback label only when the schema doesn't supply its own", () => {
@@ -435,7 +435,7 @@ describe("ScalarField: boolean renders a literal true/false 3-state select", () 
       />,
     );
     const select = screen.getByLabelText("Sandbox network egress") as HTMLSelectElement;
-    expect(Array.from(select.options).map((o) => o.textContent)).toEqual(["(default)", "true", "false"]);
+    expect(Array.from(select.options).map((o) => o.textContent)).toEqual(["Default", "On", "Off"]);
   });
 });
 
@@ -469,7 +469,7 @@ describe("ScalarField: resolved-default labels", () => {
       />,
     );
     const select = screen.getByLabelText("Sandbox network egress") as HTMLSelectElement;
-    expect(Array.from(select.options).map((o) => o.textContent)).toEqual(["true (default)", "true", "false"]);
+    expect(Array.from(select.options).map((o) => o.textContent)).toEqual(["On (default)", "On", "Off"]);
   });
 
   test("a select's empty option names the resolved value, with the layer's own marker wording", () => {
@@ -539,7 +539,7 @@ describe("ScalarField: resolved-default labels", () => {
       />,
     );
     const options = screen.getAllByRole("radio");
-    expect(options.map((o) => o.textContent)).toEqual(["(inherit)", "off", "workspace-write"]);
+    expect(options.map((o) => o.textContent)).toEqual(["Inherited", "off", "workspace-write"]);
   });
 
   test("an unset field the effective layer doesn't set keeps the plain marker", () => {
@@ -553,7 +553,7 @@ describe("ScalarField: resolved-default labels", () => {
       />,
     );
     const select = screen.getByLabelText("Reasoning effort") as HTMLSelectElement;
-    expect(Array.from(select.options).map((o) => o.textContent)).toEqual(["(default)", "high", "max"]);
+    expect(Array.from(select.options).map((o) => o.textContent)).toEqual(["Default", "high", "max"]);
   });
 });
 
@@ -580,7 +580,7 @@ describe("ScalarField: radio renders RadioGroup bare (no FormRow double-labeling
     const group = screen.getByRole("radiogroup", { name: "Sandbox" });
     expect(group).toBeTruthy();
     const options = screen.getAllByRole("radio");
-    expect(options.map((o) => o.textContent)).toEqual(["(inherit)", "off", "workspace-write"]);
+    expect(options.map((o) => o.textContent)).toEqual(["Inherited", "off", "workspace-write"]);
     expect(screen.getByRole("radio", { name: "off" }).getAttribute("aria-checked")).toBe("true");
   });
 });

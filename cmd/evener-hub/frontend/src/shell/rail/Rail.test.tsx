@@ -29,6 +29,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { lazy } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
+import { accessibleName } from "../../accessibleNameTestUtils";
 import { installMobileViewport } from "../../panes/session/testing/mobileViewport";
 import { StubResizeObserver } from "../../resizeObserverTestUtils";
 import {
@@ -55,6 +56,7 @@ import { toastKinds } from "../../widgets/toast/toastTestUtils";
 import { hoverForTooltip } from "../../widgets/tooltip/tooltipTestUtils";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
 import { ClientProvider } from "../clientContext";
+import { LastAgentContext } from "../mobile/lastAgent";
 import { MobilePanel } from "../mobile/MobilePanel";
 import { NavigationChromeProvider } from "../navigationChrome";
 import { sessionSummary } from "../needsYouTestUtils";
@@ -67,6 +69,7 @@ import { ARCHIVED_SECTION_KEY, EXPANSION_STORAGE_KEY, loadExpansion, PROJECTS_SE
 import { RailCreateActionProvider } from "./railHeaderAction";
 import * as railNodeExports from "./railNodes";
 import { projectNodes } from "./railNodes";
+import { RailPlaceContext } from "./railPlace";
 import { RailRenderObserver } from "./railRenderObserver";
 import { adaptNavigationResources } from "./railResources";
 
@@ -426,9 +429,9 @@ function render(ui: ReactElement, client = new FakeClient()) {
   return renderUI(ui, { wrapper: ({ children }) => <ClientProvider client={client}>{children}</ClientProvider> });
 }
 
-/** The disclosure button inside the heading named `name` - the rail's section
- * fold, the same control however the section is authored. */
+/** Live has a toolbar disclosure. Other sections keep heading disclosures. */
 function sectionDisclosure(name: string | RegExp): HTMLElement {
+  if (name === "Live") return screen.getByRole("button", { name: /^(Collapse|Expand) live sessions$/ });
   const heading = screen.getByRole("heading", { name });
   return within(heading).getByRole("button", { name });
 }
@@ -436,6 +439,7 @@ function sectionDisclosure(name: string | RegExp): HTMLElement {
 /** The <section> a heading owns - so a row-name assertion can't be satisfied
  * by the same text appearing in some unrelated section's row gloss. */
 function sectionRoot(name: string | RegExp): HTMLElement {
+  if (name === "Live") return screen.getByRole("region", { name: "Live" });
   const section = screen.getByRole("heading", { name }).closest("section");
   if (!section) throw new Error(`no section for ${String(name)}`);
   return section;
@@ -800,6 +804,60 @@ describe("project session order", () => {
   });
 });
 
+test("reopening a drawer restores its filter, band and scroll position", () => {
+  installState([sectionResource("live", [summary({ state: "active", title: "Review receipts" })])]);
+  const place = { current: null };
+  const drawer = (
+    <RailPlaceContext.Provider value={place}>
+      <Rail scrollOwner="parent" />
+    </RailPlaceContext.Provider>
+  );
+  const first = render(drawer);
+  fireEvent.click(screen.getByRole("button", { name: /^Working / }));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Review" } });
+  first.container.scrollTop = 320;
+  first.unmount();
+  const second = render(drawer);
+  expect(second.container.scrollTop).toBe(320);
+  expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("Review");
+  expect(screen.getByRole("button", { name: /^Working / }).getAttribute("aria-pressed")).toBe("true");
+});
+
+test("external navigation reveals an offscreen selection without scrolling on later edits", () => {
+  installState([
+    sectionResource("live", [
+      summary({ ref: "local:a", session_id: "a", title: "Session Alpha" }),
+      summary({ ref: "local:b", session_id: "b", title: "Session Beta" }),
+    ]),
+  ]);
+  const { container } = render(<Rail />);
+  const viewport = container.querySelector<HTMLElement>(`.${railStyles.body}`) as HTMLElement;
+  const target = screen.getByRole("treeitem", { name: /Session Beta/i });
+  vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 300, 400));
+  vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 700, 300, 40));
+  act(() => {
+    workspaceStore.setState({
+      panes: [{ id: "pane_b", type: "session", params: { ref: "local:b" }, slot: "main" }],
+      focusedPaneId: "pane_b",
+    });
+  });
+  expect(viewport.scrollTop).toBe(420);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Alpha" } });
+  expect(viewport.scrollTop).toBe(0);
+  expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("Alpha");
+});
+
+test("changing status or search in a scrolled drawer starts at the first result", () => {
+  installState([sectionResource("live", [summary({ state: "active", title: "Review receipts" })])]);
+  const { container } = render(<Rail scrollOwner="parent" />);
+  container.scrollTop = 800;
+  fireEvent.click(screen.getByRole("button", { name: /^Working / }));
+  expect(container.scrollTop).toBe(0);
+  container.scrollTop = 240;
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Review" } });
+  expect(container.scrollTop).toBe(0);
+});
+
 describe("Live session order", () => {
   beforeEach(() => {
     resetPrefsStoreForTests();
@@ -808,7 +866,7 @@ describe("Live session order", () => {
     resetPrefsStoreForTests();
   });
 
-  test("the Live heading control orders each band by the selected session order", () => {
+  test("the Live toolbar control orders each band by the selected session order", () => {
     const oldCreated = summary({
       ref: "local:old",
       session_id: "old",
@@ -833,8 +891,9 @@ describe("Live session order", () => {
     );
     render(<Rail />);
     const live = sectionRoot("Live");
-    const sort = within(live).getByRole("button", { name: "Sort Live sessions" });
-    expect(screen.getByRole("heading", { name: "Live" }).parentElement?.contains(sort)).toBe(true);
+    const toolbar = screen.getByTestId("rail-header");
+    const sort = within(toolbar).getByRole("button", { name: "Sort Live sessions" });
+    expect(toolbar.contains(sectionDisclosure("Live"))).toBe(true);
     const refs = () =>
       [...live.querySelectorAll<HTMLElement>("[data-session-ref]")].map((row) => row.getAttribute("data-session-ref"));
     expect(refs()).toEqual(["local:new", "local:old"]);
@@ -1552,19 +1611,19 @@ describe("resource-backed Rail", () => {
     expect(body?.className.split(/\s+/)).toContain(railStyles.parentScrollBody);
   });
 
-  test("renders New session as a sticky floating action inside .body in both rail-scroll and parent-scroll modes, dismissing mobile chrome on click", () => {
+  test("floats New session clear of scrolling desktop rows and dismisses mobile chrome on click", () => {
     installState([sectionResource("live", [summary({ title: "Live resource" })])]);
     const { container, unmount } = render(<Rail scrollOwner="rail" />);
 
-    const button = screen.getByRole("button", { name: "New session" });
-    expect(button.getAttribute("data-testid")).toBe("rail-new-session");
+    const button = screen.getByTestId("rail-new-session");
+    expect(accessibleName(button)).toBeTruthy();
     const body = container.querySelector(`.${railStyles.body}`);
     const row = container.querySelector(`.${railStyles.newSessionRow}`);
     expect(body).not.toBeNull();
     expect(row).not.toBeNull();
-    expect(body?.contains(button)).toBe(true);
+    expect(body?.contains(button)).toBe(false);
     expect(row?.contains(button)).toBe(true);
-    expect(body?.lastElementChild).toBe(row);
+    expect(body?.nextElementSibling).toBe(row);
     expect(container.querySelector(`.${railStyles.header}`)?.contains(button)).toBe(false);
 
     try {
@@ -3012,6 +3071,37 @@ describe("resource-backed Rail", () => {
     expect(screen.queryByRole("treeitem", { name: /keyboard child/i })).toBeNull();
   });
 
+  test.each([
+    [/^Receipt audit/, "local:main"],
+    ["Open main session: Receipt audit", "local:main"],
+    ["Resume single-item", "local:child"],
+  ])("the drawer shortcut %s opens its own conversation", (label, destination) => {
+    const restoreViewport = installMobileViewport();
+    resetMobileViewportForTests();
+    const path = window.location.pathname;
+    try {
+      installState([sectionResource("live", [summary({ ref: "local:main", title: "Receipt audit" })])]);
+      const resume = {
+        ref: "local:child",
+        label: "single-item",
+        root: "Receipt audit",
+        rootRef: "local:main",
+        generation: navigationStore.getState().clientGenerationID,
+      };
+      render(
+        <LastAgentContext.Provider value={{ resume }}>
+          <MobilePanel rail={<Rail scrollOwner="parent" />} open onClose={vi.fn()} />
+        </LastAgentContext.Provider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      expect(window.location.pathname).toBe(`/s/${encodeURIComponent(destination)}`);
+    } finally {
+      window.history.replaceState({}, "", path);
+      restoreViewport();
+      resetMobileViewportForTests();
+    }
+  });
+
   test("the mobile drawer groups actions with its title and closes on the already-focused session", async () => {
     const restoreViewport = installMobileViewport();
     resetMobileViewportForTests();
@@ -4263,7 +4353,7 @@ describe("host grouping (organize by)", () => {
     );
     render(<Rail />);
     const live = sectionRoot("Live");
-    // Live mixes projects, so its three-line rows name the project directly.
+    // Live mixes projects, so its rows name the project directly.
     expect(within(live).getByText("Evener")).toBeTruthy();
     expect(within(live).getByText("Radiant")).toBeTruthy();
 
@@ -4467,6 +4557,21 @@ describe("the selected session's rail row", () => {
     const other = screen.getByRole("treeitem", { name: /Session Beta/i });
     expect(selected.getAttribute("aria-selected")).toBe("true");
     expect(other.getAttribute("aria-selected")).toBe("false");
+  });
+
+  test("a focused child keeps the owning session highlighted in the list", () => {
+    installState([sectionResource("live", [summary({ ref: "local:a", title: "Session Alpha" })])]);
+    const params = {
+      ref: "local:child",
+      source: { type: "session", params: { ref: "local:a" } },
+      edges: [{ ownerRef: "local:a", childRef: "local:child", delegateId: "edge" }],
+    };
+    workspaceStore.setState({
+      panes: [{ id: "nested", type: "sessionZoom", params, slot: "secondary" }],
+      focusedPaneId: "nested",
+    });
+    render(<Rail />);
+    expect(screen.getByRole("treeitem", { name: /Session Alpha/i }).getAttribute("aria-selected")).toBe("true");
   });
 
   test("no session row is selected while the workspace shows no session", () => {
@@ -5332,17 +5437,17 @@ describe("archived rows come from evener/archived/list", () => {
     }
   });
 
-  describe("inline sessions board search (<= 899px)", () => {
+  describe("inline sessions board search", () => {
     afterEach(() => {
       resetMobileViewportForTests();
     });
 
-    test("renders the palette trigger without an inline filter on desktop, and swaps to an inline filter on phone and tablet", () => {
+    test("keeps the desktop palette trigger alongside the inline filter and shows just the filter on touch devices", () => {
       installState([sectionResource("live", [summary({ ref: "local:s1", session_id: "s1", title: "Alpha" })])]);
 
       const desktop = render(<Rail />);
       expect(screen.getByTestId("rail-search")).toBeTruthy();
-      expect(screen.queryByRole("searchbox")).toBeNull();
+      expect(screen.getByRole("searchbox")).toBeTruthy();
       desktop.unmount();
 
       const restoreTablet = installMobileViewport([MOBILE_QUERY, TABLET_QUERY]);
@@ -5372,7 +5477,7 @@ describe("archived rows come from evener/archived/list", () => {
       }
     });
 
-    test("retains rail-search and the three-line Live reading target on narrowed fine-pointer desktop windows below 900px", () => {
+    test("retains rail-search and the Live reading target on narrowed fine-pointer desktop windows below 900px", () => {
       const restoreNarrowDesktop = installMobileViewport([MOBILE_QUERY, TABLET_QUERY, FINE_HOVER_POINTER_QUERY]);
       resetMobileViewportForTests();
       try {
@@ -5387,8 +5492,7 @@ describe("archived rows come from evener/archived/list", () => {
         expect(within(screen.getByTestId("rail-header")).getByRole("searchbox")).toBeTruthy();
         const row = document.querySelector<HTMLElement>('[data-session-ref="local:s1"]');
         expect(row).not.toBeNull();
-        // The Live row is three lines even in this compact-by-pointer layout;
-        // its age lives in the metadata line inside the title's target.
+        // The compact Live row keeps the age inside the title target.
         expect(within(row!).getByTestId("rail-row-time")).toBeTruthy();
         const title = within(row!).getByTestId("rail-row-title");
         expect(within(title).getByTestId("rail-row-time")).toBeTruthy();
@@ -5500,6 +5604,14 @@ describe("archived rows come from evener/archived/list", () => {
         fireEvent.change(filter, { target: { value: "build box" } });
         expect(document.querySelector('[data-session-ref="buildbox:w1"]')).not.toBeNull();
         expect(document.querySelector('[data-session-ref="local:q1"]')).toBeNull();
+
+        fireEvent.change(filter, { target: { value: "beta buildbox" } });
+        expect(document.querySelector('[data-session-ref="buildbox:w1"]')).not.toBeNull();
+        expect(document.querySelector('[data-session-ref="local:q1"]')).toBeNull();
+
+        fireEvent.change(filter, { target: { value: "local" } });
+        expect(document.querySelector('[data-session-ref="buildbox:w1"]')).toBeNull();
+        expect(document.querySelector('[data-session-ref="local:q1"]')).not.toBeNull();
 
         fireEvent.change(filter, { target: { value: "INTEGRATION MATRIX" } });
         expect(document.querySelector('[data-session-ref="buildbox:w1"]')).not.toBeNull();
@@ -5707,7 +5819,7 @@ describe("archived rows come from evener/archived/list", () => {
       }
     });
 
-    test("resets any active mobile filter when crossing to desktop width", () => {
+    test("preserves an active mobile filter when crossing to desktop width", () => {
       let matchesMobile = true;
       const listeners = new Set<(event: MediaQueryListEvent) => void>();
       const original = window.matchMedia;
@@ -5735,9 +5847,9 @@ describe("archived rows come from evener/archived/list", () => {
         act(() => {
           for (const listener of listeners) listener({ matches: false } as MediaQueryListEvent);
         });
-        expect(screen.queryByRole("searchbox")).toBeNull();
+        expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("beta");
         expect(screen.getByTestId("rail-search")).toBeTruthy();
-        expect(document.querySelector('[data-session-ref="local:a"]')).not.toBeNull();
+        expect(document.querySelector('[data-session-ref="local:a"]')).toBeNull();
       } finally {
         window.matchMedia = original;
       }

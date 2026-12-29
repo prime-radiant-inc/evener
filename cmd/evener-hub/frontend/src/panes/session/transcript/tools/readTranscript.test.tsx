@@ -179,7 +179,7 @@ test("body head-clips the transcript content at the shared 8,000-char budget", (
     "read_transcript",
     call({ transcript_ref: "local:01KABC" }, { ...MARKDOWN_ENVELOPE, content: overBudget }),
   );
-  expect(screen.getByText(`${"y".repeat(8_000)}…`)).toBeTruthy();
+  expect(screen.getAllByText(`${"y".repeat(8_000)}…`).length).toBeGreaterThan(0);
 });
 
 // --- body: the request arguments, so "what range/scope was asked for" is answerable ---
@@ -189,6 +189,7 @@ test("body shows the pretty-printed request arguments, above the transcript cont
     "read_transcript",
     call({ transcript_ref: "local:01KABC", range: "last:40" }, MARKDOWN_ENVELOPE),
   );
+  screen.getByText("Arguments").click();
   const section = screen.getByRole("region", { name: "Tool call arguments" });
   expect(section.textContent).toContain('"range": "last:40"');
   const argsIndex = container.textContent!.indexOf('"range"');

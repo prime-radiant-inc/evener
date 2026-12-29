@@ -40,9 +40,10 @@ test("four footer categories keep their owning pane and About has no chip", asyn
   await screen.findByRole("button", { name: /Jobs, 2 of 201 running/ });
   const chips = screen.getAllByRole("button");
   expect(chips.map((chip) => chip.dataset.activityTab)).toEqual(["agents", "jobs", "watches", "tasks"]);
+  expect(chips[0]?.title).toContain("All agents");
   expect(chips.every((chip) => chip.dataset.sessionRef === ref)).toBe(true);
   expect(chips.every((chip) => chip.dataset.paneId === "pane-secondary")).toBe(true);
-  expect(chips.every((chip) => chip.dataset.chrome === "pill" && chip.dataset.orientation === "row")).toBe(true);
+  expect(chips.every((chip) => chip.dataset.chrome === "wash" && chip.dataset.orientation === "row")).toBe(true);
   expect(chips.every((chip) => chip.dataset.compact === undefined)).toBe(true);
   expect(chips.every((chip) => chip.getAttribute("aria-label")?.endsWith(" - open Overview"))).toBe(true);
   expect(screen.queryByRole("button", { name: /About/ })).toBeNull();
@@ -82,7 +83,7 @@ test("uses its owning pane's session and focuses that pane before opening activi
   ).toBe(true);
 });
 
-test.each(["button", "Escape"])("closing activity with %s restores its keyboard opener", async (gesture) => {
+test("closing docked activity with Escape restores its keyboard opener", async () => {
   const user = userEvent.setup();
   installFocusedScope("remote:keyboard");
   connectionStore.getState().connect(activityClient());
@@ -95,9 +96,8 @@ test.each(["button", "Escape"])("closing activity with %s restores its keyboard 
   const opener = await screen.findByRole("button", { name: /Jobs, 2 of 201 running/ });
   opener.focus();
   await user.keyboard("{Enter}");
-  const close = await screen.findByRole("button", { name: "Hide Overview" });
-  close.focus();
-  await user.keyboard(gesture === "button" ? "{Enter}" : "{Escape}");
+  (await screen.findByRole("tab", { selected: true })).focus();
+  await user.keyboard("{Escape}");
   expect(activitySidebarStore.getState().open).toBe(false);
   expect(document.activeElement).toBe(opener);
 });
@@ -130,14 +130,13 @@ test("an open activity sidebar returns focus to the latest pane's replacement ch
   await user.click(await within(second.container).findByRole("button", { name: /Jobs, 2 of 201 running/ }));
 
   expect(focusedPaneWhenSidebarChanged).toBe("pane-second");
-  const close = await screen.findByRole("button", { name: "Hide Overview" });
-  close.focus();
+  (await screen.findByRole("tab", { selected: true })).focus();
   second.unmount();
   const replacement = render(<StatusBar sessionRef="remote:second" paneId="pane-second" leading={null} />);
   const replacementChip = await within(replacement.container).findByRole("button", {
     name: /Jobs, 2 of 201 running/,
   });
-  await user.click(close);
+  await user.keyboard("{Escape}");
 
   expect(document.activeElement).toBe(replacementChip);
 });
@@ -179,7 +178,8 @@ test("closing after a transient opener disappears returns to the selected activi
   );
   await user.click(screen.getByRole("button", { name: "Inspect job activity" }));
   trigger.unmount();
-  await user.click(await screen.findByRole("button", { name: "Hide Overview" }));
+  (await screen.findByRole("tab", { selected: true })).focus();
+  await user.keyboard("{Escape}");
   expect(document.activeElement).toBe(screen.getByRole("button", { name: /Jobs, 2 of 201 running/ }));
 });
 
@@ -291,7 +291,7 @@ test("unknown counts remain unknown and pending ancestry is explicit", async () 
     </MotionProvider>,
   );
   await waitFor(() => expect(screen.getByRole("button", { name: /Agents, counts unknown/ })).toBeTruthy());
-  expect(screen.getByRole("tab", { name: "Agents, counts unknown" }).textContent).toContain("—");
+  expect(screen.getByRole("tab", { name: "Agents, counts unknown" }).textContent).toBe("Agents");
   expect(screen.getByRole("button", { name: /Agents, counts unknown/ }).textContent).toContain("—");
   expect(screen.getAllByText("Finding session context…")).toHaveLength(1);
   expect(screen.queryByRole("button", { name: /Agents, 0 of/ })).toBeNull();
@@ -400,16 +400,15 @@ test("footer and tabs explain summary counts through paging and activity changes
     expect(
       footer.getByRole("button", { name: `Jobs, ${running} of ${retained} running - open Overview` }).textContent,
     ).toContain(`${running}/${retained}`);
-    expect(screen.getByRole("tab", { name: `Jobs, ${running} of ${retained} running` }).textContent).toContain(
-      `${running}/${retained}`,
-    );
+    expect(screen.getByRole("tab", { name: `Jobs, ${running} of ${retained} running` }).textContent).toBe("Jobs");
   };
   expectCounts(2, 6);
   expect(footer.getByText("Jobs")).toBeTruthy();
   expect(footer.getByRole("button", { name: /Jobs, 2 of 6 running/ }).title).toBe("Jobs, 2 of 6 running");
-  // The tab carries its label and its count as two separate elements.
+  // Tab counts are announced without duplicating the visible footer count.
   const watchesTab = within(screen.getByRole("tab", { name: "Watches, 2 of 3 armed" }));
-  expect(watchesTab.getByText("Watches")).not.toBe(watchesTab.getByText("2/3"));
+  expect(watchesTab.getByText("Watches")).toBeTruthy();
+  expect(watchesTab.queryByText("2/3")).toBeNull();
   expect(footer.getByRole("button", { name: /Agents, 0 of 2 active/ }).textContent).toContain("0/2");
   expect(screen.getByRole("tab", { name: "Agents, 0 of 2 active" })).toBeTruthy();
   expect(screen.getByRole("tab", { name: "Watches, 2 of 3 armed" })).toBeTruthy();

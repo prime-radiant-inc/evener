@@ -1152,7 +1152,7 @@ async function unconfirmedEndpointCreate(
   await unconfirmedCreate(
     client,
     async () => {
-      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save" })));
+      await act(async () => fireEvent.click(screen.getByRole("button", { name: "Save endpoint" })));
     },
     listing,
   );
@@ -2584,7 +2584,7 @@ test("a listed hidden instance is edited instead of created again", async () => 
     return structuredClone(listing);
   });
 
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Save endpoint" }));
 
   await waitFor(() => expect(editCalls(client)).toHaveLength(1));
   expect(createCalls(client)).toHaveLength(0);
@@ -2629,7 +2629,7 @@ test("a discovery-only row saves its endpoint by authoring the instance", async 
   const listing: InstanceListResponse = { instances: [created], availableProviders: [setupRow] };
   scriptCreate(client, listing);
 
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Save endpoint" }));
 
   await waitFor(() => expect(client.calls.some((call) => call.method === "evener/instance/create")).toBe(true));
   expect(client.calls.find((call) => call.method === "evener/instance/create")?.params).toMatchObject({
@@ -2722,7 +2722,7 @@ test("an unconfirmed create offers only Reload connection, never a second create
   expect(screen.getByLabelText("Endpoint URL")).toHaveProperty("value", "https://proxy.example/v1");
   expect(screen.getByRole("button", { name: "Reload connection" })).toBeTruthy();
   expect(createCalls(client)).toHaveLength(1);
-  expect(screen.getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
+  expect(screen.queryByRole("button", { name: "Save endpoint" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Save and test" })).toBeNull();
 
   // Enter in the field cannot start a second create while the confirmation is owed.
@@ -2885,7 +2885,7 @@ test("a reload reviews the moved endpoint, then the seed edits the confirmed row
     scriptListing(client, seedListing);
     return structuredClone(seedListing);
   });
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Save endpoint" }));
 
   await waitFor(() => expect(editCalls(client)).toHaveLength(1));
   expect(editCalls(client)[0]!.params).toMatchObject({
@@ -2943,7 +2943,7 @@ test("a failed follow-up after a reload keeps the confirmed claim", async () => 
     throw new Error("write refused");
   });
   await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save endpoint" }));
     await refusedEditArrived.promise;
   });
   expect(editCalls(client)).toHaveLength(1);
@@ -2962,7 +2962,7 @@ test("a failed follow-up after a reload keeps the confirmed claim", async () => 
     return structuredClone(secondListing);
   });
   await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save endpoint" }));
     await secondEditArrived.promise;
   });
   expect(editCalls(client)).toHaveLength(2);
@@ -3368,7 +3368,7 @@ test("a retained unclaimed draft can be replaced and saved against the row on sc
   expect(field).toHaveProperty("value", "add-card-key");
   fireEvent.change(field, { target: { value: "retyped-key" } });
   scriptSave(client, reconciled);
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: /^(Save and test|Test again|Test connection)$/ }));
 
   await waitFor(() => expect(client.calls.some((call) => call.method === "evener/auth/apiKey/set")).toBe(true));
   expect(client.calls.find((call) => call.method === "evener/auth/apiKey/set")?.params).toMatchObject({
@@ -3500,7 +3500,7 @@ test("waiting for review hides Sign in and the redundant footer test button unti
   // and cancelling removes it again.
   await user.click(screen.getByRole("button", { name: "Edit" }));
   expect(document.querySelector('button[type="submit"][form="provider-connection-form"]')).not.toBeNull();
-  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  await user.click(screen.getByRole("button", { name: "Cancel edit" }));
   expect(document.querySelector('button[type="submit"][form="provider-connection-form"]')).toBeNull();
 
   // Accepting the review tests and completes the connection.
@@ -3726,7 +3726,7 @@ test("saving the endpoint row edits with the row's fingerprint and clears the te
   const field = screen.getByLabelText("Endpoint URL");
   await user.clear(field);
   await enterText(user, field, "https://moved.example/v1");
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Save endpoint" }));
 
   await waitFor(() => expect(editCalls(client)).toHaveLength(1));
   expect(editCalls(client)[0]!.params).toEqual({
@@ -3750,7 +3750,7 @@ test("saving an unchanged endpoint sends no edit", async () => {
   // The editor was seeded from the sanitized listing. Saving it unchanged must
   // close the row rather than write that display value back, which would delete
   // the query parameters and userinfo the listing never showed.
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Save endpoint" }));
   await waitFor(() => expect(screen.queryByLabelText("Endpoint URL")).toBeNull());
   expect(editCalls(client)).toHaveLength(0);
 });
@@ -3822,7 +3822,7 @@ test("saving settings clears a typed draft when the destination moved under it",
   // The draft belongs to the endpoint it was typed for, so it is gone before a
   // later Save can pass the destination comparison and send it to the move.
   expect(screen.getByLabelText("API key")).toHaveProperty("value", "");
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: /^(Save and test|Test again|Test connection)$/ }));
   expect(client.calls.filter((call) => call.method === "evener/auth/apiKey/set")).toHaveLength(0);
 });
 
@@ -4082,11 +4082,11 @@ test.each([
   const field = screen.getByLabelText("Endpoint URL");
   await user.clear(field);
   await enterText(user, field, "https://moved.example/v1");
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Save endpoint" }));
 
   expect(await alertReason()).toBe(reason);
   expect(screen.queryByRole("button", { name: "Continue without verification" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Save" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Save endpoint" })).toBeTruthy();
 });
 
 test("dismissing during the free-name read does not create the connection", async () => {
@@ -4138,7 +4138,7 @@ test.each(["endpoint", "settings"] as const)(
       const field = screen.getByLabelText("Endpoint URL");
       await user.clear(field);
       await enterText(user, field, "https://moved.example/v1");
-      await user.click(screen.getByRole("button", { name: "Save" }));
+      await user.click(screen.getByRole("button", { name: "Save endpoint" }));
     } else {
       await user.click(screen.getByText("All connection settings"));
       await user.click(screen.getByRole("button", { name: "Save settings" }));
@@ -4157,8 +4157,7 @@ test("canceling a replacement restores the saved key row", async () => {
   await user.click(screen.getByRole("button", { name: "Replace" }));
   await enterText(user, screen.getByLabelText("API key"), "replacement-draft");
 
-  // The row's Cancel comes before the footer's in document order.
-  await user.click(screen.getAllByRole("button", { name: "Cancel" })[0]!);
+  await user.click(screen.getByRole("button", { name: "Cancel edit" }));
 
   expect(screen.getByTestId("credential-saved")).toBeTruthy();
   expect(screen.getByRole("button", { name: "Test again" })).toBeTruthy();
@@ -4425,7 +4424,7 @@ test.each([
       await enterText(user, field, "https://authored.example/v1");
     },
     async attempt(user: ReturnType<typeof userEvent.setup>) {
-      await user.click(screen.getByRole("button", { name: "Save" }));
+      await user.click(screen.getByRole("button", { name: "Save endpoint" }));
     },
   },
   {
@@ -4441,7 +4440,7 @@ test.each([
       // The settings draft was authored against the replacement, so the save
       // may land there; the key drafted for the old destination must be gone
       // before anything can write it - including the key row's own Save.
-      await user.click(screen.getByRole("button", { name: "Save" }));
+      await user.click(screen.getByRole("button", { name: /^(Save and test|Test again|Test connection)$/ }));
     },
   },
 ])("destination integrity: $path never writes a draft to a replacement", async ({ stage, attempt }) => {
@@ -4490,7 +4489,7 @@ test("a settings adoption cannot retain a key typed for the replaced destination
 
   // The settings save adopted B. The next Save of the key row must not find a
   // baseline that matches the row and send A's key to B.
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: /^(Save and test|Test again|Test connection)$/ }));
   expect(client.calls.filter((call) => call.method === "evener/auth/apiKey/set")).toHaveLength(0);
   expect(screen.getByLabelText("API key")).toHaveProperty("value", "");
 });
@@ -4512,7 +4511,7 @@ test("an endpoint save asserts the destination the editor was opened on", async 
     await credentialsStore.getState().fetch();
   });
 
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Save endpoint" }));
 
   expect(editCalls(client)).toHaveLength(0);
   expect(await alertReason()).toBe("endpoint-changed");
@@ -4567,7 +4566,7 @@ test("dropping a replacement draft restores the saved key state", async () => {
   });
   client.on("evener/auth/test", ({ provider }) => ({ provider, status: "success", message: "" }));
 
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: "Save endpoint" }));
 
   // The replacement is gone; the stored key still resolves, so the card is
   // back to saved access and testing is not blocked on a missing credential.
@@ -4596,7 +4595,7 @@ test("saving settings keeps a pending replacement unsaved", async () => {
   await waitFor(() => expect(editCalls(client)).toHaveLength(1));
 
   scriptSave(client);
-  await user.click(screen.getByRole("button", { name: "Save" }));
+  await user.click(screen.getByRole("button", { name: /^(Save and test|Test again|Test connection)$/ }));
 
   await waitFor(() => expect(client.calls.some((call) => call.method === "evener/auth/apiKey/set")).toBe(true));
   expect(client.calls.find((call) => call.method === "evener/auth/apiKey/set")?.params).toMatchObject({
@@ -4624,7 +4623,7 @@ test("canceling a replacement keeps a save whose refresh failed", async () => {
   // The card kept the confirmed save and offers Replace; canceling it restores
   // saved access, so the next action refreshes and tests, not re-enters a key.
   await user.click(screen.getByRole("button", { name: "Replace" }));
-  await user.click(screen.getAllByRole("button", { name: "Cancel" })[0]!);
+  await user.click(screen.getByRole("button", { name: "Cancel edit" }));
 
   expect(await screen.findByRole("button", { name: "Test again" })).toBeTruthy();
   client.on("evener/instance/list", () =>
@@ -4736,4 +4735,52 @@ test("a superseded settings edit stays open until a listing confirms it", async 
     newer.resolve(savedList());
     await pending.catch(() => false);
   });
+});
+
+test("an unsaved endpoint blocks switching to credentials until explicitly discarded", async () => {
+  const { user, client } = setup();
+  await choose(user);
+  await user.click(screen.getByRole("button", { name: "Edit" }));
+  const field = screen.getByLabelText("Endpoint URL");
+  fireEvent.change(field, { target: { value: "https://local.example/v1" } });
+  const add = screen.getByRole("button", { name: "Add key" });
+  expect(add).toHaveProperty("disabled", true);
+  await user.click(add);
+  expect(field).toHaveProperty("value", "https://local.example/v1");
+  expect(screen.queryByLabelText("API key")).toBeNull();
+  expect(screen.getByRole("button", { name: "Save endpoint" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Discard edit" }));
+  await user.click(screen.getByRole("button", { name: "Add key" }));
+  expect(screen.getByLabelText("API key")).toBeTruthy();
+  expect(editCalls(client)).toHaveLength(0);
+});
+
+test("custom endpoints have one URL and return to the provider catalogue", async () => {
+  const { user } = setup({
+    instances: [],
+    availableProviders: [
+      { ...catalogue.find((row) => row.id === "openai-compatible")!, vars: { BASE_URL: "OPENAI_COMPATIBLE_BASE_URL" } },
+    ],
+  });
+  await user.click(await screen.findByRole("button", { name: "Custom endpoint" }));
+  expect(screen.getByLabelText("Endpoint URL")).toBeTruthy();
+  expect(screen.queryByLabelText("OPENAI_COMPATIBLE_BASE_URL")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "Change provider" }));
+  expect(screen.getByRole("button", { name: "Custom endpoint" })).toBeTruthy();
+});
+
+test("empty provider results explain what happened and Escape clears the filter first", async () => {
+  const { user, close } = setup();
+  await user.click(await revealAllProviders());
+  const query = screen.getByLabelText("Search providers");
+  await user.type(query, "nonesuch");
+  expect(screen.getByRole("status")).toBeTruthy();
+  expect(screen.queryByRole("list")).toBeNull();
+  await user.keyboard("{Escape}");
+  expect(query).toHaveProperty("value", "");
+  expect(document.activeElement).toBe(query);
+  expect(close).not.toHaveBeenCalled();
+  await user.keyboard("{Escape}");
+  expect(close).toHaveBeenCalledTimes(1);
 });

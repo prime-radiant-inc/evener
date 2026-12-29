@@ -195,10 +195,12 @@ export function ActivityWatchDetail({
   row,
   now = 0,
   viewing,
+  underSummary = false,
 }: {
   row: ActivityWatchRow;
   now?: number;
   viewing?: ViewingSession;
+  underSummary?: boolean;
 }): JSX.Element {
   const { watch } = row;
   const recipientName = useThreadsStore((state) => state.threads.get(watch.receiverRef)?.name);
@@ -219,23 +221,31 @@ export function ActivityWatchDetail({
     return entity?.kind === "job" ? statedIntentOf(entity.row.job) : undefined;
   }, [entities, watch.sourceRef, watch.watch.target, watch.watch.source, watch.watch.outputMatch]);
   const note = watch.watch.note?.trim();
+  const facts = watchFacts(watch, now, targetLabel, underSummary);
+  // A named agent can share its thread title with every sibling. Match the
+  // Overview owner only when the receiver ref proves it is that very agent.
+  const recipient =
+    (underSummary && viewingDelegateName) ||
+    sessionTitle(recipientName, navigationName, notifiedDelegateName, viewingDelegateName) ||
+    watch.receiverRef;
   return (
     <div className={CLASS.detailStrip}>
-      {note ? (
+      {note && !underSummary ? (
         <p className={CLASS.watchNote} data-testid="watch-note">
           {note}
         </p>
       ) : null}
-      <p className={CLASS.watchFacts} data-testid="watch-facts">
-        {watchFacts(watch, now, targetLabel)}
-      </p>
+      {facts ? (
+        <p className={CLASS.watchFacts} data-testid="watch-facts">
+          {facts}
+        </p>
+      ) : null}
       <p className={CLASS.watchFacts}>
-        Notifies{" "}
-        {sessionTitle(recipientName, navigationName, notifiedDelegateName, viewingDelegateName) ?? watch.receiverRef}
+        {underSummary && watch.state === "ended" ? "Recipient" : "Notifies"} {recipient}
       </p>
       {watchIsScheduled(watch) ? (
         <ActivityWatchTimeline watch={watch} now={now} />
-      ) : (
+      ) : underSummary ? null : (
         <p className={CLASS.watchNoSchedule} data-testid="watch-no-schedule">
           {WATCH_NO_SCHEDULE_LINE}
         </p>

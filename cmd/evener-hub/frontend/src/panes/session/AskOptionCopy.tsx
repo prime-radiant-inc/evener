@@ -24,7 +24,7 @@ export function AskOptionCopy({ label, description, recommended = false }: AskOp
         <span className={CLASS.name}>{label}</span>
         {recommended && (
           <span className={CLASS.recommended} data-slot="recommended">
-            · recommended
+            Recommended
           </span>
         )}
       </span>

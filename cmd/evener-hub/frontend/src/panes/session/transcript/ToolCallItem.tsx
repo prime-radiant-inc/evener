@@ -40,6 +40,7 @@ import {
 } from "../find/toolCallHits";
 import { MissingBody, useBodyHydration, useBodyMissing, useHydratedItem } from "./bodyHydration";
 import { clipCodePoints } from "./clipCodePoints";
+import { fileCallOutcome } from "./fileCallOutcome";
 import { FileOpenBesideButton, fileBesideReference } from "./fileOpenBeside";
 import { ImageGallery } from "./flow/ImageGallery";
 import { OpenTranscriptButton } from "./openTranscript";
@@ -145,12 +146,8 @@ function callWhen(when: ToolRendererDescriptor["summaryWhenExpanded"], item: Ite
   return typeof when === "function" ? when(item) : when;
 }
 
-// Memoized ignoring `turn` identity (types.ts's ignoringTurn): this
-// component never reads `turn` at all (only `item`/`live`, destructured
-// below - the descriptor's Body only ever gets `item`/`live` too, see
-// toolRenderers.ts's ToolRenderProps), so a fresh turn object on every
-// streaming delta targeting a DIFFERENT item must not re-render an
-// already-settled tool call.
+// File rows use the same-turn structured approval decision. Only the
+// derived state, never a streaming sibling's identity, affects the row.
 interface ToolCallItemBodyProps extends ItemRenderProps {
   renderContext: TranscriptRenderContextValue;
   thread?: ThreadModel;
@@ -164,7 +161,8 @@ function ToolCallItemBody(props: ToolCallItemBodyProps) {
   const entities = useEntityViews(isDelegate);
   const entityOwner = useEntityOwnerRef() ?? sessionRef;
   const delegateKind = isDelegate ? delegateStableState(item, live, entityOwner, thread, entities).kind : undefined;
-  return <ToolCallContent {...props} delegateKind={delegateKind} />;
+  const outcome = fileCallOutcome(item, props.turn, thread?.cwd, live);
+  return <ToolCallContent {...props} delegateKind={delegateKind} outcome={outcome} />;
 }
 
 const ToolCallContent = memo(function ToolCallContent({
@@ -175,7 +173,8 @@ const ToolCallContent = memo(function ToolCallContent({
   renderContext,
   thread,
   delegateKind,
-}: ToolCallItemBodyProps & { delegateKind?: SubagentRowKind }) {
+  outcome,
+}: ToolCallItemBodyProps & { delegateKind?: SubagentRowKind; outcome?: ReturnType<typeof fileCallOutcome> }) {
   const context = renderContext;
   const { config } = context;
   const disclosureScope = disclosureScopeForSession(context, sessionRef);
@@ -199,7 +198,7 @@ const ToolCallContent = memo(function ToolCallContent({
 
   // Bind the referenced path once for both the row gate and the control, so
   // ToolRow never sees a trailing anchor for a control that renders nothing.
-  const openBesidePath = descriptor.openBesidePath?.(item);
+  const openBesidePath = outcome ? undefined : descriptor.openBesidePath?.(item);
   // Snapshot-only ThreadModel state; one by-ref subscription serves binding and summary().
   const cwd = thread?.cwd;
   const served = { artifactsDir: thread?.artifactsDir, scratchDir: thread?.scratchDir };
@@ -233,7 +232,12 @@ const ToolCallContent = memo(function ToolCallContent({
           : targetRef;
   const openTranscriptButton =
     openTranscriptRef !== undefined ? (
-      <OpenTranscriptButton transcriptRef={openTranscriptRef} parentRef={sessionRef} />
+      <OpenTranscriptButton
+        transcriptRef={openTranscriptRef}
+        parentRef={sessionRef}
+        peer={descriptor.openTranscriptIsPeerSession?.(item)}
+        delegateId={isDelegate ? rowFromDelegateItem(item, live)?.row.delegateId : undefined}
+      />
     ) : null;
   // The summary quotes the delegate target verbatim before the status meta
   // ("Sent a message to delegate <id> · <status>"), so the control rides
@@ -262,7 +266,7 @@ const ToolCallContent = memo(function ToolCallContent({
   // failed/interrupted status - protocol/itemFailure.ts) or the descriptor's
   // own failure signal says so. A nonzero exit is NOT a failure (Jesse,
   // 2026-10-16): exit alone reads as a small inline mark instead, below.
-  const failed = toolCallFailed(item);
+  const failed = outcome?.state !== "denied" && toolCallFailed(item);
   // The exit code, read through the SHARED resolver (typed field first, the
   // shell tool's own output footer as the old-daemon fallback) so the phone
   // draws the mark on exactly the same calls. Resolved only on a NON-failed row:
@@ -285,16 +289,14 @@ const ToolCallContent = memo(function ToolCallContent({
   // cwd (subscribed once above) is threaded into summary() as
   // ToolSummaryContext so shell's own descriptor can strip a redundant
   // "cd <cwd> && " prefix from its summary.
-  const statedIntent = statedIntentOf(item);
   // The descriptor's own summary (read_file's "Read <path> · lines N-M", shell's
   // "Ran <cmd>", …) is the row's summary at every verbosity level. The projected
   // summary is only a fallback for a descriptor that renders nothing — never a
   // replacement for a real one. Overriding a real summary with the projected
   // neutral text is what showed "Action summary unavailable" for every
   // intent-less tool call, including read_file rows that clearly read a file.
-  const descriptorSummary = descriptor.summary(item, { cwd }) + (summarySuffix ?? "");
+  const descriptorSummary = outcome?.summary ?? descriptor.summary(item, { cwd }) + (summarySuffix ?? "");
   const useProjectedSummary = projectedSummary !== undefined && descriptorSummary.trim() === "";
-  const intent = displayedIntentOf(item, projectedSummary);
   // kata xw3t: the URL, if any, embedded in this row's own summary text -
   // web_fetch's only descriptor with one today. Read directly off the item
   // (not the thread model): unlike summarySuffix, nothing about which URL a
@@ -392,7 +394,7 @@ const ToolCallContent = memo(function ToolCallContent({
   // fallback the same way the descriptor's own summary does: a real line
   // about the call beats a neutral "unavailable" one while the open body
   // below shows the command whole.
-  const expandedSummary = expanded ? callWhen(descriptor.summaryWhenExpanded, item) : undefined;
+  const expandedSummary = expanded && !outcome ? callWhen(descriptor.summaryWhenExpanded, item) : undefined;
   const summary =
     expandedSummary !== undefined ? expandedSummary : useProjectedSummary ? projectedSummary : descriptorSummary;
   // The summary text the row would actually SHOW once its summary line is
@@ -405,6 +407,12 @@ const ToolCallContent = memo(function ToolCallContent({
   // stray empty line).
   const rowSummaryText = displayedSummaryOf(item, summary);
   const hasSummaryText = rowSummaryText.trim() !== "";
+  // Summary-only calls still need a disclosure. Keep the sole identifying
+  // line for cards such as delegates that have no separate summary.
+  const { content } = config;
+  const callsOnly = hasSummaryText && content.kind === "custom" && content.toolCalls && !content.toolIntent;
+  const intent = callsOnly ? undefined : displayedIntentOf(item, projectedSummary);
+  const statedIntent = callsOnly ? undefined : statedIntentOf(item);
 
   // Two-level disclosure: the summary line has its own open/closed state,
   // independent of the body disclosure. At verbosity levels where toolCalls is
@@ -494,6 +502,7 @@ const ToolCallContent = memo(function ToolCallContent({
       // search the legacy shell tagged failed rows with (parity §11's
       // dataset.attention="error"); a clean row carries neither attribute so it
       // recedes (success is glyph-less).
+      data-file-outcome={outcome?.state}
       data-failed={failed ? "true" : undefined}
       data-attention={failed ? "error" : undefined}
     >
@@ -509,6 +518,7 @@ const ToolCallContent = memo(function ToolCallContent({
         icon={descriptor.icon}
         monoSummary={descriptor.monoSummary}
         failed={failed}
+        intentLabelPrefix={outcome?.state === "denied" ? "Denied" : undefined}
         exitCode={exitOnly ? exitCode : undefined}
         status={delegateStatus}
         expandable
@@ -542,7 +552,7 @@ const ToolCallContent = memo(function ToolCallContent({
           Rendered only when open: an unmounted body can animate in on the next
           open, and a collapsed row costs nothing to render. */}
       {expanded && (
-        <div id={bodyId} className={CLASS.body} data-testid="tool-call-body">
+        <div id={bodyId} className={CLASS.body} data-testid="tool-call-body" data-tool-body={item.toolName ?? ""}>
           {hydrating && !outlinedDelegate ? (
             bodyMissing ? (
               <MissingBody />
@@ -584,9 +594,16 @@ function LegacyToolCallItem(props: ItemRenderProps) {
   return <ToolCallItemBody {...props} renderContext={context} thread={thread} />;
 }
 
-export const ToolCallItem = memo(function ToolCallItem(props: ItemRenderProps) {
-  if (htmlDisplayID(props.item)) return <DisplayBody {...props} />;
-  return props.renderContext === undefined ? <LegacyToolCallItem {...props} /> : <ProviderToolCallItem {...props} />;
-}, ignoringTurn);
+export const ToolCallItem = memo(
+  function ToolCallItem(props: ItemRenderProps) {
+    if (htmlDisplayID(props.item)) return <DisplayBody {...props} />;
+    return props.renderContext === undefined ? <LegacyToolCallItem {...props} /> : <ProviderToolCallItem {...props} />;
+  },
+  (before, after) =>
+    ignoringTurn(before, after) &&
+    (before.turn === after.turn ||
+      fileCallOutcome(before.item, before.turn, before.thread?.cwd)?.state ===
+        fileCallOutcome(after.item, after.turn, after.thread?.cwd)?.state),
+);
 
 registerItemRenderer("commandExecution", ToolCallItem);

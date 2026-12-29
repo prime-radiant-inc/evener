@@ -13,7 +13,7 @@
 // The delegate card is the report redesign (docs/web-ui/history/mockups/
 // 24-delegate-complete): the head names the delegate - its name is the shared
 // entity-card trigger - and the outcome; the body is the report, the message
-// as a sans-serif bubble and the structured result as a table, with no echo
+// as inline prose and the structured result as a table, with no echo
 // metadata and no raw disclosure. A stopped run or a failure whose whole
 // error is its ending renders a static head with nothing to expand. Job and
 // watch cards keep their metadata fields and raw disclosure: a job's exit
@@ -44,12 +44,10 @@ import {
 } from "../../../../transcriptDisplay/renderContext";
 import {
   AnsiLineContent,
-  Card,
   Chip,
   Disclosure,
   FailureGlyph,
   Markdown,
-  MarkdownBubble,
   setDisclosureOpen,
   ToolIcon,
   type ToolIconKind,
@@ -73,6 +71,7 @@ import {
   structuredResultNote,
   structuredRowLabel,
   structuredValueText,
+  watchDisplay,
 } from "./notificationText";
 import { useTranscriptDisclosure } from "./useTranscriptDisclosure";
 
@@ -80,6 +79,7 @@ const CLASS = {
   collapsible: requireClass(styles.collapsible, "notificationcard.module.css", "collapsible"),
   disclosure: requireClass(styles.disclosure, "notificationcard.module.css", "disclosure"),
   besideOpen: requireClass(styles.besideOpen, "notificationcard.module.css", "besideOpen"),
+  report: requireClass(styles.report, "notificationcard.module.css", "report"),
   delegateRef: requireClass(styles.delegateRef, "notificationcard.module.css", "delegateRef"),
   expanded: requireClass(styles.expanded, "notificationcard.module.css", "expanded"),
   root: requireClass(styles.root, "notificationcard.module.css", "root"),
@@ -357,7 +357,7 @@ function StructuredResult({ notification }: { notification: ParsedNotification }
 }
 
 export function NotificationCard({
-  notification,
+  notification: frame,
   sessionRef,
   disclosureId,
 }: {
@@ -377,7 +377,8 @@ export function NotificationCard({
   const disclosureScope = disclosureScopeForSession(context, sessionRef);
   // The card's own identity and its raw frame's, both scoped to this view:
   // Find opens the same keys (notificationText's identity rule).
-  const scopedNotificationId = notificationDisclosureId(notification, sessionRef, disclosureId);
+  const scopedNotificationId = notificationDisclosureId(frame, sessionRef, disclosureId);
+  const notification = watchDisplay(frame);
   const rawNotificationId = rawDisclosureId(scopedNotificationId);
   const completedDelegate = notification.type === "delegate" && notification.outcome === "completed";
   // Another session is nobody's child: its message opens it on its own.
@@ -465,6 +466,8 @@ export function NotificationCard({
   const openControl = transcriptRef ? (
     <span className={CLASS.openTrailing}>
       <OpenTranscriptButton
+        peer={fromSession}
+        delegateId={fromSession ? undefined : notification.delegateId}
         transcriptRef={transcriptRef}
         parentRef={fromSession ? undefined : sessionRef}
         label={fromSession ? "Open session" : "Open subagent"}
@@ -517,42 +520,42 @@ export function NotificationCard({
           summary={<NotificationHead tone={notification.tone} title={notification.title} secondary={secondary} />}
         >
           <div className={CLASS.expanded}>
-            <Card>
-              <div className={CLASS.root} data-testid="notification-card-root">
-                {/* The head's name is hover-only; here it is the same entity card
+            <div className={CLASS.root} data-testid="notification-card-root">
+              {/* The head's name is hover-only; here it is the same entity card
                     as a keyboard focus stop, so a keyboard reader reaches what a
                     pointer reader gets. */}
-                {delegateView && delegateLabel !== undefined && (
-                  <div className={CLASS.delegateRef} data-testid="notification-delegate">
-                    {delegateTrigger(false)}
+              {delegateView && delegateLabel !== undefined && (
+                <div className={CLASS.delegateRef} data-testid="notification-delegate">
+                  {delegateTrigger(false)}
+                </div>
+              )}
+              <NotificationMetadata notification={notification} />
+              {notification.prose && (
+                <pre className={CLASS.prose} data-testid="notification-prose">
+                  {notification.prose}
+                </pre>
+              )}
+              {notification.message ? (
+                notification.type === "delegate" || fromSession ? (
+                  <div className={CLASS.report} data-testid="notification-message">
+                    <Markdown source={boundedMessage(notification.message)} />
                   </div>
-                )}
-                <NotificationMetadata notification={notification} />
-                {notification.prose && (
-                  <pre className={CLASS.prose} data-testid="notification-prose">
-                    {notification.prose}
-                  </pre>
-                )}
-                {notification.message ? (
-                  notification.type === "delegate" || fromSession ? (
-                    <MarkdownBubble source={boundedMessage(notification.message)} dataTestId="notification-message" />
-                  ) : (
-                    <div className={CLASS.excerpt} data-testid="notification-field-excerpt">
-                      <Markdown source={boundedMessage(notification.message)} />
-                    </div>
-                  )
                 ) : (
-                  <Excerpt text={notification.excerpt} ansi={notification.jobType === "shell"} />
-                )}
-                <StructuredResult notification={notification} />
-                {notification.concerns.length > 0 && (
-                  <div className={CLASS.concerns}>Concerns: {notification.concerns.join("; ")}</div>
-                )}
-                {notification.type !== "delegate" && (
-                  <RawNotification scope={disclosureScope} id={rawNotificationId} text={notification.rawText} />
-                )}
-              </div>
-            </Card>
+                  <div className={CLASS.excerpt} data-testid="notification-field-excerpt">
+                    <Markdown source={boundedMessage(notification.message)} />
+                  </div>
+                )
+              ) : (
+                <Excerpt text={notification.excerpt} ansi={notification.jobType === "shell"} />
+              )}
+              <StructuredResult notification={notification} />
+              {notification.concerns.length > 0 && (
+                <div className={CLASS.concerns}>Concerns: {notification.concerns.join("; ")}</div>
+              )}
+              {notification.type !== "delegate" && (
+                <RawNotification scope={disclosureScope} id={rawNotificationId} text={notification.rawText} />
+              )}
+            </div>
           </div>
         </Disclosure>
       </div>

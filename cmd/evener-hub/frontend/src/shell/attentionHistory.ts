@@ -276,3 +276,20 @@ export function openAttentionSession(ref: string): void {
   entries.set(key(targetToken), { token: targetToken, url: target, placement: destination });
   navigate(target, { attentionEntry: targetToken });
 }
+
+// Only step between session entries tracked in this document. Never delegate a
+// single-pane shortcut to unbounded browser history (e.g. the sign-in page).
+export function stepSessionHistory(direction: "previous" | "next"): void {
+  const step = direction === "previous" ? -1 : 1;
+  const target = branch[cursor + step];
+  if (
+    history.length <= 1 ||
+    cursor < 0 ||
+    !target ||
+    !target.url.startsWith("/s/") ||
+    !location.pathname.startsWith("/s/")
+  )
+    return;
+  if (branchIndex(tokenAt(history.state), currentURL(), routeHistoryEntryId(history.state)) !== cursor) return;
+  history.go(step);
+}

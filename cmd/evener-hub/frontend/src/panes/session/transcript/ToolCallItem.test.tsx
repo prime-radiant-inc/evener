@@ -39,7 +39,7 @@ import { ThinkBlock } from "./messages/ThinkBlock";
 import { ToolCallItem } from "./ToolCallItem";
 import itemStyles from "./toolcallitem.module.css";
 import { registerToolRenderer, type ToolRendererDescriptor, type ToolRenderProps } from "./toolRenderers";
-import { ignoringTurn, itemRendererFor } from "./types";
+import { type ignoringTurn, itemRendererFor } from "./types";
 import "./tools/shellTool"; // registers the real "shell" descriptor (its exitCode() feeds the inline exit mark)
 import "./tools/fsTools"; // registers the real "read_file" (openBesidePath) + grep/list_dir/glob (opt-out)
 import "./tools/editTools"; // registers the real "write_file" (openBesidePath)
@@ -177,7 +177,10 @@ test.each(["running", "completed"])(
 );
 
 test("is memoized ignoring turn identity - a fresh turn object on every streaming delta must not re-render an unrelated settled tool call", () => {
-  expect((ToolCallItem as unknown as { compare: unknown }).compare).toBe(ignoringTurn);
+  const compare = (ToolCallItem as unknown as { compare: typeof ignoringTurn }).compare;
+  const props = { item: item({ toolName: "write_file", status: "completed" }), turn, live: false };
+  expect(compare(props, { ...props, turn: { ...turn, items: [props.item, item({ id: "streaming" })] } })).toBe(true);
+  expect(compare(props, { ...props, live: true })).toBe(false);
 });
 
 const registeredItemRendererRows = [
@@ -2943,3 +2946,120 @@ test.each(
     }
   },
 );
+
+test("delegate_send suppresses Open control for self and foreign-hub peer sessions while keeping same-hub peers and delegates", () => {
+  const cases: { name: string; to: string; raw?: Record<string, unknown>; sessionRef: string; expectOpen: boolean }[] =
+    [
+      { name: "same-hub peer via local", to: "local:peer", sessionRef: "hub_a:me", expectOpen: true },
+      { name: "same-hub peer explicit", to: "hub_a:peer", sessionRef: "hub_a:me", expectOpen: true },
+      { name: "self peer local", to: "local:me", sessionRef: "local:me", expectOpen: false },
+      { name: "self peer qualified", to: "local:me", sessionRef: "hub_a:me", expectOpen: false },
+      { name: "self peer explicit", to: "hub_a:me", sessionRef: "hub_a:me", expectOpen: false },
+      { name: "foreign hub peer", to: "hub_b:peer", sessionRef: "hub_a:me", expectOpen: false },
+      { name: "local session foreign peer", to: "hub_b:peer", sessionRef: "local:me", expectOpen: true },
+      {
+        name: "delegate child target stays navigable",
+        to: "dlg_abc123",
+        raw: { action: "steered", running_in_background: true, transcript_ref: "local:child1" },
+        sessionRef: "hub_a:me",
+        expectOpen: true,
+      },
+    ];
+  for (const tc of cases) {
+    renderTools(
+      <ToolCallItem
+        item={item({
+          toolName: "delegate_send",
+          argumentsJSON: JSON.stringify({ to: tc.to, message: "ping" }),
+          raw: tc.raw,
+        })}
+        turn={turn}
+        live={false}
+        sessionRef={tc.sessionRef}
+      />,
+    );
+    const trailing = screen.queryByTestId("tool-row-trailing");
+    expect(trailing !== null, tc.name).toBe(tc.expectOpen);
+    cleanup();
+  }
+});
+
+test.each([
+  ["write_file", "Write"],
+  ["read_file", "Read"],
+  ["edit_file", "Edit"],
+])("a pending %s names the request without claiming a result or offering its file", (toolName, action) => {
+  const source = seedSourceThread("ref_a", "/home/proj");
+  const call = item({ toolName, status: "inProgress", argumentsJSON: JSON.stringify({ file_path: "review.md" }) });
+  renderTools(<ToolCallItem item={call} turn={{ ...turn, items: [call] }} live sessionRef="ref_a" />, source);
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe(`${action} requested · review.md`);
+  expect(screen.queryByRole("button", { name: /open beside/i })).toBeNull();
+});
+
+test("a structured denial is neutral and distinct from an ordinary failure and a successful retry", () => {
+  const source = seedSourceThread("ref_a", "/home/proj");
+  const call = item({
+    toolName: "write_file",
+    description: "Saving review notes",
+    status: "failed",
+    error: "blocked",
+    position: { entry: 5, item: 1 },
+    completedAtEntry: 7,
+    argumentsJSON: JSON.stringify({ file_path: "review.md" }),
+  });
+  const decision = item({
+    type: "systemMessage",
+    id: "approval",
+    position: { entry: 6, item: 0 },
+    eventKind: "approval_decision",
+    raw: { approvalDecision: { approved: false, tool: "write_file", deniedPath: "/home/proj/review.md" } },
+  });
+  const retry = {
+    ...call,
+    id: "retry",
+    position: { entry: 8, item: 1 },
+    completedAtEntry: 9,
+    status: "completed",
+    error: undefined,
+  };
+  const recorded = { ...turn, items: [call, decision, retry] };
+  renderTools(<ToolCallItem item={call} turn={recorded} live={false} sessionRef="ref_a" />, source);
+  const row = screen.getByTestId("tool-call-item");
+  expect(row.hasAttribute("data-failed")).toBe(false);
+  expect(row.hasAttribute("data-attention")).toBe(false);
+  expect(screen.getByRole("button", { name: "Denied Saving review notes" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Write denied · review.md" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /open beside/i })).toBeNull();
+  cleanup();
+  renderTools(<ToolCallItem item={retry} turn={recorded} live={false} sessionRef="ref_a" />, source);
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe("Wrote review.md");
+  expect(screen.getByRole("button", { name: /open beside/i })).toBeTruthy();
+  cleanup();
+  const other = { ...call, argumentsJSON: JSON.stringify({ file_path: "other.md" }) };
+  renderTools(
+    <ToolCallItem item={other} turn={{ ...turn, items: [other, decision] }} live={false} sessionRef="ref_a" />,
+    source,
+  );
+  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe("true");
+  expect(screen.getByTestId("tool-row-summary").textContent).not.toContain("Wrote");
+  expect(screen.queryByRole("button", { name: /open beside/i })).toBeNull();
+});
+
+test("Custom with only calls shows a usable summary without its intent", () => {
+  registerToolRenderer({ match: "calls_only", summary: () => "Ran tests", body: () => <div>output</div> });
+  renderWithConfig(
+    makeTranscriptDisplayConfig({
+      kind: "custom",
+      toolIntent: false,
+      toolCalls: true,
+      reasoning: false,
+      expandByDefault: false,
+      thinkingOpenByDefault: false,
+    }),
+    item({ id: "calls_only", toolName: "calls_only", description: "Checking the change" }),
+  );
+  expect(screen.queryByText("Checking the change")).toBeNull();
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe("Ran tests");
+  fireEvent.click(screen.getByTestId("tool-row-trigger"));
+  expect(screen.getByText("output")).toBeTruthy();
+});

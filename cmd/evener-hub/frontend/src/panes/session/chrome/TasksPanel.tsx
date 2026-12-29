@@ -186,6 +186,7 @@ function TaskPromptDisclosure({ task, sessionRef }: { task: TaskRow; sessionRef:
   return (
     <Disclosure
       id={id}
+      variant="quiet"
       data-testid="task-prompt"
       summary={
         <span className={CLASS.promptSummary} data-testid="task-prompt-summary">
@@ -340,6 +341,7 @@ function TaskListGroups({ rows, sessionRef }: { rows: TaskRow[]; sessionRef: str
                   {cancelled > 0 ? `${cancelled} cancelled ${cancelled === 1 ? "task" : "tasks"}` : null}
                 </span>
               }
+              variant="quiet"
               data-testid="task-settled-group"
             >
               <ul className={CLASS.list}>
@@ -473,7 +475,7 @@ export function TasksPanelBody({ sessionRef, model, showSummary = true }: TasksP
           </div>
         )}
         {rows.length === 0 ? (
-          <EmptyState title="No tasks yet" hint="The agent's task list is empty for this session." reason="empty" />
+          <EmptyState title="No tasks yet" size="compact" reason="empty" />
         ) : (
           <TaskListGroups rows={rows} sessionRef={sessionRef} />
         )}

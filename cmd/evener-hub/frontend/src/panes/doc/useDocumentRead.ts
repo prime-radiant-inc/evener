@@ -43,6 +43,7 @@ export function useDocumentRead(
   reopen: number,
   visible: boolean,
   port: DocPort = browserDocPort,
+  watchChanges = false,
 ): DocumentReadState {
   const identity = JSON.stringify([session, port.origin, reference]);
   const [publication, setPublication] = useState<Publication>();
@@ -61,7 +62,12 @@ export function useDocumentRead(
   }, [session, reference, port, identity, visible]);
 
   useLayoutEffect(() => {
+    // Shell commands and other editors can change a file without producing
+    // an edit notification. Recheck visible mutable text after a successful
+    // read, never superseding a slow read or the demand owner's retry loop.
+    let recheck: ReturnType<typeof setTimeout> | undefined;
     const owner = createDocumentReadDemand(async (attempt) => {
+      clearTimeout(recheck);
       const captured = current.current;
       const canPublish = () => attempt.isCurrent() && current.current.identity === captured.identity;
       const publish = (next: Omit<Publication, "identity">, preserve = false) => {
@@ -78,6 +84,10 @@ export function useDocumentRead(
             expectedSha: captured.reference.expectedSha,
           });
           publish({ content });
+          if (watchChanges && canPublish() && !content.binary && !isImagePath(captured.reference.path) &&
+              captured.reference.expectedSha === undefined && captured.reference.root !== "attached") {
+            recheck = setTimeout(()=>{ if(canPublish()) owner.refresh(); }, 3000);
+          }
           return { outcome: "success", content };
         } catch (error) {
           const errorKind = error instanceof DocFileError ? error.kind : "error";
@@ -187,6 +197,7 @@ export function useDocumentRead(
     document.addEventListener("visibilitychange", updateActive);
     updateActive();
     return () => {
+      clearTimeout(recheck);
       owner.dispose();
       demand.current = undefined;
       unsubscribeConnection();
@@ -194,7 +205,7 @@ export function useDocumentRead(
       document.removeEventListener("visibilitychange", updateActive);
       abandonImage.current?.();
     };
-  }, []);
+  }, [watchChanges]);
 
   useLayoutEffect(() => {
     const owner = demand.current;

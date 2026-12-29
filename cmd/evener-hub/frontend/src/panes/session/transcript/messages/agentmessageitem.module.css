@@ -1,197 +1,152 @@
-/* Layout/spacing only - prose typography is owned entirely by Markdown's
- * stylesheet (shared by the live and settled paths). The speaker header's
- * typography lives in speakerheader.module.css; the streaming caret is this
- * file's other exception (see .stream below).
- *
- * Agent prose reads at the shared prose step, like the user's own text
- * (tiered-density spec, 2026-07-27): the hierarchy against the user's
- * ink-mid text is carried by CONTRAST alone (Markdown's root is --ink-hi).
- * The earlier pane-title size bump fired on every mid-turn narrative
- * fragment, dozens per session, and cancelled itself. */
+/* The entire column belongs to the text,
+ * so an opening paragraph and a continuation always start on the same edge. */
 .message {
-  /* One rhythm step inside an exchange: consecutive agent fragments stack
-   * tight. The larger steps live on the user message (exchange) and the
-   * turn separator (group). */
-  padding: var(--rhythm-line) 0;
-  /* Containing block for the mid-exchange .stamp's out-of-flow rail
-   * position (see below). */
   position: relative;
+  padding: var(--space-2) 0 var(--space-3);
 }
 
-/* The agent's answer is the document, not a bubble (typography-spacing-
- * critique-2026-09-06 R9, revising the 2026-07-30 chat-bubbles decision for
- * the agent side only): with the column bounded to --session-measure the
- * neutral wash stopped doing any work and read as a slab behind every
- * paragraph. The user's own words keep their accent wash
- * (usermessageitem.module.css) - short, and helped by a shape. The wrapper
- * survives as the prose's layout box: full column width, one rhythm step of
- * vertical padding, no fill, no radius. */
-.bubble {
-  align-self: stretch;
-  width: 100%;
-  /* Bounded by the column (--session-measure on body), never by a
-   * percentage of the pane: 92% of a full-bleed pane measured 149
-   * characters per line at 1440 (typography-spacing-critique-2026-09-06). */
-  max-width: 100%;
-  padding: var(--rhythm-line) 0;
-  /* The transcript's reading surface: the Markdown root composes with its
-   * host (1em fallback), so pin the shared prose step here, on the bubble
-   * both the live and the settled prose share - without it agent prose
-   * falls to the ambient body step. Steps above prose stay forbidden (see
-   * this file's header). */
-  --prose-font-size: var(--font-size-prose);
-}
-
-/* Continuation fragments (no avatar, no header) follow a tool run or a
- * thought: one item step above them separates the prose from the row it
- * continues from. */
-.continuation {
-  margin-top: var(--rhythm-item);
-}
-
-/* The terminal wash (option B): the exchange-concluding fragment only - the
- * last text-bearing settled agentMessage before the next userMessage or the
- * transcript end (exchangeClosers.ts). The fill is the 2026-07-30
- * chat-bubbles value (color-mix over --ink-mid), NOT a surface token: in the
- * light theme --surface-1 and --surface-2 measure identical to the pane, so
- * a surface token would vanish exactly where the transcript is densest.
- * Padding is the chat-bubble measure (space-2/space-3), not the flat
- * bubble's rhythm step: the wash needs inner space, so a terminal fragment
- * stands slightly taller than a flat one by design. */
-.terminal {
-  background: color-mix(in oklab, var(--ink-mid) 6%, transparent);
-  border-radius: var(--radius-pane);
-  padding: var(--space-2) var(--space-3);
-}
-
-
-/* Exchange openers only: the item becomes a flex row [avatar][column]. The
- * gap with the 24px avatar makes the 34px content column TurnBlock's gutter
- * indents to, so the opener's prose and every mid-exchange row share one
- * vertical edge. The gap inherits the transcript's one geometry definition,
- * --speaker-gap, declared on .turn in turnblock.module.css - not a local
- * literal that happens to match a constant elsewhere - so the 24+10=34
- * arithmetic can never silently drift between this avatar row and the
- * gutter's indent rule. The (, 10px) fallback is for the "Intent" focused
- * view (session.module.css's .focusedTranscript branch), which renders this
- * item directly, never under .turn - the two are sibling branches of the
- * same VirtualList row (Session.tsx), so there is no ancestor there to
- * inherit the custom property from (kata T9). Mid-exchange items never take
- * this class - they render as a bare .message and the gutter aligns them.
- * The header is a flex row at every width (spec decision 4): the avatar
- * simply stays inline, so there is no breakpoint here. */
 .opener {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--speaker-gap);
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 6px var(--space-2);
+  align-items: center;
 }
 
 .column {
-  flex: 1 1 auto;
-  min-width: 0; /* let long prose/code shrink instead of overflowing the row */
+  display: contents;
 }
 
-/* One rhythm step between the shared speaker header and the prose below. */
 .speakerSpacing {
-  margin-bottom: var(--rhythm-line);
+  margin: 0;
 }
 
-/* The mid-exchange fragment's relative time is a margin note, not a caption
- * line (Jesse, 2026-09-08): rendered as its own line above the prose it used
- * to add a row of vertical height to every fragment. The BASE treatment,
- * applying at every width (so no fractional viewport can fall between two
- * media queries onto an unstyled span): in flow on its own line AFTER the
- * bubble (DOM order), right-justified, italic, snug under the content it
- * times. */
+.bubble {
+  grid-column: 1 / -1;
+  width: 100%;
+  min-width: 0;
+  --prose-font-size: calc(16px * var(--font-scale));
+  --line-height-prose: calc(1.55 * var(--density-scale, 1));
+  --markdown-heading-size: 1.13em;
+  --markdown-strong-weight: 660;
+  letter-spacing: -0.008em;
+}
+
+.continuation {
+  padding-top: var(--space-1);
+}
+
+.terminal {
+  padding-bottom: var(--space-1);
+}
+
+/* Keep the timestamp in the accessible reading order without an extra
+ * caption or a second clock hanging in the outer margin. */
 .stamp {
-  display: block;
-  text-align: right;
-  font-style: italic;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
 }
 
-/* When the transcript list has room, the stamp leaves the flow and becomes a
- * right-margin note: absolute against .message, whose right edge IS the
- * transcript column's right edge on mid-exchange rows (runContent pads only
- * the left) - one gap step outside the column, aligned with the first prose
- * line, adding no vertical height. The top offset is message padding
- * (--rhythm-line) + the continuation bubble's --rhythm-item top margin +
- * bubble padding (--rhythm-line).
- *
- * The query is CONTAINER-based (the virtual list's .root is the nearest
- * query container), never viewport-based: a window-wide dock split narrows
- * the pane without narrowing the window, and a viewport media query would
- * leave the flow there and let overflow-x: clip cut the stamp away
- * (roborev, PR 1041). 55rem = the 44rem measure + 11rem so each centered
- * side has ~88px for gap + stamp; where the container is narrower the base
- * in-flow treatment simply stays. A surface with no query container (a bare
- * harness) never matches and keeps the base too. */
-@container (min-width: 55rem) {
-  .stamp {
-    position: absolute;
-    top: calc(var(--rhythm-item) + 2 * var(--rhythm-line));
-    left: calc(100% + var(--space-3));
-    white-space: nowrap;
-  }
-
-  /* A terminal continuation's rail stamp follows its first prose line:
-   * keep the message padding and continuation margin, but use the filled
-   * bubble's top padding instead of the flat bubble's line step. */
-  .message:has(.terminal) .stamp {
-    top: calc(var(--rhythm-item) + var(--rhythm-line) + var(--space-2));
-  }
-}
-
-/* The wide transcript measure (64rem column) eats the margin the 55rem
- * floor counts on; until the container is 75rem the stamp keeps the base
- * in-flow treatment. top/left are inert on a static box, but the rail's
- * nowrap is NOT - white-space applies to in-flow boxes too - so wrapping
- * is reverted explicitly alongside position. */
-@container (min-width: 55rem) and (max-width: 75rem) {
-  body[data-transcript-measure="wide"] .stamp {
-    position: static;
-    white-space: normal;
-  }
-}
-
-/* The live stream wrapper. Its only job is the streaming caret - the design
- * system's one reserved "live" motion (docs/superpowers/plans/2026-07-20-
- * webui-rewrite-wave2-design-system.md, Motion: "streaming caret blink").
- * The live path renders the Markdown widget, so the caret cannot ride
- * StreamingText's .live class anymore; it reattaches here as an inline
- * ::after inside the markdown root's LAST block child, which seats the bar
- * at the end of the last line of text whatever block that is (paragraph,
- * heading, list). The bar and its blink are the shared caret recipe
- * (styles/motion.module.css), the same one StreamingText uses; currentColor for the same reason its comment records -
- * streaming is not an attention state. The wrapper exists ONLY in the live
- * branch, so the caret can never idle on a settled message (the honest-
- * liveness rule). */
 .stream {
   composes: caretLast from "../../../../styles/motion.module.css";
 }
 
-/* Last in the file on purpose: the base .opener rule sets display: flex at
- * the same specificity, and the later declaration wins, so this block must
- * follow it (measured on a 375px phone before the move: prose in a 187px
- * column, 19 characters a line). Below the gutter breakpoint (turnblock.module.css's 700px) the opener
- * becomes a grid: the avatar and the speaker header share the first row and
- * the prose drops to a full-width second row. Measured before this: prose
- * got 260px of a 375px screen (28 characters a line) because the avatar
- * column indented the whole bubble. display: contents dissolves the column
- * so its header and bubble become the grid's own items. */
-@media (max-width: 699px) {
-  .opener {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    column-gap: var(--speaker-gap);
-    row-gap: var(--space-1);
-    align-items: center;
+.bubble :is(p, li) {
+  overflow-wrap: anywhere;
+}
+
+.message[data-live="false"] .bubble p {
+  text-wrap: pretty;
+}
+
+.bubble :is(h1, h2, h3) {
+  text-wrap: balance;
+  letter-spacing: -0.018em;
+}
+
+.bubble h1 {
+  --markdown-heading-size: 1.32em;
+}
+
+.bubble h2 {
+  --markdown-heading-size: 1.17em;
+}
+
+.bubble :is(ul, ol) > li::marker {
+  color: var(--accent-ink);
+  font-weight: var(--font-weight-semibold);
+}
+
+.bubble :is(ul, ol) > li + li {
+  margin-block-start: 0.36em;
+}
+
+.bubble a {
+  text-underline-offset: 0.16em;
+}
+
+.bubble > :last-child > :is(ul, ol, blockquote):last-child {
+  margin-bottom: 0;
+}
+
+@media (min-width: 900px) {
+  .message {
+    padding-block: 6px 10px;
   }
 
-  .opener > .column {
-    display: contents;
+  .continuation {
+    padding-block-start: 0;
   }
 
-  .opener .bubble {
-    grid-column: 1 / -1;
+  .bubble {
+    letter-spacing: -0.009em;
   }
+
+  .bubble :is(h1, h2, h3) {
+    font-weight: 660;
+    line-height: 1.34;
+  }
+}
+
+/* Keep short identifiers legible in flowing text and leave code blocks alone. */
+.bubble :is(p, li, blockquote, td, th) > code {
+  background: var(--surface-inset);
+  border: 0;
+  border-radius: 4px;
+  padding: 0.06em 0.25em;
+  letter-spacing: 0;
+  font-size: 0.875em;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
+  box-decoration-break: clone;
+
+  /* Linking is incremental. Keep the same text width when the file
+   * becomes a link so the paragraph does not jump. */
+  &:has(> a) {background:transparent;}
+  & > a {text-decoration-thickness:1px;}
+}
+
+/* Short comparisons should be easy to scan. The Markdown widget handles
+ * wider tables and its narrow viewport reflow from five columns onward. */
+.bubble table:not(:has(th:nth-child(5))) {
+  width: auto;
+  min-width: min(28rem, 100%);
+  max-width: 100%;
+  font-size: calc(14px * var(--font-scale));
+  line-height: 1.45;
+  border-top: 0;
+  letter-spacing: 0;
+
+  & :is(th, td) { padding: 7px 8px; }
+
+  & th {
+    background: var(--surface-inset);
+    font-size: calc(13px * var(--font-scale));
+    border-bottom: 1px solid var(--edge);
+  }
+
+  & tr:hover td { background: var(--hover-1); }
 }

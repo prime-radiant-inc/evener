@@ -278,7 +278,7 @@ export function MobileSettingRows({
         />
         <MobileSettingRow
           label="Working directory"
-          value={cwd === "" ? "(default)" : cwd}
+          value={cwd === "" ? "Choose a folder" : cwd}
           onClick={() => open("Working directory")}
           expanded={openPicker === "Working directory"}
           wrap

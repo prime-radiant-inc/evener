@@ -1,0 +1,95 @@
+.links {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.links > div > div:has([role="radiogroup"]) {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  align-items: stretch;
+  gap: 10px;
+}
+
+.links input[type="search"] {
+  width: 100%;
+  min-height: var(--tap-min, 36px);
+  padding: 9px 12px;
+  border: none;
+  box-shadow: none;
+  background: var(--surface-inset);
+  font-size: max(var(--font-size-control),var(--font-size-activity));
+}
+
+.links input[type="search"]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.links [role="radiogroup"] {
+  width: 100%;
+  box-shadow: none;
+  background: var(--surface-inset);
+  border: none;
+  border-radius: var(--radius-control);
+}
+
+.links [role="radiogroup"] > span {
+  border: none;
+  border-radius: 6px;
+  box-shadow: none;
+}
+
+.links [role="radio"] {
+  font-size: var(--font-size-ui);
+  min-height: var(--tap-min, 28px);
+}
+
+
+.links [data-link-url] > :is(a, div) {
+  min-width: 0;
+  padding-block: 10px;
+  font-size: var(--font-size-activity);
+}
+
+.links [data-link-url] > a {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto;
+  gap: 3px 8px;
+}
+
+.links [data-link-url] > a > span:first-child {
+  color: var(--accent-ink);
+  font-weight: 570;
+}
+
+.links [data-link-url] > a[data-link-host]::after {
+  grid-column: 1 / -1;
+  content: attr(data-link-host) / "";
+  font: 400 var(--font-size-caption)/1.5 var(--font-sans);
+  color: var(--ink-mid);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.links h3 {
+  font: 620 var(--font-size-activity)/1.45 var(--font-sans);
+  text-transform: none;
+  color: var(--ink-hi);
+  letter-spacing: -.01em;
+}
+
+
+.links [data-testid="session-links-destination"] {
+  margin: 0;
+  padding: 10px 12px;
+  bottom: 0;
+  border: none;
+  border-radius: var(--radius-control);
+  background: var(--surface-inset);
+}
+
+.links [data-link-url] time {
+  white-space: nowrap;
+}
+

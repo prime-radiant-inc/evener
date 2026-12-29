@@ -1107,7 +1107,7 @@ describe("TranscriptBody", () => {
 
     const group = screen.getAllByTestId("intent-group");
     expect(group).toHaveLength(1);
-    expect(group[0]?.textContent).toContain("3 actions");
+    expect(group[0]?.textContent).toContain("3 steps");
     expect(group[0]?.textContent).toContain("One");
     expect(group[0]?.textContent).toContain("Two");
     expect(group[0]?.textContent).toContain("Three");
@@ -1172,7 +1172,7 @@ describe("TranscriptBody", () => {
     expect(group.closest('[data-testid="transcript-row"]')).toBe(row);
     expect(row.getAttribute("data-row-id")).toBe(rowId);
     expect(screen.getByTestId("intent-group")).toBe(group);
-    expect(group.textContent).toContain("3 actions");
+    expect(group.textContent).toContain("3 steps");
     expect(group.hasAttribute("open")).toBe(false);
   });
 
@@ -1399,7 +1399,7 @@ describe("TranscriptBody", () => {
     const groups = screen.getAllByTestId("intent-group");
     expect(groups).toHaveLength(3);
     expect(groups.map((group) => group.textContent)).toEqual(
-      expect.arrayContaining(["1 actionSolo", "1 actionAfter message", "1 actionAfter critical"]),
+      expect.arrayContaining(["1 stepSolo", "1 stepAfter message", "1 stepAfter critical"]),
     );
     expect(screen.getByTestId("warning-item")).toBeTruthy();
   });
@@ -1417,7 +1417,7 @@ describe("TranscriptBody", () => {
     const groups = screen.getAllByTestId("intent-group");
     expect(groups).toHaveLength(2);
     expect(groups[0]?.textContent).toContain("Local intent");
-    expect(groups[1]?.textContent).toContain("2 actions");
+    expect(groups[1]?.textContent).toContain("2 steps");
     expect(groups[1]?.textContent).toContain("Cross A");
     expect(groups[1]?.textContent).toContain("Cross B");
     expect(screen.getByTestId("warning-item")).toBeTruthy();

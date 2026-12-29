@@ -83,6 +83,10 @@ export function AgentRow({
   omitSubagentWait = false,
   trailingAction,
   anchorId,
+  treeDepth,
+  treeParent,
+  current,
+  currentInside,
 }: {
   sub: SessionDelegate;
   onDrill?: () => void;
@@ -90,6 +94,10 @@ export function AgentRow({
   omitSubagentWait?: boolean;
   trailingAction?: ReactNode;
   anchorId?: string;
+  treeDepth?: number;
+  treeParent?: string;
+  current?: boolean;
+  currentInside?: string;
 }) {
   const successful = agentIsSuccessful(sub);
   const failed = sub.terminal ? isFailedDelegateOutcome(sub.outcome) : false;
@@ -101,27 +109,36 @@ export function AgentRow({
   const name = delegateRowName(sub);
   const commonProps = {
     variant: "plain" as const,
-    "aria-description": wait || status,
+    "aria-description":
+      treeDepth === undefined
+        ? wait || status
+        : [`Level ${treeDepth + 1}`, treeParent && `under ${treeParent}`, wait || status].filter(Boolean).join(", "),
     leading: (
       <span className={CLASS.rowGlyph}>
         <SubagentDot delegate={sub} now={now} labeled />
       </span>
     ),
     label: (
-      <span title={`${name} · ${status}`}>
+      <span data-agent-name="" title={`${name} · ${status}`}>
         <RowStatus wireStatus={sub.status} />
         {name}
       </span>
     ),
-    chips: <ActivityTime value={agentActivityTime(sub)} now={now} />,
+    "aria-current": current || undefined,
+    "data-agent-depth": treeDepth,
+    chips:
+      treeDepth !== undefined && !sub.terminal ? undefined : <ActivityTime value={agentActivityTime(sub)} now={now} />,
     // The intent replaces the status word here; the label's title keeps the
     // word reachable, JobRow's pattern for a value the meta line hides.
-    meta:
-      successful || work === "" ? undefined : (
-        <span data-activity-meta data-failed={failed || undefined}>
-          {work}
-        </span>
-      ),
+    meta: currentInside ? (
+      <span title={work} data-activity-meta data-current-inside="">
+        Current agent · {currentInside}
+      </span>
+    ) : successful || work === "" ? undefined : (
+      <span title={work} data-activity-meta data-failed={failed || undefined}>
+        {work}
+      </span>
+    ),
     "data-activity-anchor": anchorId ?? activityNodeID({ ...sub, kind: "delegate" }),
   };
   return onDrill ? (
@@ -189,11 +206,11 @@ export function WatchRow({ row, now, viewing }: { row: ActivityWatchRow; now: nu
             leading={<WatchGlyph className={CLASS.watchGlyph} testId={`sidebar-watch-${watch.watch.id}`} />}
             label={<span title={watchName(watch)}>{watchName(watch)}</span>}
             chips={<ActivityTime value={watchActivityTime(watch)} now={now} />}
-            meta={watchMeta(watch, now)}
+            meta={watchMeta(watch, now).replace(/^ended: completed\b/, "Completed")}
           />
         }
       >
-        <ActivityWatchDetail row={row} now={now} viewing={viewing} />
+        <ActivityWatchDetail underSummary row={row} now={now} viewing={viewing} />
       </Disclosure>
     </div>
   );

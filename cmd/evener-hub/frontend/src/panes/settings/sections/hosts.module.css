@@ -64,3 +64,9 @@
   border: none;
   border-top: 1px solid var(--edge);
 }
+.hostIntro {display:flex;align-items:center;justify-content:space-between;gap:16px;}
+.hostIntro p {color:var(--ink-mid);max-width:48ch;margin:6px 0 0;font-size:var(--font-size-activity);}
+.hostIntro button {flex:none;}
+@container settingsContent (max-width: 510px) {
+  .hostIntro{flex-direction:column;align-items:flex-start}
+}

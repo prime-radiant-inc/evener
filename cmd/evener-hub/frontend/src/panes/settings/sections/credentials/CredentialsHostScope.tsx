@@ -34,12 +34,12 @@ import { Button, EmptyState, InlineNotice, type InlineNoticeProps, Skeleton } fr
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { HostPicker } from "../../HostPicker";
 import { useSettingsHost } from "../../settingsHost";
-import { Diagnostics } from "../diagnostics";
 import styles from "./CredentialsHostScope.module.css";
 import { CredentialsSection } from "./CredentialsSection";
 import type { FormError } from "./formError";
 import { DeviceCodeDialog } from "./oauthDialogs";
 import { ProviderInstanceGroups } from "./ProviderInstanceGroups";
+import { ProviderWarnings } from "./ProviderWarnings";
 import { useEditorLifetime } from "./useEditorLifetime";
 
 const CLASS = {
@@ -267,7 +267,7 @@ function RemoteHostInstances({
         </p>
         {/* The host's own load warnings: a partial listing must say so rather than
             read as a complete one. */}
-        {!unverifiable && verified && <Diagnostics diagnostics={state.diagnostics} />}
+        {!unverifiable && verified && <ProviderWarnings diagnostics={state.diagnostics} />}
         {/* An error is an answer: the skeleton is for "nothing, and no failure,
             yet" - beside a refusal it would read as "still working". */}
         {/* A failure is an answer the user can act on: re-read the host (and the

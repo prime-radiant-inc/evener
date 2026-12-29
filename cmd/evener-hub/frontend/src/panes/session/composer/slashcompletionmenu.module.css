@@ -9,55 +9,92 @@
 .menu {
   composes: panel from "../../../styles/floatingSurface.module.css";
   position: absolute;
-  bottom: calc(100% + var(--space-1));
+  bottom: calc(100% + 6px);
   left: 0;
   right: 0;
   z-index: var(--z-menu);
-  max-height: 220px;
-  overflow-y: auto;
+  container: completion / inline-size;
+  /* Whole rows at standard text size, with a hard cap for short screens. */
+  box-sizing: border-box;
+  max-height: min(calc(7 * 36px + 2 * var(--space-1)), 40dvh);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  margin: 0;
+  gap: 0;
   padding: var(--space-1);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scroll-padding: var(--space-1);
 }
-
 .option {
   composes: choice from "../../../styles/floatingSurface.module.css";
-  display: flex;
-  align-items: baseline;
-  gap: var(--space-2);
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 2px 12px;
   width: 100%;
   box-sizing: border-box;
-  padding: var(--space-2);
-  border: none;
+  min-height: var(--choice-height);
+  flex: none;
+  align-items: center;
+  padding: 6px var(--choice-pad);
   border-radius: var(--radius-control);
-  background: transparent;
-  color: var(--ink-hi);
-  font-family: var(--font-sans);
-  font-size: var(--font-size-ui);
   text-align: left;
+  background: transparent;
   cursor: pointer;
-  min-width: 0;
 }
-
 .option:hover {
   background: var(--hover-1);
 }
-
 .optionActive {
-  background: var(--hover-2);
+  background: color-mix(in srgb, var(--accent) 9%, var(--paper));
 }
-
 .name {
-  flex: none;
-  font-family: var(--font-mono);
   color: var(--ink-hi);
+  font-family: var(--font-mono);
+  font-weight: 550;
+  font-size: var(--choice-size);
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
-
+.optionActive .name {
+  color: var(--accent-ink);
+}
 .hint {
   composes: helpCaption from "../../../styles/help.module.css";
-  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
-  composes: truncate from "../../../styles/text.module.css";
-  flex: 1 1 auto;
-  min-width: 0;
+  font-size: var(--font-size-ui);
+  line-height: 1.4;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.optionActive .hint {
+  -webkit-line-clamp: 4;
+  text-wrap: pretty;
+}
+.option:only-child .hint {
+  -webkit-line-clamp: unset;
+}
+@media (max-width: 899px), (any-pointer: coarse) {
+  .menu {
+    max-height: min(calc(6 * 44px + 2 * var(--space-1)), 40dvh);
+  }
+  .option {
+    min-height: 44px;
+  }
+}
+
+@container (max-width: 485px) {
+  .menu {
+    max-height: min(calc(5 * 52px + 2 * var(--space-1)), 40dvh);
+  }
+}
+@container completion (max-width: 475px) {
+  .option {
+    grid-template-columns: minmax(0, 1fr);
+    min-height: 52px;
+  }
 }

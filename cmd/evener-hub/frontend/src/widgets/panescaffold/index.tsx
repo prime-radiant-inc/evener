@@ -8,8 +8,12 @@ export interface PaneScaffoldProps {
   /** The pane's heading. Omitted by panes whose host already labels them
    * (the cascade: its tab label carries the selected conversation). */
   title?: string;
+  projectName?: string;
+  host?: string;
   paneId?: string;
   publishTabTitle?: boolean;
+  /** Optional identifying detail for a tab and its open-tabs menu. */
+  tabTitle?: string;
   focused?: boolean;
   focusSelector?: string;
   scaffoldMarker?: string;
@@ -55,8 +59,11 @@ const BODY_CLASS_NAME = {
  */
 export function PaneScaffold({
   title,
+  projectName,
+  host,
   paneId,
   publishTabTitle = true,
+  tabTitle = title,
   focused = true,
   focusSelector,
   scaffoldMarker,
@@ -86,9 +93,9 @@ export function PaneScaffold({
   // A different registered tab label keeps its own title owner.
   useEffect(() => {
     if (paneId === undefined || !publishTabTitle) return;
-    chromeStore.getState().setPaneTitleFor(paneId, title ?? null);
+    chromeStore.getState().setPaneTitleFor(paneId, tabTitle ?? null);
     return () => chromeStore.getState().setPaneTitleFor(paneId, null);
-  }, [paneId, title, publishTabTitle]);
+  }, [paneId, tabTitle, publishTabTitle]);
 
   const paneRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -140,6 +147,13 @@ export function PaneScaffold({
         <div className={CLASS.header}>
           {title !== undefined && (
             <h2 className={CLASS.title}>
+              {host && <span className="sessionHost">{host}</span>}
+              {projectName && (
+                <span className="harborProject" aria-hidden="true">
+                  {projectName}
+                  <span>/</span>
+                </span>
+              )}
               {mobileTitle === undefined ? (
                 title
               ) : (
@@ -155,7 +169,7 @@ export function PaneScaffold({
             </h2>
           )}
           {cadence !== undefined && (
-            <div className={CLASS.cadenceSlot} data-testid="pane-cadence-slot">
+            <div className={CLASS.cadenceSlot} data-pane-cadence="" data-testid="pane-cadence-slot">
               {cadence}
             </div>
           )}

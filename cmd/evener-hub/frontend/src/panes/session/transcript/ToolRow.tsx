@@ -157,6 +157,7 @@ export interface ToolRowProps {
    * every tool read like a terminal. */
   monoSummary?: boolean;
   failed: boolean;
+  intentLabelPrefix?: string;
   /** A nonzero exit code on an otherwise-clean call: the row draws the small
    * inline exit mark instead of a failure (Jesse, 2026-10-16). Set only when
    * the call is NOT failed - the two never both apply to one row. */
@@ -538,6 +539,7 @@ export function ToolRow({
   icon,
   monoSummary,
   failed,
+  intentLabelPrefix,
   exitCode,
   expandable,
   expanded,
@@ -988,7 +990,7 @@ export function ToolRow({
               className={`${CLASS.trigger} ${CLASS.intentOverlayTrigger}`}
               aria-expanded={triggerExpanded}
               aria-controls={triggerControls}
-              aria-label={`${failed ? "Failed " : ""}${statedIntent}`}
+              aria-label={`${failed ? "Failed " : intentLabelPrefix ? `${intentLabelPrefix} ` : ""}${statedIntent}`}
               aria-describedby={hasStatus ? statusId : undefined}
               onClick={triggerOnClick}
             />
@@ -1020,6 +1022,7 @@ export function ToolRow({
           className={CLASS.trigger}
           aria-expanded={triggerExpanded}
           aria-controls={triggerControls}
+          aria-label={intentLabelPrefix ? `${intentLabelPrefix} ${statedIntent}` : undefined}
           onClick={triggerOnClick}
         >
           <RowLead leading={leadingIconNode} exit={exitNode} status={statusNode} />

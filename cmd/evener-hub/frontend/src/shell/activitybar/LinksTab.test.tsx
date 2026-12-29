@@ -70,5 +70,5 @@ test("LinksTab stays pending while the thread model is an unconfirmed cached pre
     }));
   });
 
-  expect(screen.getByRole("link", { name: /PR #8322/ })).toBeTruthy();
+  expect(screen.getByRole("link", { name: /PR #8322/ }).getAttribute("data-link-host")).toBe("github.com");
 });

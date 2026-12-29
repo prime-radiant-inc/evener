@@ -148,15 +148,14 @@ export function deriveCascadePath(params: SessionZoomParams, context: SessionAct
   return { ancestryKnown: true, scopes };
 }
 
-/** The scopes rendered in the cascade track. A live origin conversation never
- * renders — its pane is already on screen — so both its readable column and
- * its spine are removed from the track. Without a live origin every scope
- * renders. */
+/** The accordion begins below the launching conversation. Hydrating a
+ * nested launch adds earlier ancestors to the path for navigation only.
+ * A detached path still has an owner followed by its delegates. Keep a
+ * lone leaf when ancestry has not loaded yet. */
 export function renderedScopes(scopes: CascadeScope[], originRef: string | null): CascadeScope[] {
-  // The early return is an identity-preserving fast path: with no live origin
-  // the caller keeps the same array reference, not a filtered copy.
-  if (originRef === null) return scopes;
-  return scopes.filter((scope) => scope.requestedRef !== originRef);
+  const origin = scopes.findIndex((scope) => scope.requestedRef === originRef);
+  if (origin >= 0) return scopes.slice(origin + 1);
+  return scopes.length > 1 ? scopes.slice(1) : scopes;
 }
 
 /** The index of the first readable scope in the cascade track, over the full

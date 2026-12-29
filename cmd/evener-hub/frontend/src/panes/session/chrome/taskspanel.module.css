@@ -31,7 +31,7 @@
 }
 
 .description {
-  composes: truncate from "../../../styles/text.module.css";
+  overflow-wrap: anywhere;
   font-family: var(--font-sans);
   font-size: var(--font-size-ui);
   color: var(--ink-hi);
@@ -82,7 +82,7 @@
 .statusWord {
   composes: rowTime from "./activitytime.module.css";
   /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
-  composes: truncate from "../../../styles/text.module.css";
+  overflow-wrap: anywhere;
   font-family: var(--font-sans);
   /* The word is untrusted and unbounded: cap it rather than let it squeeze
    * the description and time out of the row. */
@@ -102,7 +102,7 @@
 }
 
 .latestText {
-  composes: truncate from "../../../styles/text.module.css";
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 
@@ -180,10 +180,17 @@
 }
 
 .promptPreview {
-  composes: truncate from "../../../styles/text.module.css";
+  overflow-wrap: anywhere;
   flex: 1;
   min-width: 0;
   color: var(--ink-low);
+}
+
+/* Markdown has a block wrapper. Keep it inline so truncation applies to
+ * the text run, not a clipped full-width child. */
+.promptPreview > :first-child {
+  display: inline;
+  white-space: inherit;
 }
 
 /* Flatten the Markdown widget's block structure into the single preview
@@ -233,7 +240,6 @@
 .notesRail {
   margin: 0 0 0 3px;
   padding: 0 0 0 var(--space-3);
-  border-left: 2px solid var(--edge);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);

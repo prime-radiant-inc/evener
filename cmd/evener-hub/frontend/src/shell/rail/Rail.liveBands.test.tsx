@@ -398,7 +398,7 @@ function questionSessions(): NavigationSessionSummary[] {
   ];
 }
 
-test("a pending question's row says its usable words on the phone and its word above the phone's width", async () => {
+test("a pending question's row shows the question text on phone and desktop", async () => {
   const restoreViewport = installMobileViewport();
   const phone = await mountRail({ live: questionSessions() });
   try {
@@ -414,13 +414,11 @@ test("a pending question's row says its usable words on the phone and its word a
     restoreViewport();
     resetMobileViewportForTests();
   }
-  // The desktop rail is unchanged: the carried question never reaches it, so
-  // all three rows read the same word.
   await mountRail({ live: questionSessions() });
-  expect(whyText("local:asked")).toBe(whyText("local:unnamed"));
-  expect(whyText("local:blank")).toBe(whyText("local:asked"));
-  expect(whyText("local:asked")).not.toBe(ASKED);
-  expect(whyFor("local:asked").dataset.hue).toBe("attention");
+  expect(whyText("local:asked")).toBe(ASKED);
+  expect(whyText("local:blank")).toBe(whyText("local:unnamed"));
+  expect(whyFor("local:blank").dataset.hue).toBe("attention");
+  expect(whyFor("local:asked").dataset.hue).toBeUndefined();
 });
 
 test.each([
@@ -469,15 +467,20 @@ test.each([
       expect(row.getAllByTestId("rail-row-time")).toHaveLength(1);
       expect(target.queryByTestId("rail-row-time") !== null).toBe(threeLine);
       expect(target.queryByText(project) !== null).toBe(threeLine && entry === asked);
-      expect(target.queryByText(ASKED) !== null).toBe((flat || layout !== "desktop") && entry === asked);
+      expect(target.queryByText(ASKED) !== null).toBe(entry === asked);
       if (threeLine) {
         const status = target.getByTestId("rail-row-status");
         const inStatus = within(status);
         // Every three-line session row keeps a status word rather than a blank line.
         expect(inStatus.getByTestId("rail-row-why-text").dataset.whyKind).toBe(entry === asked ? "reason" : "state");
         if (entry === asked) {
-          expect(inStatus.queryByTestId("rail-row-why-host")).toBeNull();
-          expect(target.getByTestId("rail-row-why-host").textContent).toBe(remote.label);
+          // Online Live rows pair the remote host with its project in
+          // the status line. Neither should repeat in the age metadata.
+          const host = inStatus.getByTestId("rail-row-why-host");
+          expect(host.textContent).toBe(remote.label);
+          expect(host.parentElement).toBe(inStatus.getByText(project).parentElement);
+          expect(target.getByTestId("rail-row-why-host")).toBe(host);
+          expect(target.getByText(project)).toBe(inStatus.getByText(project));
         }
       }
     }

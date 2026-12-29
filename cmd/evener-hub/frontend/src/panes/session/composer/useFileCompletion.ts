@@ -272,6 +272,7 @@ export function useFileCompletion({
     items,
     open,
     showLoader,
+    waitingForRows,
     truncated: snapshot.truncated,
     activeIndex,
     activeId,

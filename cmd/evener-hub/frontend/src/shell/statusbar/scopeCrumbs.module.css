@@ -59,3 +59,95 @@
   -webkit-line-clamp: 2;
   overflow: hidden;
 }
+
+
+.phoneName,.currentName {
+ display:flex;
+ align-items:center;
+ min-height:24px;
+ font-size:calc(16px * var(--font-scale));
+ font-weight:600;
+ letter-spacing:-.02em;
+}
+.phoneName {min-height:44px}
+.agentPath {position:relative;min-width:0;padding-inline:4px}
+.agentPath span,.phoneName span {
+ min-width:0;
+ overflow:hidden;
+ text-overflow:ellipsis;
+ white-space:nowrap;
+}
+.trail {
+ display:flex;
+ align-items:center;
+ gap:3px;
+ color:var(--ink-mid);
+ font-size:var(--font-size-ui);
+ font-weight:450;
+}
+.trail > svg {flex:none;color:var(--ink-low)}
+.trail button,.trail summary {
+ display:flex;
+ align-items:center;
+ justify-content:center;
+ min-width:0;
+ min-height:28px;
+ padding:0 3px;
+ border:none;
+ background:transparent;
+ color:inherit;
+ font:inherit;
+ cursor:pointer;
+ border-radius:7px;
+}
+.trail > button:first-child {margin-inline-start:-3px}
+.trail > button:last-child:not(:first-child) {flex-shrink:0;max-width:45%}
+.trail > button span {
+ display:-webkit-box;
+ -webkit-box-orient:vertical;
+ -webkit-line-clamp:2;
+ line-height:1.25;
+ white-space:normal;
+ text-align:start;
+ overflow-wrap:anywhere;
+}
+.trail summary {list-style:none;width:28px}
+.trail summary::-webkit-details-marker {display:none}
+.trail :is(button,summary):hover,.trail details[open] summary {background:var(--surface-inset);color:var(--ink-hi)}
+.intermediate {
+ position:absolute;
+ inset-inline-start:0;
+ top:100%;
+ z-index:10;
+ width:min(100%,240px);
+ max-height:min(55dvh,360px);
+ overflow:auto;
+ overscroll-behavior:contain;
+ padding:5px;
+ background:var(--surface-2);
+ border:1px solid var(--edge);
+ border-radius:14px;
+ box-shadow:var(--shadow-overlay);
+}
+.intermediate button {
+ width:100%;
+ min-height:36px;
+ padding:6px 10px;
+ justify-content:flex-start;
+ color:var(--ink-hi);
+ font-size:var(--font-size-activity);
+ font-weight:500;
+}
+@media (any-pointer:coarse) {
+ .trail button,.trail summary {min-height:44px}
+ .trail summary {width:40px}
+}
+
+@media (min-width: 900px) and (pointer: fine) {
+  .trail > button span {
+    display: block;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+}

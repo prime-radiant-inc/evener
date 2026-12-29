@@ -1,71 +1,27 @@
-/* The slack-lean speaker treatment for the user's own messages
- * (docs/web-ui/specs/2026-07-29-transcript-slack-lean-messages.md, decisions
- * 1, 2, 5). No right-alignment: the whole message is one flex row - a 24px
- * avatar tile beside a content column whose first line is the speaker header
- * (avatar + "You" + clock time, actions right-anchored) - so speaker
- * identity reads as structure, the way a chat app's avatar column does.
- * Delivered user messages render white text on the brand indigo fill
- * (--accent-fill / --on-fill) in both themes; non-user callers (delegate_send
- * with speaker="agent") and provisional pending rows keep neutral surfaces.
- *
- * The exchange boundary is marked by the speaker header AND one
- * --rhythm-exchange step above the message. The 2026-07-30 ruling against
- * added margin ("dead air") was made when lines ran 150 characters and
- * every row sat 4px apart; with the column bounded to --session-measure
- * (typography-spacing-critique-2026-09-06 R2/R3) the step reads as a
- * paragraph break, not air, and it is what lets the eye find the next
- * exchange in a long session without hunting for a 24px avatar. */
+/* Match the agent byline and use the full reading width below it. */
 .message {
-  display: flex;
-  align-items: flex-start;
-  /* 24px avatar + 10px gap = the 34px content column the TurnBlock gutter
-   * indents agent-side items to (spec decision 3). 10px sits between
-   * --space-2 and --space-3 with no token of its own. The value inherits the
-   * transcript's one geometry definition, --speaker-gap, declared on .turn in
-   * turnblock.module.css - not a local literal that happens to match a
-   * constant elsewhere - so the 24+10=34 arithmetic can never silently drift
-   * between this avatar row and the gutter's indent rule. The (, 10px)
-   * fallback is for the "Intent" focused view (session.module.css's
-   * .focusedTranscript branch), which renders this item directly, never
-   * under .turn - the two are sibling branches of the same VirtualList row
-   * (Session.tsx), so there is no ancestor there to inherit the custom
-   * property from (kata T9). */
-  gap: var(--speaker-gap);
-  padding: var(--rhythm-line) 0;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: var(--space-1) var(--space-2);
+  align-items: center;
+  padding: var(--rhythm-line) 0 var(--space-3);
 }
 
-/* The exchange step belongs to the message that OPENS an exchange (the
- * default). Mid-turn user steering renders through this same view with
- * opensExchange={false} (SteeringItem.tsx): it joins work already under
- * way, so it takes no boundary spacing. */
 .message[data-opens-exchange="true"] {
   margin-top: var(--rhythm-exchange);
 }
 
-/* flex: none - the tile keeps its 24px edge when the row is squeezed; the
- * content column (which can wrap) is the row's only flexible member. */
 .avatar {
-  flex: none;
+  display: inline-flex;
 }
 
-/* flex: 1 1 auto - the column SPANS the row, it does not shrink-to-fit. It
- * must: the bubble below caps itself at 100% OF THIS COLUMN, and a
- * shrink-to-fit column is sized by the bubble in turn - a cyclic percentage
- * the browser resolves against the bubble's own max-content, so every
- * message wider than the header got its tail words wrapped even in a wide
- * window (live-DOM measurement 2026-07-30, at the old 92% cap: "commit and
- * merge" clamped to 133px in a 651px row). With the column spanning the row,
- * the cap resolves against the row width and fit-content hugs short messages
- * instead. Same
- * contract as the agent side's .column (agentmessageitem.module.css).
- * min-width: 0 - a flex item's automatic minimum size would otherwise pin the
- * column to its longest unbreakable word and defeat the text's break-word
- * wrapping. */
 .content {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  flex: 1 1 auto;
+  display: contents;
+}
+
+.body,
+.footer {
+  grid-column: 1 / -1;
   min-width: 0;
 }
 
@@ -82,7 +38,7 @@
 }
 
 /* Text and attachments share a column. Non-user callers (delegate_send) use
- * this bare neutral base; delivered user messages take the solid accent bubble
+ * this bare neutral base; delivered user messages stay flush with the transcript
  * below, and pending rows take the dashed provisional bubble. */
 .body {
   display: flex;
@@ -98,43 +54,53 @@
   --prose-font-size: var(--font-size-prose);
 }
 
-/* Delivered user messages render white text on the brand indigo fill in both
- * themes, hugging short replies and expanding up to the reading column.
- * Custom-property hooks keep nested markdown, entity links, quiet open buttons,
- * focus rings, and text selection legible on indigo while self-surfaced blocks
- * (CodeBlock, Mermaid diagrams, narrow reflowed table cards, image thumbnails)
- * paint or reset back to neutral surfaces. */
 .message[data-speaker="user"]:not(.provisional) .body {
-  align-self: flex-start;
-  justify-self: start;
-  width: fit-content;
-  padding: var(--space-2) var(--space-3);
-  background: var(--accent-fill);
-  border: 1px solid transparent;
-  border-radius: var(--radius-chip) var(--radius-pane) var(--radius-pane) var(--radius-pane);
-  box-shadow: var(--shadow-card);
-  color: var(--on-fill);
-  --markdown-ink: var(--on-fill);
-  --markdown-muted: var(--on-fill);
-  --markdown-link: var(--on-fill);
-  --markdown-edge: color-mix(in oklab, var(--on-fill) 45%, transparent);
-  --markdown-edge-strong: color-mix(in oklab, var(--on-fill) 75%, transparent);
-  --markdown-hover: color-mix(in oklab, var(--on-fill) 6%, transparent);
-  --markdown-focus-ring: var(--focus-ring-width) solid var(--on-fill);
-  --quiet-ink: var(--on-fill);
-  --quiet-hover: color-mix(in oklab, var(--on-fill) 16%, transparent);
-  --quiet-active: color-mix(in oklab, var(--on-fill) 22%, transparent);
-  --quiet-focus-ring: var(--focus-ring-width) solid var(--on-fill);
-  --selection-surface: var(--on-fill);
-  --selection-ink: var(--accent-fill);
+  position: relative;
+  --prose-font-size: calc(16px * var(--font-scale));
+  color: var(--ink-hi);
+  letter-spacing: -0.008em;
+  --markdown-heading-size: 1.13em;
   --mermaid-surface: var(--surface-1);
   --mermaid-radius: var(--radius-pane);
   --mermaid-pad: var(--space-2);
 }
 
+
+.answers {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+}
+
+.answers dt {
+  color: var(--ink-mid);
+  font: var(--font-transcript-activity);
+  overflow-wrap: anywhere;
+}
+
+.answers dd {
+  margin: 0;
+  font: var(--font-size-prose) / var(--line-height-prose) var(--font-prose);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.answers dd:first-of-type {font-weight: 580;}
+
+.answers dd + dd {
+  color: var(--ink-mid);
+  font-size: var(--font-size-body);
+}
+
+@media (any-pointer: coarse) {
+  .actions {
+    opacity: 1;
+  }
+}
+
 .text {
   white-space: pre-wrap;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
   font-family: var(--font-prose);
   font-size: var(--font-size-prose);
   line-height: var(--line-height-prose);
@@ -152,37 +118,6 @@
   padding-top: var(--space-1);
 }
 
-/* Below the gutter breakpoint the row becomes a grid so the bubble spans the
- * pane under the avatar + header row (the agent side does the same - see
- * agentmessageitem.module.css). The content column dissolves so its header
- * and body are the grid's own items. */
-@media (max-width: 699px) {
-  .message {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    column-gap: var(--speaker-gap);
-    row-gap: var(--space-1);
-    align-items: center;
-  }
-
-  .message > .content {
-    display: contents;
-  }
-
-  .message .body {
-    grid-column: 1 / -1;
-  }
-
-  .message .footer {
-    grid-column: 1 / -1;
-  }
-}
-
-/* The provisional register a held steering ghost renders in
- * (docs/web-ui/specs/2026-09-20-steering-ghost-live-edge.md §2, mockup A):
- * the message it WILL become, marked not-yet-delivered. Dashed --accent
- * bubble edge, the whole row at reduced opacity, and a dashed left
- * railmark beside the bubble. Tokens only - no new colors. */
 .provisional {
   opacity: 0.78;
 }
@@ -210,14 +145,58 @@
   width: 100%;
 }
 
+
 .provisional .railmark {
+  display: none;
+}
+
+/* Both speakers share one reading axis inside the transcript gutter. */
+.message[data-speaker="user"]:not(.provisional) {
+  position: relative;
+  isolation: isolate;
+  padding-block: 13px 14px;
+  margin-bottom: 14px;
+  row-gap: 6px;
+  --font-size-prose: calc(16px * var(--font-scale));
+  --line-height-prose: calc(1.52 * var(--density-scale, 1));
+}
+
+.message[data-speaker="user"]:not(.provisional)::before {
+  content: "";
   position: absolute;
-  left: -12px;
-  top: 4px;
-  bottom: 4px;
-  width: 2px;
-  background: repeating-linear-gradient(180deg, var(--accent) 0 4px, transparent 4px 8px);
-  opacity: 0.55;
-  /* A 2px line rounds at any radius past its own width; keep the pill out of surface rules. */
-  border-radius: var(--radius-control);
+  inset: 0 -12px;
+  border-radius: 10px;
+  z-index: -1;
+  background: color-mix(in srgb, var(--accent) 6%, var(--paper));
+  pointer-events: none;
+}
+
+.message[data-speaker="user"]:not(.provisional) .actions {
+  margin-block: -8px;
+  align-self: center;
+}
+
+.message[data-speaker="user"]:not(.provisional) .body p {
+  text-wrap: pretty;
+}
+
+[data-agent-pane] .message[data-speaker="user"]:not(.provisional)::before {
+  inset: 0 -6px;
+}
+
+@media (max-width:899px) {
+  .message[data-speaker="user"]:not(.provisional) {
+    padding-block: 10px;
+    row-gap: 3px;
+    margin-block: 8px 0;
+  }
+
+  .message[data-speaker="user"]:not(.provisional)::before {
+    inset: 0 -9px;
+    background: color-mix(in srgb, var(--accent) 10%, var(--paper));
+  }
+
+  .message[data-speaker="user"]:not(.provisional) .body {
+    font-weight: 460;
+  }
 }

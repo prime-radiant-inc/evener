@@ -4,6 +4,9 @@
  * one wrap this list needs. Hidden above the phone breakpoint, where the
  * desktop controls stand in. */
 .config {
+  --collection-radius: 0;
+  --collection-border: none;
+  overflow: clip;
   composes: grouped from "../../styles/surface.module.css";
   /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
   composes: groupedRows from "../../styles/surface.module.css";

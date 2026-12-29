@@ -21,7 +21,7 @@
 //   - a run has to be worth folding. Two rows are not clutter; three are.
 import { hasItemFailure, type ProjectedEntry, type ProjectedTurn } from "@evener/appwire-client";
 import { stableEntryKey } from "./stableEntryKey";
-import { type ResolvedToolRendererDescriptor, type ToolSummaryContext, toolRendererFor } from "./toolRenderers";
+import { type ResolvedToolRendererDescriptor, toolRendererFor } from "./toolRenderers";
 
 export type ToolItemEntry = Extract<ProjectedEntry, { kind: "item" }>;
 
@@ -107,23 +107,9 @@ export function foldToolRuns(entries: readonly ProjectedEntry[], opts: FoldOptio
   return out;
 }
 
-// The summary a folded run wears: how many steps, and what the run amounted
-// to. The named step is the LAST consequential one (a mutation - an edit, a
-// shell command, a worktree change), because that is what the run did; with
-// none, the last call, because that is where the run ended up.
-// ctx is the same ToolSummaryContext an expanded row hands its descriptor
-// (ToolCallItem passes the thread's cwd), so a shell step's label drops the
-// redundant "cd <cwd> && " prefix exactly as the row beneath it does.
-export function runLabel(run: ToolRun, descriptorFor: FoldOptions["descriptorFor"], ctx?: ToolSummaryContext): string {
-  const newestFirst = [...run.entries].reverse();
-  const named =
-    newestFirst.find((entry) => descriptorFor(entry.item.toolName ?? "").fold === "consequential") ?? newestFirst[0];
-  const steps = `${run.entries.length} steps`;
-  // foldToolRuns never mints a run below MIN_RUN, so there is always a step
-  // to name; the bare count keeps the row honest rather than throwing if a
-  // future caller ever hands one over empty.
-  if (!named) return steps;
-  return `${steps} · ${descriptorFor(named.item.toolName ?? "").summary(named.item, ctx)}`;
+// Keep command and file details inside the disclosure.
+export function runLabel(run: ToolRun): string {
+  return `${run.entries.length} steps`;
 }
 
 /**

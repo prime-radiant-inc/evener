@@ -30,7 +30,10 @@
   height: 100%;
   composes: docked from "../../styles/surface.module.css";
   border-right: 1px solid var(--edge);
-  box-shadow: var(--shadow-rail);
+}
+
+.rail[data-sidebar-rail] {
+  background: var(--surface-canvas);
 }
 
 /* Below 900px either the drawer or the tablet board frames the Rail.
@@ -49,15 +52,14 @@
 
 /* The sidebar owns its own chrome: a header zone holding the brand row (and
  * the mobile filter field) - a column so none of it steals a full-width top
- * bar's worth of the workspace's vertical space. No rule under it: the header
- * and the tree share the rail's one surface, and the first section's eyebrow
- * does the dividing. */
+ * bar's worth of the workspace's vertical space. The dividing rule aligns with the workspace header. */
 .header {
   flex: none;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3) var(--space-4) var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: 1px solid var(--edge);
   /* Lets the brand row answer the rail's own width (the narrow rule under
    * .mark), not the window's. */
   container: railheader / inline-size;
@@ -109,15 +111,19 @@
   margin-right: auto;
   white-space: nowrap;
   color: var(--ink-hi);
-  font-family: var(--font-prose);
+  font-family: var(--font-sans);
   font-size: var(--font-size-body);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-bold);
   letter-spacing: var(--tracking-display);
   line-height: var(--line-height-title);
 }
 
-/* Settings, Search and Hide sidebar: one cluster with no gap, so their squares
- * tile and the row keeps its width budget. */
+/* Enlarge the signature only when the actions can still fit beside it. */
+@container railheader (min-width: 230px) {
+  .wordmark { font-size: var(--font-size-pane-title); }
+  .mark { width: var(--space-6); height: var(--space-6); }
+}
+
 .brandActions {
   flex: none;
   display: flex;
@@ -193,7 +199,7 @@
   background: transparent;
 }
 
-/* The session list's floating New-session action. Mounted as the scroll body's
+/* In parent-scroll mode only: the session list's floating New-session action. Mounted as the scroll body's
  * last child so `position: sticky` pins it to whichever box owns scrolling
  * (the body itself on desktop and the tablet split board, or the drawer's
  * Sheet body in parent-scroll mode). In-flow placement reserves its own row
@@ -215,6 +221,13 @@
 
 .newSessionRow > * {
   pointer-events: auto;
+}
+
+/* The rail owns its scrollport on desktop. Reserve just the action's footprint
+ * below that viewport, leaving the button floating on the same canvas. */
+.rail:not(.parentScrollRail) > .newSessionRow {
+  position: static;
+  padding-block: 4px calc(16px + var(--dock-clearance));
 }
 
 /* In the tablet split, the scrollport pays the same bottom inset as the
@@ -258,4 +271,407 @@
   flex-direction: column;
   gap: var(--space-3);
   padding: var(--space-3);
+}
+
+.rail .header {
+  padding: 0 14px 12px;
+  gap: 4px;
+}
+.rail .brand {min-height: 52px; padding-left: 4px;}
+.rail .wordmark {font-size: calc(17px * var(--font-scale)); font-weight: 650; letter-spacing: -.035em; text-transform: capitalize;}
+.rail .brand:has(.wordmark) .mark {display: none;}
+.rail .filterRow input {font-size: var(--font-size-ui); min-height: 32px; border-radius: 6px;}
+.filterBand {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  color: var(--ink-mid);
+  border-radius: 6px;
+}
+.filterBand select {
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  cursor:pointer;
+  opacity:0;
+}
+.filterBand:hover {background:var(--hover-1);}
+.filterBand[data-active="true"] {color:var(--accent-ink);background:var(--accent-bg);}
+.filterBand:focus-within {outline:var(--focus-ring);}
+.rail .body {padding-top:2px; scrollbar-width:thin;}
+.rail .body [role="treeitem"][aria-selected="true"] {
+  background:color-mix(in oklab,var(--accent) 11%,var(--surface-canvas));
+  box-shadow:none;
+  border-radius:6px;
+}
+.rail .body [role="group"]:has(> [role="treeitem"] [data-live-state]) {
+  border-left:0;
+  padding-left:0;
+}
+.rail .filterRow{gap:6px;}
+.rail .filterRow input{min-width:0;padding-inline:10px;background:var(--paper);font-size:var(--font-size-ui);}
+.rail .brandActions{color:var(--ink-mid);}
+.rail .body [role=treeitem]:has([data-live-state]){padding-inline:8px;}
+.rail .body [role=treeitem][aria-selected=true]:has([data-live-state]){
+  background:color-mix(in oklab,var(--accent) 13%,var(--surface-canvas));
+  box-shadow:inset 0 0 0 1px color-mix(in oklab,var(--accent) 17%,transparent);
+}
+.rail .body [role=treeitem]:focus-visible {outline:var(--focus-ring);outline-offset:-2px;}
+@media(pointer:coarse){.rail .filterRow input{font-size:var(--font-size-control);}}
+@media(max-width:899px) {
+  .rail .filterBand {width:44px;height:44px;}
+  .rail .filterRow input {min-height:40px;}
+}
+
+.rail .newSessionRow {padding-inline:16px; bottom:calc(16px + var(--dock-clearance));}
+.rail .newSessionRow button {
+ width:48px;height:48px;border-radius:50%;background:var(--accent);color:var(--on-accent);
+ box-shadow:0 3px 10px #101a3030,0 0 0 3px var(--surface-canvas);
+}
+.rail .newSessionRow button svg {width:23px;height:23px}
+
+.mobileBands {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin-block: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  margin-inline: -4px;
+}
+
+.mobileBands button,
+.rail .resumeAgent button {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 5px;
+  border: none;
+  background: transparent;
+  color: var(--ink-mid);
+  font: 500 var(--font-size-ui)/1.25 var(--font-sans);
+  border-radius: 7px;
+  cursor: pointer;
+}
+
+.mobileBands button {
+  flex: auto;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: center;
+  gap: 1px 5px;
+  white-space: nowrap;
+}
+
+.mobileBands span {
+  color: var(--ink-low);
+  font-variant-numeric: tabular-nums;
+}
+
+.mobileBands button[aria-pressed="true"] {
+  background: var(--accent-bg);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.mobileBands button[aria-pressed="true"] span {
+  color: inherit;
+}
+
+.resumeAgent {
+  display: flex;
+  align-items: center;
+  background: var(--surface-0);
+  border-radius: 7px;
+  box-shadow: inset 0 0 0 1px var(--edge);
+  color: var(--ink-low);
+}
+
+.rail .resumeAgent button {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  padding-inline: 10px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--accent-ink);
+}
+
+.rail .resumeAgent button:active { background: var(--accent-bg); }
+.rail nav.resumeAgent svg { flex: none; }
+.mobileBands button:focus-visible,
+.rail .resumeAgent button:focus-visible { outline: var(--focus-ring); }
+
+@container railheader (max-width: 329px) {
+  .rail[data-mobile-list] .mobileBands button { column-gap: 3px; padding-inline: 1px; }
+  .mobileBands button { font-size: var(--font-size-caption); padding-inline: 2px; }
+}
+.mobileBands:has(> :nth-child(5)) button:not(:first-child) { flex-direction: column; }
+
+/* Drawer navigation stays fixed while the project and session trees scroll. */
+.rail[data-mobile-list] .header {
+  gap: 6px;
+  padding: 6px 14px 0;
+  background: var(--paper);
+}
+
+.rail[data-mobile-list] .filterRow {
+  gap: 2px;
+  margin-right: -6px;
+}
+
+.rail[data-mobile-list] .filterRow input {
+  min-height: 42px;
+  font-size: var(--font-size-control);
+  background: var(--surface-0);
+  border-color: transparent;
+  border-radius: 9px;
+}
+
+.rail[data-mobile-list] .mobileBands {
+  margin-inline: -8px;
+  gap: 0;
+}
+
+.rail[data-mobile-list] .mobileBands button {
+  position: relative;
+  padding-inline: 3px;
+  background: none;
+  border-radius: 0;
+}
+
+.rail[data-mobile-list] .mobileBands button[aria-pressed="true"]::after {
+  content: "";
+  height: 3px;
+  position: absolute;
+  inset: auto 6px -1px;
+  border-radius: 3px 3px 0 0;
+  background: var(--accent);
+}
+
+.rail[data-mobile-list] .resumeAgent {
+  order: -1;
+}
+
+.rail[data-mobile-list] .body {
+  background: var(--paper);
+  padding: 2px 6px 60px;
+}
+
+.rail[data-mobile-list] .body [role=treeitem]:has([data-live-state]) {
+  padding-inline: 6px 2px;
+  border-radius: 8px;
+}
+
+.rail[data-mobile-list] .body [role=treeitem][aria-selected=true]:has([data-live-state]) {
+  background: var(--accent-bg);
+  box-shadow: none;
+}
+
+.rail[data-mobile-list] .filterRow [data-testid="rail-new-session"] {
+  color: var(--on-accent);
+  background: var(--accent);
+  border-radius: 11px;
+  margin-left: 4px;
+}
+
+.rail[data-mobile-list] .mobileBands button {
+  font-size: calc(13.5px * var(--font-scale));
+  font-weight: 540;
+}
+
+.rail[data-mobile-list] .mobileBands button[aria-pressed=true] {
+  font-weight: 650;
+}
+
+.rail[data-mobile-list] .filterRow {margin-right: 0;}
+.rail[data-mobile-list] .filterRow input:focus {border-color: var(--accent);}
+.rail[data-mobile-list] .header {position: sticky; top: 0; z-index: var(--z-raised);}
+@container railheader (max-width: 325px) {
+  .rail[data-mobile-list] .mobileBands button {font-size:var(--font-size-caption);}
+}
+
+/* Desktop. Keep the search field, sort and count filters in reach as
+   session rows move between status groups. */
+.rail[data-desktop-list="standard"] .header {
+  gap: 5px;
+  padding: 0 12px;
+}
+
+.rail[data-desktop-list] .brand {
+  padding-left: 3px;
+  min-height: 54px;
+}
+
+.rail[data-desktop-list] .filterRow {
+  gap: 2px;
+  margin-right: -4px;
+}
+
+.rail[data-desktop-list] .filterRow input {
+  font-size: var(--font-size-ui);
+  background: var(--paper);
+  border-radius: 8px;
+  min-height: 34px;
+  border: 1px solid var(--edge);
+}
+
+.rail[data-desktop-list] .filterRow input:focus {
+  border-color: var(--accent);
+}
+
+.desktopBands {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  min-width: 0;
+  padding: 0;
+  margin: 0 -4px;
+  gap: 1px;
+  border: 0;
+}
+
+.desktopBands button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  align-content: center;
+  flex: 1 1 auto;
+  gap: 2px 4px;
+  position: relative;
+  min-width: 0;
+  min-height: 38px;
+  padding: 4px 3px;
+  background: none;
+  border: 0;
+  font: 550 var(--font-size-caption)/1.35 var(--font-sans);
+  white-space: nowrap;
+  color: var(--ink-mid);
+  cursor: pointer;
+}
+
+.desktopBands button span {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-low);
+  font-weight: 500;
+}
+
+.desktopBands button:hover {
+  background: var(--hover-1);
+  border-radius: 6px;
+}
+
+.desktopBands button:focus-visible {
+  outline: var(--focus-ring);
+  border-radius: 6px;
+}
+
+.desktopBands button[aria-pressed=true],
+.desktopBands button[aria-pressed=true] span {
+  color: var(--accent-ink);
+  font-weight: 650;
+}
+
+.desktopBands button[aria-pressed=true]::after {
+  content: "";
+  position: absolute;
+  inset: auto 4px -1px;
+  height: 2px;
+  background: var(--accent);
+  border-radius: 2px 2px 0 0;
+}
+
+@container railheader (max-width: 255px) {
+  .desktopBands button {flex-direction: column;}
+}
+
+.rail[data-desktop-list] .body {
+  padding: 2px 1px 8px;
+  scrollbar-gutter: auto;
+}
+
+.rail[data-desktop-list] .body .section:first-child {
+  padding-top: 3px;
+}
+
+.rail[data-desktop-list] .body [role=treeitem]:has([data-live-state]) {
+  padding-inline: 6px;
+  border-radius: 7px;
+}
+
+.rail[data-desktop-list] .body [role=treeitem][aria-selected=true]:has([data-live-state]) {
+  background: var(--accent-bg);
+  box-shadow: none;
+}
+
+.rail[data-desktop-list] .newSessionRow {
+  padding-inline: 8px;
+}
+
+/* Triage refinement */
+.rail :is(.desktopBands,.mobileBands) button span {
+  font-weight: 620;
+  letter-spacing: -.01em;
+  color: var(--ink-mid);
+}
+.rail :is(.desktopBands,.mobileBands) button[data-status=needsYou][data-has-sessions] span {
+  color: var(--attention-ink);
+  background: var(--attention-bg);
+  border-radius: 5px;
+  padding: 1px 5px;
+}
+.rail :is(.desktopBands,.mobileBands) button[aria-pressed=true] {
+  background: var(--accent-bg);
+  border-radius: var(--radius-control);
+}
+.rail :is(.desktopBands,.mobileBands) button[aria-pressed=true]::after {
+  display: none;
+}
+.rail .desktopBands {
+  padding-block: 2px 9px;
+}
+.rail .desktopBands button { min-height: 30px; }
+.rail .mobileBands { padding-bottom: 6px; }
+
+
+.rail :is(.desktopBands,.mobileBands) button[data-status=needsYou][aria-pressed=true][data-has-sessions] {
+  background: var(--attention-bg);
+  color: var(--attention-ink);
+}
+.rail :is(.desktopBands,.mobileBands) button[data-status=needsYou][aria-pressed=true] span {
+  padding-inline: 0;
+  background: none;
+}
+.rail :is(.desktopBands,.mobileBands) button:first-child {
+  min-width: 40px;
+}
+.rail .mobileBands button:first-child {
+  min-width: 44px;
+}
+.rail :is(.desktopBands,.mobileBands) button[aria-pressed=true] span {
+  color: inherit;
+}
+
+/* Selected sessions stay distinct when many unread rows are bold too. */
+.rail[data-sidebar-rail] .body [role=treeitem][aria-selected=true]:has([data-live-state]) {
+  background: var(--accent-bg);
+  box-shadow: none;
+}
+.rail[data-sidebar-rail] .body [role=treeitem][aria-selected=true] [data-live-state] [data-testid=rail-row-title] {
+  font-weight: var(--font-weight-semibold);
+}
+
+
+/* Keep the working ring visible across the list. Only the active row
+   animates until the reader points to or focuses another one. */
+.rail [role="treeitem"]:not([aria-selected="true"]) > [data-session-ref]:not(:hover):not([data-row-focused]) [data-state="working"],
+.rail [data-project-key] [data-state="working"] {
+  animation-play-state: paused;
 }

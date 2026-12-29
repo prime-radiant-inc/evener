@@ -35,7 +35,7 @@ afterEach(() => {
 });
 
 describe("ApiKeyDialog", () => {
-  test("submitting an empty (trimmed) value silently cancels - no RPC", async () => {
+  test("blank credentials keep the editor open and focus the invalid field without writing", async () => {
     const fake = connectReadyFakeClient();
     const setKey = vi.fn();
     fake.on("evener/auth/apiKey/set", setKey);
@@ -52,7 +52,12 @@ describe("ApiKeyDialog", () => {
     await user.type(screen.getByLabelText(/api key/i, { selector: "input" }), "   ");
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(setKey).not.toHaveBeenCalled();
-    expect(onCancel).toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toBe("Enter an API key.");
+    expect(document.activeElement?.tagName).toBe("INPUT");
+    expect((document.activeElement as HTMLInputElement).value).toBe("");
+    await user.keyboard("x");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   test("a non-empty key calls authApiKeySet, refreshes, toasts, and calls onSuccess", async () => {
@@ -697,7 +702,7 @@ describe("ApiKeyDialog", () => {
 });
 
 describe("CredentialJsonDialog", () => {
-  test("submitting an empty (trimmed) value silently cancels - no RPC", async () => {
+  test("blank credentials keep the editor open and focus the invalid field without writing", async () => {
     const fake = connectReadyFakeClient();
     const setJson = vi.fn();
     fake.on("evener/auth/credentialJson/set", setJson);
@@ -714,7 +719,12 @@ describe("CredentialJsonDialog", () => {
     await user.type(screen.getByLabelText(/credential json/i, { selector: "textarea" }), "   ");
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(setJson).not.toHaveBeenCalled();
-    expect(onCancel).toHaveBeenCalled();
+    expect(onCancel).not.toHaveBeenCalled();
+    expect(screen.getByRole("alert").textContent).toBe("Enter credential JSON.");
+    expect(document.activeElement?.tagName).toBe("TEXTAREA");
+    expect((document.activeElement as HTMLTextAreaElement).value).toBe("");
+    await user.keyboard("x");
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   test("a pasted JSON calls credentialJson/set with the instance name, refreshes, toasts, and calls onSuccess", async () => {

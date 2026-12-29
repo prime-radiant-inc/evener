@@ -263,8 +263,12 @@ function intentText(entry: Extract<ProjectedEntry, { kind: "intent" }>): string 
 // A tool call's own lines, as its row paints them: the intent line, the
 // descriptor's summary, and what only the body holds. The intent is the same
 // rule ToolCallItem paints (a delegate's clipped brief included).
-function toolCall(entry: Extract<ProjectedEntry, { kind: "item" | "critical" }>, cwd: string | undefined) {
-  return toolCallTexts(entry.item, { intent: displayedIntentOf(entry.item), cwd });
+function toolCall(
+  entry: Extract<ProjectedEntry, { kind: "item" | "critical" }>,
+  cwd: string | undefined,
+  turn?: TurnModel,
+) {
+  return toolCallTexts(entry.item, { intent: displayedIntentOf(entry.item), cwd, turn });
 }
 
 /** Where a tool call holds the needle, and what hides that text - or null
@@ -275,8 +279,9 @@ function toolCallOpens(
   entry: Extract<ProjectedEntry, { kind: "item" | "critical" }>,
   needle: string,
   view: FindView,
+  turn?: TurnModel,
 ): readonly string[] | null {
-  const texts = toolCall(entry, view.cwd);
+  const texts = toolCall(entry, view.cwd, turn);
   if (texts === null) return null;
   if (holdsNeedle(texts.intent, needle)) return [];
   if (holdsNeedle(texts.summary, needle)) return [`summary:${entry.item.id}`];
@@ -308,10 +313,10 @@ function shownTexts(
   if (spans !== null) return [...spans.map((span) => span.text), ...notificationShownTexts(entry.item, version)];
   if (entry.item.type === "warning") return warningTexts(entry.item);
   if (entry.item.type === "systemMessage") {
-    return config === undefined ? [] : systemMessageTexts(entry.item, turn, config, version);
+    return config === undefined ? [] : systemMessageTexts(entry.item, turn, version);
   }
   if ((entry.kind === "item" || entry.kind === "critical") && entry.item.type === "commandExecution") {
-    const texts = toolCall(entry, cwd);
+    const texts = toolCall(entry, cwd, turn);
     return texts === null ? [] : [texts.intent, texts.summary, ...texts.body].filter((text) => text !== "");
   }
   if (entry.item.type === "reasoning") {
@@ -579,7 +584,7 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
     if ((entry.kind === "item" || entry.kind === "critical") && entry.item.type === "commandExecution") {
       // A tool call's own lines are classified by where they sit (its intent
       // line, its summary line, its body).
-      const own = toolCallOpens(entry, needle, view);
+      const own = toolCallOpens(entry, needle, view, turn);
       if (own === null) return;
       const opens = [...(groupId !== undefined ? [groupId] : []), ...own];
       hits.push({

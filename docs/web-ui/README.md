@@ -4,6 +4,7 @@ Design documentation for the web hub (`cmd/evener-hub`).
 
 ## Current
 
+- [Harbor design system](harbor-design-system.md) covers layout and interaction across screen sizes.
 - [Message recovery](../product/message-recovery.md) covers offline
   queue controls, [automatic and explicit restoration](../product/message-recovery.md#browser-seat-and-selection-ownership),
   [reconnect scheduling](../product/message-recovery.md#how-the-browser-schedules-recovery),
