@@ -48,10 +48,26 @@ func newLiveJournal(t *testing.T, n int) *liveJournal {
 			OwnerSessionID: j.session, VisibleToSession: j.session, StartedAt: &started,
 		})
 	}
+	j.pinBeforeAppend()
 	if err := store.AppendBatch(seed); err != nil {
 		t.Fatalf("seed the journal: %v", err)
 	}
+	if n > 0 {
+		j.pinBeforeAppend()
+	}
 	return j
+}
+
+// Book a distinct timestamp before sampling the fold's baseline. If the next
+// append lands in the same filesystem tick, the store must distrust even an
+// unchanged length and the read would exercise a full rebuild instead.
+func (j *liveJournal) pinBeforeAppend() {
+	j.t.Helper()
+	pinned := time.Unix(1_600_000_000, 0)
+	if err := os.Chtimes(j.path, pinned, pinned); err != nil {
+		j.t.Fatal(err)
+	}
+	j.committed(context.Background())
 }
 
 // startShell appends a shell job the session owns and returns its record as
@@ -1142,6 +1158,7 @@ func TestLiveActivityBase_WarmRefreshAfterARebuildCostsTheLiveSet(t *testing.T) 
 	if err := os.Truncate(seeded.Path, seeded.Size); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
+	j.pinBeforeAppend()
 	warm, err := j.readLive(context.Background(), &f, jobstore.ScanEventsFrom, live)
 	if err != nil {
 		t.Fatalf("load after truncation: %v", err)
@@ -1152,10 +1169,14 @@ func TestLiveActivityBase_WarmRefreshAfterARebuildCostsTheLiveSet(t *testing.T) 
 
 	// The warm refresh: nothing changed, so nothing publishes, and the stranded
 	// set is the one already computed. Reading it must not touch the fold.
+	var calls []scanCall
 	visitedBefore := durableVisits.Load()
-	again, err := j.readLive(context.Background(), &f, jobstore.ScanEventsFrom, live)
+	again, err := j.readLive(context.Background(), &f, countingScan(&calls), live)
 	if err != nil {
 		t.Fatalf("second load: %v", err)
+	}
+	if len(calls) != 0 {
+		t.Fatalf("warm refresh rescanned the journal: %+v", calls)
 	}
 	if visited := durableVisits.Load() - visitedBefore; visited != 0 {
 		t.Fatalf("an unchanged refresh visited %d fold records, want 0", visited)
@@ -1201,6 +1222,7 @@ func TestLiveActivityBase_RefreshAfterAnOrdinaryAppendCostsTheLiveSet(t *testing
 	if err := os.Truncate(seeded.Path, seeded.Size); err != nil {
 		t.Fatalf("truncate: %v", err)
 	}
+	j.pinBeforeAppend()
 	rebuilt, err := j.readLive(context.Background(), &f, jobstore.ScanEventsFrom, map[string]*jobstore.JobRecord{strandedID: stranded})
 	if err != nil {
 		t.Fatalf("load after truncation: %v", err)
@@ -1215,10 +1237,14 @@ func TestLiveActivityBase_RefreshAfterAnOrdinaryAppendCostsTheLiveSet(t *testing
 	appended := j.startShell(appendedID, time.Unix(1_600_000_800, 0).UTC())
 	live := map[string]*jobstore.JobRecord{strandedID: stranded, appendedID: appended}
 
+	var calls []scanCall
 	visitedBefore := durableVisits.Load()
-	refreshed, err := j.readLive(context.Background(), &f, jobstore.ScanEventsFrom, live)
+	refreshed, err := j.readLive(context.Background(), &f, countingScan(&calls), live)
 	if err != nil {
 		t.Fatalf("load after the ordinary append: %v", err)
+	}
+	if len(calls) != 1 || calls[0].fromOffset != seeded.Size || calls[0].eventsRead != 1 {
+		t.Fatalf("ordinary append scans = %+v, want one event from offset %d", calls, seeded.Size)
 	}
 	if visited := durableVisits.Load() - visitedBefore; visited != 0 {
 		t.Fatalf("a refresh after an ordinary append visited %d fold records to place one new row, want 0", visited)
