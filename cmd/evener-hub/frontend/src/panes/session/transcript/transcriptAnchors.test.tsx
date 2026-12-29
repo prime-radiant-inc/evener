@@ -34,7 +34,15 @@ import {
   transcriptEligibleDisclosureIdsForRows,
   transcriptRowsForProjection,
 } from "./TranscriptBody";
-import { mountReaderScene, mountReadingBody, readerTouch, readerWireTurns } from "./transcriptReaderTestUtils";
+import {
+  headTurn,
+  mountReaderScene,
+  mountReadingBody,
+  noticeItem,
+  readerTouch,
+  readerWireTurns,
+  turnWithItems,
+} from "./transcriptReaderTestUtils";
 import {
   holdReaderFrames,
   installTranscriptGeometry,
@@ -784,14 +792,9 @@ test("an expanded tool run keeps the reading call in place when an older page pr
       '[data-view-anchor-id="d"]': { top: 300, height: 40 },
     },
   };
-  const turnWith = (ids: readonly string[]): TurnModel => ({
-    id: "t1",
-    status: "completed",
-    items: ids.map((id) => toolItem(id, "read_file")),
-  });
   const mounted = await mountReadingBody({
     geometry,
-    turns: [turnWith(["b", "c", "d"])],
+    turns: [turnWithItems(["b", "c", "d"], (id) => toolItem(id, "read_file"))],
     config: makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }),
     disclosureScope: "run-prepend",
     viewId: "run-prepend",
@@ -820,7 +823,7 @@ test("an expanded tool run keeps the reading call in place when an older page pr
       '[data-view-anchor-id="d"]': { top: 340, height: 40 },
     };
     geometry.rowHeights = [680, 0];
-    mounted.rerender({ turns: [turnWith(["a", "b", "c", "d"])] });
+    mounted.rerender({ turns: [turnWithItems(["a", "b", "c", "d"], (id) => toolItem(id, "read_file"))] });
     await act(async () => mounted.notify());
     expect(port.querySelector('[data-view-anchor-id="run:a"]')).not.toBeNull();
     expect(port.scrollTop).toBe(160);
@@ -841,14 +844,9 @@ test("an expanded tool run keeps the reading call when the prepend also inserts 
       '[data-view-anchor-id="d"]': { top: 300, height: 40 },
     },
   };
-  const turnWith = (ids: readonly string[]): TurnModel => ({
-    id: "t1",
-    status: "completed",
-    items: ids.map((id) => toolItem(id, "read_file")),
-  });
   const mounted = await mountReadingBody({
     geometry,
-    turns: [turnWith(["b", "c", "d"])],
+    turns: [turnWithItems(["b", "c", "d"], (id) => toolItem(id, "read_file"))],
     config: makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }),
     disclosureScope: "run-prepend-shift",
     viewId: "run-prepend-shift",
@@ -876,7 +874,9 @@ test("an expanded tool run keeps the reading call when the prepend also inserts 
       '[data-view-anchor-id="d"]': { top: 340, height: 40 },
     };
     geometry.rowHeights = [200, 680, 0];
-    mounted.rerender({ turns: [readingRow("head"), turnWith(["a", "b", "c", "d"])] });
+    mounted.rerender({
+      turns: [readingRow("head"), turnWithItems(["a", "b", "c", "d"], (id) => toolItem(id, "read_file"))],
+    });
     await act(async () => mounted.notify());
     // The second frame carries the inserted turn's measured height into the
     // list, so the restore lands on real geometry rather than its estimate.
@@ -903,26 +903,9 @@ test("an expanded system notice group keeps the reading notice when an older pag
       '[data-view-anchor-id="system-group-member:s4"]': { top: 140, height: 40 },
     },
   };
-  const notice = (id: string): ItemModel => ({
-    id,
-    turnId: "t1",
-    type: "systemMessage",
-    text: `notice ${id}`,
-    status: "completed",
-  });
-  const turnWith = (ids: readonly string[]): TurnModel => ({
-    id: "t1",
-    status: "completed",
-    items: ids.map(notice),
-  });
-  const head: TurnModel = {
-    id: "head",
-    status: "completed",
-    items: [{ id: "head-entry", turnId: "head", type: "userMessage", text: "head", status: "completed" }],
-  };
   const mounted = await mountReadingBody({
     geometry,
-    turns: [head, turnWith(["s2", "s3", "s4"])],
+    turns: [headTurn(), turnWithItems(["s2", "s3", "s4"], noticeItem)],
     config: makeTranscriptDisplayConfig({ kind: "preset", level: "full" }, { systemEvents: true }),
     disclosureScope: "notice-prepend",
     viewId: "notice-prepend",
@@ -958,7 +941,7 @@ test("an expanded system notice group keeps the reading notice when an older pag
       '[data-view-anchor-id="system-group-member:s4"]': { top: 240, height: 40 },
     };
     geometry.rowHeights = [200, 740];
-    mounted.rerender({ turns: [head, turnWith(["s1", "s2", "s3", "s4"])] });
+    mounted.rerender({ turns: [headTurn(), turnWithItems(["s1", "s2", "s3", "s4"], noticeItem)] });
     await act(async () => mounted.notify());
     await act(async () => mounted.notify());
     expect(port.querySelector('[data-view-anchor-id="s1"]')).not.toBeNull();
@@ -986,26 +969,9 @@ test("an expanded system notice group keeps the first notice when an older page 
       '[data-view-anchor-id="system-group-member:s4"]': { top: 240, height: 40 },
     },
   };
-  const notice = (id: string): ItemModel => ({
-    id,
-    turnId: "t1",
-    type: "systemMessage",
-    text: `notice ${id}`,
-    status: "completed",
-  });
-  const turnWith = (ids: readonly string[]): TurnModel => ({
-    id: "t1",
-    status: "completed",
-    items: ids.map(notice),
-  });
-  const head: TurnModel = {
-    id: "head",
-    status: "completed",
-    items: [{ id: "head-entry", turnId: "head", type: "userMessage", text: "head", status: "completed" }],
-  };
   const mounted = await mountReadingBody({
     geometry,
-    turns: [head, turnWith(["s2", "s3", "s4"])],
+    turns: [headTurn(), turnWithItems(["s2", "s3", "s4"], noticeItem)],
     config: makeTranscriptDisplayConfig({ kind: "preset", level: "full" }, { systemEvents: true }),
     disclosureScope: "notice-first-prepend",
     viewId: "notice-first-prepend",
@@ -1039,7 +1005,7 @@ test("an expanded system notice group keeps the first notice when an older page 
       '[data-view-anchor-id="system-group-member:s4"]': { top: 340, height: 40 },
     };
     geometry.rowHeights = [200, 740];
-    mounted.rerender({ turns: [head, turnWith(["s1", "s2", "s3", "s4"])] });
+    mounted.rerender({ turns: [headTurn(), turnWithItems(["s1", "s2", "s3", "s4"], noticeItem)] });
     await act(async () => mounted.notify());
     await act(async () => mounted.notify());
     expect(port.querySelector('[data-view-anchor-id="s1"]')).not.toBeNull();
@@ -1064,13 +1030,6 @@ test("a separate older system notice group keeps the reading group mounted and i
       '[data-view-anchor-id="system-group-member:s6"]': { top: 140, height: 40 },
     },
   };
-  const notice = (id: string): ItemModel => ({
-    id,
-    turnId: "t1",
-    type: "systemMessage",
-    text: `notice ${id}`,
-    status: "completed",
-  });
   const bridge = (): ItemModel => ({
     id: "bridge",
     turnId: "t1",
@@ -1078,11 +1037,6 @@ test("a separate older system notice group keeps the reading group mounted and i
     text: "between the notice groups",
     status: "completed",
   });
-  const head: TurnModel = {
-    id: "head",
-    status: "completed",
-    items: [{ id: "head-entry", turnId: "head", type: "userMessage", text: "head", status: "completed" }],
-  };
   const readingGroup = () =>
     screen
       .getAllByTestId("system-notice-group")
@@ -1091,7 +1045,10 @@ test("a separate older system notice group keeps the reading group mounted and i
       );
   const mounted = await mountReadingBody({
     geometry,
-    turns: [head, { id: "t1", status: "completed", items: [notice("s4"), notice("s5"), notice("s6")] }],
+    turns: [
+      headTurn(),
+      { id: "t1", status: "completed", items: [noticeItem("s4"), noticeItem("s5"), noticeItem("s6")] },
+    ],
     config: makeTranscriptDisplayConfig({ kind: "preset", level: "full" }, { systemEvents: true }),
     disclosureScope: "notice-separate-prepend",
     viewId: "notice-separate-prepend",
@@ -1130,11 +1087,19 @@ test("a separate older system notice group keeps the reading group mounted and i
     geometry.rowHeights = [200, 240, 40, 640];
     mounted.rerender({
       turns: [
-        head,
+        headTurn(),
         {
           id: "t1",
           status: "completed",
-          items: [notice("s1"), notice("s2"), notice("s3"), bridge(), notice("s4"), notice("s5"), notice("s6")],
+          items: [
+            noticeItem("s1"),
+            noticeItem("s2"),
+            noticeItem("s3"),
+            bridge(),
+            noticeItem("s4"),
+            noticeItem("s5"),
+            noticeItem("s6"),
+          ],
         },
       ],
     });
@@ -1161,14 +1126,9 @@ test("an expanded intent group keeps the reading action when an older page prepe
       '[data-view-anchor-id="intent:d"]': { top: 300, height: 40 },
     },
   };
-  const turnWith = (ids: readonly string[]): TurnModel => ({
-    id: "t1",
-    status: "completed",
-    items: ids.map((id) => toolItem(id, "read_file")),
-  });
   const mounted = await mountReadingBody({
     geometry,
-    turns: [turnWith(["b", "c", "d"])],
+    turns: [turnWithItems(["b", "c", "d"], (id) => toolItem(id, "read_file"))],
     config: makeTranscriptDisplayConfig({ kind: "preset", level: "intent" }),
     disclosureScope: "intent-leader-prepend",
     viewId: "intent-leader-prepend",
@@ -1201,7 +1161,7 @@ test("an expanded intent group keeps the reading action when an older page prepe
       '[data-view-anchor-id="intent:d"]': { top: 340, height: 40 },
     };
     geometry.rowHeights = [680, 0];
-    mounted.rerender({ turns: [turnWith(["a", "b", "c", "d"])] });
+    mounted.rerender({ turns: [turnWithItems(["a", "b", "c", "d"], (id) => toolItem(id, "read_file"))] });
     await act(async () => mounted.notify());
     await act(async () => mounted.notify());
     expect(port.querySelector('[data-view-anchor-id="intent:a"]')).not.toBeNull();
@@ -1292,18 +1252,6 @@ test("a collapsed system notice group keeps the reader's summary when an older p
       '[data-view-anchor-id="s2"]': { top: 0, height: 40 },
     },
   };
-  const notice = (id: string): ItemModel => ({
-    id,
-    turnId: "t1",
-    type: "systemMessage",
-    text: `notice ${id}`,
-    status: "completed",
-  });
-  const turnWith = (ids: readonly string[]): TurnModel => ({
-    id: "t1",
-    status: "completed",
-    items: ids.map(notice),
-  });
   const head = (id: string): TurnModel => ({
     id,
     status: "completed",
@@ -1311,7 +1259,7 @@ test("a collapsed system notice group keeps the reader's summary when an older p
   });
   const mounted = await mountReadingBody({
     geometry,
-    turns: [head("head"), turnWith(["s2", "s3", "s4"])],
+    turns: [head("head"), turnWithItems(["s2", "s3", "s4"], noticeItem)],
     config: makeTranscriptDisplayConfig(
       {
         kind: "custom",
@@ -1350,7 +1298,9 @@ test("a collapsed system notice group keeps the reader's summary when an older p
       '[data-view-anchor-id="s1"]': { top: 0, height: 40 },
     };
     geometry.rowHeights = [200, 200, 740];
-    mounted.rerender({ turns: [head("older"), head("head"), turnWith(["s1", "s2", "s3", "s4"])] });
+    mounted.rerender({
+      turns: [head("older"), head("head"), turnWithItems(["s1", "s2", "s3", "s4"], noticeItem)],
+    });
     await act(async () => mounted.notify());
     await act(async () => mounted.notify());
 
@@ -1375,26 +1325,9 @@ test("a collapsed system notice group does not resolve an old summary id the tra
       '[data-view-anchor-id="s2"]': { top: 0, height: 40 },
     },
   };
-  const notice = (id: string): ItemModel => ({
-    id,
-    turnId: "t1",
-    type: "systemMessage",
-    text: `notice ${id}`,
-    status: "completed",
-  });
-  const turnWith = (ids: readonly string[]): TurnModel => ({
-    id: "t1",
-    status: "completed",
-    items: ids.map(notice),
-  });
-  const head: TurnModel = {
-    id: "head",
-    status: "completed",
-    items: [{ id: "head-entry", turnId: "head", type: "userMessage", text: "head", status: "completed" }],
-  };
   const mounted = await mountReadingBody({
     geometry,
-    turns: [head, turnWith(["s2", "s3", "s4"])],
+    turns: [headTurn(), turnWithItems(["s2", "s3", "s4"], noticeItem)],
     config: makeTranscriptDisplayConfig(
       {
         kind: "custom",
@@ -1428,7 +1361,7 @@ test("a collapsed system notice group does not resolve an old summary id the tra
       '[data-view-anchor-id="s1"]': { top: 0, height: 40 },
     };
     geometry.rowHeights = [200, 740];
-    mounted.rerender({ turns: [head, turnWith(["s1", "s3", "s4"])] });
+    mounted.rerender({ turns: [headTurn(), turnWithItems(["s1", "s3", "s4"], noticeItem)] });
     await act(async () => mounted.notify());
     await act(async () => mounted.notify());
 
