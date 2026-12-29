@@ -214,10 +214,9 @@ func TestResumeRequestForConfigCarriesLaunchAPILog(t *testing.T) {
 	}
 }
 
-// TestResumeRequestForConfigUsesRestoreRootWhenWorktreeActive proves the
-// native worktree tools spec §7 "Hub consumers" migration: a session
-// actively inside a worktree must resume with `--dir` set to its restore
-// root, not the worktree path — Task 18's resume re-entry logic takes the
+// TestResumeRequestForConfigUsesRestoreRootWhenWorktreeActive proves that a
+// session actively inside a worktree must resume with `--dir` set to its
+// restore root, not the worktree path — the resume re-entry logic takes the
 // session back into the worktree itself; hub-driven `--dir` must not launch
 // straight into it (or a deleted corpse of it), bypassing the lock and
 // validation rules.
@@ -707,8 +706,7 @@ func TestHubRPCThreadResumeReplacesIncompatibleRosterDaemon(t *testing.T) {
 // while the daemon it is replacing is still running, so the operator's only
 // way forward is to stop that process. The hub holds its pid and address in
 // the roster at the moment it refuses to reuse it; the failure must hand both
-// over instead of leaving the operator to find the holder with lsof (kata
-// ew86, demonstrated live against a real v1 daemon).
+// over.
 func TestHubRPCThreadResumeNamesLiveIncompatibleDaemonWhenReplacementFails(t *testing.T) {
 	const (
 		sessionID   = "sess_old"

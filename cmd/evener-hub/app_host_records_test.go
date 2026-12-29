@@ -35,7 +35,7 @@ func readHostRecords(t *testing.T, path string) (map[string]HostRecord, map[stri
 	return cfg.HostRecords, cfg.Generations
 }
 
-// hostRecordsFor returns the live record the file carries for name, failing the
+// liveRecord returns the live record the file carries for name, failing the
 // test when it is absent.
 func liveRecord(t *testing.T, path, name string) HostRecord {
 	t.Helper()
@@ -59,8 +59,8 @@ func highWaterFor(t *testing.T, path, name string) HostGeneration {
 	return record
 }
 
-// TestHubTOMLKeepsARetainedMarkWhenTheRegistryWasSeededLate pins roborev round
-// 4's late-seeding finding: a registry built with plain hostreg.New mints a live
+// TestHubTOMLKeepsARetainedMarkWhenTheRegistryWasSeededLate pins the
+// late-seeding case: a registry built with plain hostreg.New mints a live
 // entry before the manager seeds the file's marks, so seeding must carry the
 // live entry up with the counter — otherwise the boot write records the minted
 // low epoch and lowers the file's retained mark.
@@ -95,12 +95,12 @@ func TestHubTOMLKeepsARetainedMarkWhenTheRegistryWasSeededLate(t *testing.T) {
 	}
 }
 
-// TestHubTOMLGenerationsMarkIsNotALiveIdentity pins roborev round 2's High
-// finding: a live host whose [host_records] entry is missing must be loaded as a
-// new incarnation — the [generations] mark restores the generation and seeds
-// the counters, but the removed incarnation's id and epoch are never inherited
-// (spec §15: the boot "mints a fresh incarnation id for every hub.toml host
-// name with no persisted incarnation").
+// TestHubTOMLGenerationsMarkIsNotALiveIdentity pins that a live host whose
+// [host_records] entry is missing must be loaded as a new incarnation — the
+// [generations] mark restores the generation and seeds the counters, but the
+// removed incarnation's id and epoch are never inherited, because the boot
+// mints a fresh incarnation id for every hub.toml host name with no persisted
+// incarnation.
 func TestHubTOMLGenerationsMarkIsNotALiveIdentity(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hub.toml")
@@ -138,11 +138,11 @@ func TestHubTOMLGenerationsMarkIsNotALiveIdentity(t *testing.T) {
 	}
 }
 
-// TestHubTOMLRefusesAnOverLongIncarnationID pins roborev round 2's bound
-// finding: the incarnation-id bound spec 08 §1 sets is the same bound the
-// operation store's boundary schema enforces, so a file that carries an
-// over-long id is refused at load — loudly, naming the host — rather than
-// loading and then making the mirror's batch write refuse for every host.
+// TestHubTOMLRefusesAnOverLongIncarnationID pins that the incarnation-id
+// bound is the same bound the operation store's boundary schema enforces, so
+// a file that carries an over-long id is refused at load — loudly, naming the
+// host — rather than loading and then making the mirror's batch write refuse
+// for every host.
 func TestHubTOMLRefusesAnOverLongIncarnationID(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hub.toml")
@@ -162,11 +162,11 @@ func TestHubTOMLRefusesAnOverLongIncarnationID(t *testing.T) {
 	}
 }
 
-// TestBoundaryMirrorPrunesARolledBackAdd pins roborev round 2's mirror-pruning
-// finding: an add whose durable write lands and whose live insert then fails is
-// compensated back to the pre-add contents, and the boundary the failed write
-// mirrored is pruned in that same compensation — the mirror never keeps a
-// boundary for a host the records no longer carry.
+// TestBoundaryMirrorPrunesARolledBackAdd pins that an add whose durable write
+// lands and whose live insert then fails is compensated back to the pre-add
+// contents, and the boundary the failed write mirrored is pruned in that same
+// compensation — the mirror never keeps a boundary for a host the records no
+// longer carry.
 func TestBoundaryMirrorPrunesARolledBackAdd(t *testing.T) {
 	path := writeTempHubTOML(t, "")
 	dir := filepath.Dir(path)
@@ -197,12 +197,12 @@ func TestBoundaryMirrorPrunesARolledBackAdd(t *testing.T) {
 	}
 }
 
-// TestHostRegistryBootMintsAboveRetainedMarks pins roborev round 1's first
-// finding: the boot load must raise the registry counters from the file's
-// retained marks BEFORE any host without a persisted record is minted — a
-// legacy live host's initial generation has to land above every mark the file
-// carries (spec 08 §1: a re-add "mints strictly above every retained high-water
-// mark"), not below one another name retained.
+// TestHostRegistryBootMintsAboveRetainedMarks pins that the boot load must
+// raise the registry counters from the file's retained marks BEFORE any host
+// without a persisted record is minted — a legacy live host's initial
+// generation has to land above every mark the file carries, because a re-add
+// mints strictly above every retained high-water mark, not below one another
+// name retained.
 func TestHostRegistryBootMintsAboveRetainedMarks(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hub.toml")
@@ -235,11 +235,10 @@ func TestHostRegistryBootMintsAboveRetainedMarks(t *testing.T) {
 	}
 }
 
-// TestHubTOMLRepairsAPartialRecordAtBoot pins roborev round 1's second finding:
-// a file carrying a live host's [host_records] entry but no [generations] entry
-// must be repaired by the boot write, not skipped — otherwise the generation
-// resolveHostIdentity falls back to is minted fresh on every boot and never
-// recorded.
+// TestHubTOMLRepairsAPartialRecordAtBoot pins that a file carrying a live
+// host's [host_records] entry but no [generations] entry must be repaired by
+// the boot write, not skipped — otherwise the generation resolveHostIdentity
+// falls back to is minted fresh on every boot and never recorded.
 func TestHubTOMLRepairsAPartialRecordAtBoot(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hub.toml")
@@ -278,9 +277,9 @@ func TestHubTOMLRepairsAPartialRecordAtBoot(t *testing.T) {
 	}
 }
 
-// TestHubTOMLRecordRepairLogNamesTheHost pins roborev round 1's third finding:
-// when the boot materialization cannot write, the log line names the host whose
-// identity is not yet recorded — not only the file it tried to write.
+// TestHubTOMLRecordRepairLogNamesTheHost pins that when the boot
+// materialization cannot write, the log line names the host whose identity is
+// not yet recorded — not only the file it tried to write.
 func TestHubTOMLRecordRepairLogNamesTheHost(t *testing.T) {
 	testperm.RequireUnwritableDirEnforced(t)
 	path := writeTempHubTOML(t, "[[hosts]]\nname = \"alpha\"\nssh = \"alpha.example\"\n")
@@ -310,13 +309,12 @@ func TestHubTOMLRecordRepairLogNamesTheHost(t *testing.T) {
 	}
 }
 
-// TestHubTOMLHostRecordsMintAndSurviveReload pins the durability half of the
-// registry slice: a hub.toml host that carries no machine record gets its
-// initial (generation, incarnation id, presence epoch) triple at the load
-// (spec 08 §15: "boot mints a fresh incarnation id for every hub.toml host name
-// with no persisted incarnation in that same atomic hub.toml write"), the
-// write records it — and a reload reads the recorded pair back unchanged
-// instead of minting again.
+// TestHubTOMLHostRecordsMintAndSurviveReload pins the durability rule: a
+// hub.toml host that carries no machine record gets its initial (generation,
+// incarnation id, presence epoch) triple at the load — the boot mints a fresh
+// incarnation id for every hub.toml host name with no persisted incarnation in
+// that same atomic hub.toml write — the write records it, and a reload reads
+// the recorded pair back unchanged instead of minting again.
 func TestHubTOMLHostRecordsMintAndSurviveReload(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hub.toml")
@@ -427,10 +425,10 @@ func TestHubTOMLWithoutRecordsLoadsWithTheAbsenceDefault(t *testing.T) {
 	}
 }
 
-// TestHubTOMLPresenceEpochAdvancesOncePerMutation pins spec 08 §1's counter
-// against the file: "advanced on every add, remove, re-add, and expiry purge",
-// each advance recorded in the same atomic hub.toml write as the host change —
-// and an update, which is none of those, leaves the epoch alone.
+// TestHubTOMLPresenceEpochAdvancesOncePerMutation pins the presence-epoch
+// counter against the file: it advances on every add, remove, re-add, and
+// expiry purge, each advance recorded in the same atomic hub.toml write as the
+// host change — and an update, which is none of those, leaves the epoch alone.
 func TestHubTOMLPresenceEpochAdvancesOncePerMutation(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hub.toml")
@@ -533,12 +531,12 @@ func TestHubTOMLPresenceEpochSurvivesReloadAcrossRemoval(t *testing.T) {
 	}
 }
 
-// TestHubTOMLRecordsLandInTheSameWriteAsTheHostChange pins the atomicity the
-// spec's "in that same atomic write" demands: a write that refuses carries
-// neither the host change nor its records, so a reader of the file can never
-// see one without the other. The pre-rename failure covers a write that lands
-// nothing; the post-rename failure covers the compensation that restores the
-// pre-mutation contents.
+// TestHubTOMLRecordsLandInTheSameWriteAsTheHostChange pins the atomicity
+// requirement that a host change and its records land in the same atomic
+// write: a write that refuses carries neither the host change nor its records,
+// so a reader of the file can never see one without the other. The pre-rename
+// failure covers a write that lands nothing; the post-rename failure covers
+// the compensation that restores the pre-mutation contents.
 func TestHubTOMLRecordsLandInTheSameWriteAsTheHostChange(t *testing.T) {
 	path := writeTempHubTOML(t, "")
 	sources := appsource.NewRegistry()
@@ -586,10 +584,10 @@ func TestHubTOMLRecordsLandInTheSameWriteAsTheHostChange(t *testing.T) {
 	}
 }
 
-// TestBoundaryMirrorFollowsEveryHubTOMLMutation pins the mirror side of spec 08
-// §7 — "the store mirrors it into the per-host boundary record on the same
-// writes that mirror the generation" — against the file: every mutation's
-// recorded triple is the triple the operation store's boundary record carries.
+// TestBoundaryMirrorFollowsEveryHubTOMLMutation pins the mirror side against
+// the file: the store mirrors the change into the per-host boundary record on
+// the same writes that mirror the generation — every mutation's recorded
+// triple is the triple the operation store's boundary record carries.
 func TestBoundaryMirrorFollowsEveryHubTOMLMutation(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hub.toml")
@@ -688,11 +686,11 @@ func TestHubTOMLKeepsRecordsForNamesTheWriteDoesNotOwn(t *testing.T) {
 	}
 }
 
-// TestHubTOMLKeepsARetainedGenerationWhenTheRegistryWasSeededLate pins roborev
-// round 6's materialization half: a registry whose entry was minted before the
-// file's marks were known must not have the boot write record a generation below
-// the file's retained mark — the entry is carried up with the seed instead, so
-// the durable mark is never lowered and a later re-add still mints above it.
+// TestHubTOMLKeepsARetainedGenerationWhenTheRegistryWasSeededLate pins that a
+// registry whose entry was minted before the file's marks were known must not
+// have the boot write record a generation below the file's retained mark — the
+// entry is carried up with the seed instead, so the durable mark is never
+// lowered and a later re-add still mints above it.
 func TestHubTOMLKeepsARetainedGenerationWhenTheRegistryWasSeededLate(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "hub.toml")

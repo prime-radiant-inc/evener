@@ -18,9 +18,7 @@ import (
 // confirmedStoppedResumeFixture establishes durable confirmed-stopped authority
 // for one session and registers an in-flight explicit Resume on it, so
 // forceStopThread's top-level confirmedStoppedWithoutClaim shortcut is actually
-// reachable. The previous regression test never called
-// PersistForceStop/ConfirmForceStop, so the shortcut returned early and the
-// cancellation ordering it was meant to pin was never exercised.
+// reachable.
 func confirmedStoppedResumeFixture(t *testing.T) (*hubcore.ResumeLocks, string, *hubcore.ActiveResume) {
 	t.Helper()
 	locks := hubcore.NewResumeLocks()
@@ -37,9 +35,9 @@ func confirmedStoppedResumeFixture(t *testing.T) (*hubcore.ResumeLocks, string, 
 	return locks, sessionID, active
 }
 
-// TestForceStopConfirmedStoppedValidatesIdentityBeforeCancelingResume is the
-// Medium regression: the confirmed-stopped shortcut's stopResumes branch cancels
-// an in-flight Resume inside confirmedStoppedWithoutClaim before the caller
+// TestForceStopConfirmedStoppedValidatesIdentityBeforeCancelingResume pins that
+// the confirmed-stopped shortcut's stopResumes branch does not cancel an
+// in-flight Resume inside confirmedStoppedWithoutClaim before the caller
 // validates a caller-rendered daemon identity. A force stop addressed to a
 // daemon that no longer exists must be refused without aborting the Resume.
 func TestForceStopConfirmedStoppedValidatesIdentityBeforeCancelingResume(t *testing.T) {
@@ -155,8 +153,8 @@ func TestForceStopConfirmedStoppedRechecksIdentityBeforeCancelingResume(t *testi
 	})
 }
 
-// TestForceStopConfirmedStoppedValidatesDeletionBeforeCancelingResume is the
-// same regression through the caller's deletion fence: a force stop naming a
+// TestForceStopConfirmedStoppedValidatesDeletionBeforeCancelingResume pins the
+// same rule through the caller's deletion fence: a force stop naming a
 // deleted target must be refused before the confirmed-stopped shortcut's
 // stopResumes branch aborts the in-flight Resume.
 func TestForceStopConfirmedStoppedValidatesDeletionBeforeCancelingResume(t *testing.T) {
@@ -200,10 +198,10 @@ func TestForceStopConfirmedStoppedValidatesDeletionBeforeCancelingResume(t *test
 }
 
 // TestForceStopConfirmedStoppedValidatesSiblingDeletionBeforeCancelingResume
-// closes the same Medium finding inside the confirmed-stopped helper itself:
-// the request names a live alias, but a sibling alias in the same ownership
-// group is deleted. The helper's own per-alias deletion check ran only after it
-// had canceled the in-flight Resume, so a refused request still aborted it.
+// pins the same deletion check inside the confirmed-stopped helper itself: the
+// request names a live alias, but a sibling alias in the same ownership group
+// is deleted. The helper's own per-alias deletion check runs before it cancels
+// the in-flight Resume, so a refused request does not abort it.
 func TestForceStopConfirmedStoppedValidatesSiblingDeletionBeforeCancelingResume(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks := hubcore.NewResumeLocks()
@@ -297,7 +295,7 @@ func TestForceStopConfirmedStoppedValidatesDeletionUnderReservationBeforeCanceli
 		}()
 		// Let force stop reach its cancellation and deletion validation. A
 		// cancel-then-validate order blocks here waiting for the Resume handler;
-		// the fixed order returns before canceling at all.
+		// the reservation-first order returns before canceling at all.
 		synctest.Wait()
 		// Complete cancels the operation context itself, so sample it first.
 		canceledBeforeComplete := active.Context().Err() != nil
@@ -311,16 +309,16 @@ func TestForceStopConfirmedStoppedValidatesDeletionUnderReservationBeforeCanceli
 	})
 }
 
-// TestForceStopConfirmedStoppedRefusalKeepsResumeCompletionValid is the Medium
-// regression RoboRev reported against the refusal window
-// TestForceStopConfirmedStoppedRechecksIdentityBeforeCancelingResume pins: the
+// TestForceStopConfirmedStoppedRefusalKeepsResumeCompletionValid pins the
+// refusal window in
+// TestForceStopConfirmedStoppedRechecksIdentityBeforeCancelingResume: the
 // shortcut's BeginForceStop advances the recovery admission epochs before the
-// under-fence identity recheck, and a request refused there by a replacement
-// claim used to leave them advanced. The in-flight Resume the refusal
-// deliberately preserved was admitted under the pre-fence epoch, so its
-// ExplicitResumeCompleted silently no-opped and the durable resume
-// requirement stayed set even though the Resume succeeded against the
-// replacement daemon. A refusal that canceled nothing must be epoch-neutral.
+// under-fence identity recheck, so a request refused there by a replacement
+// claim must leave them unadvanced. The in-flight Resume the refusal preserves
+// was admitted under the pre-fence epoch, so its ExplicitResumeCompleted must
+// still clear the durable resume requirement after the Resume succeeds against
+// the replacement daemon. A refusal that canceled nothing must be
+// epoch-neutral.
 func TestForceStopConfirmedStoppedRefusalKeepsResumeCompletionValid(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stateRoot := t.TempDir()
@@ -431,18 +429,18 @@ func TestForceStopConfirmedStoppedRefusalKeepsResumeCompletionValid(t *testing.T
 	})
 }
 
-// TestConfirmedStoppedHandoffRefusedAfterUncanceledDrainRollsBackFence is the
-// Medium RoboRev reported against the confirmed-stopped shortcut's post-drain
-// returns: checkConfirmedStoppedWithoutClaim installs its own admission fence,
-// but after cancelActiveResumes it discarded the drain's canceled result and
-// never called Reject — so any refusal, and the {stopped:false} claim handoff
-// whose caller installs its own fence next, permanently advanced every alias's
-// Epoch and LastRecoverySequence although the drain canceled nothing. Concrete
-// reachability: confirmed-stopped durable authority plus a resident claim hands
-// the request to the verified-process path, a deletion published in the
-// handoff window refuses it under the main path's reservations, and the
-// shortcut's advance persisted anyway — staling connections admitted before
-// the refused request.
+// TestConfirmedStoppedHandoffRefusedAfterUncanceledDrainRollsBackFence pins
+// the confirmed-stopped shortcut's post-drain returns:
+// checkConfirmedStoppedWithoutClaim installs its own admission fence, but after
+// cancelActiveResumes it must honor the drain's canceled result and call
+// Reject — so any refusal, and the {stopped:false} claim handoff whose caller
+// installs its own fence next, advances no alias's Epoch or
+// LastRecoverySequence when the drain canceled nothing. Reachability:
+// confirmed-stopped durable authority plus a resident claim hands the request
+// to the verified-process path, a deletion published in the handoff window
+// refuses it under the main path's reservations, and the refused request must
+// not persist the shortcut's advance, which would stale connections admitted
+// before it.
 func TestConfirmedStoppedHandoffRefusedAfterUncanceledDrainRollsBackFence(t *testing.T) {
 	locks := hubcore.NewResumeLocks()
 	sessionID := hubtest.SessionID(t)

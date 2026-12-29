@@ -19,8 +19,8 @@ import (
 
 // shellRound describes one assistant round in a seeded transcript: a shell call
 // and its result — the exit code the result carries, and whether the result
-// itself errored. A nonzero exit ALONE is not a failure (Jesse, 2026-10-16), so
-// the count moves only on isError.
+// itself errored. A nonzero exit ALONE is not a failure, so the count moves
+// only on isError.
 type shellRound struct {
 	exitCode int64
 	isError  bool
@@ -90,9 +90,9 @@ func seedPastSessionWithShellExits(t testing.TB, divergenceTurn int, rounds []sh
 	return hubcore.WebConfig{Past: idx}, entry
 }
 
-// THE KATA (hw2n). A reader could not tell whether a session contained a
-// failure without scrolling all of it. The read path now reports the count the
-// session's own chrome can state.
+// A reader cannot tell whether a session contained a failure without scrolling
+// all of it. The read path reports the count the session's own chrome can
+// state.
 func TestPastThreadRead_ReportsTheFailedToolCallCountFromTheFullTranscript(t *testing.T) {
 	// Two nonzero exits alone (not failures) and one errored result (a failure):
 	// the count is the errored one, never the exit codes.
@@ -178,8 +178,8 @@ func TestPastThreadRead_MissingTranscriptLeavesTheFailureCountAbsent(t *testing.
 }
 
 // THE POINT of doing this server-side. Only ~47% of a long session's document
-// hydrates at load (kata hw2n), so a count over the loaded window undercounts.
-// The derived count must not move with the window thread/read returns.
+// hydrates at load, so a count over the loaded window undercounts. The derived
+// count must not move with the window thread/read returns.
 func TestPastThreadRead_FailureCountIsIndependentOfTheTurnWindow(t *testing.T) {
 	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{exitCode: 1}, {isError: true}, {exitCode: 1}, {isError: true}, {exitCode: 1}})
 
@@ -203,8 +203,8 @@ func TestPastThreadRead_FailureCountIsIndependentOfTheTurnWindow(t *testing.T) {
 
 // The thread-list and transcript-target sweeps run this projector once per
 // session in the state dir. A transcript scan per entry there costs a read of
-// every transcript on disk (measured at 1.09s over 1592 files in kata 5tdg),
-// so the sweep path must stay off it and report absent instead.
+// every transcript on disk, so the sweep path must stay off it and report
+// absent instead.
 func TestPastEntryThread_DoesNotDeriveTheFailureCountOnTheListSweepPath(t *testing.T) {
 	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{isError: true}, {isError: true}})
 
