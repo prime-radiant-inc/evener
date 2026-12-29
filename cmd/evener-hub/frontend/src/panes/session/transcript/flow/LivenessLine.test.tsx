@@ -310,7 +310,7 @@ function reloadWithQuotaWait(resumesInMs: number, nowMs: number): void {
   threadsStore.setState({ threads: new Map([["s1", model]]) });
 }
 
-// A stamped quota-wait announcement as the pane's subscription delivers it:
+// A quota-wait announcement as the pane's subscription delivers it, with a wait start when the first argument is a number:
 // the wait's identity (the daemon's sequence stamp), its absolute resume
 // instant, and the chip's metadata. Overrides carry only what a case varies;
 // the delay defaults to a six-hour reset's runway.
