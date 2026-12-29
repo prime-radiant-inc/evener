@@ -60,8 +60,10 @@ type Rounds struct {
 // cap verbatim. Rounds the caller already spent, such as inline execution, come
 // off a bounded cap and never off an unbounded one.
 func NewRounds(continuation bool, configuredCap, spent int) Rounds {
-	goalControls := continuation && (configuredCap < 0 || configuredCap >= goal.GoalTurnMaxRounds)
-	roundCap := Cap(configuredCap, continuation)
+	roundCap, goalControls := configuredCap, false
+	if continuation && (configuredCap < 0 || configuredCap >= goal.GoalTurnMaxRounds) {
+		roundCap, goalControls = goal.GoalTurnMaxRounds, true
+	}
 	if roundCap >= 0 {
 		roundCap = max(roundCap-spent, 0)
 	}
@@ -72,18 +74,8 @@ func NewRounds(continuation bool, configuredCap, spent int) Rounds {
 	}
 }
 
-// Cap selects the per-input tool-round cap: the goal limit for a continuation
-// turn that configured an unbounded or larger cap, and the configured cap for
-// every other turn.
-func Cap(configuredCap int, continuation bool) int {
-	if continuation && (configuredCap < 0 || configuredCap >= goal.GoalTurnMaxRounds) {
-		return goal.GoalTurnMaxRounds
-	}
-	return configuredCap
-}
-
 // More reports whether the turn runs another round.
-func (r *Rounds) More() bool {
+func (r Rounds) More() bool {
 	return r.roundCap < 0 || r.round < r.roundCap
 }
 

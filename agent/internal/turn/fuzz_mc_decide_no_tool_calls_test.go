@@ -3,7 +3,6 @@
 package turn
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -29,7 +28,8 @@ func clampNonNeg(v int) int {
 //     bare-text branch;
 //   - on the noContent path consecutiveEmpty & totalEmpty both increment;
 //   - empty-budget exhaustion ⇒ emptyExhausted;
-//   - the three empty-steering variants map to consecutiveEmpty 1/2/>=3.
+//   - the empty steering escalates across successive retries, and a decision
+//     carries the steering of the retry count that produced it.
 func FuzzMcDecideNoToolCalls(f *testing.F) {
 	f.Add(true, 0, 0, 0, 0, "communicate")  // first empty -> variant 1
 	f.Add(true, 1, 1, 0, 0, "communicate")  // second empty -> variant 2
@@ -86,20 +86,24 @@ func FuzzMcDecideNoToolCalls(f *testing.F) {
 				if !dec.Retry {
 					t.Fatalf("expected retry within budget: %+v", dec)
 				}
-				// Empty-steering variant mapping.
-				switch dec.tracker.consecutiveEmpty {
-				case 1:
-					if !strings.Contains(dec.SteeringText, "Your previous response was empty") {
-						t.Fatalf("variant 1 mismatch: %q", dec.SteeringText)
-					}
-				case 2:
-					if !strings.Contains(dec.SteeringText, "empty again") {
-						t.Fatalf("variant 2 mismatch: %q", dec.SteeringText)
-					}
-				default:
-					if !strings.Contains(dec.SteeringText, "multiple empty responses") {
-						t.Fatalf("variant >=3 mismatch: %q", dec.SteeringText)
-					}
+				// The steering of the first two empty retries differs, and
+				// the third onward holds. A decision carries the steering of
+				// the retry count that produced it, observed by running
+				// those retries rather than by reading their wording.
+				var observed [3]string
+				var fresh Rounds
+				for i := range observed {
+					observed[i] = fresh.DecideNoToolCalls(true, resultToolName).SteeringText
+				}
+				if observed[0] == observed[1] || observed[1] == observed[2] {
+					t.Fatalf("empty steering does not escalate across retries: %q", observed)
+				}
+				want := observed[2]
+				if dec.tracker.consecutiveEmpty < 3 {
+					want = observed[dec.tracker.consecutiveEmpty-1]
+				}
+				if dec.SteeringText != want {
+					t.Fatalf("steering for consecutive empty %d is not the one retry %d produced", dec.tracker.consecutiveEmpty, min(dec.tracker.consecutiveEmpty, 3))
 				}
 			}
 		} else {

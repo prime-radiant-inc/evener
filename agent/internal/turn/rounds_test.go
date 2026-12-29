@@ -112,7 +112,9 @@ func TestRoundCapSelection(t *testing.T) {
 		name         string
 		cfg          int
 		continuation bool
-		want         int
+		// wantCap is the number of rounds the input may run, or a negative
+		// value when the cap is unbounded.
+		wantCap int
 	}{
 		{"unbounded continuation clamps", -1, true, goal.GoalTurnMaxRounds},
 		{"over-cap continuation clamps", 200, true, goal.GoalTurnMaxRounds},
@@ -123,8 +125,35 @@ func TestRoundCapSelection(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Cap(tc.cfg, tc.continuation); got != tc.want {
-				t.Fatalf("Cap(%d, %v) = %d, want %d", tc.cfg, tc.continuation, got, tc.want)
+			rounds := NewRounds(tc.continuation, tc.cfg, 0)
+			if got := rounds.Finish(false).Limit; got != tc.cfg {
+				t.Fatalf("reported limit = %d, want the configured %d", got, tc.cfg)
+			}
+			if tc.wantCap < 0 {
+				for range 100 {
+					rounds.Advance()
+				}
+				if !rounds.More() {
+					t.Fatalf("configured %d ended after 100 rounds, want unbounded", tc.cfg)
+				}
+				return
+			}
+			if NewRounds(tc.continuation, tc.cfg, tc.wantCap).More() {
+				t.Fatalf("configured %d ran a round after %d rounds, want the cap there", tc.cfg, tc.wantCap)
+			}
+			if tc.wantCap == 0 {
+				return
+			}
+			below := NewRounds(tc.continuation, tc.cfg, tc.wantCap-1)
+			if !below.More() {
+				t.Fatalf("configured %d ended one round below its %d cap", tc.cfg, tc.wantCap)
+			}
+			below.Advance()
+			if below.More() {
+				t.Fatalf("configured %d ran past its %d cap", tc.cfg, tc.wantCap)
+			}
+			if tc.wantCap > 1 && !NewRounds(tc.continuation, tc.cfg, tc.wantCap-2).More() {
+				t.Fatalf("configured %d ended two rounds below its %d cap", tc.cfg, tc.wantCap)
 			}
 		})
 	}
