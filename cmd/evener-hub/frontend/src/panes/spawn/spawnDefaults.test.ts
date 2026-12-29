@@ -26,7 +26,7 @@ const MODELS: ModelDescriptor[] = [
 ];
 
 describe("defaultsKeyFor", () => {
-  test("keys a per-project blob by its working dir (floor §1.9, spawn.js:51-53)", () => {
+  test("keys a per-project blob by its working dir", () => {
     expect(defaultsKeyFor("/home/me/proj")).toBe("evener-hub.spawn-defaults./home/me/proj");
   });
 
@@ -50,17 +50,17 @@ describe("loadDefaultsBlob", () => {
 });
 
 describe("resolveInitialDefaults", () => {
-  test("prefers the server-supplied ?dir= over the global last-resort (floor §1.9)", () => {
+  test("prefers the server-supplied ?dir= over the global last-resort", () => {
     localStorage.setItem(GLOBAL_WORKING_DIR_KEY, "/global/dir");
     expect(resolveInitialDefaults({ serverPrefillDir: "/server/dir" }).workingDir).toBe("/server/dir");
   });
 
-  test("falls back to the global working_dir when no server prefill (floor §1.9, spawn.js:84-88)", () => {
+  test("falls back to the global working_dir when no server prefill", () => {
     localStorage.setItem(GLOBAL_WORKING_DIR_KEY, "/global/dir");
     expect(resolveInitialDefaults({}).workingDir).toBe("/global/dir");
   });
 
-  test("layers the global model UNDER a per-project model default (floor §1.9, spawn.js:81-83)", () => {
+  test("layers the global model UNDER a per-project model default", () => {
     localStorage.setItem(GLOBAL_WORKING_DIR_KEY, "/p");
     localStorage.setItem(GLOBAL_MODEL_KEY, "openai/gpt-5");
     localStorage.setItem(defaultsKeyFor("/p"), JSON.stringify({ model: "anthropic/claude-sonnet-4-5" }));
@@ -88,19 +88,19 @@ describe("resolveInitialDefaults", () => {
 });
 
 describe("saveDefaults", () => {
-  test("writes a per-project blob plus the global working_dir on every submit (floor §1.9, spawn.js:100)", () => {
+  test("writes a per-project blob plus the global working_dir on every submit", () => {
     saveDefaults({ cwd: "/p", harness: "evener", accessMode: "read-only", harnessUsesEvenerModels: true });
     expect(loadDefaultsBlob("/p")).toMatchObject({ harness: "evener", access_mode: "read-only" });
     expect(localStorage.getItem(GLOBAL_WORKING_DIR_KEY)).toBe("/p");
   });
 
-  test("drops the model field for a non-evener-model harness (floor §1.9, spawn.js:92-96)", () => {
+  test("drops the model field for a non-evener-model harness", () => {
     saveDefaults({ cwd: "/p", model: "openai/gpt-5", harnessUsesEvenerModels: false });
     expect(loadDefaultsBlob("/p").model).toBeUndefined();
     expect(localStorage.getItem(GLOBAL_MODEL_KEY)).toBeNull();
   });
 
-  test("writes the model globally only when the harness uses evener models AND a model was chosen (floor §1.9, spawn.js:98)", () => {
+  test("writes the model globally only when the harness uses evener models AND a model was chosen", () => {
     saveDefaults({ cwd: "/p", model: "anthropic/claude-sonnet-4-5", harnessUsesEvenerModels: true });
     expect(localStorage.getItem(GLOBAL_MODEL_KEY)).toBe("anthropic/claude-sonnet-4-5");
     expect(loadDefaultsBlob("/p").model).toBe("anthropic/claude-sonnet-4-5");
@@ -254,7 +254,7 @@ describe("saveDefaults", () => {
   });
 });
 
-describe("modelValidityAgainstList (floor §1.10, spawn.js:154-175)", () => {
+describe("modelValidityAgainstList", () => {
   test("a value with no '/' separator is malformed", () => {
     expect(modelValidityAgainstList("claude-sonnet-4-5", MODELS)).toBe("malformed");
   });
@@ -272,7 +272,7 @@ describe("modelValidityAgainstList (floor §1.10, spawn.js:154-175)", () => {
   });
 });
 
-describe("sweepStaleModels (floor §1.10)", () => {
+describe("sweepStaleModels", () => {
   test("clears stale and malformed models across every blob, leaves unknown, and reports discards", () => {
     localStorage.setItem(defaultsKeyFor("/a"), JSON.stringify({ model: "openai/gpt-4o", harness: "evener" }));
     localStorage.setItem(defaultsKeyFor("/b"), JSON.stringify({ model: "legacybare" }));
@@ -294,7 +294,7 @@ describe("sweepStaleModels (floor §1.10)", () => {
     expect(result.discarded).not.toContain("openai/gpt-5");
   });
 
-  test("sweeps the standalone global-model scalar key too (floor §1.10, spawn.js:177-246)", () => {
+  test("sweeps the standalone global-model scalar key too", () => {
     localStorage.setItem(GLOBAL_MODEL_KEY, "openai/gpt-4o");
     const result = sweepStaleModels(MODELS);
     expect(localStorage.getItem(GLOBAL_MODEL_KEY)).toBeNull();

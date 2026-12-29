@@ -70,7 +70,7 @@ function expectEffortDefaultNames(level: string): void {
 }
 installSpawnTestHooks();
 
-// --- kata xgk8: Model's "(default)" must not claim an answer the daemon --
+// --- Model's "(default)" must not claim an answer the daemon --
 // --- will refuse -----------------------------------------------------------
 //
 // The daemon's thread/start resolves Model from the SAME layered launch
@@ -170,7 +170,7 @@ test.each<{
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Aabc123"));
 });
 
-test("kata xgk8: Model reads as required (not '(default)') and Spawn is disabled when the hub has no default model", async () => {
+test("Model reads as required (not '(default)') and Spawn is disabled when the hub has no default model", async () => {
   const user = setupUser();
   const fake = readyClient((f) => {
     f.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
@@ -192,7 +192,7 @@ test("kata xgk8: Model reads as required (not '(default)') and Spawn is disabled
   expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
 });
 
-test("kata xgk8: choosing a model clears the required state and lets Start proceed", async () => {
+test("Choosing a model clears the required state and lets Start proceed", async () => {
   const user = setupUser();
   const fake = readyClient((f) => {
     f.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
@@ -222,11 +222,11 @@ test("kata xgk8: choosing a model clears the required state and lets Start proce
 
 // The daemon's own launch-config schema exposes a SECOND "model" wireField
 // inside Advanced options (perLaunchEvenerOptions - schema.go's real "model"
-// LaunchOption, kind modelPicker) alongside the top-level Model chip; floor
-// §1.11 has the Advanced field's override win at submit time. The preview
+// LaunchOption, kind modelPicker) alongside the top-level Model chip. An
+// Advanced field's override wins at submit time. The preview
 // here must agree - an override set ONLY through Advanced options satisfies
 // the requirement without the top-level chip ever leaving "(default)".
-test("kata xgk8: an Advanced-options model override satisfies the requirement without touching the top-level Model field", async () => {
+test("An Advanced-options model override satisfies the requirement without touching the top-level Model field", async () => {
   const user = setupUser();
   const fake = readyClient((f) => {
     f.on("evener/launch/schema", () => ({
@@ -299,12 +299,10 @@ function effortOverrideClient(): FakeClient {
   );
 }
 
-// roborev: the Advanced-options model override used to win at submit even
-// after the user touched the visible top-level Model control, so the chip
-// displayed one model while thread/start launched another. Touching the
-// top-level control is the user's newest intent and must clear the stale
-// Advanced override (and its displayed value).
-test("changing the top-level Model clears a standing Advanced-options model override (roborev)", async () => {
+// Touching the visible top-level Model control is the user's newest intent
+// and must clear a standing Advanced-options override and its displayed
+// value, so the chip and thread/start launch the same model.
+test("changing the top-level Model clears a standing Advanced-options model override", async () => {
   const user = setupUser();
   const fake = modelOverrideClient();
   renderSpawn(fake);
@@ -337,9 +335,10 @@ test("changing the top-level Model clears a standing Advanced-options model over
   expect(params.launchOverrides?.model).toBeUndefined();
 });
 
-// The same mismatch for reasoning effort: the visible top-level Effort select
-// was inert while an Advanced-options reasoning_effort override stood.
-test("changing the top-level Effort clears a standing Advanced-options effort override (roborev)", async () => {
+// The same mismatch applies to reasoning effort: changing the visible
+// top-level Effort select clears a standing Advanced-options reasoning_effort
+// override.
+test("changing the top-level Effort clears a standing Advanced-options effort override", async () => {
   const user = setupUser();
   scriptModelList([{ provider: "openai", model: "gpt-5", reasoningEffortLevels: ["low", "high"] }]);
   const fake = effortOverrideClient();
@@ -411,7 +410,7 @@ test.each(["untouched", "Escape", "Enter"])("a later Advanced model wins at Star
   expect(params.model).toBe("openai/gpt-5");
 });
 
-test("an Advanced-options effort override set after the top-level Effort still wins (roborev)", async () => {
+test("an Advanced-options effort override set after the top-level Effort still wins", async () => {
   const user = setupUser();
   const fake = effortOverrideClient();
   renderSpawn(fake);
@@ -490,9 +489,9 @@ test("the launch configuration takes priority over the model's own effort", asyn
   expect(start.launchOverrides?.reasoningEffort).toBeUndefined();
 });
 
-// Access mode is the chip-level face of the launch-config sandbox field
-// (floor §1.8), so it follows the same resolved-default rule: its empty
-// option names the inherited sandbox in the chip's own friendly wording.
+// Access mode is the chip-level face of the launch-config sandbox field, so
+// it follows the same resolved-default rule: its empty option names the
+// inherited sandbox in the chip's own friendly wording.
 test("Access mode names the resolved sandbox default once launch/resolve lands", async () => {
   const user = setupUser();
   const fake = readyClient((f) => {
@@ -973,13 +972,12 @@ test("preselects the first launchable model when the resolved default's provider
   expect(start?.params).toMatchObject({ model: "anthropic/claude-sonnet-4-5" });
 });
 
-// An Advanced-options model override wins over the top-level chip at submit
-// (floor §1.11, spawnSchema's resolveScalars), so while one is set the chip is
-// not what launches: rewriting it in the fallback's name would display a
-// model that does not launch. Here the override's provider is launchable
-// while the user configures it and drops out of model/list afterwards - the
-// state a removed credential leaves behind - and the untouched chip must not
-// be rewritten.
+// An Advanced-options model override wins over the top-level chip at submit,
+// so while one is set the chip is not what launches: rewriting it in the
+// fallback's name would display a model that does not launch. Here the
+// override's provider is launchable while the user configures it and drops out
+// of model/list afterwards - the state a removed credential leaves behind - and
+// the untouched chip must not be rewritten.
 test("an advanced model override stops the uncredentialed-default fallback from rewriting the chip", async () => {
   const user = setupUser();
   let openaiLaunchable = true;
@@ -1366,7 +1364,7 @@ test("keeps the form usable and leaves Model at '(default)' when no provider is 
 
   // No new dead-end UI: the server's own "provider credentials missing"
   // message on submit is what speaks here, not a form the picker can't
-  // resolve on its own - the field stays exactly as it always has.
+  // resolve on its own - the field stays at "(default)".
   expectModelReadsDefault();
   expect(screen.queryByRole("alert")).toBeNull();
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
@@ -1485,7 +1483,7 @@ test("a model response from before a credential refresh cannot discard the saved
   expect(screen.queryByText(/discarded last-used model/i)).toBeNull();
 });
 
-test("surfaces the discard notice when a prefilled model is no longer offered (floor §1.10)", async () => {
+test("surfaces the discard notice when a prefilled model is no longer offered", async () => {
   localStorage.setItem("evener-hub.spawn-defaults.global.working_dir", "/p");
   localStorage.setItem("evener-hub.spawn-defaults./p", JSON.stringify({ model: "openai/gpt-4o" }));
   renderSpawn(readyClient());
@@ -1650,7 +1648,7 @@ test("the classic ladder remains when the hub can't enumerate the model's own le
 
 // The pane-level Effort preview and the picker share one harness/cwd-scoped
 // model/list promise. A rich response therefore reaches both consumers
-// without the old REST enrichment request or a two-source merge race.
+// without a separate enrichment request or a two-source merge race.
 test("the Effort select and picker share one scoped model/list response", async () => {
   const user = setupUser();
   let resolve: ((response: ModelListResponse) => void) | undefined;
@@ -1733,7 +1731,7 @@ test("evener/auth/updated drops the pane's model/list cache so the catalog and p
   ).toHaveLength(2);
 });
 
-// The hub announces a refreshed model list on evener/auth/updated (#3539). An
+// The hub announces a refreshed model list on evener/auth/updated. An
 // open picker updates in place: the list it shows stays up, with no loading
 // state in between, and the new model appears without reopening it.
 test("an open model picker updates in place when the hub announces a refreshed list", async () => {
