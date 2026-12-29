@@ -3,7 +3,7 @@ import { makeTranscriptDisplayConfig, scopedDisclosureId } from "@evener/appwire
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef } from "react";
-import { beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test } from "vitest";
 import { useStore } from "zustand";
 import { ClientProvider } from "../../../shell/clientContext";
 import { conversationPaneLifetime } from "../../../shell/paneLifetime";
@@ -36,6 +36,7 @@ import {
 } from "./TranscriptBody";
 import {
   headTurn,
+  type MountReadingBodyOptions,
   mountReaderScene,
   mountReadingBody,
   noticeItem,
@@ -50,6 +51,20 @@ import {
 } from "./transcriptReadingGeometryTestUtils";
 import { retainedTranscriptReadView } from "./transcriptReadView";
 import { resetTranscriptPagingForTests } from "./useTranscript";
+
+const mountedReadingBodies: Awaited<ReturnType<typeof mountReadingBody>>[] = [];
+
+/** Mounts a reading body, records it in the file's disposed-body list, and returns its handle. */
+async function mountReadingBodyTracked(options: MountReadingBodyOptions) {
+  const body = await mountReadingBody(options);
+  mountedReadingBodies.push(body);
+  return body;
+}
+
+/** Disposes every reading body the tests mounted, in mount order, then empties the list. */
+afterEach(() => {
+  for (const body of mountedReadingBodies.splice(0)) body.dispose();
+});
 
 beforeEach(resetDisclosureStoreForTests);
 
