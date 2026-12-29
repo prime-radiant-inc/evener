@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -212,7 +213,7 @@ func TestNotificationStandDownDoesNotSpinWhileWritesFail(t *testing.T) {
 
 	// Paced, not dropped: the wake still arrives. A blocking receive is the
 	// assertion -- the package test timeout fails the run if it never comes.
-	h.clock.Advance(jobNotificationRetryInitialDelay)
+	h.clock.Advance(backoff.InitialDelay)
 	<-h.woken
 	if got := h.wakeCount(); got != 1 {
 		t.Fatalf("wakes after the retry delay = %d, want exactly 1: the coalesced stand-downs owe one wake, not %d", got, got)
@@ -248,7 +249,7 @@ func TestNotificationStandDownRetriesAfterAStorageFailure(t *testing.T) {
 		t.Fatalf("storage failure emitted the stale-name warning %d times, want 0: no name is held here", got)
 	}
 
-	h.clock.Advance(jobNotificationRetryInitialDelay)
+	h.clock.Advance(backoff.InitialDelay)
 	<-h.woken
 	if got := h.wakeCount(); got != 1 {
 		t.Fatalf("wakes after the retry delay = %d, want exactly 1: a transient write error must not strand the wake", got)
@@ -332,7 +333,7 @@ func TestNotificationStandDownRetriesUnderAnInterruptFence(t *testing.T) {
 			got, timersBefore)
 	}
 
-	h.clock.Advance(jobNotificationRetryInitialDelay)
+	h.clock.Advance(backoff.InitialDelay)
 	<-h.woken
 	if got := h.wakeCount(); got != 1 {
 		t.Fatalf("wakes after the retry delay = %d, want exactly 1", got)

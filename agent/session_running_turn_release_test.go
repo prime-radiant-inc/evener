@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 )
 
@@ -40,7 +41,7 @@ func TestReleaseRunningTurnIDRecoversFromARefusedWrite(t *testing.T) {
 
 	// The store recovers, and the retry lands the write it lost.
 	h.sess.clientMutations.Faults.BeforeEffectSnapshotRename = nil
-	h.clock.Advance(jobNotificationRetryInitialDelay)
+	h.clock.Advance(backoff.InitialDelay)
 	<-h.woken
 
 	if got := h.sess.clientMutations.Snapshot().ActiveTurnID; got != "" {
@@ -89,7 +90,7 @@ func TestReleaseRunningTurnIDGivesUpLoudlyWhenTheStoreNeverRecovers(t *testing.T
 
 	for range runningTurnReleaseRetryLimit {
 		h.clock.BlockUntil(timersBefore + 1)
-		h.clock.Advance(jobNotificationRetryMaxDelay)
+		h.clock.Advance(backoff.MaxDelay)
 		<-writes
 	}
 
@@ -163,7 +164,7 @@ func TestReleaseRunningTurnIDResetsRetryBudgetOnExhaustion(t *testing.T) {
 	<-writes
 	for range runningTurnReleaseRetryLimit {
 		h.clock.BlockUntil(timersBefore + 1)
-		h.clock.Advance(jobNotificationRetryMaxDelay)
+		h.clock.Advance(backoff.MaxDelay)
 		<-writes
 	}
 	h.awaitWarning(t, "could not be released")

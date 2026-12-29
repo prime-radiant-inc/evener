@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 )
@@ -1641,7 +1642,7 @@ func (s *Session) hubWatchStateRetryDelay(failures int) time.Duration {
 	if s.cfg.testOnly.hubWatchRetryDelay > 0 {
 		base = s.cfg.testOnly.hubWatchRetryDelay
 	}
-	return backoffDelay(max(failures-1, 0), min(base, hubWatchStateRetryCeiling), hubWatchStateRetryCeiling)
+	return backoff.Delay(max(failures-1, 0), min(base, hubWatchStateRetryCeiling), hubWatchStateRetryCeiling)
 }
 
 // hubWatchStateOutageBudget bounds how long the rebind loop keeps a watch

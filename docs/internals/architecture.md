@@ -373,6 +373,11 @@ appenders and exactly one drainer:
   drained by `drainPendingWatchSends` (`agent/session_watch_drain.go`), the **sole** executor
   of watch-send delivery.
 
+Each queue decides when to retry and schedules its own wake. The shared
+[retry timer](../../agent/internal/backoff/backoff.go) tracks the delay and
+generation under the lock that protects the pending work. Resetting the timer
+invalidates an outstanding wake. Resetting only the delay keeps that wake armed.
+
 Stable child-delegate attention is a durable queue in the root delegate journal
 (`delegatestore.Aggregate.PendingAttention`). The same journal `Apply` that
 queues or resolves a row also derives `NeedsAttention`, so no second pass can

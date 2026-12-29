@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 )
 
@@ -66,7 +67,7 @@ type delegateStopDriver struct {
 // process: nothing else signals a stop whose evidence can never advance again.
 func newDelegateStopDriver() *delegateStopDriver {
 	ctx, cancel := context.WithCancel(context.Background())
-	return &delegateStopDriver{done: make(chan struct{}), ctx: ctx, cancel: cancel, retryDelay: jobNotificationRetryInitialDelay}
+	return &delegateStopDriver{done: make(chan struct{}), ctx: ctx, cancel: cancel, retryDelay: backoff.InitialDelay}
 }
 
 // abandon cancels the drain context so the driver exits even when it is parked
@@ -1230,7 +1231,7 @@ func (c *delegateTreeController) publishStopDriverDone(stop *delegateStopState, 
 // scheduleStopDriver gives stop a new driver after delay in the place of
 // failed, unless a close, the stop's completion or another driver comes first.
 func (c *delegateTreeController) scheduleStopDriver(stop *delegateStopState, failed *delegateStopDriver, root *Session, delay time.Duration) {
-	nextDelay := min(delay*2, jobNotificationRetryMaxDelay)
+	nextDelay := min(delay*2, backoff.MaxDelay)
 	root.sclock().AfterFunc(delay, func() {
 		release, retirementErr := c.beginRetirementMutation()
 		c.mu.Lock()

@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -1536,7 +1537,7 @@ func TestNotificationTurnLateArrivalSurvivesLocalAdmissionFailureOnFinalRound(t 
 		t.Fatal("job B is not owed to the next wake")
 	}
 	wakesBefore := wakes.Load()
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	if wakes.Load() == wakesBefore {
 		t.Fatal("nothing woke the session to deliver job B")
@@ -1730,7 +1731,7 @@ func TestNotificationOwedThroughRepeatedAdmissionRefusalStopsWaking(t *testing.T
 	for ; turns < 5; turns++ {
 		_, _ = sess.ProcessInputKind(ctx, "", nil, EntryNotification)
 		before := wakes.Load()
-		clk.Advance(jobNotificationRetryMaxDelay)
+		clk.Advance(backoff.MaxDelay)
 		clk.Drain()
 		if wakes.Load() == before {
 			turns++

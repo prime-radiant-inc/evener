@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -813,7 +814,7 @@ func (jm *jobManager) finalizeKeptSyncUntilDurable(run *runningJob, status jobst
 }
 
 func shellFinalizeBackoff(attempt int) time.Duration {
-	return backoffDelay(attempt, shellFinalizeRetryDelay, shellFinalizeMaxRetryDelay)
+	return backoff.Delay(attempt, shellFinalizeRetryDelay, shellFinalizeMaxRetryDelay)
 }
 
 func (jm *jobManager) shellTerminalWithSignal(run *runningJob, exitCode int, signalName string, timedOut bool, waitErr error) (jobstore.Status, string, *int) {

@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -70,7 +71,7 @@ func TestDelegateAttentionLaunchFailureSettlesOnceTheJournalTakesIt(t *testing.T
 	})
 	open := delegateAggregateSnapshot(t, c, fixture.delegateID)
 	for range 3 {
-		clk.Advance(jobNotificationRetryMaxDelay)
+		clk.Advance(backoff.MaxDelay)
 		clk.Drain()
 	}
 	if got := finishes(); len(got) != before {
@@ -82,7 +83,7 @@ func TestDelegateAttentionLaunchFailureSettlesOnceTheJournalTakesIt(t *testing.T
 	heal()
 	testwait.Until(t, "the finishes of the failed launch and of the attention", func() bool {
 		if !delegateAggregateSnapshot(t, c, fixture.delegateID).CurrentRunOpen || c.finalizationRecoveryHolds(fixture.delegateID) {
-			clk.Advance(jobNotificationRetryMaxDelay)
+			clk.Advance(backoff.MaxDelay)
 			clk.Drain()
 		}
 		return len(finishes()) >= before+2

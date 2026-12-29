@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
@@ -636,7 +637,7 @@ func (runtime delegateRuntime) stableSendFailureOutcomeAfterDispatch(ctx context
 		// Nobody waits for a report the journal has yet to take: it reaches the
 		// owner as a notification once a retry settles the start.
 		runtime.owner.delegateController.withdrawInlineWaiter(started.lease.delegateID, started.lease.generation, waiter)
-		runtime.owner.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay)
+		runtime.owner.scheduleFailedStartRetry(started.lease, backoff.InitialDelay)
 		return delegateSendOutcome{result: result}
 	}
 	if waiter == nil || result.Action == "recovery_required" {

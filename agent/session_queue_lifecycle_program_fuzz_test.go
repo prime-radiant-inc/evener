@@ -174,7 +174,7 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 			n := jobNotification{JobID: fmt.Sprintf("retry-%d", variant%4), Reason: text}
 			s.requeueJobNotifications([]jobNotification{n})
 			s.pendingJobNotifsMu.Lock()
-			active := s.jobNotifs.retry.active
+			active := s.jobNotifs.retry.Active()
 			s.pendingJobNotifsMu.Unlock()
 			fmt.Fprintf(&trace, "r:%d:%v;", s.peekNotifications(), active)
 		case 9:
@@ -187,8 +187,8 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 		case 10:
 			s.resetJobNotificationRetry()
 			s.pendingJobNotifsMu.Lock()
-			active := s.jobNotifs.retry.active
-			delay := s.jobNotifs.retry.delay
+			active := s.jobNotifs.retry.Active()
+			delay := s.jobNotifs.retry.Delay()
 			s.pendingJobNotifsMu.Unlock()
 			fmt.Fprintf(&trace, "x:%v:%s;", active, delay)
 		case 11:

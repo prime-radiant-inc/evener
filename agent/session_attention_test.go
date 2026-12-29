@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -1855,7 +1856,7 @@ func TestDelegateAttention_PostAckArmReadFailureRetriesExactID(t *testing.T) {
 		t.Fatalf("post-ack fold failure retry timers = %d, want baseline %d plus one", got, retryTimersBefore)
 	}
 	root.cfg.testOnly.delegateAttentionReadFold = nil
-	clock.Advance(jobNotificationRetryInitialDelay)
+	clock.Advance(backoff.InitialDelay)
 	<-wakes
 	if _, err := root.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("consume retried exact attention: %v", err)
@@ -2401,13 +2402,13 @@ func TestDelegateAttention_FailedTerminalDeliveryRetriesFromRootPump(t *testing.
 	default:
 	}
 	root.delegateDeliveryMu.Lock()
-	retryActive := root.delegateDeliveryRetry.active
-	retryDelay := root.delegateDeliveryRetry.delay
+	retryActive := root.delegateDeliveryRetry.Active()
+	retryDelay := root.delegateDeliveryRetry.Delay()
 	root.delegateDeliveryMu.Unlock()
-	if !retryActive || retryDelay != 0 {
+	if !retryActive || retryDelay != backoff.InitialDelay {
 		t.Fatalf("paced root retry state active=%v delay=%v, want active with initial delay", retryActive, retryDelay)
 	}
-	clock.Advance(jobNotificationRetryInitialDelay)
+	clock.Advance(backoff.InitialDelay)
 	select {
 	case <-wakes:
 	case <-time.After(30 * time.Second):
@@ -3226,7 +3227,7 @@ func TestRootDelegateAttention_EmptySnapshotCoverageFailureWarnsAndRetries(t *te
 	if !root.sessionWorkPending() {
 		t.Fatal("failed coverage resolution left no autonomous work to recover consumption")
 	}
-	clock.Advance(jobNotificationRetryInitialDelay)
+	clock.Advance(backoff.InitialDelay)
 	select {
 	case <-wakes:
 	case <-time.After(30 * time.Second):
@@ -3483,7 +3484,7 @@ func TestRootDelegateAttention_FailedConsumptionRemainsPendingAndRearms(t *testi
 	if !root.sessionWorkPending() {
 		t.Fatal("failed root attention consumption cleared autonomous work")
 	}
-	clock.Advance(jobNotificationRetryInitialDelay)
+	clock.Advance(backoff.InitialDelay)
 	select {
 	case <-wakes:
 	case <-time.After(30 * time.Second):

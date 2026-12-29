@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/goal"
@@ -3324,7 +3325,7 @@ func TestDelegateResourceSupervision_QuietAttentionAppendFailureRetriesSameIdent
 		t.Fatalf("failed nested quiet arm retention = retrying:%t quietNotified:%t", retrying, quietNotified)
 	}
 	owner.cfg.testOnly.delegateAttentionArmFault = nil
-	nestedClock.Advance(jobNotificationRetryInitialDelay)
+	nestedClock.Advance(backoff.InitialDelay)
 	<-retryWake
 	// The wake is emitted inside the retry callback before it clears the
 	// resolved arm ID. Wait for that callback to finish before inspecting its
@@ -4216,7 +4217,7 @@ func stableSupervisionState(root *Session, sub *subagent) string {
 		b.WriteString("controller_lock_busy ")
 	}
 	if root.attentionMu.TryLock() {
-		fmt.Fprintf(&b, "rootRetry{active=%v delay=%v} ", root.stableAttentionRetry.active, root.stableAttentionRetry.delay)
+		fmt.Fprintf(&b, "rootRetry{active=%v delay=%v} ", root.stableAttentionRetry.Active(), root.stableAttentionRetry.Delay())
 		root.attentionMu.Unlock()
 	} else {
 		b.WriteString("attention_lock_busy ")

@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -3023,7 +3024,7 @@ func (a *subagent) finalizeRun(f subagentFinalize) {
 		retryOwed = a.sess.delegateController.finalizationRetryOwed(f.lease, finishErr)
 	}
 	if retryOwed {
-		a.scheduleFinalizationRetry(f, jobNotificationRetryInitialDelay)
+		a.scheduleFinalizationRetry(f, backoff.InitialDelay)
 	} else {
 		a.rearmRemainingAttention(f)
 	}
@@ -3182,7 +3183,7 @@ func (a *subagent) scheduleFinalizationRetry(f subagentFinalize, delay time.Dura
 		// settleRun ends finalizing itself, before it releases the delegate to a
 		// successor run.
 		if err := a.settleRun(f); err != nil && controller.suspendFinalization(f.lease, err) {
-			a.scheduleFinalizationRetry(f, min(delay*2, jobNotificationRetryMaxDelay))
+			a.scheduleFinalizationRetry(f, min(delay*2, backoff.MaxDelay))
 			return
 		}
 		a.rearmRemainingAttention(f)

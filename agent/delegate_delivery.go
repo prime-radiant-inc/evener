@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/transcript"
@@ -1380,7 +1381,7 @@ func (s *Session) enqueueDelegateDeliveryLocked(plan delegateDeliveryPlan) (shou
 		s.scheduleDelegateDeliveryRetryLocked()
 		return false
 	}
-	if s.delegateDeliveryWake || s.delegateDeliveryRetry.active {
+	if s.delegateDeliveryWake || s.delegateDeliveryRetry.Active() {
 		return false
 	}
 	s.delegateDeliveryWake = true
@@ -1406,17 +1407,17 @@ func (s *Session) enqueueDelegateDelivery(plan delegateDeliveryPlan) {
 func (s *Session) delegateDeliveryResiduePending() bool {
 	s.delegateDeliveryMu.Lock()
 	defer s.delegateDeliveryMu.Unlock()
-	return len(s.pendingDelegateDeliveries) != 0 || s.delegateDeliveryPumping || s.delegateDeliveryWake || s.delegateDeliveryRetry.active
+	return len(s.pendingDelegateDeliveries) != 0 || s.delegateDeliveryPumping || s.delegateDeliveryWake || s.delegateDeliveryRetry.Active()
 }
 
 func (s *Session) scheduleDelegateDeliveryRetryLocked() {
-	if s.delegateDeliveryRetry.active || s.delegateDeliveryWake || len(s.pendingDelegateDeliveries) == 0 {
+	if s.delegateDeliveryRetry.Active() || s.delegateDeliveryWake || len(s.pendingDelegateDeliveries) == 0 {
 		return
 	}
-	delay, generation := s.delegateDeliveryRetry.arm()
+	delay, generation := s.delegateDeliveryRetry.Arm()
 	s.sclock().AfterFunc(delay, func() {
 		s.delegateDeliveryMu.Lock()
-		if !s.delegateDeliveryRetry.fire(generation) {
+		if !s.delegateDeliveryRetry.Fire(generation) {
 			s.delegateDeliveryMu.Unlock()
 			return
 		}
@@ -1425,7 +1426,7 @@ func (s *Session) scheduleDelegateDeliveryRetryLocked() {
 		if shouldWake {
 			s.delegateDeliveryWake = true
 		}
-		s.delegateDeliveryRetry.settle(pending, delay, jobNotificationRetryMaxDelay)
+		s.delegateDeliveryRetry.Settle(pending, delay, backoff.MaxDelay)
 		s.delegateDeliveryMu.Unlock()
 		if shouldWake {
 			s.notify()
@@ -1434,7 +1435,7 @@ func (s *Session) scheduleDelegateDeliveryRetryLocked() {
 }
 
 func (s *Session) resetDelegateDeliveryRetryLocked() {
-	s.delegateDeliveryRetry.reset()
+	s.delegateDeliveryRetry.Reset()
 }
 
 func (s *Session) hasPendingDelegateDeliveries() bool {
@@ -1495,7 +1496,7 @@ func (s *Session) takeDeferredDelegateDeliveries() {
 	closing := s.closingOrClosedLocked()
 	s.mu.Unlock()
 	s.delegateDeliveryMu.Lock()
-	deferred := len(s.pendingDelegateDeliveries) != 0 && !s.delegateDeliveryRetry.active
+	deferred := len(s.pendingDelegateDeliveries) != 0 && !s.delegateDeliveryRetry.Active()
 	s.delegateDeliveryMu.Unlock()
 	if closing || !deferred || s.failedClosedRefusal() != nil {
 		return
@@ -1528,7 +1529,7 @@ func (s *Session) flushPendingDelegateDeliveries() error {
 	}
 	s.delegateDeliveryPumping = true
 	s.delegateDeliveryWake = false
-	s.delegateDeliveryRetry.disarmIfArmed()
+	s.delegateDeliveryRetry.DisarmIfArmed()
 	s.delegateDeliveryMu.Unlock()
 	defer func() {
 		s.delegateDeliveryMu.Lock()

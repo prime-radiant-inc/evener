@@ -19,6 +19,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/runetrim"
@@ -102,7 +103,7 @@ type jobManager struct {
 	// has not accepted. They are out of watches and can never fire. Guarded by
 	// jm.mu, like the retry that records them.
 	owedTimerEnds     []watchConfigTerminalSnapshot
-	owedTimerEndRetry backoffTimer
+	owedTimerEndRetry backoff.Timer
 	watches           map[watchKey]*watchConfig
 	terminalFlush     map[*watchConfig]bool
 	// hubRosterReplacement serializes roster setup through failure cleanup.

@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -84,7 +85,7 @@ func newUnsettledDelegate(t *testing.T, kinds ...delegatestore.EventKind) *unset
 
 // retry lets one longest retry delay pass and waits for what it started.
 func (u *unsettledDelegate) retry() {
-	u.clock.Advance(jobNotificationRetryMaxDelay)
+	u.clock.Advance(backoff.MaxDelay)
 	u.clock.Drain()
 }
 
@@ -288,7 +289,7 @@ func TestDelegateFinalizationRetryKeepsAPrivateCompletionPrivate(t *testing.T) {
 	}
 
 	full.Store(false)
-	clock.Advance(jobNotificationRetryMaxDelay)
+	clock.Advance(backoff.MaxDelay)
 	clock.Drain()
 	after := delegateAggregateSnapshot(t, c, fixture.delegateID)
 	finished := latestDelegateControllerRunFinished(t, c, fixture.delegateID)

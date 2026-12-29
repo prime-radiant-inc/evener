@@ -16,6 +16,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
@@ -524,14 +525,14 @@ func TestAStoppedSessionResumesOnceItsCompletionIsRecorded(t *testing.T) {
 	}
 	requireStopped("disk full")
 	for range 4 {
-		clk.Advance(jobNotificationRetryMaxDelay)
+		clk.Advance(backoff.MaxDelay)
 		clk.Drain()
 		requireStopped("disk still full")
 	}
 
 	wakes.Store(0)
 	healed.Store(true)
-	clk.Advance(jobNotificationRetryMaxDelay)
+	clk.Advance(backoff.MaxDelay)
 	clk.Drain()
 	if wakes.Load() == 0 {
 		t.Fatal("the disk takes the completion again, but nothing woke the accepted messages")
@@ -607,14 +608,14 @@ func TestMessagesAcceptedDuringAStopRunOnceBehindItsTurn(t *testing.T) {
 			_ = runAcceptedInput(s)
 			storeFull.Store(false)
 			acceptStart(t, s, "during the stop")
-			clk.Advance(jobNotificationRetryMaxDelay)
+			clk.Advance(backoff.MaxDelay)
 			clk.Drain()
 			if err := runAcceptedInput(s); !errors.Is(err, ErrTranscriptFailedClosed) || calls != 1 {
 				t.Fatalf("input before the transcript recovered = %v after %d model calls, want the fail-closed refusal after one", err, calls)
 			}
 			wakes.sent.Store(0)
 			healed.Store(true)
-			clk.Advance(jobNotificationRetryMaxDelay)
+			clk.Advance(backoff.MaxDelay)
 			clk.Drain()
 			if wakes.sent.Load() == 0 {
 				t.Error("the stop ended, but nothing woke the messages that waited")
@@ -676,7 +677,7 @@ func TestADeliveryParkedInAStoppedTurnWakesTheSession(t *testing.T) {
 
 	notified.Store(0)
 	healed.Store(true)
-	clk.Advance(jobNotificationRetryMaxDelay)
+	clk.Advance(backoff.MaxDelay)
 	clk.Drain()
 	if notified.Load() == 0 {
 		t.Error("the stop ended, but nothing woke the session for the parked delivery")
@@ -792,7 +793,7 @@ func TestAnAnsweredTurnIsOverWhateverTheDiskRefusesNext(t *testing.T) {
 				acceptStart(t, s, "answered")
 			}
 			_ = runAcceptedInput(s)
-			clk.Advance(jobNotificationRetryMaxDelay)
+			clk.Advance(backoff.MaxDelay)
 			clk.Drain()
 			_ = runAcceptedInput(s)
 			if calls != 1 {
@@ -802,7 +803,7 @@ func TestAnAnsweredTurnIsOverWhateverTheDiskRefusesNext(t *testing.T) {
 			s.SetTranscriptRecordedFunc(nil)
 			wakes.sent.Store(0)
 			full.Store(false)
-			clk.Advance(jobNotificationRetryMaxDelay)
+			clk.Advance(backoff.MaxDelay)
 			clk.Drain()
 			if wakes.sent.Load() == 0 {
 				t.Error("the disk takes writes again, but nothing woke the waiting message")
@@ -910,7 +911,7 @@ func TestAStoppedTurnGoesOnWhicheverFileRecoversFirst(t *testing.T) {
 			}
 			if healFirst != nil {
 				healFirst(transcriptFull, storeFull)
-				clk.Advance(jobNotificationRetryMaxDelay)
+				clk.Advance(backoff.MaxDelay)
 				clk.Drain()
 				if err := runAcceptedInput(s); err == nil || calls != 0 {
 					t.Fatalf("input before both files recovered = %v after %d model calls, want a refusal before any", err, calls)
@@ -919,7 +920,7 @@ func TestAStoppedTurnGoesOnWhicheverFileRecoversFirst(t *testing.T) {
 			wakes.sent.Store(0)
 			transcriptFull.Store(false)
 			storeFull.Store(false)
-			clk.Advance(jobNotificationRetryMaxDelay)
+			clk.Advance(backoff.MaxDelay)
 			clk.Drain()
 			if wakes.sent.Load() == 0 {
 				t.Error("the disk takes writes again, but nothing woke the waiting message")
@@ -1036,7 +1037,7 @@ func TestAStoppedSessionResumesAfterEveryTranscriptFailure(t *testing.T) {
 				t.Fatalf("setup: input on the stopped session = %v, want the fail-closed refusal", err)
 			}
 			healed.Store(true)
-			clk.Advance(jobNotificationRetryMaxDelay)
+			clk.Advance(backoff.MaxDelay)
 			clk.Drain()
 			if _, err := s.ProcessInput(context.Background(), "again", nil); err != nil {
 				t.Fatalf("input after the transcript recovered = %v", err)
@@ -1128,14 +1129,14 @@ func TestAStoppedSessionContinuesItsGoal(t *testing.T) {
 			healed.Store(true)
 			if unsyncedFirst {
 				unsyncable.Store(true)
-				clk.Advance(jobNotificationRetryMaxDelay)
+				clk.Advance(backoff.MaxDelay)
 				clk.Drain()
 				unsyncable.Store(false)
 			}
 			if got := kicks.Load(); got != 0 {
 				t.Fatalf("a stopped session started %d goal continuations", got)
 			}
-			clk.Advance(jobNotificationRetryMaxDelay)
+			clk.Advance(backoff.MaxDelay)
 			clk.Drain()
 			if got := kicks.Load(); got != 1 {
 				t.Fatalf("%d goal continuations after the stop ended, want 1", got)
@@ -1590,12 +1591,12 @@ func TestAServedSessionCreatesItsTranscriptOnceTheDiskTakesIt(t *testing.T) {
 				}
 			}
 			for range tc.retries {
-				clk.Advance(jobNotificationRetryMaxDelay)
+				clk.Advance(backoff.MaxDelay)
 				clk.Drain()
 			}
 			healed.Store(true)
 			wakes.sent.Store(0)
-			clk.Advance(jobNotificationRetryMaxDelay)
+			clk.Advance(backoff.MaxDelay)
 			clk.Drain()
 			if tc.refused > 0 && wakes.sent.Load() == 0 {
 				t.Error("the disk takes the transcript, but nothing woke the message")

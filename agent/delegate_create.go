@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -306,7 +307,7 @@ func (runtime delegateRuntime) create(ctx context.Context, args delegateArgs) de
 		plans, completeErr := s.delegateController.CompleteStartInput(claim, false, finish)
 		s.announceSettledGeneration(plans)
 		runtime.retainAdoptedWithoutLaunch(prepared)
-		s.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay)
+		s.scheduleFailedStartRetry(started.lease, backoff.InitialDelay)
 		return createResult(startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, errors.Join(preseedErr, completeErr)))
 	}
 	plans, err := s.delegateController.CompleteStartInput(claim, true, delegateFinish{})
@@ -878,7 +879,7 @@ func (runtime delegateRuntime) failCommittedStart(started delegateStartCommit, i
 		runtime.owner.delegateController.discardStartOnceSettled(started.lease, func() {
 			runtime.discardRetainedStart(started, isolation, retained)
 		})
-		runtime.owner.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay)
+		runtime.owner.scheduleFailedStartRetry(started.lease, backoff.InitialDelay)
 		return startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, errors.Join(constructionErr, finishErr, retainErr))
 	}
 	if prepared != nil {
@@ -925,7 +926,7 @@ func (s *Session) scheduleFailedStartRetry(lease delegateLease, delay time.Durat
 	s.sclock().AfterFunc(delay, func() {
 		plans, settled := s.delegateController.retryFailedStart(lease)
 		if !settled {
-			s.scheduleFailedStartRetry(lease, min(delay*2, jobNotificationRetryMaxDelay))
+			s.scheduleFailedStartRetry(lease, min(delay*2, backoff.MaxDelay))
 			return
 		}
 		s.announceSettledGeneration(plans)
@@ -961,7 +962,7 @@ func (runtime delegateRuntime) failAdoptedStart(started delegateStartCommit, iso
 		runtime.owner.delegateController.discardStartOnceSettled(started.lease, func() {
 			runtime.discardRetainedStart(started, isolation, prepared)
 		})
-		runtime.owner.scheduleFailedStartRetry(started.lease, jobNotificationRetryInitialDelay)
+		runtime.owner.scheduleFailedStartRetry(started.lease, backoff.InitialDelay)
 		return startedDelegateResult(started.descriptor, started.lease.delegateID, started.plan, plans, errors.Join(startErr, finishErr))
 	}
 	runtime.discardAdopted(prepared)
