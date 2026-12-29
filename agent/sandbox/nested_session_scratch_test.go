@@ -14,7 +14,9 @@ import (
 // it is.
 func TestScratchBaseOfANestedSessionOutlivesTheOuterOne(t *testing.T) {
 	// An inherited session temp directory would make even the lasting base session-scoped.
-	t.Setenv("TMPDIR", "")
+	if IsSessionScopedPath(CanonicalPath(os.TempDir())) {
+		t.Setenv("TMPDIR", "")
+	}
 	outer := filepath.Join(UserTempDir(canonicalTempDir(t)), tmpTreeName, "OUTER")
 	if err := os.MkdirAll(outer, 0o700); err != nil {
 		t.Fatal(err)
