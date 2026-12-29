@@ -1562,10 +1562,10 @@ describe("jumpToBottom landing reliability", () => {
   // --- a session switch is nobody's gesture -------------------------------
   //
   // A marker exists to veto the event its own gesture caused. The first scroll
-  // event a newly-opened session gets is its mount's scroll-to-end - the most
-  // consequential one it will ever get, and the one that lands at the true
-  // bottom. No gesture aimed at the previous transcript can be responsible for
-  // it, so a switch must not leave a marker standing.
+  // event a newly-opened session gets is its mount's landing - the most
+  // consequential one it will ever get, and for a default open the one that
+  // lands at the true bottom. No gesture aimed at the previous transcript can
+  // be responsible for it, so a switch must not leave a marker standing.
   //
   // requestAnimationFrame is stubbed out in these: the clearing frame not having
   // run is exactly the reachable window (a wheel and a sidebar click in one
@@ -1652,8 +1652,9 @@ describe("jumpToBottom landing reliability", () => {
   // the other half of the switch's cleanup: cancelling the old session's
   // clearing frame AND nulling its handle, so the new session's first gesture
   // can schedule a frame of its own. Without the null, markGesture sees a
-  // non-null handle, returns early, and session B's marker is never cleared at
-  // all - a permanently pending veto.
+  // non-null handle, returns early, and schedules no clearing frame for session
+  // B - a marker whose scroll does not arrive stays pending and vetoes
+  // corrections.
   // So this case uses captureFrames, which keeps the callbacks.
 
   test("a session switch cancels the old clearing frame and lets the new session schedule its own", () => {
@@ -1811,7 +1812,8 @@ describe("jumpToBottom landing reliability", () => {
     // input (the port's own trailing row); neither scrolls the transcript. A
     // veto here is a FALSE veto, and a false veto is not neutral - the
     // fall-through marks the reader away from the bottom, so every later
-    // correction fails the at-bottom clause and the reader stays stranded.
+    // correction fails the at-bottom clause until the reader returns to the
+    // bottom.
     [
       "Space on a focused control inside the transcript is not a scroll - the correction still re-pins",
       PORT_AT_BOTTOM,
@@ -1826,9 +1828,11 @@ describe("jumpToBottom landing reliability", () => {
     ],
     // The veto must stay narrow: a pointerdown with no movement - a click, or
     // the start of a text selection - leaves the correction re-pinning. A veto
-    // that fired on it would leave the reader stranded. (Keystrokes are not
-    // part of this: the port has no keydown listener at all, because the marker
-    // lives in useTranscriptScrollKeys, which the Space test above covers.)
+    // that fired on it would leave the reader stranded. (Native keydowns reach
+    // the port's markNativeKey, which applies the same scroll predicate before
+    // marking - Space on a focused control is covered above - while the app's
+    // own scroll chords are dispatched from window by useTranscriptScrollKeys
+    // and are covered by the markGesture row above.)
     [
       "a bare click is not a gesture - the correction still re-pins",
       PORT_AT_BOTTOM,
@@ -2341,7 +2345,7 @@ describe("late content growth with no scroll event", () => {
       const { el, set } = mountWithContent();
 
       // The swap: content grew below the fold, the offset stayed pinned and
-      // NO scroll event fired - a 21px stranding.
+      // NO scroll event fired - a 145px stranding.
       definePort(el, GREW_AT_BOTTOM);
       set(GREW_AT_BOTTOM);
       expect(el.scrollTop).toBe(MOUNTED_AT_BOTTOM.scrollTop);
@@ -3648,11 +3652,10 @@ describe("prepend anchoring (loadOlder resolving)", () => {
     expect(scrollToIndex).not.toHaveBeenCalled();
   });
 
-  // The error anchor is stored as an absolute turn INDEX (see "the error
-  // anchor" describe block above): a prepend shifts every existing turn's
-  // index by the prepended count, exactly like baselineItemCountRef does for
-  // the item count above - an anchor left un-shifted would silently point at
-  // the wrong turn (or the wrong row entirely) the next time it's clicked.
+  // The error anchor is stored by turn ID and resolved to its current row
+  // index on each render. A prepend shifts every existing turn's index by the
+  // prepended count, so the anchor's index moves with it and jumpToBottom
+  // still targets the same turn rather than the wrong turn or row.
   test("a prepend shifts an active error anchor's index to keep pointing at the same turn", () => {
     const { result, rerender, scrollToIndex } = mountScroll({
       metrics: SCROLLED_AWAY,
@@ -4084,10 +4087,11 @@ describe("mount positioning", () => {
   });
 
   test("Reopening a session lands at the end even when the viewport was left scrolled away", () => {
-    // Reopening a session always lands at the end: clicking into a session
+    // Reopening a session lands at the end by default: clicking into a session
     // defaults to the latest content, so no per-ref scroll offset persists
-    // across close/reopen or is written back on mount. SCROLLED_AWAY metrics
-    // stand in for "the reader left this pane mid-history"; el.scrollTop
+    // across close and reopen or is written back on mount. An open with an
+    // eligible unseen reply lands at that reply's start instead. SCROLLED_AWAY
+    // metrics stand in for "the reader left this pane mid-history"; el.scrollTop
     // staying 0 proves no stored offset was written back.
     const { el, scrollToIndex } = mountScroll({
       metrics: SCROLLED_AWAY,
