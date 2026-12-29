@@ -34,16 +34,27 @@ import { retainedTranscriptReadView } from "./transcriptReadView";
 type ReadingBodyConfig = TranscriptDisplayConfigV1 | (() => TranscriptDisplayConfigV1);
 
 export interface MountReadingBodyOptions {
+  /** Geometry the installed transcript geometry source serves to the mounted body. */
   geometry: TranscriptTestGeometry;
+  /** Turns rendered over the preview fixture when no complete model is supplied. */
   turns?: ThreadModel["turns"];
+  /** Complete thread model the mounted body renders. */
   model?: ThreadModel;
+  /** Display configuration the mounted body renders with, or a hook that selects it. */
   config: ReadingBodyConfig;
+  /** Disclosure scope the mounted body uses for its rows and disclosures. */
   disclosureScope: string;
+  /** View id the mounted body registers in the transcript view registry. */
   viewId: string;
+  /** List handle the mounted body populates for its scroll port and layout reads. */
   listRef?: RefObject<VirtualListHandle | null>;
+  /** Element rendered before the mounted body. */
   before?: ReactNode;
+  /** Following-bottom callback passed to the mounted body. */
   followingBottom?: TranscriptBodyProps["followingBottom"];
+  /** Synthetic trailing row passed to the mounted body. */
   trailingRow?: TranscriptBodyProps["trailingRow"];
+  /** Initial view capture passed to the mounted body. */
   initialViewCapture?: CapturedTranscriptView;
 }
 
@@ -130,6 +141,8 @@ export async function mountReadingBody(options: MountReadingBodyOptions) {
   async function mount(update?: Partial<MountReadingBodyOptions>) {
     if (rendered) throw new Error("Read-only transcript body is already mounted");
     current = { ...current, ...update };
+    // Attachment measurements run after commit, before browser rendering updates or
+    // reader input. Keep that ordering before establishing a measured reading point.
     await act(async () => {
       rendered = render(readingBodyFor(current, listRef));
     });
