@@ -9,8 +9,7 @@ import { APPWIRE_PROTOCOL_VERSION } from "@evener/appwire-client";
 import { navigationRootContainerKey, type ResourceKey } from "@evener/appwire-client/state/navigation";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { capability, manifest } from "@evener/appwire-client/testing/navigation";
-import { afterEach, beforeAll, beforeEach, describe, expect, test, vi } from "vitest";
-import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectionStore } from "../stores/connection";
 import { bindNavigationConnection } from "../stores/navigation/binding";
 import { initNavigation, navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
@@ -72,10 +71,6 @@ function scriptNavigationManifest(client: FakeClient, generationId: string | (()
 const flushMicrotasks = async (): Promise<void> => {
   for (let i = 0; i < 12; i++) await Promise.resolve();
 };
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 function node(ref: string, state: string, askPending = false): NavigationSessionSummary {
   return {

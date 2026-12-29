@@ -2,17 +2,12 @@
 // a readable turn_ended_at, this browser's own marker decides any other, and
 // opening a session records a mark the row can clear from without waiting for
 // the hub's next navigation build.
-import { beforeAll, beforeEach, expect, test } from "vitest";
-import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
+import { beforeEach, expect, test } from "vitest";
 import { type ReadProgressRow, SessionReadProgress } from "./readProgress";
 
 const FIRST = "2026-09-26T11:58:00.123Z";
 const NEXT = "2026-09-26T12:04:00.456Z";
 const OLDER = "2026-09-25T09:00:00.000Z";
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 beforeEach(() => {
   localStorage.clear();

@@ -4,8 +4,7 @@
 // strings. The connection scope is also draft-owned, so it survives a remount
 // and stays with its own draft rather than leaking to another scope.
 
-import { afterEach, beforeAll, beforeEach, describe, expect, test } from "vitest";
-import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
+import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { defaultsKeyFor, GLOBAL_MODEL_KEY, GLOBAL_WORKING_DIR_KEY } from "./spawnDefaults";
 import {
   applySpawnURL,
@@ -17,10 +16,6 @@ import {
   spawnDraftsStore,
   updateSpawnPrompt,
 } from "./spawnDrafts";
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 beforeEach(() => {
   localStorage.clear();
