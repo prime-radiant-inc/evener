@@ -1,12 +1,10 @@
 // @vitest-environment jsdom
 
-// #4816: how many durable projection reads one queued-message press costs, and
-// which of them the press itself needs. The issue's second claim is that the
-// action's own refresh and the commit feed's notify-driven refresh both run for
-// the same ref, so every Edit or Remove pays two full three-store reads.
+// How many durable projection reads one queued-message press costs, and
+// which of them the press itself needs.
 //
 // The count is taken at `listRecoveryDisplayedAt`, whose only production caller
-// is `readMutationPersistence` itself (stores/threads.ts:2836). Every other read
+// is `readMutationPersistence` itself. Every other read
 // a press causes - the dispatcher's `nextDispatchable`, the pin refresh, the
 // recovery scan behind the edit - goes elsewhere, so this counts projection
 // reads and nothing else.
@@ -77,9 +75,9 @@ async function connect(): Promise<FakeClient> {
   connectionStore.getState().connect(fake);
   await threadsStore.getState().ensureThread("ref_a");
   // Offline on purpose: a connected dispatcher attempts the queued row and
-  // marks it `attempted`, and an attempted submitting row is no longer the
-  // user's to edit (canEditQueuedMessage). The press measured here is the one a
-  // reader makes on a queue that is waiting, so the row must keep that shape.
+  // marks it `attempted`, and an attempted submitting row is not the user's to
+  // edit (canEditQueuedMessage). The press measured here is the one a reader
+  // makes on a queue that is waiting, so the row must keep that shape.
   fake.emitStateChange("reconnecting");
   return fake;
 }
@@ -154,7 +152,7 @@ async function queued(storage: MutationOutboxIndexedDB, text: string) {
   });
 }
 
-test("one Edit press issues one projection read of its ref, not two (#4816)", async () => {
+test("one Edit press issues one projection read of its ref, not two", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
   const record = await queued(storage, "queued work");
@@ -170,7 +168,7 @@ test("one Edit press issues one projection read of its ref, not two (#4816)", as
   expect(projectionReads).toBe(1);
 });
 
-test("one Remove press issues one projection read of its ref, not two (#4816)", async () => {
+test("one Remove press issues one projection read of its ref, not two", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
   const record = await queued(storage, "queued work");
@@ -186,13 +184,13 @@ test("one Remove press issues one projection read of its ref, not two (#4816)", 
   expect(projectionReads).toBe(1);
 });
 
-// The issue requires the action's awaited completion guarantee to survive: a
-// press resolves only once the projection its own refresh published is the
-// durable one. Now that the notify-driven refresh is suppressed for the press's
-// own ref, the press's read is the ONLY thing that publishes it - so this
-// assertion fails if that awaited refresh is dropped, and it fails with the
-// projection still showing the row as queued. That is what makes the elision
-// load-bearing rather than a silent swap.
+// The action's awaited completion guarantee holds: a press resolves only once
+// the projection its own refresh published is the durable one. With the
+// notify-driven refresh suppressed for the press's own ref, the press's read
+// is the ONLY thing that publishes it - so this assertion fails if that
+// awaited refresh is dropped, and it fails with the projection still showing
+// the row as queued. That is what makes the elision load-bearing rather than
+// a silent swap.
 test("a press publishes its own read before it resolves", async () => {
   const storage = new MutationOutboxIndexedDB();
   setMutationStorageForTests(storage);
@@ -216,7 +214,7 @@ test("a press publishes its own read before it resolves", async () => {
   expect(after?.recoveryKind).toBe("editing");
 });
 
-// The invariant #4816 must not break: a message that was queued and
+// The invariant holds: a message that was queued and
 // acknowledged is delivered exactly once, including when the process dies
 // between the acknowledgment and the delivery. Here the death is real for this
 // layer - the mutation runtime is torn down and its storage closed, then a

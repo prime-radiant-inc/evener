@@ -58,7 +58,7 @@ afterEach(() => {
 });
 
 describe("cheatsheet controller: character-key trigger reconcile", () => {
-  test("pref off then on registers and unregisters the ? trigger with no warning (regression)", () => {
+  test("pref off then on registers and unregisters the ? trigger with no warning", () => {
     disposers.push(installCharacterKeyTriggerReconcile());
     expect(questionTriggerRegistered()).toBe(true);
 
@@ -71,7 +71,7 @@ describe("cheatsheet controller: character-key trigger reconcile", () => {
     expect(characterKeyWarnings()).toEqual([]);
   });
 
-  // The pref-flip flow is owned by the STORE's re-apply (finding 20): the
+  // The pref-flip flow is owned by the STORE's re-apply: the
   // simulation treats "?" as pref-authoritative, so a flip ON un-applies an
   // overlapping override through the validation layer's restore-wins rule -
   // the reconcile's own overlap skip (the next test) is the guard for
@@ -123,7 +123,7 @@ describe("cheatsheet controller: character-key trigger reconcile", () => {
     expect(keybindingsStore.getState().warnings).toEqual([]);
   });
 
-  // The reconcile's own overlap guard (finding 17): an overlap validation
+  // The reconcile's own overlap guard: an overlap validation
   // does not manage - a FOREIGN binding squatting the "?" chord - skips the
   // registration with a character-key-conflict warning, and clearing the
   // squatter lets the next reconcile register "?" and clear the warning.
@@ -157,7 +157,7 @@ describe("cheatsheet controller: character-key trigger reconcile", () => {
     expect(characterKeyWarnings()).toEqual([]);
   });
 
-  // Finding 29: present no longer implies checked. A foreign binding that
+  // Present does not imply checked. A foreign binding that
   // lands AFTER "?" registered (a direct registration bypasses the overrides
   // store's validation, and registerBinding's exact-match gate allows bare
   // "?" against "[Shift]+?") must not co-fire with the built-in: the next
@@ -185,7 +185,7 @@ describe("cheatsheet controller: character-key trigger reconcile", () => {
     expect(characterKeyWarnings()).toEqual([]);
   });
 
-  test("present without overlap stays quiet across repeated reconciles (regression)", () => {
+  test("present without overlap stays quiet across repeated reconciles", () => {
     disposers.push(installCharacterKeyTriggerReconcile());
     expect(questionTriggerRegistered()).toBe(true);
 

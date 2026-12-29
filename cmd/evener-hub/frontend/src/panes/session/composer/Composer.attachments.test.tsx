@@ -148,7 +148,7 @@ test.each([
   { kind: "image-only", image: true, caption: "", replacement: "[image 1]" },
   { kind: "mixed image and text", image: true, caption: "caption", replacement: "[image 1]caption" },
   { kind: "plain-text control", image: false, caption: "caption", replacement: "caption" },
-])("review regression: $kind paste replaces selected prose and skill atom", async ({ image, caption, replacement }) => {
+])("$kind paste replaces selected prose and skill atom", async ({ image, caption, replacement }) => {
   installCanvasStubs();
   const user = userEvent.setup();
   const ref = "ref_selected_paste";
@@ -324,8 +324,7 @@ test.each([
     fake.on(method, () => new Promise<never>(() => undefined));
     // The drain route's entry point is the composer's own Steer control
     // (composer-steer): with queue depth it routes to drain
-    // (decideSteerRoute), the same single-destination rule the retired
-    // strip's header button used to carry.
+    // (decideSteerRoute).
     const actionButton = () => (drain ? (screen.getByTestId("composer-steer") as HTMLButtonElement) : submitButton());
     const user = userEvent.setup();
     if (!recovery) pastePngInto(textarea(), "original.png");
@@ -603,19 +602,13 @@ test("pasted image renders as a thumbnail tile with dimensions, remove button, a
   await waitFor(() => expect(editor.textContent).toBe(""));
 });
 
-// kata edhz. The settled tile used to draw its image twice - <ImageGallery>,
-// whose own 96px thumbnail button came along with the lightbox it was
-// imported for, PLUS a plain 80px <img> for the tile's own cover crop - as
-// flex siblings in one 80x80 overflow:hidden box. Measured in a real headless
-// Chrome against the real CSS: the gallery thumb rendered at y=-20..78 and
-// the plain img at y=78..156 inside a tile spanning 24..104, so the two
-// clipped crops met in a visible seam at y=78. Neither was vestigial; they
-// were there for different reasons, and the tile now draws its own image and
-// opens the shared Dialog itself.
+// The settled tile draws its own image and opens the shared Dialog itself: one
+// 80x80 overflow:hidden box holding a single <img> rather than a stack of
+// clipped crops meeting at a visible seam.
 //
 // jsdom cannot see the seam (it computes no boxes at all), but it can see the
 // cause: two image elements where the design has one.
-test("a settled attachment tile draws exactly one image, not a stack of them (kata edhz)", async () => {
+test("a settled attachment tile draws exactly one image, not a stack of them", async () => {
   installCanvasStubs();
   await mountComposer("ref_a");
 
@@ -643,19 +636,16 @@ test("a staged attachment tile reserves its fixed box on the image", async () =>
   expect(image.getAttribute("height")).toBe("80");
 });
 
-// kata 39xe. A pending attachment and a settled one are the SAME element
-// tree at the same list position, differing only in what fills the tile -
-// so React updates the remove button rather than unmounting it, and a user
-// who has tab-focus on that button when the decode lands keeps it.
+// A pending attachment and a settled one are the SAME element tree at the
+// same list position, differing only in what fills the tile - so React
+// updates the remove button rather than unmounting it, and a user who has
+// tab-focus on that button when the decode lands keeps it.
 //
 // This asserts the mechanism (the identical node is still focused), not a
 // side effect: an implementation that remounted an identically-labelled
 // button would satisfy "a focused remove button exists" while still
-// dropping the user's focus. Before the tile was unified, pending rendered
-// a <Chip> and settled a <div>, React remounted across that type boundary,
-// and this test failed on both of its last two assertions - activeElement
-// was <body> and the captured node reported isConnected === false.
-test("focus on an attachment's remove button survives its decode settling (kata 39xe)", async () => {
+// dropping the user's focus.
+test("focus on an attachment's remove button survives its decode settling", async () => {
   const gate = installGatedDecodeStub();
   await mountComposer("ref_a");
 
@@ -791,9 +781,9 @@ function installFailingDecodeStub(): void {
   URL.revokeObjectURL = () => {};
 }
 
-// CRITICAL regression test (reviewer-reproduced): useAttachments' decode-
-// failure path calls the composer's TextEditor.read()/write() long after
-// the render that registered it. If read() ever mixes a live cursor with a
+// useAttachments' decode-failure path calls the composer's
+// TextEditor.read()/write() long after the render that registered it. If
+// read() ever mixes a live cursor with a
 // stale per-render `text` closure, write()'s call to the (always-stable)
 // setText silently reverts the ENTIRE composer to that stale value -
 // discarding both the marker insertion and anything typed since, and
@@ -816,8 +806,7 @@ test("a failed decode strips its marker while a selection is held, caret at that
   });
   expect(editor.textContent).toBe("keep [image 1] tail");
 
-  // Hold a real forward selection while the decode fails. The field this
-  // replaced reported the selection's lower offset, so the caret after the
+  // Hold a real forward selection while the decode fails. The caret after the
   // strip belongs at the selection's start, not at its focus end.
   selectEditorText(editor, 0, 4);
 
@@ -859,7 +848,7 @@ test("typing synchronously after a paste whose decode later fails survives - the
   expect(readComposerDraft("ref_a")).toEqual({ text: "hello", skillNames: [] }); // draft matches, not stale
 });
 
-// Minor (reviewer-requested): two attachment gestures fired back-to-back
+// Two attachment gestures fired back-to-back
 // with NO intervening render (both dispatched inside one `act()` block, so
 // React has no chance to commit the first gesture's setText before the
 // second gesture's own TextEditor.read() runs) must still chain correctly
@@ -881,7 +870,7 @@ test("two attachment gestures fired back-to-back with no intervening render stil
 // stalled stub pins for the whole gesture: the marker has to come out of the
 // textarea even though there is no decoded image behind it yet, and
 // useAttachments has to remember the removal so the decode that eventually
-// lands doesn't resurrect it (kata kt4j). Removing a SETTLED attachment is
+// lands doesn't resurrect it. Removing a SETTLED attachment is
 // the thumbnail/lightbox test above.
 test("removing a still-encoding attachment strips its marker from the textarea", async () => {
   installStalledDecodeStub();
@@ -1007,7 +996,7 @@ test("a photo taken on Android is staged like any picked image", async () => {
 // Driven through the real Composer, the real draft store and the real
 // attachment pipeline: one reader stages an image and its draft lands under
 // the shared ref, then the OTHER reader - whose source existed before that
-// write, so it no longer owns the ref's draft revision - is mounted and
+// write, so it does not own the ref's draft revision - is mounted and
 // adopts the text with an empty attachment list. Bytes never enter
 // localStorage, so the adopted anchor has nothing behind it and
 // buildComposerInput would ship it as literal text with no image item: the
@@ -1016,8 +1005,8 @@ test("an adopted draft with a marker and no bytes refuses to send and keeps the 
   installCanvasStubs();
   const user = userEvent.setup();
   const ref = "ref_a";
-  // The second reader's source is created first, exactly as a session reader
-  // mounted in step 1 predates the cascade reader's typing in step 3.
+  // The second reader's source is created first, so it predates the cascade
+  // reader's typing.
   const adoptingSource = createTestComposerSource(ref);
 
   const first = await mountComposerWithHandle(ref);
@@ -1091,9 +1080,8 @@ test("a composer holding the image bytes sends the marker with its image item", 
   expect(textItem?.text).toContain("shot.png");
 });
 
-// The false positive this fix must not ship: a marker the person typed is
-// prose this composer wrote, so it is never an adopted anchor and still sends
-// as the literal text it is.
+// A marker the person typed is prose this composer wrote, so it is never an
+// adopted anchor and still sends as the literal text it is.
 test("a marker the person typed with no attachment still sends as literal text", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a");
@@ -1150,7 +1138,7 @@ test("removing two missing references preserves a selected command between them"
   // Both anchors are gone, the prose around them survives, and the command is
   // still an atom in its new place. React can batch the two splices into one
   // commit, which the editor reads as a single replacement span - that is the
-  // shape that used to turn the selected command back into plain text, so the
+  // shape that would turn the selected command back into plain text, so the
   // chip's survival here is the assertion that the repair restores atomically.
   expect(screen.queryByTestId("composer-unbacked-image")).toBeNull();
   expect(within(textarea()).getAllByTestId("composer-command-chip")).toHaveLength(1);

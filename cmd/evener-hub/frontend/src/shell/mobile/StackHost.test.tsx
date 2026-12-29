@@ -1272,11 +1272,11 @@ test("renders the replacement session and drops stale secondary panes from the s
 
 test("switching away from a pane and back remounts it fresh - local state does not survive", async () => {
   // Real dockview unmounts a panel's whole tree whenever it isn't the
-  // active tab (see DockHost.tsx's own PaneHost comment, live-probe
-  // verified in that task's report) - every pane component is designed
-  // around that contract already. StackHost only ever mounts ONE pane at a
-  // time, so it must reproduce the same guarantee: a pane that regains
-  // focus gets a FRESH instance, never one quietly kept alive off-screen.
+  // active tab (see DockHost.tsx's own PaneHost comment) - every pane
+  // component is designed around that contract already. StackHost only ever
+  // mounts ONE pane at a time, so it must reproduce the same guarantee: a
+  // pane that regains focus gets a FRESH instance, never one quietly kept
+  // alive off-screen.
   const first = workspaceStore.getState().openPane("doc", { ref: "ref_a" });
   const second = workspaceStore.getState().openPane("doc", { ref: "ref_b" });
   const user = userEvent.setup();
@@ -1806,9 +1806,9 @@ test("retained-parent cycle safety: valid observed history wins even when retain
 // is StackHost.tsx's own escape hatch for this - it drives the exact
 // downstream decision a real trusted popstate would, without needing an
 // unforgeable event; the one line that actually reads a real event's
-// isTrusted (StackHost.tsx's own popstate listener) was instead verified
-// against a REAL trusted event via a live CDP-driven browser back (see this
-// task's report), not a jsdom probe.
+// isTrusted (StackHost.tsx's own popstate listener) is instead verified
+// against a REAL trusted event via a live CDP-driven browser back, not a
+// jsdom probe.
 test("a REAL back/forward gesture does not stack the pane it left, unlike an ordinary forward navigation", async () => {
   const first = workspaceStore.getState().openPane("doc", { ref: "ref_a" });
   render(<StackHost />);
@@ -1825,7 +1825,7 @@ test("a REAL back/forward gesture does not stack the pane it left, unlike an ord
   });
   await screen.findByText(/doc pane: ref_a \(focused=true\)/);
 
-  // Without the fix, ref_b would now be sitting on top of the stack (an
+  // If the back stacked ref_b, ref_b would be sitting on top of the stack (an
   // ordinary forward-navigation push) - tapping Back from here would move
   // the user FORWARD to ref_b instead of continuing backward to welcome.
   const user = userEvent.setup();
@@ -1891,13 +1891,12 @@ test("a REAL back/forward gesture landing back on the stack's own top does not r
 });
 
 test("KNOWN, DISCLOSED LIMITATION: two consecutive real back gestures still confuse the local stack (see StackHost.tsx's own comment)", async () => {
-  // The fix only knows "the immediately preceding popstate was real", not
-  // how many steps of real history navigation actually happened - a SECOND
-  // consecutive real back is indistinguishable, from this component's own
-  // vantage point, from any other focus change that isn't itself a
-  // popstate-driven one, so the stack's stale top entry from the ORIGINAL
-  // forward walk resurfaces. Pinned here as the honest boundary of what
-  // this task's fix actually covers, not silently left unproven.
+  // The trusted-popstate flag only knows "the immediately preceding popstate
+  // was real", not how many steps of real history navigation actually
+  // happened - a SECOND consecutive real back is indistinguishable, from this
+  // component's own vantage point, from any other focus change that isn't
+  // itself a popstate-driven one, so the stack's stale top entry from the
+  // ORIGINAL forward walk resurfaces. This test pins that boundary.
   const a = workspaceStore.getState().openPane("doc", { ref: "ref_a" });
   render(<StackHost />);
   await screen.findByText(/doc pane: ref_a/);
@@ -1977,7 +1976,7 @@ test("back skips a stale MIDDLE stack entry and lands on the next valid one behi
 
 // --- paneBack channel: a pane's own "up" target takes over the top bar ----
 //
-// The chrome store's second channel (2026-08-16 settings mobile-nav design):
+// The chrome store's second channel:
 // a pane whose internal drill-down the workspace cannot see (settings is a
 // SINGLETON pane - section switches update its params in place, so its pane
 // id never changes and this component's focus-keyed back-stack never
@@ -2090,7 +2089,7 @@ test("back navigation updates the URL to match the pane it returns to", async ()
   expect(window.location.pathname).toBe("/s/local%3Aref_x");
 });
 
-// kata bbsv. AppShell needs the AppWire navigation read before it can place a
+// AppShell needs the AppWire navigation read before it can place a
 // /s/{ref} deep link, and no response resolves inside the first commit - so the shell spends a
 // beat with the route parsed and unplaced, which the fallback below fills with
 // welcome. Publishing welcome's "/" then would throw away the deep link the
@@ -2120,7 +2119,7 @@ test("the sync resumes on the pane that lands once the route is no longer deferr
   expect(window.location.pathname).toBe("/s/local%3Aref_placed");
 });
 
-// kata 098n. /thread/{ref} and /s/{ref} both resolve to the SAME session pane
+// /thread/{ref} and /s/{ref} both resolve to the SAME session pane
 // (routing.ts), but only the former turns single-pane mode on
 // (singlePane.ts's isSinglePaneRoute, read by AppShell off the pathname).
 // paneToURL can only ever serialize a session pane back to /s/{ref}, so
@@ -2129,7 +2128,7 @@ test("the sync resumes on the pane that lands once the route is no longer deferr
 // DockHost writes no URL at all and so leaves the mode alone for the whole
 // visit; the sync matches that here rather than inventing a mobile-only
 // rewrite.
-test("kata 098n: a /thread share link is left alone when it already names the focused pane", async () => {
+test("A /thread share link is left alone when it already names the focused pane", async () => {
   window.history.pushState({}, "", "/thread/local%3Aref_shared");
   workspaceStore.getState().openPane("session", { ref: "local:ref_shared" });
 
@@ -2141,9 +2140,9 @@ test("kata 098n: a /thread share link is left alone when it already names the fo
 
 // The other half: the guard is about THIS pane's own URL, not about /thread
 // routes in general. Focusing a DIFFERENT session from a /thread route still
-// publishes - otherwise the address bar would be stuck naming a pane that is
-// no longer on screen, which is the exact failure the sync exists to prevent.
-test("kata 098n: focusing a different session from a /thread route still publishes its URL", async () => {
+// publishes so the address bar does not stay stuck naming a pane that is not
+// on screen.
+test("Focusing a different session from a /thread route still publishes its URL", async () => {
   window.history.pushState({}, "", "/thread/local%3Aref_shared");
   workspaceStore.getState().openPane("session", { ref: "local:ref_shared" });
   render(<StackHost />);
@@ -2172,9 +2171,8 @@ test("mounting already at the focused pane's own URL does not dispatch a redunda
   expect(handler).not.toHaveBeenCalled();
 });
 
-// The top-bar title channel (2026-07-30-mobile-session-layout-design.md,
-// decision 2): StackHost renders whatever PaneScaffold published to the
-// chrome store between the back button and the drawer trigger.
+// The top-bar title channel: StackHost renders whatever PaneScaffold published
+// to the chrome store between the back button and the drawer trigger.
 test("renders the chrome store's published title in the top bar", async () => {
   workspaceStore.getState().openPane("doc", { ref: "ref_a" });
   chromeStore.getState().setPaneTitle("Move Side Open Control");
