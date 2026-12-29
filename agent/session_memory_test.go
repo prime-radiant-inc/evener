@@ -2614,7 +2614,7 @@ func TestMemoryDeleteUnreadable(t *testing.T) {
 			}
 			key := s.resolveFilePath(path)
 			s.readFilesMu.RLock()
-			_, trackedBefore := s.readFiles[key]
+			trackedBefore := s.readHistory.WasRead(key)
 			s.readFilesMu.RUnlock()
 			if trackedBefore {
 				t.Fatal("unreadable fixture already tracked as read")
@@ -2624,7 +2624,7 @@ func TestMemoryDeleteUnreadable(t *testing.T) {
 				t.Fatal(result.Output)
 			}
 			s.readFilesMu.RLock()
-			_, trackedAfter := s.readFiles[key]
+			trackedAfter := s.readHistory.WasRead(key)
 			s.readFilesMu.RUnlock()
 			if trackedAfter {
 				t.Fatal("deletion tracked unreadable page as read")
@@ -2654,7 +2654,7 @@ func TestMemoryDeleteReadGuard(t *testing.T) {
 					t.Helper()
 					key := s.resolveFilePath(path)
 					s.readFilesMu.RLock()
-					_, tracked := s.readFiles[key]
+					tracked := s.readHistory.WasRead(key)
 					s.readFilesMu.RUnlock()
 					if tracked != want {
 						t.Fatalf("tracked as read=%t, want %t", tracked, want)

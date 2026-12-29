@@ -24,6 +24,7 @@ import (
 	"primeradiant.com/evener/agent/internal/mcp"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/mcpconfig"
@@ -1166,17 +1167,11 @@ type Session struct {
 	projectDocs          []ProjectDoc
 	projectDocsTruncated bool
 
-	// read-before-write guardrail
-	readFiles   map[string]bool
+	// readHistory holds the read-before-write markers, the last observed
+	// stamp per resolved path and the line ranges already read from each
+	// read_file path. Guarded by readFilesMu.
 	readFilesMu tracedRWMutex
-	// fileStamps records the last observed (size, mtime) stamp per resolved
-	// path from a successful read or write in this session. Guarded by
-	// readFilesMu.
-	fileStamps map[string]readStamp
-	// priorReads remembers the line ranges already read from each read_file
-	// path, with the file's state and the turn of each read. Guarded by
-	// readFilesMu.
-	priorReads map[string][]priorReadSpan
+	readHistory readhistory.History
 
 	// SESSION_END deduplication: emitted exactly once across ProcessInput and Close.
 	// Guarded by mu; read and written only in session_end.go.

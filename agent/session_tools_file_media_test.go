@@ -24,6 +24,7 @@ import (
 	"golang.org/x/image/bmp"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -330,7 +331,7 @@ func TestReadFilePDFPagesAndRepeatTracking(t *testing.T) {
 		}
 
 		sess := newSession(t)
-		stamp := readStamp{size: int64(len(raw15)), mtime: time.Unix(1_700_000_000, 0)}
+		stamp := readhistory.Stamp{Size: int64(len(raw15)), ModTime: time.Unix(1_700_000_000, 0)}
 		sess.noteReadFileRepeat("manual.pdf", stamp, &first)
 		if first.UnchangedSinceTurn != nil {
 			t.Fatal("first read of pages 1-3 was marked unchanged")

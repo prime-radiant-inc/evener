@@ -576,7 +576,6 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		history:                       []schema.Turn{},
 		frontierStartupPending:        true,
 		responsesContinuationDisabled: map[responsesContinuationDisabledKey]bool{},
-		readFiles:                     map[string]bool{},
 		sessionCtx:                    sessCtx,
 		cancelFunc:                    sessCancel,
 		clientMutations:               clientMutations,

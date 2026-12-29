@@ -299,7 +299,6 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 			updated: meta.NameUpdatedAt,
 			set:     strings.TrimSpace(meta.Name) != "",
 		},
-		readFiles:                   map[string]bool{},
 		sessionCtx:                  sessCtx,
 		cancelFunc:                  sessCancel,
 		clientMutations:             clientMutations,
