@@ -3014,6 +3014,13 @@ test("a structured denial is neutral and distinct from an ordinary failure and a
     eventKind: "approval_decision",
     raw: { approvalDecision: { approved: false, tool: "write_file", deniedPath: "/home/proj/review.md" } },
   });
+  const relative = { ...call, argumentsJSON: JSON.stringify({ file_path: "../proj//./review.md" }) };
+  renderTools(
+    <ToolCallItem item={relative} turn={{ ...turn, items: [relative, decision] }} live={false} sessionRef="ref_a" />,
+    source,
+  );
+  expect(screen.getByRole("button", { name: "Denied Saving review notes" })).toBeTruthy();
+  cleanup();
   const retry = {
     ...call,
     id: "retry",

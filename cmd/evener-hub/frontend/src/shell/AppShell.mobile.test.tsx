@@ -39,6 +39,7 @@ import {
   threadStartResponse,
   warmRoute,
 } from "./appShellTestUtils";
+import { openAttentionSession } from "./attentionHistory";
 import { paletteStore } from "./palette/paletteController";
 import { navigate, OVERVIEW_HISTORY_KEY } from "./routing";
 import { getDockviewApi, resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
@@ -648,6 +649,12 @@ test("Forward returns to the job opened in Overview after Back visits the owner"
   window.history.back();
   await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(owner?.id));
   window.history.forward();
+  await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(log?.id));
+  await act(async () => openAttentionSession("local:waiting"));
+  expect(window.location.pathname).toBe("/s/local%3Awaiting");
+  expect(window.history.state?.[OVERVIEW_HISTORY_KEY]).toBeUndefined();
+  window.history.back();
+  await waitFor(() => expect(decodeURIComponent(window.location.pathname)).toBe("/s/local:owner"));
   await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(log?.id));
 });
 

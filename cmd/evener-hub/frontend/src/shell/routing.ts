@@ -309,6 +309,10 @@ export function navigate(
   const leavesAttention = sameURL && options.ordinary === true && attentionBound(window.history.state);
   if (sameURL && !options.attentionEntry && !leavesAttention) return;
   const priorState = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
+  // A job inherits the sheet's history slot, but is a reader of its own.
+  // Neither kind of marker belongs to the next attention destination.
+  const { [OVERVIEW_HISTORY_KEY]: marker, ...readerState } = priorState;
+  const replacesSheet = !!marker && !(typeof marker === "string" && marker.startsWith("job:"));
   const settingsReturn = isSettingsPath(splitURL(target).path)
     ? isSettingsPath(window.location.pathname)
       ? settingsReturnURL()
@@ -316,18 +320,18 @@ export function navigate(
     : null;
   const state = {
     ...(settingsReturn && { __evenerSettingsReturn: settingsReturn }),
-    ...(options.attentionEntry ? { ...priorState, __evenerAttention: options.attentionEntry } : {}),
+    ...(options.attentionEntry ? { ...readerState, __evenerAttention: options.attentionEntry } : {}),
     // Guarded: an ordinary HTTP origin outside localhost is not a secure
     // context, and crypto.randomUUID() does not exist there.
     [ROUTE_ENTRY_KEY]: createSecureUUID(),
   };
-  const replace = options.replace === true || leavesAttention || !!priorState[OVERVIEW_HISTORY_KEY];
+  const replace = options.replace === true || leavesAttention || replacesSheet;
   if (replace) window.history.replaceState(state, "", target);
   else window.history.pushState(state, "", target);
   for (const observer of routeHistoryObservers) {
     // Overview pushed a same-URL entry outside the router. Replacing that
     // overlay adds a destination above the reader in our tracked history.
-    observer(priorState, state, current, target, replace && !priorState[OVERVIEW_HISTORY_KEY] ? "replace" : "push");
+    observer(priorState, state, current, target, replace && !replacesSheet ? "replace" : "push");
   }
   // Mirror the settings selection onto the route the app just chose, before any
   // listener runs: an app-built navigation drops a remote selection it leaves
