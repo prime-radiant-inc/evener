@@ -189,8 +189,7 @@ func TestDecodeTranscriptExpansion(t *testing.T) {
 	t.Run("base64 invalid", func(t *testing.T) {
 		exp := &TurnExpansion{Encoding: "base64", Data: "!!!not-base64!!!"}
 		_, err := exp.DecodedBytes()
-		var corrupt base64.CorruptInputError
-		if !errors.As(err, &corrupt) {
+		if _, ok := errors.AsType[base64.CorruptInputError](err); !ok {
 			t.Fatalf("expected decode error, got %v", err)
 		}
 	})
@@ -437,7 +436,7 @@ func TestBoundReadMarkdownEnvelopeWithHintExpansionDecodeError(t *testing.T) {
 		Expansion: &TurnExpansion{Encoding: "base64", Data: "!!!invalid!!!", TotalBytes: 5},
 	}
 	_, err := boundReadMarkdownEnvelopeWithHint(env, "hint")
-	if err == nil || !strings.Contains(err.Error(), "decode transcript expansion") {
+	if _, ok := errors.AsType[base64.CorruptInputError](err); !ok {
 		t.Fatalf("expected decode error, got %v", err)
 	}
 }
