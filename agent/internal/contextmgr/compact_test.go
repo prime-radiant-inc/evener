@@ -675,6 +675,37 @@ func TestCompactionThresholdSource_SessionVsModelRow(t *testing.T) {
 	}
 }
 
+// TestCompactionOverrideAgreesWithinOneToken pins the "agree" rule for a row
+// that is a token count on a real window: 70% of 1,048,576 is 734,003.2
+// tokens, so a row of 734,003 means the same threshold and must not warn,
+// while a row a thousand tokens away is a real override (issue #9362).
+func TestCompactionOverrideAgreesWithinOneToken(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		row          int
+		wantOverride bool
+		wantSource   string
+	}{
+		{name: "row within one token of the percent agrees", row: 734_003},
+		{name: "row a thousand tokens above the percent is overridden by the session", row: 735_003, wantOverride: true, wantSource: CompactionSourceSession},
+		{name: "row a thousand tokens below the percent overrides the session", row: 733_003, wantOverride: true, wantSource: CompactionSourceModelRow},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			prof := withCompactionThreshold(testProfile("openai", "test", 1_048_576), tc.row)
+			cm := NewManager(prof, nil, newAuxCaller(nil))
+			cm.SetExplicitCompactAt(0.70)
+			ov, ok := cm.CompactionOverrideFor(prof)
+			if ok != tc.wantOverride {
+				t.Fatalf("CompactionOverrideFor = %+v (ok=%v), want ok=%v", ov, ok, tc.wantOverride)
+			}
+			if ok && ov.Source != tc.wantSource {
+				t.Fatalf("CompactionOverrideFor source = %q, want %q", ov.Source, tc.wantSource)
+			}
+		})
+	}
+}
+
 func TestMaybeCompact_CompactionThresholdSmallAndAboveDefault(t *testing.T) {
 	t.Parallel()
 	// Small threshold edge case: 4096 on 1,048,576.

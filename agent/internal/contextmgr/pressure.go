@@ -360,10 +360,12 @@ type CompactionOverride struct {
 // two settings do not both apply or agree, in which case nothing is hidden.
 func (cm *Manager) CompactionOverrideFor(prof *provider.Profile) (CompactionOverride, bool) {
 	row, cw, ok := rowFraction(prof)
-	// "Agree" means the two fractions are equal: the row is a token count on
-	// the real window, so a percent that matches its rounded figure on a
-	// non-power-of-ten window still differs here and is reported.
-	if !ok || cm.explicitCompactAt <= 0 || cm.explicitCompactAt == row {
+	// The two settings agree when their token thresholds are within one
+	// token of each other: the row is a token count on the real window, and
+	// a percent that names the same threshold lands a fraction of a token
+	// away whenever the window is not a multiple of 100 (70% of 1,048,576 is
+	// 734,003.2). That is not an override.
+	if !ok || cm.explicitCompactAt <= 0 || math.Abs(row-cm.explicitCompactAt) <= 1/float64(cw) {
 		return CompactionOverride{}, false
 	}
 	fraction, source := cm.compactFraction(prof, cw)
