@@ -236,18 +236,17 @@ func (c *attentionCoverage) promote() attentionCredit {
 	// Each item's cause joins the turn at the first settled request that
 	// presents it; a later request of the same turn re-presenting the item
 	// merges nothing.
-	var fresh []string
 	for id := range staged {
 		if _, done := merged[id]; done {
 			continue
 		}
 		merged[id] = struct{}{}
-		fresh = append(fresh, id)
+		credit.fresh = append(credit.fresh, id)
 	}
 	// An inline result is consumed by the turn that presented it, so its cause
 	// joins the turn and then leaves the registry: nothing else will resolve it.
 	inlineFresh, spent := joinInlineDeliveries(merged, inline)
-	credit.fresh = append(fresh, inlineFresh...)
+	credit.fresh = append(credit.fresh, inlineFresh...)
 	credit.spent = spent
 	if c.covered == nil {
 		c.covered = make(map[string]struct{}, len(staged))
