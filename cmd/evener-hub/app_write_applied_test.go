@@ -378,18 +378,9 @@ func TestInstances_RemoveStandsWhenTheImplicitConfigWriteFailsAndTheOAuthRecordC
 	}
 	blockProvidersWrites(t, f.tomlPath)
 	authPath := authopenai.AuthFilePath(f.stateDir, "openai-codex")
-	originalDelete := f.ctl.auth.deleteAuth
-	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
-		removed, err := originalDelete(dir, name)
-		if err == nil && removed {
-			// Occupy the record's path so the atomic restore cannot land: the
-			// layer that carried the instance stays deleted.
-			if mkErr := os.Mkdir(authPath, 0o700); mkErr != nil {
-				t.Errorf("Mkdir(%s): %v", authPath, mkErr)
-			}
-		}
-		return removed, err
-	}
+	// Occupy the record's path so the atomic restore cannot land: the
+	// layer that carried the instance stays deleted.
+	occupyAuthPathAfterDelete(t, f, authPath)
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "openai-codex"})
 	if err == nil {
@@ -588,18 +579,9 @@ func TestInstances_RemoveStandsWhenTheCarryingRecordCannotBeRestored(t *testing.
 		t.Fatalf("priming reload: %v", err)
 	}
 	authPath := authopenai.AuthFilePath(f.stateDir, "openai-codex")
-	originalDelete := f.ctl.auth.deleteAuth
-	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
-		removed, err := originalDelete(dir, name)
-		if err == nil && removed {
-			// Occupy the record's path so the atomic restore cannot land: the
-			// stray key restores fine, the carrying record does not.
-			if mkErr := os.Mkdir(authPath, 0o700); mkErr != nil {
-				t.Errorf("Mkdir(%s): %v", authPath, mkErr)
-			}
-		}
-		return removed, err
-	}
+	// Occupy the record's path so the atomic restore cannot land: the
+	// stray key restores fine, the carrying record does not.
+	occupyAuthPathAfterDelete(t, f, authPath)
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "openai-codex"})
 	if err == nil {
