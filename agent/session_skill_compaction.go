@@ -112,7 +112,7 @@ func (s *Session) cancelSkillCompactionLocked(generation uint64, reason string) 
 	s.skillLifecycle.Revision++
 	cancelled := *op
 	cancelled.Selection.Names = slices.Clone(op.Selection.Names)
-	s.recordSkillCompactionHandoffLocked(schema.SkillCompactionReceipt{
+	s.skillReceipts.record(schema.SkillCompactionReceipt{
 		Revision:  s.skillLifecycle.Revision,
 		SessionID: s.id,
 		Operation: cancelled,
@@ -284,33 +284,43 @@ func (s *Session) acceptAutomaticSkillCompaction(ctx context.Context, capturedNo
 	return true, nil
 }
 
-// pendingHandoffIndexLocked locates the pending handoff for publicationID, or
-// -1. Each publication keeps exactly one handoff, and the newer receipt for it
-// always wins: a later record replaces the entry, and a restore of an older
-// receipt yields to the entry already there. Receipts without a publication
-// identity (terminal cancellations) never coalesce — each retired generation
-// keeps its own record — so an empty id matches nothing. Callers hold s.mu.
-func (s *Session) pendingHandoffIndexLocked(publicationID string) int {
+// skillReloadReceiptLedger is the ordered ledger of pending compaction handoff
+// receipts: slice order is delivery order. A publication's checkpoint and
+// summary phases coalesce in place by publication identity with the newer
+// receipt winning; identity-less terminal cancellation receipts never
+// coalesce, so each retired generation keeps its own record. The ledger holds
+// no lock: Session guards it with s.mu and owns its persistence and save
+// transaction.
+type skillReloadReceiptLedger struct {
+	pending []schema.SkillCompactionReceipt
+}
+
+// index locates the pending handoff for publicationID, or -1. Each publication
+// keeps exactly one handoff, and the newer receipt for it always wins: a later
+// record replaces the entry, and a restore of an older receipt yields to the
+// entry already there. Receipts without a publication identity (terminal
+// cancellations) never coalesce — each retired generation keeps its own
+// record — so an empty id matches nothing.
+func (l *skillReloadReceiptLedger) index(publicationID string) int {
 	if publicationID == "" {
 		return -1
 	}
-	return slices.IndexFunc(s.skillLifecycle.PendingHandoffs, func(handoff schema.SkillCompactionReceipt) bool {
+	return slices.IndexFunc(l.pending, func(handoff schema.SkillCompactionReceipt) bool {
 		return handoff.Operation.PublicationID == publicationID
 	})
 }
 
-// recordSkillCompactionHandoffLocked appends receipt to the lifecycle's
-// pending handoffs, coalescing by publication identity rather than list
-// position: a later receipt for the same winning publication (the summary
-// phase following its checkpoint phase, say) replaces that publication's
-// earlier entry. Callers hold s.mu.
-func (s *Session) recordSkillCompactionHandoffLocked(receipt schema.SkillCompactionReceipt) {
+// record appends receipt to the ledger, coalescing by publication identity
+// rather than list position: a later receipt for the same winning publication
+// (the summary phase following its checkpoint phase, say) replaces that
+// publication's earlier entry in place.
+func (l *skillReloadReceiptLedger) record(receipt schema.SkillCompactionReceipt) {
 	receipt.Operation.Selection.Names = slices.Clone(receipt.Operation.Selection.Names)
-	if i := s.pendingHandoffIndexLocked(receipt.Operation.PublicationID); i >= 0 {
-		s.skillLifecycle.PendingHandoffs[i] = receipt
+	if i := l.index(receipt.Operation.PublicationID); i >= 0 {
+		l.pending[i] = receipt
 		return
 	}
-	s.skillLifecycle.PendingHandoffs = append(s.skillLifecycle.PendingHandoffs, receipt)
+	l.pending = append(l.pending, receipt)
 }
 
 // removedHandoff is a pending handoff a consumption took out, with the
@@ -321,75 +331,146 @@ type removedHandoff struct {
 	receipt schema.SkillCompactionReceipt
 }
 
-// removeSkillCompactionHandoffsLocked removes the pending handoff receipts
-// identified by publication identity — the consumption that prevents repeat
-// delivery after a handoff's reload or reminder was durably admitted. Only the
-// named publications are removed: identity-less terminal cancellations are
-// retired separately by retireSkillCompactionCancellationsLocked (an empty id
-// in publications names none of them), and the cycle's operation slot
-// (PendingCompaction) is never touched, so a concurrent newer pending
-// operation is undisturbed. Callers hold s.mu; the return reports the receipts
-// it took out in ascending position order, so a caller whose durability step
-// then fails can put back exactly those, where they were, and nothing else.
-func (s *Session) removeSkillCompactionHandoffsLocked(publications map[string]bool) []removedHandoff {
-	if len(publications) == 0 || len(s.skillLifecycle.PendingHandoffs) == 0 {
+// consume removes the pending handoff receipts identified by publication
+// identity — the consumption that prevents repeat delivery after a handoff's
+// reload or reminder was durably admitted. Only the named publications are
+// removed: identity-less terminal cancellations are retired separately by
+// retireCancellations (an empty id in publications names none of them), and
+// the cycle's operation slot (PendingCompaction) is never touched, so a
+// concurrent newer pending operation is undisturbed. The return reports the
+// receipts it took out in ascending position order, so a caller whose
+// durability step then fails can put back exactly those, where they were, and
+// nothing else.
+func (l *skillReloadReceiptLedger) consume(publications map[string]bool) []removedHandoff {
+	if len(publications) == 0 || len(l.pending) == 0 {
 		return nil
 	}
-	kept := s.skillLifecycle.PendingHandoffs[:0]
+	kept := l.pending[:0]
 	var removed []removedHandoff
-	for at, handoff := range s.skillLifecycle.PendingHandoffs {
+	for at, handoff := range l.pending {
 		if id := handoff.Operation.PublicationID; id != "" && publications[id] {
 			removed = append(removed, removedHandoff{at: at, receipt: handoff})
 			continue
 		}
 		kept = append(kept, handoff)
 	}
-	s.skillLifecycle.PendingHandoffs = kept
+	l.pending = kept
 	return removed
 }
 
-// restoreSkillCompactionHandoffsLocked puts back receipts a consumption
-// removed and whose durability step then failed, each at the position it
-// held, disturbing nothing that arrived while that step ran. Slice order is
-// delivery order, so a receipt appended instead would be delivered after
-// handoffs published later than it. The held positions are still valid:
-// while the step ran without s.mu, other goroutines could only append (a
-// fold claiming its publication) or update an entry in place (coalescing,
-// the delivery flip) — every removal runs on the round loop, which is the
-// caller. Callers hold s.mu.
-func (s *Session) restoreSkillCompactionHandoffsLocked(removed []removedHandoff) {
+// restore puts back receipts a consumption removed and whose durability step
+// then failed, each at the position it held, disturbing nothing that arrived
+// while that step ran. Slice order is delivery order, so a receipt appended
+// instead would be delivered after handoffs published later than it. The held
+// positions are still valid: while the step ran without s.mu, other goroutines
+// could only append (a fold claiming its publication) or update an entry in
+// place (coalescing, the delivery flip) — every removal runs on the round
+// loop, which is the caller.
+func (l *skillReloadReceiptLedger) restore(removed []removedHandoff) {
 	for _, handoff := range removed {
-		if s.pendingHandoffIndexLocked(handoff.receipt.Operation.PublicationID) >= 0 {
+		if l.index(handoff.receipt.Operation.PublicationID) >= 0 {
 			continue
 		}
-		at := min(handoff.at, len(s.skillLifecycle.PendingHandoffs))
-		s.skillLifecycle.PendingHandoffs = slices.Insert(s.skillLifecycle.PendingHandoffs, at, handoff.receipt)
+		at := min(handoff.at, len(l.pending))
+		l.pending = slices.Insert(l.pending, at, handoff.receipt)
 	}
 }
 
-// retireSkillCompactionCancellationsLocked removes every terminal cancellation
-// receipt from the pending handoffs. A cancellation receipt authorizes nothing —
-// the same save that recorded it already cleared the operation slot it retired —
-// and, carrying no publication identity, it never coalesces with a later
-// receipt. Leaving it pending therefore grows the persisted snapshot (cloned on
-// every autosave) and every per-request scan by one per cancellation for the
-// session's lifetime. Callers hold s.mu; the return reports whether anything was
-// removed.
-func (s *Session) retireSkillCompactionCancellationsLocked() bool {
-	if len(s.skillLifecycle.PendingHandoffs) == 0 {
+// retireCancellations removes every terminal cancellation receipt from the
+// pending handoffs. A cancellation receipt authorizes nothing — the same save
+// that recorded it already cleared the operation slot it retired — and,
+// carrying no publication identity, it never coalesces with a later receipt.
+// Leaving it pending therefore grows the persisted snapshot (cloned on every
+// autosave) and every per-request scan by one per cancellation for the
+// session's lifetime. The return reports whether anything was removed.
+func (l *skillReloadReceiptLedger) retireCancellations() bool {
+	if len(l.pending) == 0 {
 		return false
 	}
-	kept := s.skillLifecycle.PendingHandoffs[:0]
+	kept := l.pending[:0]
 	removed := false
-	for _, handoff := range s.skillLifecycle.PendingHandoffs {
+	for _, handoff := range l.pending {
 		if handoff.Phase == skillCompactionReceiptCancelled {
 			removed = true
 			continue
 		}
 		kept = append(kept, handoff)
 	}
-	s.skillLifecycle.PendingHandoffs = kept
+	l.pending = kept
 	return removed
+}
+
+// markDelivered advances the coalesced receipt for publicationID to delivered,
+// disturbing no other entry.
+func (l *skillReloadReceiptLedger) markDelivered(publicationID string) {
+	if i := l.index(publicationID); i >= 0 {
+		l.pending[i].Phase = skillCompactionReceiptDelivered
+	}
+}
+
+// consumedPublications derives the publication identities whose
+// valid-selection receipts a preparation fully processed: every selected name
+// either has no ordinary record (a preload-only no-op) or produced a typed
+// outcome under the publication's invocation identity — including the typed
+// invalid_metadata outcome a legacy record with no complete identity now
+// produces. A name with no outcome at all would leave the receipt pending for
+// a later round. Receipts that appeared after the preparation snapshot stay
+// for the next round, and absent/invalid receipts were already consumed with
+// their reminders.
+func (l *skillReloadReceiptLedger) consumedPublications(outcomes []schema.SkillActivationOutcome, inventory map[string]schema.SkillInventoryEntry) map[string]bool {
+	seen := make(map[string]bool, len(outcomes))
+	for _, outcome := range outcomes {
+		seen[outcome.InvocationID] = true
+	}
+	publications := map[string]bool{}
+	for _, handoff := range l.pending {
+		if handoff.Operation.PublicationID == "" || handoff.Phase == skillCompactionReceiptCancelled {
+			continue
+		}
+		if handoff.Operation.Selection.State != "valid" {
+			continue // reminder receipts were consumed with their recorded notification
+		}
+		consumed := true
+		for _, name := range handoff.Operation.Selection.Names {
+			if inventory[name].Ordinary == nil {
+				continue // preload-only names are no-ops
+			}
+			if !seen[handoff.Operation.PublicationID+":"+name] {
+				consumed = false
+				break
+			}
+		}
+		if consumed {
+			publications[handoff.Operation.PublicationID] = true
+		}
+	}
+	return publications
+}
+
+// snapshot returns a detached copy of the pending receipts in delivery order,
+// with each receipt carrying its own selection names.
+func (l *skillReloadReceiptLedger) snapshot() []schema.SkillCompactionReceipt {
+	out := make([]schema.SkillCompactionReceipt, len(l.pending))
+	for i, handoff := range l.pending {
+		handoff.Operation.Selection.Names = slices.Clone(handoff.Operation.Selection.Names)
+		out[i] = handoff
+	}
+	return out
+}
+
+// reset replaces the pending receipts with a persisted snapshot's already
+// detached receipts and takes ownership of the slice and each receipt's
+// selection names. Callers must pass receipts no other owner will mutate.
+func (l *skillReloadReceiptLedger) reset(receipts []schema.SkillCompactionReceipt) {
+	l.pending = receipts
+}
+
+// skillLifecycleSnapshotLocked returns the persisted lifecycle view with the
+// receipt ledger's pending handoffs materialized into it. Callers hold s.mu.
+func (s *Session) skillLifecycleSnapshotLocked() schema.SkillLifecycleSnapshot {
+	snapshot := s.skillLifecycle.Clone()
+	snapshot.PendingHandoffs = s.skillReceipts.snapshot()
+	return snapshot
 }
 
 // retireSkillCompactionCancellations retires the terminal cancellation receipts
@@ -399,7 +480,7 @@ func (s *Session) retireSkillCompactionCancellationsLocked() bool {
 // which the next request retires them again.
 func (s *Session) retireSkillCompactionCancellations() {
 	s.mu.Lock()
-	removed := s.retireSkillCompactionCancellationsLocked()
+	removed := s.skillReceipts.retireCancellations()
 	if removed {
 		s.skillLifecycle.Revision++
 	}
@@ -461,9 +542,7 @@ func (s *Session) commitSkillCompactionPublication(commit *foldCommit) {
 			// slot reopens.
 			s.skillLifecycle.PendingCompaction = nil
 			receipt.Phase = skillCompactionReceiptDelivered
-			if i := s.pendingHandoffIndexLocked(receipt.Operation.PublicationID); i >= 0 {
-				s.skillLifecycle.PendingHandoffs[i].Phase = skillCompactionReceiptDelivered
-			}
+			s.skillReceipts.markDelivered(receipt.Operation.PublicationID)
 		}
 	}
 	s.mu.Unlock()

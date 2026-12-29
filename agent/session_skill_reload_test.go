@@ -868,7 +868,7 @@ func TestSkillReload_Budget_PreparedReminderCountsAgainstAdmission(t *testing.T)
 			},
 		})
 		s.mu.Lock()
-		s.skillLifecycle.PendingHandoffs = receipts
+		s.skillReceipts.reset(receipts)
 		s.mu.Unlock()
 		batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())
 		if err != nil {
@@ -938,14 +938,14 @@ func TestSkillReload_Budget_RejectionExplanationCountsAgainstLaterBodies(t *test
 	plantOrdinaryRecord(t, s, root, "huge", true)
 	plantOrdinaryRecord(t, s, root, "later", true)
 	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
+	s.skillReceipts.reset([]schema.SkillCompactionReceipt{{
 		Phase: skillCompactionReceiptDelivered,
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"huge", "later"}},
 			PublicationID: "pub-explanation",
 		},
-	}}
+	}})
 	s.mu.Unlock()
 	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())
 	if err != nil {
@@ -1006,7 +1006,7 @@ func TestSkillReload_Budget_StagedNotificationsStayWithinWindow(t *testing.T) {
 		plantPreloadRecord(t, s, fmt.Sprintf("bulk%02d", i), "bulk fixture description")
 	}
 	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{
+	s.skillReceipts.reset([]schema.SkillCompactionReceipt{
 		{
 			Phase: skillCompactionReceiptDelivered,
 			Operation: schema.SkillCompactionOperation{
@@ -1023,7 +1023,7 @@ func TestSkillReload_Budget_StagedNotificationsStayWithinWindow(t *testing.T) {
 				PublicationID: "pub-within-body",
 			},
 		},
-	}
+	})
 	s.mu.Unlock()
 	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())
 	if err != nil {
@@ -1106,14 +1106,14 @@ func TestSkillReload_Budget_LaterExplanationReservedBeforeEarlierBody(t *testing
 		t.Fatalf("test setup: titanic's notification reserve = %d, want a positive cost", reserve)
 	}
 	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
+	s.skillReceipts.reset([]schema.SkillCompactionReceipt{{
 		Phase: skillCompactionReceiptDelivered,
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"big", "titanic"}},
 			PublicationID: "pub-reserve",
 		},
-	}}
+	}})
 	s.mu.Unlock()
 
 	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())
@@ -1326,14 +1326,14 @@ func TestSkillReloadReminder_CarriesDiscoveryDiagnostics(t *testing.T) {
 		InvocationID:   "inv-1",
 		UserAuthorized: true,
 	}}
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
+	s.skillReceipts.reset([]schema.SkillCompactionReceipt{{
 		Phase: skillCompactionReceiptDelivered,
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "absent"},
 			PublicationID: "pub-1",
 		},
-	}}
+	}})
 
 	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background()); err != nil {
 		t.Fatal(err)
@@ -1440,14 +1440,14 @@ func TestSkillReloadReminder_ConsumesReceiptOnlyAfterDurableAdmission(t *testing
 		Controls: schema.SkillInvocationControls{UserInvocable: true},
 		Route:    "user_slash",
 	}}
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
+	s.skillReceipts.reset([]schema.SkillCompactionReceipt{{
 		Phase: skillCompactionReceiptDelivered,
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "absent"},
 			PublicationID: "pub-1",
 		},
-	}}
+	}})
 
 	// A genuinely failing transcript, wired the way this package's other
 	// transcript-failure tests wire it.
@@ -1503,14 +1503,14 @@ func TestSkillReloadReminder_DurableReminderConsumedAtRestore(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
+	s.skillReceipts.reset([]schema.SkillCompactionReceipt{{
 		Phase: skillCompactionReceiptDelivered,
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "absent"},
 			PublicationID: "pub-durable-reminder",
 		},
-	}}
+	}})
 	s.mu.Unlock()
 
 	reminder := &schema.SkillReloadReminder{
@@ -1525,7 +1525,13 @@ func TestSkillReloadReminder_DurableReminderConsumedAtRestore(t *testing.T) {
 	if got := countSkillReloadReminderTurns(s); got != 0 {
 		t.Fatalf("test setup: the reminder turn already joined history %d time(s)", got)
 	}
-	reconcileSkillCompactionReceipts(slices.All(entries), &s.skillLifecycle, s.id)
+	s.mu.Lock()
+	lifecycle := s.skillLifecycleSnapshotLocked()
+	s.mu.Unlock()
+	reconcileSkillCompactionReceipts(slices.All(entries), &lifecycle, s.id)
+	s.mu.Lock()
+	s.skillReceipts.reset(lifecycle.PendingHandoffs)
+	s.mu.Unlock()
 
 	if handoffs := pendingHandoffsSnapshot(s); len(handoffs) != 0 {
 		t.Fatalf("the durable reminder left its handoff pending: %+v", handoffs)
@@ -1597,7 +1603,7 @@ func TestSkillReloadReminder_FitFailureConsumesEarlierReminders(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{
+	s.skillReceipts.reset([]schema.SkillCompactionReceipt{
 		{
 			Phase: skillCompactionReceiptDelivered,
 			Operation: schema.SkillCompactionOperation{
@@ -1614,7 +1620,7 @@ func TestSkillReloadReminder_FitFailureConsumesEarlierReminders(t *testing.T) {
 				PublicationID: "pub-fit-2",
 			},
 		},
-	}
+	})
 	s.mu.Unlock()
 
 	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background()); err == nil {
@@ -1653,14 +1659,14 @@ func TestSkillReload_AdmittedCarrierWaitsForItsDurableObligation(t *testing.T) {
 	}, reloadSummaryResponder("SUMMARY_carrier", nil))
 	plantOrdinaryRecord(t, s, root, "opaque", true)
 	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
+	s.skillReceipts.reset([]schema.SkillCompactionReceipt{{
 		Phase: skillCompactionReceiptDelivered,
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"opaque"}},
 			PublicationID: "pub-reload-carrier",
 		},
-	}}
+	}})
 	s.mu.Unlock()
 
 	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background())
@@ -1727,14 +1733,14 @@ func TestSkillReload_CarrierWriteFailureIsVisible(t *testing.T) {
 	}, reloadSummaryResponder("SUMMARY_write_fail", nil))
 	plantOrdinaryRecord(t, s, root, "opaque", true)
 	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
+	s.skillReceipts.reset([]schema.SkillCompactionReceipt{{
 		Phase: skillCompactionReceiptDelivered,
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"opaque"}},
 			PublicationID: "pub-reload-write-fail",
 		},
-	}}
+	}})
 	s.mu.Unlock()
 
 	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background())
@@ -1773,14 +1779,14 @@ func TestSkillReload_FailedReloadNotificationWriteFailureIsVisible(t *testing.T)
 		t.Fatalf("remove the planted source: %v", err)
 	}
 	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
+	s.skillReceipts.reset([]schema.SkillCompactionReceipt{{
 		Phase: skillCompactionReceiptDelivered,
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"opaque"}},
 			PublicationID: "pub-reload-notify-fail",
 		},
-	}}
+	}})
 	s.mu.Unlock()
 	failSessionTranscript(t, s)
 
@@ -1806,7 +1812,7 @@ func TestSkillReload_DuplicateSelectionsAdmitOneBody(t *testing.T) {
 	}, reloadSummaryResponder("SUMMARY_duplicate", nil))
 	plantOrdinaryRecord(t, s, root, "opaque", true)
 	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{
+	s.skillReceipts.reset([]schema.SkillCompactionReceipt{
 		{
 			Phase: skillCompactionReceiptDelivered,
 			Operation: schema.SkillCompactionOperation{
@@ -1823,7 +1829,7 @@ func TestSkillReload_DuplicateSelectionsAdmitOneBody(t *testing.T) {
 				PublicationID: "pub-dup-2",
 			},
 		},
-	}
+	})
 	s.mu.Unlock()
 
 	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background())
@@ -1877,14 +1883,14 @@ func TestSkillReload_IncompleteIdentitySelectionRetiresReceipt(t *testing.T) {
 	s.skillLifecycle.Inventory["scope:probe"] = schema.SkillInventoryEntry{
 		Ordinary: &schema.OrdinarySkillActivation{Description: "legacy-probe"},
 	}
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
+	s.skillReceipts.reset([]schema.SkillCompactionReceipt{{
 		Phase: skillCompactionReceiptDelivered,
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"scope:probe", "opaque"}},
 			PublicationID: "pub-legacy-identity",
 		},
-	}}
+	}})
 	s.mu.Unlock()
 
 	notices := func() int {
@@ -1948,14 +1954,14 @@ func countReloadOutcomes(s *Session, invocationID string) int {
 // invocation identity a retry re-derives is publicationID + ":" + name.
 func plantReloadReceipt(s *Session, publicationID string, selection schema.SkillReloadSelection) {
 	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
+	s.skillReceipts.reset([]schema.SkillCompactionReceipt{{
 		Phase: skillCompactionReceiptDelivered,
 		Operation: schema.SkillCompactionOperation{
 			Generation:    1,
 			Selection:     selection,
 			PublicationID: publicationID,
 		},
-	}}
+	}})
 	s.mu.Unlock()
 }
 
@@ -2141,13 +2147,13 @@ func TestSkillReloadReminder_ConsumingAnEmptyPublicationRetiresNoCancellation(t 
 	t.Parallel()
 	s := newSession(t)
 	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{
+	s.skillReceipts.reset([]schema.SkillCompactionReceipt{
 		{Phase: skillCompactionReceiptCancelled, Operation: schema.SkillCompactionOperation{Generation: 1}},
 		{Phase: skillCompactionReceiptDelivered, Operation: schema.SkillCompactionOperation{Generation: 2, Selection: schema.SkillReloadSelection{State: "absent"}}},
-	}
+	})
 	revision := s.skillLifecycle.Revision
 	s.consumeSkillReloadReminderLocked("")
-	kept := len(s.skillLifecycle.PendingHandoffs)
+	kept := len(s.skillReceipts.pending)
 	bumped := s.skillLifecycle.Revision != revision
 	s.mu.Unlock()
 	if kept != 2 || bumped {
@@ -2176,7 +2182,7 @@ func TestSkillReload_FailedAdmissionSaveKeepsAConcurrentHandoff(t *testing.T) {
 	plantReloadReceipt(s, consumed, opaqueReloadSelection)
 	metaFS.before = func() {
 		s.mu.Lock()
-		s.recordSkillCompactionHandoffLocked(schema.SkillCompactionReceipt{
+		s.skillReceipts.record(schema.SkillCompactionReceipt{
 			Phase: skillCompactionReceiptDelivered,
 			Operation: schema.SkillCompactionOperation{
 				Generation:    2,
@@ -2230,7 +2236,7 @@ func TestSkillReload_FailedAdmissionSaveRestoresTheReceiptAheadOfLaterHandoffs(t
 	plantReloadReceipt(s, olderPublication, schema.SkillReloadSelection{State: "valid", Names: []string{"older"}})
 	metaFS.before = func() {
 		s.mu.Lock()
-		s.recordSkillCompactionHandoffLocked(schema.SkillCompactionReceipt{
+		s.skillReceipts.record(schema.SkillCompactionReceipt{
 			Phase: skillCompactionReceiptDelivered,
 			Operation: schema.SkillCompactionOperation{
 				Generation:    2,
@@ -2280,6 +2286,89 @@ func TestSkillReload_FailedAdmissionSaveRestoresTheReceiptAheadOfLaterHandoffs(t
 	}
 	if !slices.Equal(gotCarriers, wantInvocations) {
 		t.Fatalf("retry recorded carriers %v, want the older publication's body first: %v", gotCarriers, wantInvocations)
+	}
+}
+
+// TestSkillReloadReceiptLedger_CoalescesPhasesAndRollsBackConsumptionAfterLaterHandoff
+// pins the ordered ledger's delivery contract: a publication's checkpoint and
+// summary phases coalesce in place with the newer receipt winning,
+// identity-less cancellation receipts never coalesce, consuming removes
+// exactly the named publications, and a rollback after a concurrent handoff
+// puts only the consumed receipt back ahead of the later handoff. A newer
+// receipt for the same publication arriving while the save ran is the
+// authority, so the rollback yields to it instead of overwriting it.
+func TestSkillReloadReceiptLedger_CoalescesPhasesAndRollsBackConsumptionAfterLaterHandoff(t *testing.T) {
+	t.Parallel()
+	selection := schema.SkillReloadSelection{State: "valid", Names: []string{"older"}}
+	var ledger skillReloadReceiptLedger
+	ledger.record(schema.SkillCompactionReceipt{
+		Phase:     skillCompactionReceiptPublished,
+		Operation: schema.SkillCompactionOperation{PublicationID: "pub-older", Selection: selection},
+	})
+	ledger.record(schema.SkillCompactionReceipt{
+		Phase:     skillCompactionReceiptDelivered,
+		Operation: schema.SkillCompactionOperation{PublicationID: "pub-other"},
+	})
+	ledger.record(schema.SkillCompactionReceipt{
+		Phase:     skillCompactionReceiptDelivered,
+		Operation: schema.SkillCompactionOperation{PublicationID: "pub-older", Selection: selection},
+	})
+	ledger.record(schema.SkillCompactionReceipt{
+		Phase:     skillCompactionReceiptCancelled,
+		Operation: schema.SkillCompactionOperation{Generation: 1},
+	})
+	ledger.record(schema.SkillCompactionReceipt{
+		Phase:     skillCompactionReceiptCancelled,
+		Operation: schema.SkillCompactionOperation{Generation: 2},
+	})
+	publicationIDs := func() []string {
+		handoffs := ledger.snapshot()
+		ids := make([]string, len(handoffs))
+		for i, handoff := range handoffs {
+			ids[i] = handoff.Operation.PublicationID
+		}
+		return ids
+	}
+	wantCoalesced := []string{"pub-older", "pub-other", "", ""}
+	if got := publicationIDs(); !slices.Equal(got, wantCoalesced) {
+		t.Fatalf("ledger after coalescence = %v, want %v", got, wantCoalesced)
+	}
+	if got := ledger.snapshot()[0].Phase; got != skillCompactionReceiptDelivered {
+		t.Fatalf("coalesced phase = %q, want the newer summary phase %q", got, skillCompactionReceiptDelivered)
+	}
+	removed := ledger.consume(map[string]bool{"pub-older": true})
+	wantConsumed := []string{"pub-other", "", ""}
+	if got := publicationIDs(); !slices.Equal(got, wantConsumed) {
+		t.Fatalf("ledger after consuming pub-older = %v, want %v", got, wantConsumed)
+	}
+	ledger.record(schema.SkillCompactionReceipt{
+		Phase:     skillCompactionReceiptDelivered,
+		Operation: schema.SkillCompactionOperation{PublicationID: "pub-later"},
+	})
+	ledger.restore(removed)
+	wantRestored := []string{"pub-older", "pub-other", "", "", "pub-later"}
+	if got := publicationIDs(); !slices.Equal(got, wantRestored) {
+		t.Fatalf("ledger after rollback with a later handoff = %v, want %v", got, wantRestored)
+	}
+	removed = ledger.consume(map[string]bool{"pub-other": true})
+	ledger.record(schema.SkillCompactionReceipt{
+		Phase:     skillCompactionReceiptDelivered,
+		Revision:  99,
+		Operation: schema.SkillCompactionOperation{PublicationID: "pub-other"},
+	})
+	ledger.restore(removed)
+	got := ledger.snapshot()
+	if len(got) != len(wantRestored) {
+		t.Fatalf("ledger after rollback yielding to a newer receipt has %d entries, want %d: %+v", len(got), len(wantRestored), got)
+	}
+	var newer []schema.SkillCompactionReceipt
+	for _, handoff := range got {
+		if handoff.Operation.PublicationID == "pub-other" {
+			newer = append(newer, handoff)
+		}
+	}
+	if len(newer) != 1 || newer[0].Revision != 99 {
+		t.Fatalf("newer pub-other receipt after rollback = %+v, want the single newer revision 99", newer)
 	}
 }
 

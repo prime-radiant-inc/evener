@@ -1318,7 +1318,7 @@ func (s *Session) claimCompactionLocked(commit *foldCommit) {
 		}
 	}
 	if receipt != nil {
-		s.recordSkillCompactionHandoffLocked(*receipt)
+		s.skillReceipts.record(*receipt)
 		commit.receipt = receipt
 	}
 }

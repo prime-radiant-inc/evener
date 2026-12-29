@@ -297,6 +297,8 @@ func (s *Session) SyncExternalSkills(skills *schema.SkillLifecycleSnapshot) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.skillLifecycle = skills.Clone()
+	s.skillReceipts.reset(s.skillLifecycle.PendingHandoffs)
+	s.skillLifecycle.PendingHandoffs = nil
 	if s.skillLifecycle.Inventory == nil {
 		s.skillLifecycle.Inventory = map[string]schema.SkillInventoryEntry{}
 	}

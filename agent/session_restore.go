@@ -1002,6 +1002,8 @@ func (s *Session) restoreSessionNotes(meta *schema.SessionMeta, restoredNotesBlo
 func (s *Session) restoreSessionSkills(meta *schema.SessionMeta, env execenv.ExecutionEnvironment) error {
 	if meta.Skills != nil {
 		s.skillLifecycle = meta.Skills.Clone()
+		s.skillReceipts.reset(s.skillLifecycle.PendingHandoffs)
+		s.skillLifecycle.PendingHandoffs = nil
 		s.pinnedNoteGen = meta.Skills.PinnedNoteGen
 		if le, ok := env.(*execenv.LocalExecutionEnvironment); !ok || le.AppsDir() == "" {
 			// Retrying a pending delivery would announce the unavailable guide.

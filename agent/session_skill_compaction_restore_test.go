@@ -292,7 +292,7 @@ func TestSkillCompactionRestore_PublishedSlotWithoutReceiptStillDelivers(t *test
 		PublicationID: "pub-window-no-receipt",
 		Selection:     selection,
 	}
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
+	s.skillReceipts.reset([]schema.SkillCompactionReceipt{{
 		Revision:  revision + 1,
 		SessionID: s.id,
 		Phase:     skillCompactionReceiptPublished,
@@ -303,7 +303,7 @@ func TestSkillCompactionRestore_PublishedSlotWithoutReceiptStillDelivers(t *test
 			PublicationID: "pub-window-no-receipt",
 			Selection:     selection,
 		},
-	}}
+	}})
 	s.mu.Unlock()
 	if err := s.saveMeta(); err != nil {
 		t.Fatalf("save the window artifact: %v", err)
@@ -347,5 +347,104 @@ func TestSkillCompactionRestore_PublishedSlotWithoutReceiptStillDelivers(t *test
 	if _, err := restored.requestSkillCompaction(context.Background(), "after-window", "",
 		schema.SkillReloadSelection{State: "absent"}); err != nil {
 		t.Fatalf("the cycle must reopen after the window recovery: %v", err)
+	}
+}
+
+// TestSkillReloadReceiptLedger_RestoreAndSnapshotMutationsStayIsolated pins
+// the ledger's ownership boundary: restore and external-skill sync adopt the
+// deep-detached receipts from their own lifecycle clone, never the caller's
+// metadata, while snapshot reads return detached receipt copies. Mutating
+// either side must leave the live pending receipts and their selection names
+// untouched.
+func TestSkillReloadReceiptLedger_RestoreAndSnapshotMutationsStayIsolated(t *testing.T) {
+	t.Parallel()
+	const publicationID = "pub-receipt-isolation"
+	const skillName = "opaque"
+	restoredSkills := &schema.SkillLifecycleSnapshot{
+		Inventory: map[string]schema.SkillInventoryEntry{},
+		PendingHandoffs: []schema.SkillCompactionReceipt{{
+			Revision:  3,
+			SessionID: "resume-receipt-isolation",
+			Phase:     skillCompactionReceiptDelivered,
+			Operation: schema.SkillCompactionOperation{
+				Generation:    1,
+				Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{skillName}},
+				PublicationID: publicationID,
+			},
+		}},
+	}
+	meta := schema.SessionMeta{
+		ID:        "resume-receipt-isolation",
+		ProfileID: "openai",
+		Model:     "gpt-5.2",
+		Skills:    restoredSkills,
+	}
+	c := llm.NewClient()
+	c.Register(&fakeAdapter{name: "openai"})
+	restored, err := RestoreSessionFromMeta(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, t.TempDir())
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMeta: %v", err)
+	}
+	t.Cleanup(func() { restored.Close() })
+
+	assertRestoredReceipt := func(when string) {
+		t.Helper()
+		handoffs := pendingHandoffsSnapshot(restored)
+		if len(handoffs) != 1 {
+			t.Fatalf("%s: pending handoffs = %+v, want the one restored receipt", when, handoffs)
+		}
+		got := handoffs[0]
+		if got.Phase != skillCompactionReceiptDelivered ||
+			got.Operation.PublicationID != publicationID ||
+			!reflect.DeepEqual(got.Operation.Selection.Names, []string{skillName}) {
+			t.Fatalf("%s: receipt = %+v, want the restored receipt unchanged", when, got)
+		}
+	}
+	assertRestoredReceipt("after restore")
+
+	// The caller's metadata was cloned before the ledger took ownership.
+	restoredSkills.PendingHandoffs[0].Phase = skillCompactionReceiptCancelled
+	restoredSkills.PendingHandoffs[0].Operation.PublicationID = "pub-mutated"
+	restoredSkills.PendingHandoffs[0].Operation.Selection.Names[0] = "mutated-caller"
+	restoredSkills.PendingHandoffs = append(restoredSkills.PendingHandoffs, schema.SkillCompactionReceipt{
+		Operation: schema.SkillCompactionOperation{PublicationID: "pub-caller-extra"},
+	})
+	assertRestoredReceipt("after caller metadata mutation")
+
+	// Snapshot reads copy ledger receipts and their selection names.
+	snapshot := restored.Meta().Skills
+	if snapshot == nil || len(snapshot.PendingHandoffs) != 1 {
+		t.Fatalf("Meta().Skills.PendingHandoffs = %+v, want the one restored receipt", snapshot)
+	}
+	snapshot.PendingHandoffs[0].Phase = skillCompactionReceiptCancelled
+	snapshot.PendingHandoffs[0].Operation.PublicationID = "pub-snapshot-mutated"
+	snapshot.PendingHandoffs[0].Operation.Selection.Names[0] = "mutated-snapshot"
+	assertRestoredReceipt("after snapshot read mutation")
+
+	// SyncExternalSkills takes the same ownership of its clone's receipts.
+	external := &schema.SkillLifecycleSnapshot{
+		PendingHandoffs: []schema.SkillCompactionReceipt{{
+			Phase: skillCompactionReceiptDelivered,
+			Operation: schema.SkillCompactionOperation{
+				Generation:    2,
+				Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"external"}},
+				PublicationID: "pub-external-isolation",
+			},
+		}},
+	}
+	toolsOnly := newSession(t, withConfig(SessionConfig{ToolsOnly: true, StateDir: t.TempDir()}))
+	toolsOnly.SyncExternalSkills(external)
+	external.PendingHandoffs[0].Phase = skillCompactionReceiptCancelled
+	external.PendingHandoffs[0].Operation.PublicationID = "pub-external-mutated"
+	external.PendingHandoffs[0].Operation.Selection.Names[0] = "mutated-external"
+	external.PendingHandoffs = append(external.PendingHandoffs, schema.SkillCompactionReceipt{
+		Operation: schema.SkillCompactionOperation{PublicationID: "pub-external-extra"},
+	})
+	handoffs := pendingHandoffsSnapshot(toolsOnly)
+	if len(handoffs) != 1 ||
+		handoffs[0].Phase != skillCompactionReceiptDelivered ||
+		handoffs[0].Operation.PublicationID != "pub-external-isolation" ||
+		!reflect.DeepEqual(handoffs[0].Operation.Selection.Names, []string{"external"}) {
+		t.Fatalf("tools-only pending handoffs after caller mutation = %+v, want the single untouched external receipt", handoffs)
 	}
 }

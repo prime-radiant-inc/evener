@@ -1028,6 +1028,11 @@ type Session struct {
 	// Guarded by mu; ordinary instruction bodies are never stored here.
 	skillLifecycle schema.SkillLifecycleSnapshot
 
+	// skillReceipts is the ordered ledger of pending compaction handoff
+	// receipts; the persisted lifecycle snapshot materializes it on save.
+	// Guarded by mu.
+	skillReceipts skillReloadReceiptLedger
+
 	// pendingSkillAdmissions holds prepared skill selections whose admission
 	// did not reach durable obligations — a metadata save failure while
 	// consuming a skill-bearing steering message, whose prose is already
@@ -2761,7 +2766,7 @@ func (s *Session) saveSessionMetaLocked() error {
 		s.mu.Lock()
 		var skills *schema.SkillLifecycleSnapshot
 		if s.skillLifecycle.Revision > 0 || len(s.skillLifecycle.Inventory) > 0 || s.skillLifecycle.NextOperationGen > 0 {
-			cloned := s.skillLifecycle.Clone()
+			cloned := s.skillLifecycleSnapshotLocked()
 			skills = &cloned
 		}
 		s.mu.Unlock()
