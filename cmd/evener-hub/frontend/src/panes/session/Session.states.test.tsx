@@ -1,24 +1,18 @@
 import type { AnyNotification, ThreadReadResponse } from "@evener/appwire-client";
 import { makeTranscriptDisplayConfig, WireError } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
-import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
-import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
+import { expect, onTestFinished, test, vi } from "vitest";
+import { activitySidebarStore } from "../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../shell/clientContext";
-import { resetMobileViewportForTests } from "../../shell/useIsMobile";
-import { presentedPanes, resetWorkspaceStoreForTests, useWorkspaceStore, workspaceStore } from "../../shell/workspace";
-import { resetConnectionStoreForTests } from "../../stores/connection";
-import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
-import { resetNavigationStoreForTests } from "../../stores/navigation/store";
-import { resetThreadsStoreForTests, setMutationStorageForTests, threadsStore } from "../../stores/threads";
+import { presentedPanes, useWorkspaceStore, workspaceStore } from "../../shell/workspace";
+import { threadsStore } from "../../stores/threads";
 import { transcriptDisplayStore } from "../../stores/transcriptDisplay";
 import { emptyStateReasons } from "../../widgets/emptystate/emptyStateTestUtils";
 import * as SessionChromeModule from "./chrome/SessionChrome";
-import { resetAskDockStoreForTests } from "./composer/askDock/askDockStore";
 import * as ComposerModule from "./composer/Composer";
-import { refreshPendingTurnsProjection, resetPendingTurnsStoreForTests } from "./composer/queue/pendingTurnsStore";
+import { refreshPendingTurnsProjection } from "./composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./composer/queue/testing/flushPendingTurnsProjection";
 import { RECOVERY_HINT_DELAY_MS } from "./Session";
 import { installMobileViewport } from "./testing/mobileViewport";
@@ -27,14 +21,13 @@ import type { SnapshotParams } from "../doc/openDoc";
 import { CommittedSession as Session } from "./testing/CommittedSession";
 import { SnapshotPane } from "./transcript/tools/displayHtml";
 import { SnapshotWorkspace } from "./transcript/tools/SnapshotWorkspace";
-import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
 import { StubResizeObserver } from "../../resizeObserverTestUtils";
-import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { answerActivityRead } from "../../stores/sessionActivityTestUtils";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import { ALL_CAPABILITIES } from "../../threadTestUtils";
 import {
+  installSessionSuite,
   readResponse,
   renderedTurnIds,
   seedPendingSend,
@@ -61,62 +54,7 @@ async function flushUntil(done: () => boolean, maxTurns = 20): Promise<void> {
   for (let i = 0; i < maxTurns && !done(); i += 1) await Promise.resolve();
 }
 
-// jsdom performs no real layout (every element's offsetHeight is 0, no
-// ResizeObserver) - VirtualList's own test suite stubs this for the exact
-// same reason (see widgets/virtuallist/virtuallist.test.tsx's file-level
-// comment): without it, @tanstack/react-virtual sees a 0px-tall viewport
-// and never renders a single row, which wouldn't exercise TurnBlock at all.
-const CONTAINER_HEIGHT = 500;
-
-let offsetHeightDescriptor: PropertyDescriptor | undefined;
-
-let mutationStorage: MutationOutboxIndexedDB;
-
-// jsdom computes no layout, so the transcript's scroll port reads as
-// zero-tall (every scroll* property is 0). The offsetHeight stub below is what
-// gives it a rendered box, which is what scrollMetrics.shouldAutoLoadOlder
-// requires before it reads "nothing overflows" as the "too short to fill"
-// shape - so a pane rendered here pages on its own, the way a real browser's
-// short first page does. LoadOlderRow's own suite drives the geometry and the
-// resize re-check explicitly.
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
-
-beforeEach(() => {
-  stubSessionSlots();
-  globalThis.indexedDB = new IDBFactory();
-  globalThis.IDBKeyRange = IDBKeyRange;
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetTranscriptPagingForTests();
-  resetAskDockStoreForTests();
-  resetNavigationStoreForTests();
-  resetActivitySidebarStoreForTests();
-  resetMobileViewportForTests();
-  mutationStorage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(mutationStorage);
-  resetPendingTurnsStoreForTests();
-  localStorage.clear();
-  offsetHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: CONTAINER_HEIGHT });
-});
-
-afterEach(() => {
-  cleanup();
-  resetPendingTurnsStoreForTests();
-  resetAskDockStoreForTests();
-  resetActivitySidebarStoreForTests();
-  resetMobileViewportForTests();
-  resetWorkspaceStoreForTests();
-  window.history.pushState({}, "", "/");
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  if (offsetHeightDescriptor) {
-    Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeightDescriptor);
-  }
-});
+const getMutationStorage = installSessionSuite();
 
 test("mounts TopNotesPanel at the top of the session content once hydrated", async () => {
   const fake = connectReadyFakeClient();
@@ -657,7 +595,7 @@ test("cold-start skeleton stays through optimistic send and user echo, then ends
   await waitFor(() => expect(emptyStateReasons(document.body)).toContain("no-turns"));
   let clientMutationId = "";
   await act(async () => {
-    clientMutationId = await seedPendingSend(mutationStorage, "ref_a", { attempted: true });
+    clientMutationId = await seedPendingSend(getMutationStorage(), "ref_a", { attempted: true });
   });
   // The one-rendering rule: the in-flight send renders as the transcript's
   // pending row in the live-edge region, carrying its text.
@@ -755,7 +693,7 @@ test("cold-start skeleton stays through durable outbox settlement after an ident
   );
   await waitFor(() => expect(emptyStateReasons(document.body)).toContain("no-turns"));
 
-  const clientMutationId = await act(async () => seedPendingSend(mutationStorage));
+  const clientMutationId = await act(async () => seedPendingSend(getMutationStorage()));
   await waitFor(() => expect(screen.getByTestId("cold-start-skeleton")).toBeTruthy());
 
   act(() => {
@@ -808,7 +746,7 @@ test("cold-start skeleton stays through durable outbox settlement after an ident
   expect(userMessage.compareDocumentPosition(skeleton) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 
   await act(async () => {
-    await mutationStorage.settleApplied(clientMutationId);
+    await getMutationStorage().settleApplied(clientMutationId);
     await refreshPendingTurnsProjection("ref_a");
   });
   expect(screen.getByTestId("cold-start-skeleton")).toBeTruthy();
@@ -841,7 +779,7 @@ test("cold-start skeleton clears when the first turn terminates without an autho
     </ClientProvider>,
   );
   await waitFor(() => expect(emptyStateReasons(document.body)).toContain("no-turns"));
-  await act(async () => seedPendingSend(mutationStorage));
+  await act(async () => seedPendingSend(getMutationStorage()));
 
   act(() => {
     fake.emitNotification({
@@ -882,15 +820,15 @@ test("an explicitly rejected first send leaves cold-start state for durable reco
   );
   await waitFor(() => expect(emptyStateReasons(document.body)).toContain("no-turns"));
 
-  const clientMutationId = await act(async () => seedPendingSend(mutationStorage));
+  const clientMutationId = await act(async () => seedPendingSend(getMutationStorage()));
   await waitFor(() => expect(screen.getByTestId("cold-start-skeleton")).toBeTruthy());
 
   await act(async () => {
-    await mutationStorage.transferToRecovery(clientMutationId, "rejected");
+    await getMutationStorage().transferToRecovery(clientMutationId, "rejected");
     await refreshPendingTurnsProjection("ref_a");
   });
   await waitFor(() => expect(screen.queryByTestId("cold-start-skeleton")).toBeNull());
-  expect((await mutationStorage.getRecovery(clientMutationId))?.recoveryKind).toBe("rejected");
+  expect((await getMutationStorage().getRecovery(clientMutationId))?.recoveryKind).toBe("rejected");
 });
 
 test.each(["failed", "error", "cancelled"])(
@@ -905,7 +843,7 @@ test.each(["failed", "error", "cancelled"])(
       </ClientProvider>,
     );
     await waitFor(() => expect(emptyStateReasons(document.body)).toContain("no-turns"));
-    await act(async () => seedPendingSend(mutationStorage));
+    await act(async () => seedPendingSend(getMutationStorage()));
     expect(screen.getByTestId("cold-start-skeleton")).toBeTruthy();
 
     act(() => {
@@ -938,7 +876,7 @@ test.each(["closed", "systemError"] as const)(
       </ClientProvider>,
     );
     await waitFor(() => expect(emptyStateReasons(document.body)).toContain("no-turns"));
-    await act(async () => seedPendingSend(mutationStorage));
+    await act(async () => seedPendingSend(getMutationStorage()));
     expect(screen.getByTestId("cold-start-skeleton")).toBeTruthy();
 
     act(() => {
@@ -976,7 +914,7 @@ test("a later turn never gets the first-turn skeleton", async () => {
     </ClientProvider>,
   );
   await waitFor(() => expect(screen.getByText("earlier")).toBeTruthy());
-  await act(async () => seedPendingSend(mutationStorage));
+  await act(async () => seedPendingSend(getMutationStorage()));
 
   expect(screen.queryByTestId("cold-start-skeleton")).toBeNull();
   expect(screen.getAllByTestId("transcript-row").length).toBeGreaterThan(0);
@@ -992,7 +930,7 @@ test("cold-start skeleton is scoped to the session ref and disappears on session
     </ClientProvider>,
   );
   await waitFor(() => expect(emptyStateReasons(document.body)).toContain("no-turns"));
-  await act(async () => seedPendingSend(mutationStorage, "ref_a"));
+  await act(async () => seedPendingSend(getMutationStorage(), "ref_a"));
   expect(screen.getByTestId("cold-start-skeleton")).toBeTruthy();
 
   view.rerender(

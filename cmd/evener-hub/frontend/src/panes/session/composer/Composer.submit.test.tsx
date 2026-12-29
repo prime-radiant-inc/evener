@@ -2,39 +2,26 @@ import type { InputItem, Thread, ThreadCapabilities } from "@evener/appwire-clie
 import { WireError } from "@evener/appwire-client";
 import { deferred } from "@evener/appwire-client/testing/deferred";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { IDBFactory } from "fake-indexeddb";
-import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { expect, test, vi } from "vitest";
 import { appliedReceipt } from "../../../mutationReceiptTestUtils";
-import { resetActivitySidebarStoreForTests } from "../../../shell/activitybar/activitySidebarStore";
-import { paletteStore } from "../../../shell/palette/paletteController";
-import { resetWorkspaceStoreForTests } from "../../../shell/workspace";
-import { installLocalStorage, MemoryStorage } from "../../../storageTestUtils";
-import { useCommandCatalog } from "../../../stores/commandCatalog";
-import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { MutationOutboxIndexedDB } from "../../../stores/mutationOutboxIndexedDB";
-import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
-import {
-  readMutationPersistence,
-  resetThreadsStoreForTests,
-  setMutationStorageForTests,
-  threadsStore,
-} from "../../../stores/threads";
+import { prefsStore } from "../../../stores/prefs";
+import { readMutationPersistence, setMutationStorageForTests, threadsStore } from "../../../stores/threads";
 import { ALL_CAPABILITIES as FULL_CAPABILITIES } from "../../../threadTestUtils";
-import { getToasts, resetToastStoreForTests, subscribe } from "../../../widgets/toast/store";
+import { getToasts, subscribe } from "../../../widgets/toast/store";
 import { toastKinds } from "../../../widgets/toast/toastTestUtils";
 import { hoverForTooltip } from "../../../widgets/tooltip/tooltipTestUtils";
 import { createTestComposerSource } from "../testing/composerSource";
 import { pastePngInto, replaceEditorText, selectEditorText } from "../testing/editor";
 import { PendingRowStack } from "../transcript/messages/PendingRowStack";
 import { TurnBlock } from "../transcript/TurnBlockTestUtils";
-import { resetAskDockStoreForTests } from "./askDock/askDockStore";
-import { resetComposerFocusStoreForTests } from "./composerFocus";
 import {
   Composer,
   foldStatusFrame,
   installCanvasStubs,
+  installComposerSuite,
   mountComposer,
   mountComposerWithHandle,
   notAcceptedError,
@@ -51,12 +38,8 @@ import { steerTooltipLabel, submitTooltipLabel } from "./controlTooltips";
 import { readComposerDraft, writeComposerDraft } from "./draft";
 import { refreshPendingTurnsProjection, resetPendingTurnsStoreForTests } from "./queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./queue/testing/flushPendingTurnsProjection";
-import { resetQuoteInsertStoreForTests } from "./quoteInsert";
 
-beforeAll(async () => {
-  installLocalStorage(new MemoryStorage());
-  await import("../index");
-});
+installComposerSuite();
 
 // What a real daemon publishes for an IDLE thread, read off
 // server/appwire_thread_projection.go's appCapabilities: Send is !active, and Steer,
@@ -112,44 +95,6 @@ class PausedCommitStorage extends MutationOutboxIndexedDB {
     return super.enqueueIntent(...args);
   }
 }
-
-beforeEach(() => {
-  globalThis.indexedDB = new IDBFactory();
-  localStorage.clear();
-  resetPrefsStoreForTests();
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetWorkspaceStoreForTests();
-  resetPendingTurnsStoreForTests();
-  // askDockStore reconciles reactively off threadsStore (registered once at
-  // module load - askDockStore.ts's own header comment), so its byRef map
-  // outlives resetThreadsStoreForTests() the same way the toast store
-  // outlives RTL's cleanup below: without this, a pending-ask batch minted
-  // for "ref_a" in one test would still be sitting there for the next
-  // test's own "ref_a" mount.
-  resetAskDockStoreForTests();
-  resetQuoteInsertStoreForTests();
-  resetComposerFocusStoreForTests();
-  // useCommandCatalog is module state the same way, and is entirely unused
-  // by every OTHER test in this file - only the slash-completion tests
-  // below ever populate it - so resetting it here is purely additive
-  // isolation, never a behavior change for the rest of the suite.
-  useCommandCatalog.setState(useCommandCatalog.getInitialState());
-  // The toast store is module state that outlives RTL's own cleanup, so a
-  // toast pushed by one test would otherwise still be in the next test's
-  // tree and make a getByText for the same message ambiguous.
-  resetToastStoreForTests();
-  paletteStore.setState({ open: false, query: "" });
-});
-
-afterEach(() => {
-  cleanup();
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
-  resetActivitySidebarStoreForTests();
-  resetWorkspaceStoreForTests();
-});
 
 test("the unchanged submitted payload clears as soon as its local outbox commit succeeds", async () => {
   const user = userEvent.setup();

@@ -1,19 +1,14 @@
 import type { HarnessDiagnostic, ThreadReadResponse, Turn } from "@evener/appwire-client";
 import { WireError } from "@evener/appwire-client";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { IDBFactory, IDBKeyRange, IDBObjectStore } from "fake-indexeddb";
+import { IDBObjectStore } from "fake-indexeddb";
 import { useSyncExternalStore } from "react";
-import { afterEach, beforeAll, beforeEach, expect, onTestFinished, test, vi } from "vitest";
-import { resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
+import { expect, onTestFinished, test, vi } from "vitest";
 import { ClientProvider } from "../../shell/clientContext";
 import { conversationPaneLifetime } from "../../shell/paneLifetime";
 import { paneToURL, urlToPane } from "../../shell/routing";
-import { resetMobileViewportForTests } from "../../shell/useIsMobile";
-import { type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
-import { resetConnectionStoreForTests } from "../../stores/connection";
-import { MutationOutboxIndexedDB } from "../../stores/mutationOutboxIndexedDB";
-import { resetNavigationStoreForTests } from "../../stores/navigation/store";
+import { type OpenPaneRecord, workspaceStore } from "../../shell/workspace";
 import { sessionActivitySnapshot } from "../../stores/sessionActivity";
 import {
   activityContext,
@@ -23,35 +18,26 @@ import {
   answerActivityRead,
 } from "../../stores/sessionActivityTestUtils";
 import { holdIndexedDBEvent } from "../../stores/testing/stalledIndexedDB";
-import {
-  resetThreadsStoreForTests,
-  sendResumesModel,
-  setMutationStorageForTests,
-  subscribeMutationPersistence,
-  threadsStore,
-} from "../../stores/threads";
+import { sendResumesModel, subscribeMutationPersistence, threadsStore } from "../../stores/threads";
 import { ALL_CAPABILITIES as CAPABILITIES } from "../../threadTestUtils";
 import { PaneScaffold, Toast } from "../../widgets";
-import { resetToastStoreForTests } from "../../widgets/toast/store";
 import { toastKinds } from "../../widgets/toast/toastTestUtils";
 import ReadOnlyTranscript from "../transcript/testing/CommittedTranscript";
 import { resumeCascadeScope } from "../zoom/actions";
 import { ConversationBody, type ConversationSeat } from "./ConversationBody";
 import * as SessionChromeModule from "./chrome/SessionChrome";
-import { resetAskDockStoreForTests } from "./composer/askDock/askDockStore";
 import * as ComposerModule from "./composer/Composer";
 import { readDraft, writeDraft } from "./composer/draft";
-import { refreshPendingTurnsProjection, resetPendingTurnsStoreForTests } from "./composer/queue/pendingTurnsStore";
+import { refreshPendingTurnsProjection } from "./composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./composer/queue/testing/flushPendingTurnsProjection";
 import { RECOVERY_HINT_DELAY_MS } from "./Session";
 import "./index";
 import { CommittedSession as Session } from "./testing/CommittedSession";
-import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 import "./testing/editorGeometry";
-import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import {
   emitDaemonGoneResync,
+  installSessionSuite,
   readResponse,
   resumeViaSend,
   seedPendingSend,
@@ -140,63 +126,7 @@ function retainedChildRead(
   });
 }
 
-// jsdom performs no real layout (every element's offsetHeight is 0, no
-// ResizeObserver) - VirtualList's own test suite stubs this for the exact
-// same reason (see widgets/virtuallist/virtuallist.test.tsx's file-level
-// comment): without it, @tanstack/react-virtual sees a 0px-tall viewport
-// and never renders a single row, which wouldn't exercise TurnBlock at all.
-const CONTAINER_HEIGHT = 500;
-
-let offsetHeightDescriptor: PropertyDescriptor | undefined;
-
-let mutationStorage: MutationOutboxIndexedDB;
-
-// jsdom computes no layout, so the transcript's scroll port reads as
-// zero-tall (every scroll* property is 0). The offsetHeight stub below is what
-// gives it a rendered box, which is what scrollMetrics.shouldAutoLoadOlder
-// requires before it reads "nothing overflows" as the "too short to fill"
-// shape - so a pane rendered here pages on its own, the way a real browser's
-// short first page does. LoadOlderRow's own suite drives the geometry and the
-// resize re-check explicitly.
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
-
-beforeEach(() => {
-  stubSessionSlots();
-  globalThis.indexedDB = new IDBFactory();
-  globalThis.IDBKeyRange = IDBKeyRange;
-  resetConnectionStoreForTests();
-  resetThreadsStoreForTests();
-  resetTranscriptPagingForTests();
-  resetAskDockStoreForTests();
-  resetToastStoreForTests();
-  resetNavigationStoreForTests();
-  resetActivitySidebarStoreForTests();
-  resetMobileViewportForTests();
-  mutationStorage = new MutationOutboxIndexedDB();
-  setMutationStorageForTests(mutationStorage);
-  resetPendingTurnsStoreForTests();
-  localStorage.clear();
-  offsetHeightDescriptor = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
-  Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: CONTAINER_HEIGHT });
-});
-
-afterEach(() => {
-  cleanup();
-  resetPendingTurnsStoreForTests();
-  resetAskDockStoreForTests();
-  resetActivitySidebarStoreForTests();
-  resetMobileViewportForTests();
-  resetWorkspaceStoreForTests();
-  window.history.pushState({}, "", "/");
-  vi.useRealTimers();
-  vi.unstubAllGlobals();
-  if (offsetHeightDescriptor) {
-    Object.defineProperty(HTMLElement.prototype, "offsetHeight", offsetHeightDescriptor);
-  }
-});
+const getMutationStorage = installSessionSuite();
 
 test("offers explicit resume after restart even without pending messages", async () => {
   const fake = connectReadyFakeClient();
@@ -403,8 +333,8 @@ test.each(["notLoaded", "active", "idle"])(
     );
     await screen.findByRole("alert");
     await act(async () => {
-      mutationId = await seedPendingSend(mutationStorage);
-      await mutationStorage.markUnknown(mutationId, "blockedUnknown");
+      mutationId = await seedPendingSend(getMutationStorage());
+      await getMutationStorage().markUnknown(mutationId, "blockedUnknown");
       await refreshPendingTurnsProjection("ref_a");
     });
     await flushPendingTurnsProjectionForTests();
@@ -439,7 +369,7 @@ test.each(["notLoaded", "active", "idle"])(
         fake.emitNotification({ method: "evener/thread/resync", params: { ref: "ref_a", threadId: "thr_ref_a" } });
         await readHeld;
       });
-      expect((await mutationStorage.getOutbox(mutationId))?.state).toBe("blockedUnknown");
+      expect((await getMutationStorage().getOutbox(mutationId))?.state).toBe("blockedUnknown");
       expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
       releaseReads();
       await flushPendingTurnsProjectionForTests();
@@ -452,7 +382,7 @@ test.each(["notLoaded", "active", "idle"])(
       await flushPendingTurnsProjectionForTests();
       // Reconciliation of the resumed, uncertain send drains the outbox row
       // through an asynchronous storage pass on the ordinary entry route.
-      await waitFor(async () => expect(await mutationStorage.getOutbox(mutationId)).toBeUndefined());
+      await waitFor(async () => expect(await getMutationStorage().getOutbox(mutationId)).toBeUndefined());
       expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
       expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(0);
     } finally {
@@ -706,8 +636,8 @@ test.each([
 test.each(["active", "idle"])("retained %s child preserves uncertainty until its owner releases it", async (status) => {
   vi.mocked(SessionChromeModule.SessionChrome).mockRestore();
   vi.mocked(ComposerModule.Composer).mockRestore();
-  const mutationId = await seedPendingSend(mutationStorage, "local:retained-child");
-  await mutationStorage.markUnknown(mutationId, "blockedUnknown");
+  const mutationId = await seedPendingSend(getMutationStorage(), "local:retained-child");
+  await getMutationStorage().markUnknown(mutationId, "blockedUnknown");
   const fake = connectReadyFakeClient();
   let resumed = false;
   let released = false;
@@ -748,10 +678,10 @@ test.each(["active", "idle"])("retained %s child preserves uncertainty until its
   // runs inside act and that store update lands inside the scope instead of as
   // an un-acted update to Session (#2599's sibling: act to settle the publish).
   await act(async () => {
-    expect((await mutationStorage.getOutbox(mutationId))?.state).toBe("blockedUnknown");
+    expect((await getMutationStorage().getOutbox(mutationId))?.state).toBe("blockedUnknown");
   });
   expect(fake.calls.filter((call) => call.method === "thread/resume" || call.method === "turn/start")).toHaveLength(0);
-  expect((await mutationStorage.getOutbox(mutationId))?.state).toBe("blockedUnknown");
+  expect((await getMutationStorage().getOutbox(mutationId))?.state).toBe("blockedUnknown");
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
   // A session retained by its owner offers no force stop anywhere in the
   // pane: the handoff routes recovery to the parent session.
@@ -779,7 +709,7 @@ test.each(["active", "idle"])("retained %s child preserves uncertainty until its
     await threadsStore.getState().refreshThread("local:retained-child");
   });
   await flushPendingTurnsProjectionForTests();
-  await waitFor(async () => expect(await mutationStorage.getOutbox(mutationId)).toBeUndefined());
+  await waitFor(async () => expect(await getMutationStorage().getOutbox(mutationId)).toBeUndefined());
   expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(1);
   expect(fake.calls.filter((call) => call.method === "turn/start")).toHaveLength(0);
 });
@@ -1110,9 +1040,11 @@ test("recovery rejection blocks durable dispatch and surfaces the Send face", as
     const blockedWritten = new Promise<void>((resolve, reject) => {
       const unsubscribe = subscribeMutationPersistence((refs) => {
         if (!refs.includes(ref) || !mutationId) return;
-        void mutationStorage.getOutbox(mutationId).then((record) => {
-          if (record?.state === "blockedUnknown") resolve();
-        }, reject);
+        void getMutationStorage()
+          .getOutbox(mutationId)
+          .then((record) => {
+            if (record?.state === "blockedUnknown") resolve();
+          }, reject);
       });
       onTestFinished(unsubscribe);
     });
@@ -1123,7 +1055,7 @@ test("recovery rejection blocks durable dispatch and surfaces the Send face", as
       await blockedWritten;
     });
     await flushPendingTurnsProjectionForTests();
-    expect((await mutationStorage.getOutbox(mutationId))?.state).toBe("blockedUnknown");
+    expect((await getMutationStorage().getOutbox(mutationId))?.state).toBe("blockedUnknown");
     expect(threadsStore.getState().mutationAuthorityRefs.has(ref)).toBe(false);
     const reconciled = nextReconciliation();
     await act(async () => {
@@ -1140,7 +1072,7 @@ test("recovery rejection blocks durable dispatch and surfaces the Send face", as
       await vi.advanceTimersByTimeAsync(4000);
     });
     await flushPendingTurnsProjectionForTests();
-    expect((await mutationStorage.getOutbox(mutationId))?.composerText).toBe("preserve this uncertain message");
+    expect((await getMutationStorage().getOutbox(mutationId))?.composerText).toBe("preserve this uncertain message");
     expect(threadsStore.getState().restartBlockingObligations.has(ref)).toBe(true);
     expect(fake.calls.filter((call) => call.method === "turn/queue")).toHaveLength(1);
     expect(fake.calls.filter((call) => call.method === "thread/resume")).toHaveLength(0);
@@ -1213,7 +1145,7 @@ test.each(["pending", "failed"])(
       if (outcome === "failed") {
         await act(async () => rejectRead(blocked()));
         await flushPendingTurnsProjectionForTests();
-        expect((await mutationStorage.getOutbox(mutationId))?.state).toBe("blockedUnknown");
+        expect((await getMutationStorage().getOutbox(mutationId))?.state).toBe("blockedUnknown");
       }
       expect(threadsStore.getState().threads.get(ref)?.status.type).toBe("notLoaded");
       await openForceStopDialog(user);
@@ -1235,7 +1167,7 @@ test.each(["pending", "failed"])(
         await Promise.all(refresh.mock.results.map((result) => result.value));
       });
       await flushPendingTurnsProjectionForTests();
-      expect((await mutationStorage.getOutbox(mutationId))?.composerText).toBe("continue the saved conversation");
+      expect((await getMutationStorage().getOutbox(mutationId))?.composerText).toBe("continue the saved conversation");
     } finally {
       await act(async () => rejectRead(blocked()));
     }
