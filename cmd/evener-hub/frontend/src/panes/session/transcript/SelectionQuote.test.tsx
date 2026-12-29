@@ -138,8 +138,81 @@ test("clicking the action invokes it with the captured selected text, then clear
 
   fireEvent.click(screen.getByRole("button", { name: "Quote in reply" }));
 
-  expect(onInvoke).toHaveBeenCalledExactlyOnceWith("quoted prose");
+  expect(onInvoke).toHaveBeenCalledExactlyOnceWith(
+    "quoted prose",
+    expect.objectContaining({ text: "quoted prose", html: "quoted prose", markdown: "quoted prose" }),
+  );
   expect(screen.queryByRole("toolbar", { name: "Selection actions" })).toBeNull();
+});
+
+test("each action in the bar can be clicked independently", () => {
+  const first = vi.fn();
+  const second = vi.fn();
+  const containerRef = createRef<HTMLDivElement>();
+  render(
+    <div ref={containerRef} data-testid="transcript-container">
+      <div data-view-anchor-message="true" data-testid="message-node">
+        selectable message prose
+      </div>
+      <SelectionQuote
+        containerRef={containerRef}
+        actions={[
+          { label: "First action", onInvoke: first },
+          { label: "Second action", onInvoke: second },
+        ]}
+      />
+    </div>,
+  );
+  const messageNode = screen.getByTestId("message-node").firstChild as Text;
+  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
+  act(() => {
+    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: "Second action" }));
+
+  expect(first).not.toHaveBeenCalled();
+  expect(second).toHaveBeenCalledExactlyOnceWith(
+    "quoted prose",
+    expect.objectContaining({ text: "quoted prose", html: "quoted prose", markdown: "quoted prose" }),
+  );
+});
+
+test("captures rendered markdown formats for the selected range", () => {
+  const onInvoke = vi.fn();
+  const containerRef = createRef<HTMLDivElement>();
+  render(
+    <div ref={containerRef} data-testid="transcript-container">
+      <div data-view-anchor-message="true">
+        <p data-testid="message-node">
+          Hello <strong>bold</strong>
+        </p>
+      </div>
+      <SelectionQuote containerRef={containerRef} actions={[{ label: "Custom action", onInvoke }]} />
+    </div>,
+  );
+  const bold = screen.getByTestId("message-node").querySelector("strong")?.firstChild;
+  if (!bold) throw new Error("fixture has no bold text");
+  const range = document.createRange();
+  range.setStart(bold, 0);
+  range.setEnd(bold, 4);
+  Object.defineProperty(range, "getBoundingClientRect", { value: () => fakeRect() });
+  vi.spyOn(window, "getSelection").mockReturnValue({
+    isCollapsed: false,
+    rangeCount: 1,
+    toString: () => "bold",
+    getRangeAt: () => range,
+  } as unknown as Selection);
+
+  act(() => {
+    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Custom action" }));
+
+  expect(onInvoke).toHaveBeenCalledExactlyOnceWith(
+    "bold",
+    expect.objectContaining({ text: "bold", html: "<p><strong>bold</strong></p>", markdown: "**bold**" }),
+  );
 });
 
 test("pressing Escape dismisses the bar", () => {
@@ -201,7 +274,10 @@ test("Mod+' invokes the first action directly with the captured selection, then 
 
   fireEvent.keyDown(document, { key: "'", metaKey: true });
 
-  expect(onInvoke).toHaveBeenCalledExactlyOnceWith("quoted prose");
+  expect(onInvoke).toHaveBeenCalledExactlyOnceWith(
+    "quoted prose",
+    expect.objectContaining({ text: "quoted prose", html: "quoted prose", markdown: "quoted prose" }),
+  );
   expect(screen.queryByRole("toolbar", { name: "Selection actions" })).toBeNull();
 });
 
@@ -215,7 +291,10 @@ test("Mod+' with ctrlKey also invokes the first action", () => {
 
   fireEvent.keyDown(document, { key: "'", ctrlKey: true });
 
-  expect(onInvoke).toHaveBeenCalledExactlyOnceWith("quoted prose");
+  expect(onInvoke).toHaveBeenCalledExactlyOnceWith(
+    "quoted prose",
+    expect.objectContaining({ text: "quoted prose", html: "quoted prose", markdown: "quoted prose" }),
+  );
 });
 
 test("Mod+' does nothing when there is no captured selection", () => {
@@ -290,7 +369,10 @@ test("Mod+' invokes the action exactly once under React.StrictMode (no impure do
 
   fireEvent.keyDown(document, { key: "'", metaKey: true });
 
-  expect(onInvoke).toHaveBeenCalledExactlyOnceWith("quoted prose");
+  expect(onInvoke).toHaveBeenCalledExactlyOnceWith(
+    "quoted prose",
+    expect.objectContaining({ text: "quoted prose", html: "quoted prose", markdown: "quoted prose" }),
+  );
 });
 
 test('plain "\'" with no modifier is not treated as the quote chord', () => {
@@ -353,7 +435,10 @@ test("two mounted instances: the one holding the selection handles Mod+', not th
 
   fireEvent.keyDown(document, { key: "'", metaKey: true });
 
-  expect(onInvokeA).toHaveBeenCalledExactlyOnceWith("quoted prose");
+  expect(onInvokeA).toHaveBeenCalledExactlyOnceWith(
+    "quoted prose",
+    expect.objectContaining({ text: "quoted prose", html: "quoted prose", markdown: "quoted prose" }),
+  );
   expect(onInvokeB).not.toHaveBeenCalled();
 });
 
@@ -370,5 +455,8 @@ test("unmounting the last-registered instance does not deaden Mod+' for the rema
 
   fireEvent.keyDown(document, { key: "'", metaKey: true });
 
-  expect(onInvokeA).toHaveBeenCalledExactlyOnceWith("quoted prose");
+  expect(onInvokeA).toHaveBeenCalledExactlyOnceWith(
+    "quoted prose",
+    expect.objectContaining({ text: "quoted prose", html: "quoted prose", markdown: "quoted prose" }),
+  );
 });

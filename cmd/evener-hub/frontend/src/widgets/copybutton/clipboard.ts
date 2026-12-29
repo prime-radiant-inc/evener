@@ -34,6 +34,27 @@ function copyViaExecCommand(text: string, doc: Document): boolean {
   return ok;
 }
 
+function copyRichViaExecCommand(html: string, text: string, doc: Document): boolean {
+  let wroteRich = false;
+  const onCopy = (event: ClipboardEvent) => {
+    if (!event.clipboardData) return;
+    event.clipboardData.setData("text/html", html);
+    event.clipboardData.setData("text/plain", text);
+    event.preventDefault();
+    wroteRich = true;
+  };
+  doc.addEventListener("copy", onCopy);
+  let ok = false;
+  try {
+    ok = doc.execCommand("copy");
+  } catch {
+    ok = false;
+  } finally {
+    doc.removeEventListener("copy", onCopy);
+  }
+  return ok && wroteRich;
+}
+
 /** Writes text to the clipboard, reporting whether either path succeeded.
  * doc defaults to the opener document; a control rendered in another
  * document (a popout) passes its own. */
@@ -48,4 +69,28 @@ export async function copyText(text: string, doc: Document = document): Promise<
     }
   }
   return copyViaExecCommand(text, doc);
+}
+
+/** Writes rich HTML plus its plain-text fallback to the clipboard, reporting
+ * whether either path succeeded. The fallback needs a live selection in `doc`
+ * so the browser fires a copy event for the rich types. */
+export async function copyRichText(html: string, text: string, doc: Document = document): Promise<boolean> {
+  const view = doc.defaultView;
+  const clipboard = view?.navigator.clipboard;
+  const ClipboardItemCtor = view?.ClipboardItem;
+  const BlobCtor = view?.Blob ?? Blob;
+  if (clipboard?.write && ClipboardItemCtor) {
+    try {
+      await clipboard.write([
+        new ClipboardItemCtor({
+          "text/html": new BlobCtor([html], { type: "text/html" }),
+          "text/plain": new BlobCtor([text], { type: "text/plain" }),
+        }),
+      ]);
+      return true;
+    } catch {
+      // fall through to the execCommand fallback below
+    }
+  }
+  return copyRichViaExecCommand(html, text, doc);
 }

@@ -51,7 +51,7 @@ export const CODEBLOCK_CLASS = CLASS;
 export function CodeBlockHeader({ language, action }: { language?: string; action?: ReactNode }) {
   if (language === undefined && action === undefined) return null;
   return (
-    <div className={CLASS.header}>
+    <div className={CLASS.header} data-code-header="">
       {language !== undefined && <span className={CLASS.language}>{language}</span>}
       {action !== undefined && <span className={CLASS.copy}>{action}</span>}
     </div>
@@ -79,11 +79,12 @@ export function CodeBlockPre({
 /** The same chassis as HTML for dangerouslySetInnerHTML consumers; the caller escapes. */
 export function codeBlockHtml({ text, language }: { text: string; language?: string }): string {
   const header = language
-    ? `<div class="${CLASS.header}"><span class="${CLASS.language}">${language}</span></div>`
+    ? `<div class="${CLASS.header}" data-code-header=""><span class="${CLASS.language}">${language}</span></div>`
     : "";
+  const languageAttr = language ? ` data-code-language="${language}"` : "";
   return (
     `<div class="${CLASS.root}"><div class="${CLASS.codeArea}">${header}` +
-    `<pre class="${CLASS.pre}"><code class="${CLASS.code}">${text}</code></pre></div></div>`
+    `<pre class="${CLASS.pre}"${languageAttr}><code class="${CLASS.code}">${text}</code></pre></div></div>`
   );
 }
 

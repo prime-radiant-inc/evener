@@ -2,10 +2,10 @@
 //
 // A small floating action bar that appears near a text selection made
 // inside transcript MESSAGE content (never chrome, never the composer) and
-// offers a short list of actions to run against the selected text. Ships
-// with exactly one action, wired by Session.tsx ("Quote in reply" -> the
-// composer draft via quoteInsert.ts) - `actions` is a list so a future
-// action is just another entry, not a structural change here.
+// offers a short list of actions to run against the selected text. Conversation
+// Body supplies Quote in reply plus the two clipboard actions (formatted HTML
+// and Markdown), and `actions` is a list so a future action is just another
+// entry, not a structural change here.
 //
 // Containment (jsdom has no real selection/layout - see this component's
 // own test file header) is decided purely off DOM shape, not a live text
@@ -32,18 +32,20 @@
 // scroller, anywhere) rather than leaving it floating over content it no
 // longer points at.
 import { ACTIONS } from "@evener/appwire-client";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { keybindingsRegistry } from "../../../keybindings/appRegistry";
 import { installKeybindings } from "../../../shell/installKeybindings";
 import { Button } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { usePresence } from "../../../widgets/internal/usePresence";
+import { type SelectionFormats, selectionFormats } from "./selectionClipboard";
 import { clampToBounds, messageContentElement } from "./selectionQuoteLogic";
 import styles from "./selectionquote.module.css";
 
 export interface SelectionAction {
   label: string;
-  onInvoke: (selectedText: string) => void;
+  icon?: ReactNode;
+  onInvoke: (selectedText: string, selection: SelectionFormats) => void | Promise<void>;
 }
 
 export interface SelectionQuoteProps {
@@ -61,13 +63,12 @@ const CLASS = {
 const SELECTIONCHANGE_DEBOUNCE_MS = 150;
 
 // Used only until the bar's own element has been measured once (the
-// useLayoutEffect below); close enough to the real rendered size (one quiet
-// button, --space-1 padding) that the first paint doesn't visibly jump once
+// useLayoutEffect below); close enough to the real rendered size (a few quiet
+// buttons, --space-1 padding) that the first paint doesn't visibly jump once
 // the real measurement lands.
-const ESTIMATED_BAR_SIZE = { width: 140, height: 32 };
+const ESTIMATED_BAR_SIZE = { width: 260, height: 32 };
 
-interface CapturedSelection {
-  text: string;
+interface CapturedSelection extends SelectionFormats {
   rect: DOMRect;
 }
 
@@ -81,10 +82,10 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
   const shownRef = useRef<{ selection: CapturedSelection; position: { x: number; y: number } } | null>(null);
   if (selection && position) shownRef.current = { selection, position };
   // Read by the selection.quote action below without making `actions` an
-  // effect dependency - every caller (Session.tsx included) passes a fresh
-  // array literal each render, and re-registering the action on every render
-  // for that reason alone would be wasteful (same idiom as Composer.tsx's
-  // own textRef, kept live without being a dependency).
+  // effect dependency - every caller (ConversationBody included) passes a
+  // fresh array literal each render, and re-registering the action on every
+  // render for that reason alone would be wasteful (same idiom as
+  // Composer.tsx's own textRef, kept live without being a dependency).
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
   const hasActions = actions.length > 0;
@@ -97,7 +98,7 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
 
-  // Mod+' invokes the bar's first (and today, only) action directly against
+  // Mod+' invokes the bar's first action (Quote in reply) directly against
   // the currently captured selection - the same code path a click on the
   // bar's own button takes (actions[0].onInvoke below), just reachable
   // without a pointer. A no-op with nothing captured. The chord is the
@@ -131,7 +132,7 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
     return keybindingsRegistry.getState().registerAction(ACTIONS.selectionQuote, () => {
       const current = selectionRef.current;
       if (!current || actionsRef.current.length === 0) return false;
-      actionsRef.current[0]?.onInvoke(current.text);
+      actionsRef.current[0]?.onInvoke(current.text, current);
       setSelection(null);
       return true;
     });
@@ -154,11 +155,12 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
       return;
     }
     const range = sel.getRangeAt(0);
-    if (!messageContentElement(range.commonAncestorContainer, container)) {
+    const messageRoot = messageContentElement(range.commonAncestorContainer, container);
+    if (!messageRoot) {
       setSelection(null);
       return;
     }
-    setSelection({ text, rect: range.getBoundingClientRect() });
+    setSelection({ ...selectionFormats(range, messageRoot, text), rect: range.getBoundingClientRect() });
   }, [containerRef]);
 
   useEffect(() => {
@@ -249,9 +251,10 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
           variant="quiet"
           size="xs"
           type="button"
+          icon={action.icon}
           onClick={() => {
             if (closing) return;
-            action.onInvoke(shown.selection.text);
+            action.onInvoke(shown.selection.text, shown.selection);
             setSelection(null);
           }}
         >

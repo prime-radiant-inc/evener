@@ -11,6 +11,7 @@ import {
   type ThreadHistoryItemsFetchResponse,
   type ThreadItemPosition,
 } from "@evener/appwire-client";
+import Copy from "lucide-react/icons/copy";
 import {
   type CSSProperties,
   type ReactNode,
@@ -55,6 +56,8 @@ import {
   type VirtualListHandle,
   VisuallyHidden,
 } from "../../widgets";
+import { copyRichText, copyText } from "../../widgets/copybutton/clipboard";
+import { ICON_STROKE } from "../../widgets/internal/iconStroke";
 import { useOwnedDocument } from "../../widgets/internal/useOwnedDocument";
 import { HarnessDiagnosticNotice } from "../harness/HarnessDiagnosticNotice";
 import { withMissingDetail } from "../spawn/startThread";
@@ -312,6 +315,10 @@ function WithComposerSubmission({
   return <LiveConversationBody {...props} submission={submission} />;
 }
 
+function SelectionCopyIcon() {
+  return <Copy size={12} strokeWidth={ICON_STROKE} nonScalingStroke aria-hidden="true" focusable="false" />;
+}
+
 function LiveConversationBody({
   ref,
   seat,
@@ -323,6 +330,7 @@ function LiveConversationBody({
   render(parts: ConversationParts): React.ReactNode;
   submission?: ComposerSubmission;
 }) {
+  const { push: pushToast } = useToasts();
   const virtualListRef = useRef<VirtualListHandle>(null);
   const transcriptContainerRef = useRef<HTMLDivElement>(null);
   const paneVisible = usePaneVisible();
@@ -786,6 +794,24 @@ function LiveConversationBody({
                   onInvoke: (selectedText) => {
                     const quoted = formatQuoteBlock(selectedText);
                     if (quoted !== "") requestQuoteInsert(ref, quoted, "append", seat.viewFallbackId);
+                  },
+                },
+                {
+                  label: "Copy",
+                  icon: <SelectionCopyIcon />,
+                  onInvoke: async (_selectedText, selection) => {
+                    const ok = await copyRichText(selection.html, selection.text, ownerDocument);
+                    pushToast(
+                      ok ? "success" : "error",
+                      ok ? "Copied as formatted text" : "Couldn't copy to clipboard.",
+                    );
+                  },
+                },
+                {
+                  label: "Copy Markdown",
+                  onInvoke: async (_selectedText, selection) => {
+                    const ok = await copyText(selection.markdown, ownerDocument);
+                    pushToast(ok ? "success" : "error", ok ? "Copied as Markdown" : "Couldn't copy to clipboard.");
                   },
                 },
               ]
