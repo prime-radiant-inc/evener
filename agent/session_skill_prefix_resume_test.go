@@ -125,7 +125,7 @@ func TestRestoreReconcilesSkillStateRecordedBeforeTheCompactionAnchor(t *testing
 	// The published receipt must have advanced the snapshot's revision and
 	// completed the operation: a prefix-skipping resume leaves it pending.
 	restored.mu.Lock()
-	lifecycle := restored.skillLifecycleSnapshotLocked()
+	lifecycle := restored.skillLifecycle.Clone()
 	restored.mu.Unlock()
 
 	if lifecycle.Revision < 9 {

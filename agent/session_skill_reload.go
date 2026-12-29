@@ -201,7 +201,7 @@ func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillActiv
 	// request.
 	s.retireSkillCompactionCancellations()
 	s.mu.Lock()
-	handoffs := s.skillReceipts.snapshot()
+	handoffs := skillReceipts(&s.skillLifecycle).snapshot()
 	s.mu.Unlock()
 	if len(handoffs) == 0 {
 		return nil, nil, 0, nil
@@ -374,7 +374,7 @@ func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillActiv
 // admitted (or needed no turn), so neither a retry nor a restart can deliver
 // the same inventory notification twice. Callers hold s.mu.
 func (s *Session) consumeSkillReloadReminderLocked(publicationID string) {
-	if len(s.skillReceipts.consume(map[string]bool{publicationID: true})) > 0 {
+	if len(skillReceipts(&s.skillLifecycle).consume(map[string]bool{publicationID: true})) > 0 {
 		s.skillLifecycle.Revision++
 	}
 }
@@ -529,8 +529,9 @@ func (s *Session) admitCompactedSkillReloads(ctx context.Context, profile *provi
 		s.metaSaveMu.Lock()
 		defer s.metaSaveMu.Unlock()
 		s.mu.Lock()
-		publications := s.skillReceipts.consumedPublications(outcomes, s.skillLifecycle.Inventory)
-		removed := s.skillReceipts.consume(publications)
+		receipts := skillReceipts(&s.skillLifecycle)
+		publications := receipts.consumedPublications(outcomes, s.skillLifecycle.Inventory)
+		removed := receipts.consume(publications)
 		if len(obligations) > 0 {
 			s.skillLifecycle.Obligations = append(s.skillLifecycle.Obligations, obligations...)
 		}
@@ -545,7 +546,7 @@ func (s *Session) admitCompactedSkillReloads(ctx context.Context, profile *provi
 		err := s.autoSaveMetaLocked()
 		if err != nil {
 			s.mu.Lock()
-			s.skillReceipts.restore(removed)
+			receipts.restore(removed)
 			s.skillLifecycle.Obligations = withoutObligationsByInvocationID(s.skillLifecycle.Obligations, obligations)
 			s.skillLifecycle.Revision++
 			s.mu.Unlock()

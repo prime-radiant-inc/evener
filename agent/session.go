@@ -479,7 +479,7 @@ type Session struct {
 	// bundle (emit + appendTurn + counter bump) against teardown.
 	// LOCK ORDER: responseSideEffectsMu > mu (Close acquires it before mu).
 	responseSideEffectsMu tracedMutex
-	// delegateDrain owns the drain's per-invocation grace windows and
+	// delegateDrain owns this session's shared grace windows and
 	// per-child-generation abandonment stamps. Drain walks and drive paths read
 	// these sets under a child's sub.mu. A drive turn takes Session.mu under
 	// sub.mu; close takes the subagent manager mutex under Session.mu.
@@ -1018,11 +1018,6 @@ type Session struct {
 	// skillLifecycle is activation metadata, separate from the full catalog.
 	// Guarded by mu; ordinary instruction bodies are never stored here.
 	skillLifecycle schema.SkillLifecycleSnapshot
-
-	// skillReceipts is the ordered ledger of pending compaction handoff
-	// receipts; the persisted lifecycle snapshot materializes it on save.
-	// Guarded by mu.
-	skillReceipts skillReloadReceiptLedger
 
 	// pendingSkillAdmissions holds prepared skill selections whose admission
 	// did not reach durable obligations — a metadata save failure while
@@ -2757,7 +2752,7 @@ func (s *Session) saveSessionMetaLocked() error {
 		s.mu.Lock()
 		var skills *schema.SkillLifecycleSnapshot
 		if s.skillLifecycle.Revision > 0 || len(s.skillLifecycle.Inventory) > 0 || s.skillLifecycle.NextOperationGen > 0 {
-			cloned := s.skillLifecycleSnapshotLocked()
+			cloned := s.skillLifecycle.Clone()
 			skills = &cloned
 		}
 		s.mu.Unlock()

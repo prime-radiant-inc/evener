@@ -2,7 +2,6 @@ package agent
 
 import (
 	"iter"
-	"slices"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -152,10 +151,8 @@ func mapDivergenceThroughResumedHistory(divergence, retained int, insertions []i
 // a receipt only advances the operation with its own generation — and never
 // rebuilds inventory or obligations from the receipt's captured selection,
 // so concurrent inventory additions absent from that selection survive.
-// Handoffs coalesce by publication identity, preserving each winning
-// publication's final handoff (the summary phase that followed its
-// checkpoint phase), with the final publication's handoff last. After the
-// receipt pass, a slot still in the published phase is the live
+// Checkpoint and summary markers for one publication share one handoff.
+// After the receipt pass, a slot still in the published phase is the live
 // claim→delivery-flip window artifact (R19) and completes unconditionally.
 // Durable reload-reminder turns are reconciled the same way: the reminder turn
 // IS its handoff's admission, so a handoff whose reminder already landed must
@@ -340,19 +337,7 @@ func applySkillCompactionReceipt(snapshot *schema.SkillLifecycleSnapshot, receip
 			snapshot.PendingCompaction = nil
 		}
 	}
-	// The handoff itself coalesces by publication identity, so the final
-	// checkpoint/summary phase of each winning publication keeps exactly one
-	// entry, the last one seen.
-	receipt.Operation.Selection.Names = slices.Clone(receipt.Operation.Selection.Names)
-	if id := receipt.Operation.PublicationID; id != "" {
-		for i := range snapshot.PendingHandoffs {
-			if snapshot.PendingHandoffs[i].Operation.PublicationID == id {
-				snapshot.PendingHandoffs[i] = receipt
-				return
-			}
-		}
-	}
-	snapshot.PendingHandoffs = append(snapshot.PendingHandoffs, receipt)
+	skillReceipts(snapshot).record(receipt)
 }
 
 // resumedDivergence maps a full-transcript divergence index into the

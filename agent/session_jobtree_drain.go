@@ -25,15 +25,12 @@ type drainGraceChild struct {
 	secondWindowStartedAt      time.Time
 }
 
-// delegateDrainPolicy owns the drain's decisions about delegates: per-invocation
-// grace windows and per-child-generation abandonment stamps.
+// delegateDrainPolicy tracks grace windows and abandonment for this session's
+// direct children. Overlapping drains share the same windows: entry and exit
+// clear them across the live subtree, and progress restarts second windows.
 //
-// Grace windows hold one open generation through two full stall windows. They
-// are transient to one DrainJobTree invocation, restart on drain progress that
-// only advances the second window, and are cleared when the invocation begins
-// or ends. Abandonment stamps outlive an invocation and name one exact child
-// generation, so an old stamp never fences a resumed successor. The two
-// memories stay separate for those different lifetimes.
+// Abandonment stamps survive those resets but apply only to the recorded
+// child generation, so an old stamp never fences a resumed successor.
 //
 // LOCK ORDER: mu is a leaf — nothing is acquired under it.
 type delegateDrainPolicy struct {

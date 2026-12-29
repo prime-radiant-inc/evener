@@ -765,8 +765,10 @@ grace windows before giving up on a stalled delegate run. The first starts
 at the recorded Stop request. Without a Stop, it starts when the parent
 drains after a final answer, and productive work restarts it. A quiet yield
 leaves that clock off. Delivering a notification turn restarts the second
-window. Each drain tracks its own windows. A decision to stop waiting
-persists across drains but applies only to that run, never its successor.
+window. Each session tracks windows for its direct children. Entering or
+leaving a drain clears those windows across the live subtree, so overlapping
+drains can reset each other's windows. A decision to stop waiting persists
+across drains but applies only to that run, never its successor.
 
 The drain can batch completions into an `EntryNotification` turn.
 Its nonempty result can replace the earlier answer. Scan again for

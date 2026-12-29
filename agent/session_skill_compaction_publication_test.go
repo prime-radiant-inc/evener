@@ -81,7 +81,7 @@ func loadSkillsSnapshot(t *testing.T, stateDir, id string) *schema.SkillLifecycl
 func pendingHandoffsSnapshot(s *Session) []schema.SkillCompactionReceipt {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.skillReceipts.snapshot()
+	return s.skillLifecycle.Clone().PendingHandoffs
 }
 
 // cycleSkillReloadSelection reports the current compaction cycle's reload

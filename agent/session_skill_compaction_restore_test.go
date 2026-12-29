@@ -292,7 +292,7 @@ func TestSkillCompactionRestore_PublishedSlotWithoutReceiptStillDelivers(t *test
 		PublicationID: "pub-window-no-receipt",
 		Selection:     selection,
 	}
-	s.skillReceipts.reset([]schema.SkillCompactionReceipt{{
+	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
 		Revision:  revision + 1,
 		SessionID: s.id,
 		Phase:     skillCompactionReceiptPublished,
@@ -303,7 +303,7 @@ func TestSkillCompactionRestore_PublishedSlotWithoutReceiptStillDelivers(t *test
 			PublicationID: "pub-window-no-receipt",
 			Selection:     selection,
 		},
-	}})
+	}}
 	s.mu.Unlock()
 	if err := s.saveMeta(); err != nil {
 		t.Fatalf("save the window artifact: %v", err)
@@ -350,12 +350,8 @@ func TestSkillCompactionRestore_PublishedSlotWithoutReceiptStillDelivers(t *test
 	}
 }
 
-// TestSkillReloadReceiptLedger_RestoreAndSnapshotMutationsStayIsolated pins
-// the ledger's ownership boundary: restore and external-skill sync adopt the
-// deep-detached receipts from their own lifecycle clone, never the caller's
-// metadata, while snapshot reads return detached receipt copies. Mutating
-// either side must leave the live pending receipts and their selection names
-// untouched.
+// Neither imported nor exported metadata may alias the session's pending
+// receipts or their selection names.
 func TestSkillReloadReceiptLedger_RestoreAndSnapshotMutationsStayIsolated(t *testing.T) {
 	t.Parallel()
 	const publicationID = "pub-receipt-isolation"
@@ -402,7 +398,7 @@ func TestSkillReloadReceiptLedger_RestoreAndSnapshotMutationsStayIsolated(t *tes
 	}
 	assertRestoredReceipt("after restore")
 
-	// The caller's metadata was cloned before the ledger took ownership.
+	// Restore clones the caller's metadata.
 	restoredSkills.PendingHandoffs[0].Phase = skillCompactionReceiptCancelled
 	restoredSkills.PendingHandoffs[0].Operation.PublicationID = "pub-mutated"
 	restoredSkills.PendingHandoffs[0].Operation.Selection.Names[0] = "mutated-caller"
@@ -411,7 +407,7 @@ func TestSkillReloadReceiptLedger_RestoreAndSnapshotMutationsStayIsolated(t *tes
 	})
 	assertRestoredReceipt("after caller metadata mutation")
 
-	// Snapshot reads copy ledger receipts and their selection names.
+	// Snapshot reads copy the receipts and their selection names.
 	snapshot := restored.Meta().Skills
 	if snapshot == nil || len(snapshot.PendingHandoffs) != 1 {
 		t.Fatalf("Meta().Skills.PendingHandoffs = %+v, want the one restored receipt", snapshot)
@@ -421,7 +417,7 @@ func TestSkillReloadReceiptLedger_RestoreAndSnapshotMutationsStayIsolated(t *tes
 	snapshot.PendingHandoffs[0].Operation.Selection.Names[0] = "mutated-snapshot"
 	assertRestoredReceipt("after snapshot read mutation")
 
-	// SyncExternalSkills takes the same ownership of its clone's receipts.
+	// SyncExternalSkills also clones the caller's metadata.
 	external := &schema.SkillLifecycleSnapshot{
 		PendingHandoffs: []schema.SkillCompactionReceipt{{
 			Phase: skillCompactionReceiptDelivered,
