@@ -136,8 +136,10 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 					Status:           "interrupted",
 					Reason:           "owner stopped before completion",
 				}
-				if !recordedUser && pending.Method == mutationstore.MethodStart {
-					outcome.Reason = "owner stopped before dispatch"
+				if !recordedUser && (pending.Method == mutationstore.MethodStart || pending.Method == mutationstore.MethodQueue) {
+					if pending.Method == mutationstore.MethodStart {
+						outcome.Reason = "owner stopped before dispatch"
+					}
 					outcome.WriteUserText = queuedInputFromClientMutation(mutationstore.QueueEntry{Input: pending.Input}).Text
 				}
 				recovery.Outcomes = append(recovery.Outcomes, outcome)
