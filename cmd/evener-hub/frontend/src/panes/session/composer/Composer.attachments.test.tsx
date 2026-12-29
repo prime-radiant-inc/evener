@@ -25,6 +25,7 @@ import * as ImageEncoding from "./attachments/encodeImage";
 import { createAttachmentOperations } from "./attachments/useAttachments";
 import { resetComposerFocusStoreForTests } from "./composerFocus";
 import {
+  acceptTurnStart,
   acpThread,
   Composer,
   currentWorkEvener,
@@ -535,10 +536,7 @@ test("a successful submit includes the pasted image as a base64 InputAttachment"
   installCanvasStubs();
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a");
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
 
   const editor = textarea();
   pastePngInto(editor);
@@ -559,10 +557,7 @@ test("submitting while an attachment is still mid-encode is blocked with a toast
   installStalledDecodeStub();
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a");
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
 
   const editor = textarea();
   pastePngInto(editor);
@@ -1080,10 +1075,7 @@ test("a composer holding the image bytes sends the marker with its image item", 
   installCanvasStubs();
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a");
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
 
   pastePngInto(textarea(), "shot.png");
   await screen.findByRole("button", { name: "View shot.png" });
@@ -1107,10 +1099,7 @@ test("a composer holding the image bytes sends the marker with its image item", 
 test("a marker the person typed with no attachment still sends as literal text", async () => {
   const user = userEvent.setup();
   const fake = await mountComposer("ref_a");
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
 
   const editor = textarea();
   // "[[": userEvent reads a single "[" as the start of a key descriptor, so
@@ -1190,10 +1179,7 @@ test("removing a missing reference leaves an identical literal the person typed"
     stagedImageRanges: [{ marker: 1, start: adoptedStart, end: adoptedStart + "[image 1]".length }],
   });
   const fake = await mountComposer(ref);
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
   expect(screen.getByTestId("composer-unbacked-image")).toBeTruthy();
   await waitFor(() => expect(submitButton().disabled).toBe(true));
 
@@ -1240,10 +1226,7 @@ test("a reloaded duplicate marks only the adopted occurrence and repairs in one 
   });
 
   const second = await mountComposerWithHandle(ref);
-  second.fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(second.fake);
   expect(textarea().textContent).toBe(text);
   expect(screen.getByTestId("composer-unbacked-image")).toBeTruthy();
 
@@ -1361,10 +1344,7 @@ test("retyping the missing reference after deleting it sends as literal prose", 
   const ref = "ref_unbacked_retyped";
   writeComposerDraft(ref, { text: "kept [image 1]", skillNames: [], stagedImageMarkers: [1] });
   const fake = await mountComposer(ref);
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
   expect(screen.getByTestId("composer-unbacked-image")).toBeTruthy();
 
   // Delete the occurrence, leaving the prose around it.
@@ -1600,10 +1580,7 @@ test.each([
   // Step 3: the reload. No tiles come back, so the staged anchor is the
   // missing reference and the surviving literal is prose.
   const second = await mountComposerWithHandle(ref);
-  second.fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(second.fake);
   expect(textarea().textContent).toBe(text);
   expect(screen.getByTestId("composer-unbacked-image")).toBeTruthy();
   await waitFor(() => expect(submitButton().disabled).toBe(true));
@@ -1653,10 +1630,7 @@ test("removing a staged tile leaves a surviving literal of the same number senda
   first.unmount();
 
   const second = await mountComposerWithHandle(ref);
-  second.fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(second.fake);
   expect(textarea().textContent).toBe(" typed [image 1]");
   expect(screen.queryByTestId("composer-unbacked-image")).toBeNull();
   await waitFor(() => expect(submitButton().disabled).toBe(false));
@@ -1679,10 +1653,7 @@ test("an adopted file reference blocks Send until it is removed", async () => {
     stagedImageRanges: [{ kind: "file", marker: 1, start: 5, end: 13 }],
   });
   const fake = await mountComposer(ref);
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
   expect(screen.getByTestId("composer-unbacked-image")).toBeTruthy();
   await waitFor(() => expect(submitButton().disabled).toBe(true));
 
@@ -1711,10 +1682,7 @@ test("an adopted file reference leaves the typed image literal of its number sen
     stagedImageRanges: [{ kind: "file", marker: 1, start: 0, end: 8 }],
   });
   const fake = await mountComposer(ref);
-  fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(fake);
   expect(screen.getByTestId("composer-unbacked-image")).toBeTruthy();
   await waitFor(() => expect(submitButton().disabled).toBe(true));
 
@@ -1894,10 +1862,7 @@ test("deleting a staged anchor while its tile remains leaves the surviving liter
   first.unmount();
 
   const second = await mountComposerWithHandle(ref);
-  second.fake.on("turn/start", (params) => ({
-    receipt: appliedReceipt(params.clientMutationId, "thread_a"),
-    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
-  }));
+  acceptTurnStart(second.fake);
   expect(textarea().textContent).toBe(" typed [image 1]");
   // No repair is needed, so nothing is refused and Send is available.
   expect(screen.queryByTestId("composer-unbacked-image")).toBeNull();

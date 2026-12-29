@@ -5,6 +5,7 @@ import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
+import { appliedReceipt } from "../../../mutationReceiptTestUtils";
 import { resetActivitySidebarStoreForTests } from "../../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../../shell/clientContext";
 import { paletteStore } from "../../../shell/palette/paletteController";
@@ -192,6 +193,16 @@ export function notAcceptedError(clientMutationId: string): WireError {
     mutationOutcome: "notAccepted",
     retryDisposition: "none",
   });
+}
+
+// Registers the accepted turn/start answer the composer suites share: an
+// applied receipt for the request's mutation id on `threadId` and a turn
+// `turn_1` in progress with an empty items view.
+export function acceptTurnStart(fake: FakeClient, threadId = "thread_a"): void {
+  fake.on("turn/start", (params) => ({
+    receipt: appliedReceipt(params.clientMutationId, threadId),
+    turn: { id: "turn_1", status: "inProgress", itemsView: "" },
+  }));
 }
 
 // `intent` overrides the record's method and input; the default is a turn/start
