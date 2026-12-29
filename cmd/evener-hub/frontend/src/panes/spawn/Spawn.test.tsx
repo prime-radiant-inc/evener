@@ -83,13 +83,13 @@ test("the desktop directory row announces the confirmed path", async () => {
   expect(screen.getByLabelText(/^Directory: \/tmp\/project/, { selector: "#spawn-cwd" })).toBeTruthy();
 });
 
-// Issue #198: the attach button, model trigger, and effort control are the
-// composer's, in the composer's place - the card's own control row - rather
-// than a fixed band at the foot of the viewport and bespoke rows in the
-// settings list. jsdom renders the desktop and mobile layouts together (the
-// split is CSS-only), so one render covers both. The mobile row order is the
-// Treatment A list plus session-only Plugins. Model AND effort left it when
-// the card took the job.
+// The attach button, model trigger, and effort control are the composer's,
+// in the composer's place - the card's own control row - rather than a fixed
+// band at the foot of the viewport and bespoke rows in the settings list.
+// jsdom renders the desktop and mobile layouts together (the split is
+// CSS-only), so one render covers both. The mobile row order is the
+// Treatment A list plus session-only Plugins. Model and effort live in the
+// card, not in that row list.
 test("the prompt card leads and the directory follows it; model and effort live in the card", async () => {
   renderSpawn(readyClient());
   await settled();
@@ -230,7 +230,7 @@ test("the card's model trigger reads (default) until a model is picked, then nam
   await waitFor(() => expect(modelValue().textContent).toBe("openai/gpt-5"));
 });
 
-// kata xgk8: a hub with no default to fall back on must not offer "(default)"
+// A hub with no default to fall back on must not offer "(default)"
 // anywhere, including on the card - the word reads exactly like Effort's own
 // working default and invites a submit the daemon refuses.
 test("the card's model trigger names the required choice when the hub has no default", async () => {
@@ -468,7 +468,7 @@ test("the branch readout is absent when the working directory has no resolvable 
   expect(screen.queryByTestId("spawn-branch")).toBeNull();
 });
 
-test("Access mode is its own quiet row, not a field inside Advanced options (9ct0)", async () => {
+test("Access mode is its own quiet row, not a field inside Advanced options", async () => {
   const user = setupUser();
   renderSpawn(readyClient());
   await settled();
@@ -499,7 +499,7 @@ test("a full submit sends the cwd, prompt, and access-mode sandbox, then routes 
     input: [{ type: "text", text: "do the thing" }],
     launchOverrides: { sandbox: "read-only" },
   });
-  // Sticky defaults persist the working dir globally on submit (floor §1.9).
+  // Sticky defaults persist the working dir globally on submit.
   expect(localStorage.getItem("evener-hub.spawn-defaults.global.working_dir")).toBe("/tmp/project");
 });
 
@@ -582,18 +582,18 @@ test("prefills the prompt and working dir from ?dir=/?prompt=", async () => {
   expectWorkingDir("/home/me/app");
 });
 
-// kata 11ee: the spawn pane is a dockview singleton (index.tsx), so a second
+// The spawn pane is a dockview singleton (index.tsx), so a second
 // /new?dir=<encoded> navigation while it's already open (and mounted) never
 // remounts it - the singleton refocus just updates workspace.ts's
 // focusedPaneId, it doesn't tear down and recreate Spawn's own React tree.
 // The mount-only prefill effect (readUrlPrefill in a []-deps useEffect) then
-// never reruns, so the second dir prefill is silently dropped. Reproduced
-// here at the level Spawn.tsx itself can observe it: window.location.search
-// changes and the SAME instance receives the routing.ts navigate() signal
+// never reruns, so the second dir prefill is silently dropped. The test
+// observes what Spawn.tsx itself can observe: window.location.search changes
+// and the SAME instance receives the routing.ts navigate() signal
 // (pushState + a synthetic "popstate", exactly as AppShell's own listener
 // and project.tsx's useQueryCwd precedent both key off) with no unmount in
 // between.
-test("kata 11ee: a second ?dir= navigation while already mounted still prefills the working dir", async () => {
+test("A second ?dir= navigation while already mounted still prefills the working dir", async () => {
   window.history.pushState({}, "", "/new?dir=%2Fhome%2Fme%2Fapp");
   renderSpawn(readyClient());
   await settled();
@@ -612,7 +612,7 @@ test("kata 11ee: a second ?dir= navigation while already mounted still prefills 
 // goes through the identical mount-only effect, so a repeat "Spawn with
 // prompt" palette command (shell/palette/commands.ts's own /new?prompt= nav)
 // while the pane is already open must refill the prompt too.
-test("kata 11ee: a second ?prompt= navigation while already mounted still prefills the prompt", async () => {
+test("A second ?prompt= navigation while already mounted still prefills the prompt", async () => {
   window.history.pushState({}, "", "/new?prompt=first");
   renderSpawn(readyClient(), true, { connectStore: false });
   await waitFor(() =>
@@ -635,7 +635,7 @@ test("kata 11ee: a second ?prompt= navigation while already mounted still prefil
 // typed into the form - readUrlPrefill's own "absent param -> no entry"
 // contract (urlPrefill.test.ts) has to keep holding on every later
 // navigation, not just the first mount.
-test("kata 11ee: a navigation with no ?dir=/?prompt= at all leaves already-typed values untouched", async () => {
+test("A navigation with no ?dir=/?prompt= at all leaves already-typed values untouched", async () => {
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=%2Fhome%2Fme%2Fapp");
   renderSpawn(readyClient(), true, { connectStore: false });
@@ -688,7 +688,7 @@ test("Escape discards directory browsing while preserving the prompt and launch 
   expect(localStorage.getItem(LAST_WORKING_DIR_KEY)).toBe("/home/me/lastone");
 });
 
-// The read side of that same global (spec 3.4): with no ?dir= prefill and no
+// The read side of that same global: with no ?dir= prefill and no
 // per-project blob the field is empty, and the panel opens on the last
 // directory a session was launched in rather than on $HOME.
 test("the browse panel opens on the stamped last-working-directory global", async () => {
@@ -709,8 +709,8 @@ test("the browse panel opens on the stamped last-working-directory global", asyn
 
 // Both list RPCs behind the working-directory field return a Go slice, which
 // marshals as JSON null rather than [] when it is empty - a hub with no
-// remembered projects, or a directory with no children, answers `null`. Caught
-// against a real hub: the panel crashed on mount reading .length of null.
+// remembered projects, or a directory with no children, answers `null`. The
+// panel must survive that payload on mount instead of reading .length of null.
 test("survives a null data payload from either list RPC", async () => {
   const user = setupUser();
   const nulled = { data: null as unknown as string[] };
@@ -781,11 +781,11 @@ test("aborts with the validator message for a non-fixable working dir, then a co
 
   expect(await screen.findByText("path is not a directory")).toBeTruthy();
   expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
-  // Failure paths already reset busy (verified, unchanged by this fix) - the
-  // button must stay usable so the user can correct the path and retry.
+  // Failure paths reset busy too, so the button stays usable while the user
+  // corrects the path and retries.
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
 
-  // kata 61v2 corollary: the VISUAL state resetting is not proof the guard of
+  // The VISUAL state resetting is not proof the guard of
   // record (busyRef) released too - only an actual second spawn proves that.
   dirIsValid = true;
   await setWorkingDir(user, "/tmp/project");
@@ -794,25 +794,20 @@ test("aborts with the validator message for a non-fixable working dir, then a co
   await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(1));
 });
 
-// kata xkp2: filed as "the Spawn button is enabled but a click with the
-// working directory left at its placeholder does nothing - no session, no
-// toast, no dialog, no request reaches the daemon". Investigated with a
-// evener/path/validate response that mirrors the real daemon EXACTLY for an
-// empty path: fspaths.ValidateLaunchPath rejects an empty (or all-
-// whitespace) path unconditionally, before it even looks at `kind`
+// The evener/path/validate response for an empty working directory mirrors
+// the real daemon: fspaths.ValidateLaunchPath rejects an empty (or
+// all-whitespace) path unconditionally, before it even looks at `kind`
 // (cmd/evener-hub/internal/fspaths/app_paths.go:150-154), with the literal
 // string "path is required" - one of preflightDir's own NON_FIXABLE_REASONS.
-// Given that real response, the click above aborts exactly like the
-// non-fixable case one test up: visibly, via a toast, with zero thread/start
-// calls. No silent path was found (see the kata comment for the full
-// writeup) - this is coverage for a state nothing exercised before: every
-// other spawn test either sets a working directory first, or leans on
+// Given that response, the click above aborts exactly like the non-fixable
+// case one test up: visibly, via a toast, with zero thread/start calls.
+// Every other spawn test either sets a working directory first, or leans on
 // readyClient()'s validate stub, which (unlike the real daemon) answers
 // "valid" for any path including "".
-test("kata xkp2: Spawn with the working directory left at its placeholder aborts visibly, not silently", async () => {
-  // This test's pathname assertion below names the suite's original default
-  // route literally, so the test keeps that starting state explicitly; a
-  // validation abort never reaches navigation on any route.
+test("Spawn with the working directory left at its placeholder aborts visibly, not silently", async () => {
+  // The pathname assertion below names the suite's default route literally, so
+  // the test sets that starting state explicitly; a validation abort never
+  // reaches navigation on any route.
   window.history.pushState({}, "", "/");
   const user = setupUser();
   const fake = readyClient((f) => {
@@ -825,8 +820,8 @@ test("kata xkp2: Spawn with the working directory left at its placeholder aborts
 
   await fillPrompt(user, "say hello");
   const button = screen.getByTestId("spawn-submit") as HTMLButtonElement;
-  // The state the kata's DOM readout recorded: enabled, no aria-disabled,
-  // the working-directory control still showing its placeholder.
+  // The button is enabled, no aria-disabled, and the working-directory control
+  // still shows its placeholder.
   expect(button.disabled).toBe(false);
   expect(button.getAttribute("aria-disabled")).toBeNull();
   expect(workingDir().dataset.state).toBe("unset");
@@ -836,7 +831,7 @@ test("kata xkp2: Spawn with the working directory left at its placeholder aborts
   expect(await screen.findByText("path is required")).toBeTruthy();
   expect(fake.calls.some((c) => c.method === "thread/start")).toBe(false);
   expect(window.location.pathname).toBe("/");
-  // Released, not stuck disabled/"Spawning…" (kata 61v2's own failure class).
+  // Released, not stuck disabled/"Spawning…".
   expect(button.disabled).toBe(false);
 });
 
