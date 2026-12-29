@@ -32,9 +32,7 @@ const NO_CAPABILITIES: ThreadCapabilities = {
 };
 
 // A wire-true minimal Thread: only the fields startThread reads (evener.ref)
-// carry meaning; the rest are representative defaults, mirroring
-// stores/threads.test.ts's own testThread helper (this project has no shared
-// test-utils module - see that file's note).
+// carry meaning; the rest are representative defaults.
 function threadWithRef(ref: string): Thread {
   return {
     id: ref.includes(":") ? ref.slice(ref.indexOf(":") + 1) : ref,
@@ -100,7 +98,7 @@ test("returns the created thread's ref VERBATIM (qualified, never local:-strippe
   expect(result.ref).toBe("local:abc123");
 });
 
-test("preserves the raw untrimmed prompt in the text item (floor §1.12)", async () => {
+test("preserves the raw untrimmed prompt in the text item", async () => {
   const fake = new FakeClient("ready");
   fake.on("thread/start", () => startResponse("local:r"));
 
@@ -128,10 +126,9 @@ test("a whitespace-only prompt with an attachment sends an image-only input (no 
   });
 });
 
-// kata 6nmz: a raw "[image N]" marker on the wire misleads small models -
-// haiku read one as a file path and called read_file("[image 1]") instead of
-// looking at the vision block it was sitting next to. The composer keeps the
-// marker as its tile anchor; the wire gets prose.
+// Small models can misread a raw "[image N]" marker on the wire as a file
+// path, so the composer keeps the marker as its tile anchor and the wire gets
+// prose.
 test.each([
   {
     name: "translates the prompt's [image N] markers to prose at send",
@@ -176,7 +173,7 @@ test.each([
   });
 });
 
-test("merges the access mode into launchOverrides.sandbox (floor §1.8)", async () => {
+test("merges the access mode into launchOverrides.sandbox", async () => {
   const fake = new FakeClient("ready");
   fake.on("thread/start", () => startResponse("local:r"));
 
@@ -189,7 +186,7 @@ test("merges the access mode into launchOverrides.sandbox (floor §1.8)", async 
   });
 });
 
-test("an advanced-schema sandbox wins over the access mode (floor §1.8)", async () => {
+test("an advanced-schema sandbox wins over the access mode", async () => {
   const fake = new FakeClient("ready");
   fake.on("thread/start", () => startResponse("local:r"));
 
@@ -254,9 +251,9 @@ test("passes harness config option choices through", async () => {
   });
 });
 
-// Component 06b: the host picker threads an explicit launch source. A LOCAL
-// choice stays off the wire entirely so the single-host request is
-// byte-identical to what it was before the picker existed.
+// The host picker threads an explicit launch source. A LOCAL choice stays off
+// the wire entirely so the single-host request is byte-identical to a request
+// without a source.
 test("omits source for a local (or absent) choice", async () => {
   const fake = new FakeClient("ready");
   fake.on("thread/start", () => startResponse("local:r"));

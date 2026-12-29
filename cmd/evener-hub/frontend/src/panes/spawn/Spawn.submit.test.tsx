@@ -780,7 +780,7 @@ test.each([
   },
 );
 
-test("resets the prompt and attachments after a successful spawn, but keeps sticky defaults (floor §1.14 L186)", async () => {
+test("resets the prompt and attachments after a successful spawn, but keeps sticky defaults", async () => {
   installImageDecode({ mode: "settle" });
   const user = setupUser();
   const fake = readyClient();
@@ -802,7 +802,7 @@ test("resets the prompt and attachments after a successful spawn, but keeps stic
 
   expect(prompt.textContent).toBe("");
   expect(screen.queryByRole("button", { name: /remove/i })).toBeNull();
-  // Sticky default (floor §1.9) survives a successful spawn - only the
+  // Sticky default survives a successful spawn - only the
   // transient prompt/attachment state resets.
   expectWorkingDir("/tmp/project");
 });
@@ -831,16 +831,15 @@ test("a failed spawn leaves the prompt and attachment staged (failure paths keep
   await screen.findByText(/start failed/i);
   expect(prompt.textContent).toBe("do the thing[image 1]");
   expect(screen.getByRole("button", { name: /remove/i })).toBeTruthy();
-  // handleSpawn's catch already resets busy on a thrown startThread (same
-  // class of bug, verified already-fixed here - the button must stay usable
-  // so the user can retry without reloading).
+  // The failure path resets busy on a thrown startThread, so the button stays
+  // usable and the user can retry without reloading.
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
 });
 
-// T3: the first-run worst moment - the hub is fine but no agent daemon could
-// be reached for cwd (thread/start rejects with the hubLaunch WireError
-// family, appwire.HubLaunchError's own discriminator). The raw launch-check
-// text is replaced with copy a person can act on, distinct from a genuinely
+// The first-run worst moment - the hub is fine but no agent daemon could be
+// reached for cwd (thread/start rejects with the hubLaunch WireError family,
+// appwire.HubLaunchError's own discriminator). The raw launch-check text is
+// replaced with copy a person can act on, distinct from a genuinely
 // unreachable hub.
 test("a spawn that fails because no agent daemon could be reached shows actionable copy, not the raw launch-check text", async () => {
   const user = setupUser();
@@ -861,9 +860,9 @@ test("a spawn that fails because no agent daemon could be reached shows actionab
   expect(screen.queryByText(/launch-check timed out/i)).toBeNull();
 });
 
-// The other failure family (T3): the hub connection itself is down. This
-// must keep the existing hub-unreachable sentence, not the daemon-missing
-// copy above - the two are not interchangeable advice.
+// The other failure family: the hub connection itself is down. This must keep
+// the hub-unreachable sentence, not the daemon-missing copy above - the two
+// are not interchangeable advice.
 test("a spawn that fails because the hub connection is down keeps the hub-unreachable message", async () => {
   const user = setupUser();
   const fake = readyClient((f) => {
@@ -881,7 +880,7 @@ test("a spawn that fails because the hub connection is down keeps the hub-unreac
   expect(screen.queryByText(/AppwireClient/i)).toBeNull();
 });
 
-test("re-enables the Spawn button after a successful start (post-success state hygiene, same class as §1.14)", async () => {
+test("re-enables the Spawn button after a successful start (post-success state hygiene)", async () => {
   const user = setupUser();
   const fake = readyClient();
   renderSpawn(fake);
@@ -981,18 +980,14 @@ test("a remote /model value without a provider leaves Start usable", async () =>
   expectStartUsable();
 });
 
-// --- staged attachments are tiles, not text chips (kata kbg7) --------------
+// --- staged attachments are tiles, not text chips --------------------------
 //
 // Spawn stages images through the composer's own useAttachments pipeline, and
 // renders them the composer's way too: the shared AttachmentTile, one element
-// shape from paste to send (kata 39xe). It used to diverge at render - a text
-// Chip with " (processing…)" appended - so one act read as two different
-// things depending on which surface started it, and Spawn was the only place
-// in the app that narrated a pending attachment in words while the composer's
-// own pending tile stays deliberately static (widgets/skeleton's
-// honest-liveness rule). Jesse's call, 2026-07-31: unify on the tile.
+// shape from paste to send. The composer's own pending tile stays deliberately
+// static (widgets/skeleton's honest-liveness rule).
 
-test("a settled attachment renders as a thumbnail tile, not a text chip (kata kbg7)", async () => {
+test("a settled attachment renders as a thumbnail tile, not a text chip", async () => {
   installImageDecode({ mode: "settle" });
   renderSpawn(readyClient());
   await settled();
@@ -1007,11 +1002,11 @@ test("a settled attachment renders as a thumbnail tile, not a text chip (kata kb
   // file it shows - the composer's tile exactly.
   const openButton = await screen.findByRole("button", { name: "View shot.png" });
   expect((openButton.querySelector("img") as HTMLImageElement).src).toMatch(/^blob:/);
-  // The filename is the tile's accessible name now, not chip text on the page.
+  // The filename is the tile's accessible name, not chip text on the page.
   expect(screen.queryByText("shot.png")).toBeNull();
 });
 
-test("a pending attachment is the same tile, and says nothing about its progress (kata kbg7)", async () => {
+test("a pending attachment is the same tile, and says nothing about its progress", async () => {
   // The decode never settles either way, which is what pins this test to the
   // pending state. The marker text lands synchronously with the paste, so
   // waiting on it under a settling decode can return either side of the
@@ -1036,17 +1031,14 @@ test("a pending attachment is the same tile, and says nothing about its progress
   expect(screen.queryByText(/processing/i)).toBeNull();
 });
 
-// Kata 39xe's invariant, at the Spawn seam. Pending and settled are the SAME
+// The tile invariant, at the Spawn seam. Pending and settled are the SAME
 // element tree at the same list position, so React updates the remove button
 // instead of unmounting it, and a user holding tab-focus on it when the decode
-// lands keeps that focus. Spawn never had 39xe's defect - its chip was one
-// element type in both states - but it renders the tile now, so the invariant
-// has to hold HERE too or the unification would have imported the bug it was
-// fixing. This asserts the mechanism (the identical node is still focused),
-// not a side effect: an implementation that remounted an identically-labelled
-// button would satisfy "a focused remove button exists" while still dropping
-// the user's focus.
-test("focus on a staged attachment's remove button survives its decode settling (kata 39xe)", async () => {
+// lands keeps that focus. This asserts the mechanism (the identical node is
+// still focused), not a side effect: an implementation that remounted an
+// identically-labelled button would satisfy "a focused remove button exists"
+// while still dropping the user's focus.
+test("focus on a staged attachment's remove button survives its decode settling", async () => {
   // The decode settles on demand rather than on a microtask (settle) or never
   // (stall). release() resolves only once the whole encode chain has actually
   // delivered its bytes, so the pending -> settled transition can be awaited
@@ -1077,20 +1069,15 @@ test("focus on a staged attachment's remove button survives its decode settling 
   expect(document.activeElement).toBe(removeButton);
 });
 
-// kata 61v2: three fast clicks on Spawn spawned three separate live daemons
-// running the same prompt. `disabled={busy}` alone is not a re-entrancy guard
-// - `busy` is React state, and its read inside handleSpawn's closure only
-// reflects whatever was committed as of the LAST render. Three clicks fired
-// in the same tick (fireEvent is synchronous, unlike userEvent.click, which
-// awaits between pointer events and lets React flush a render in between)
-// all read the SAME stale `busy === false` before the first click's
-// setBusy(true) ever commits, so all three pass `if (busy) return` and all
-// three call thread/start. Live-verified over raw CDP: three real
-// dispatchEvent("click") calls with zero delay produced three daemons and
-// three sessions running the identical prompt (a real button.click() call on
-// an actually-disabled DOM button is a browser-level no-op, so a genuinely
-// laggy render is what turns an ordinary double-click into this).
-test("kata 61v2: three clicks in the same tick still spawn only one session", async () => {
+// Three clicks in the same tick must spawn only one session. `disabled={busy}`
+// alone is not a re-entrancy guard - `busy` is React state, and its read inside
+// handleSpawn's closure only reflects whatever was committed as of the LAST
+// render. Three clicks fired in the same tick (fireEvent is synchronous,
+// unlike userEvent.click, which awaits between pointer events and lets React
+// flush a render in between) all reach handleSpawn before the first click's
+// setBusy(true) commits; the synchronous busyRef guard set on the first click
+// makes the others return, so only one thread/start fires.
+test("Three clicks in the same tick still spawn only one session", async () => {
   const user = setupUser();
   const fake = readyClient();
   renderSpawn(fake);
@@ -1110,7 +1097,7 @@ test("kata 61v2: three clicks in the same tick still spawn only one session", as
   expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(1);
 });
 
-test("kata 61v2 corollary: a successful spawn releases the guard for the next one", async () => {
+test("A successful spawn releases the guard for the next one", async () => {
   const user = setupUser();
   const fake = readyClient();
   renderSpawn(fake);
@@ -1130,9 +1117,9 @@ test("kata 61v2 corollary: a successful spawn releases the guard for the next on
   await waitFor(() => expect(fake.calls.filter((c) => c.method === "thread/start")).toHaveLength(2));
 });
 
-// FIX 2a: the busy "Spawning…" state gets the Loader widget (widgets/loader)
-// instead of static text - a genuinely indeterminate, user-initiated wait is
-// exactly what Loader exists for.
+// The busy "Spawning…" state gets the Loader widget (widgets/loader) instead
+// of static text - a genuinely indeterminate, user-initiated wait is exactly
+// what Loader exists for.
 test("shows a Loader, not static text, while the spawn request is in flight", async () => {
   const user = setupUser();
   let release!: () => void;
@@ -1161,11 +1148,11 @@ test("shows a Loader, not static text, while the spawn request is in flight", as
 // A preserved effort the fallback ladder cannot name is a lie on screen. The
 // stale-effort effect deliberately skips when the catalog has no ladder for the
 // model (knownEffortLevels === null): the fallback is a guess, and clobbering a
-// sticky default on a guess would lose the user's setting. But the OPTIONS came
-// from that guess too, so an effort like xhigh survived in state with no
-// <option> to render it -- the select fell back to its first entry and showed
-// "(default)" while thread/start still received xhigh. What is shown and what
-// is sent must be the same value.
+// sticky default on a guess would lose the user's setting. The options come
+// from that guess too, so a preserved effort like xhigh must appear in the
+// select even when the fallback ladder omits it, and thread/start receives the
+// value the select displays. What is shown and what is sent must be the same
+// value.
 test("an effort the fallback ladder cannot name is still offered, not silently sent as (default)", async () => {
   const user = setupUser();
   scriptModelList([
