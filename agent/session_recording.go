@@ -253,13 +253,7 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 			// delta on the current canonical frontier under the transcript door,
 			// but keep exactly the inputs that this request actually presented.
 			s.mu.Lock()
-			p := request.provenance
-			p.FrontierID = s.conversation.frontierID
-			t.ConversationFrontier = s.conversationDeltaLocked(p.RequestID, request.inputs)
-			if t.ConversationFrontier != nil {
-				p.FrontierID = t.ConversationFrontier.ID
-			}
-			t.ConversationProvenance = &p
+			t.ConversationFrontier, t.ConversationProvenance = s.conversation.outputForRequest(request)
 			s.mu.Unlock()
 		}
 		return s.appendTurnAfterTranscriptWriteLocked(

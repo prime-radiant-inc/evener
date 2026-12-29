@@ -315,7 +315,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	}
 	// A request's coverage belongs to its history snapshot. A later fold may
 	// replace a retracted frontier before this request stages its inputs.
-	historyCoverage := s.snapshotConversationCoverageLocked(historyTurns)
+	historyCoverage := s.conversation.snapshotCoverage(historyTurns)
 	boundaries := s.turnBoundaries
 	suppressedDocuments := s.mediaReplay.suppressedDocuments()
 	evictedImages := s.mediaReplay.evictedImages()
