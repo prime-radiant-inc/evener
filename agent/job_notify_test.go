@@ -677,9 +677,6 @@ func TestJobNotificationTurnRequeuesWhenStoreLoadFailsThenDelivers(t *testing.T)
 	if got := sess.State(); got != SessionIdle {
 		t.Fatalf("state after store load failure = %q, want %q", got, SessionIdle)
 	}
-	// wake fires off the session's own notify callback once the requeue
-	// schedules its retry (jobNotificationRetryInitialDelay is 250ms).
-	// TRIPWIRE: this only fires on a genuine hang, not scheduling delay.
 	testwait.Receive(t, "the requeued job notification's retry wake", wake)
 
 	reopened, err := newJobManager(dir, sess.ID(), sess.enqueueJobNotification)
@@ -755,8 +752,6 @@ func TestJobNotificationRetryResetDoesNotCancelPendingRetry(t *testing.T) {
 	sess.resetJobNotificationRetry()
 	select {
 	case <-retried:
-	// TRIPWIRE: the retry delay is 10ms; this only fires on a genuine hang,
-	// not scheduling delay.
 	case <-time.After(3 * time.Second):
 		t.Fatal("timed out waiting for the pending retry timer to fire and advance the delay")
 	}

@@ -1246,7 +1246,7 @@ func TestSkillDelivery_FrozenPlusOrdinary(t *testing.T) {
 	}
 	select {
 	case <-sub.done:
-	case <-time.After(30 * time.Second): // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("timed out waiting for child")
 	}
 	child := sub.sess

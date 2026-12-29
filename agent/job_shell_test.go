@@ -71,9 +71,6 @@ func waitForShellDone(t *testing.T, jm *jobManager, jobID string) {
 
 	select {
 	case <-done:
-	// TRIPWIRE: a finishing job returns immediately, so this only bounds a
-	// genuine hang. Sized so a delegate's real work isn't reported as a false
-	// hang when CPU-starved under -race on a slow/few-core box.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("job %s did not finish", jobID)
 	}
@@ -656,8 +653,6 @@ func TestRunShellBackgroundCloseDuringStartDoesNotCommitJob(t *testing.T) {
 
 	select {
 	case <-se.started:
-	// TRIPWIRE: the fake streaming executor signals started in-process with no
-	// real I/O; this only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("streaming executor did not start")
 	}
@@ -672,8 +667,6 @@ func TestRunShellBackgroundCloseDuringStartDoesNotCommitJob(t *testing.T) {
 	var res shellResult
 	select {
 	case res = <-resultCh:
-	// TRIPWIRE: runShell returns as soon as the released fake executor exits;
-	// this only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("runShell did not return after job manager close")
 	}
@@ -689,8 +682,6 @@ func TestRunShellBackgroundCloseDuringStartDoesNotCommitJob(t *testing.T) {
 		if err != nil {
 			t.Fatalf("close: %v", err)
 		}
-	// TRIPWIRE: close only waits on in-process fakes with no real I/O; this
-	// only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("job manager close did not finish")
 	}
@@ -744,8 +735,6 @@ func TestDiscardDelayedShellAfterAbandonDoesNotPanic(t *testing.T) {
 
 	select {
 	case <-done:
-	// TRIPWIRE: abandonRunningJobs closes done synchronously before returning;
-	// this only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("abandonRunningJobs did not close delayed shell done channel")
 	}
@@ -776,8 +765,6 @@ func TestRunShellPromotesOnTimeout(t *testing.T) {
 	var res shellResult
 	select {
 	case res = <-resCh:
-	// TRIPWIRE: the fake clock has already advanced past the timeout, so
-	// runShell returns promptly; this only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("runShell did not return after foreground timeout")
 	}
@@ -818,8 +805,6 @@ func TestRunShellForegroundMaxRuntimeCreatesDurableStoppedJob(t *testing.T) {
 	var res shellResult
 	select {
 	case res = <-resCh:
-	// TRIPWIRE: the fake clock has already advanced past max runtime, so
-	// runShell returns promptly; this only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("runShell did not return after max runtime")
 	}
@@ -1054,8 +1039,6 @@ func TestRunShellForegroundCancelsBeforePromotion(t *testing.T) {
 
 	select {
 	case <-se.started:
-	// TRIPWIRE: the fake streaming executor signals started in-process with no
-	// real I/O; this only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("streaming executor did not start")
 	}
@@ -1064,8 +1047,6 @@ func TestRunShellForegroundCancelsBeforePromotion(t *testing.T) {
 	var res shellResult
 	select {
 	case res = <-resultCh:
-	// TRIPWIRE: runShell returns as soon as the cancellation-aware fake
-	// executor observes ctx.Done(); this only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("runShell did not return after cancellation")
 	}
@@ -1090,8 +1071,6 @@ func TestStartOnlyContextSeesPreCanceledParent(t *testing.T) {
 
 	select {
 	case <-startCtx.Done():
-	// TRIPWIRE: the parent is already canceled before newStartOnlyContext runs,
-	// so Done() closes immediately; this only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("start-only context did not observe pre-canceled parent")
 	}
@@ -1110,11 +1089,6 @@ func TestStartOnlyContextIgnoresCancellationAfterDetach(t *testing.T) {
 	select {
 	case <-startCtx.Done():
 		t.Fatal("start-only context cancelled after detach")
-	// TRIPWIRE: negative wait -- asserts detach severed propagation, so Done()
-	// must NOT fire in this window. There is no completion signal to await
-	// instead; kept short by design since lengthening it only slows the suite
-	// without proving more (the assertion above already catches a late fire
-	// were the window longer).
 	case <-time.After(100 * time.Millisecond):
 	}
 	if startCtx.Err() != nil {

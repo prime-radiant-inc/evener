@@ -78,7 +78,7 @@ func (c *retirementAckClock) fire(t *testing.T) {
 	c.mu.Unlock()
 	select {
 	case tm.c <- c.Now():
-	case <-time.After(10 * time.Second): // TRIPWIRE: fake-clock tests drive the timer channel synchronously; a hang here means Run stopped selecting.
+	case <-time.After(10 * time.Second):
 		t.Fatal("timer channel never drained; Run is not selecting on it")
 	}
 }
@@ -88,7 +88,7 @@ func (c *retirementAckClock) awaitArm(t *testing.T) time.Duration {
 	select {
 	case d := <-c.arms:
 		return d
-	case <-time.After(10 * time.Second): // TRIPWIRE: arm delivery is synchronous on the ack channel; the expected arm is virtual-time, not wall-time.
+	case <-time.After(10 * time.Second):
 		t.Fatal("no timer arm observed")
 		return 0
 	}
@@ -96,7 +96,6 @@ func (c *retirementAckClock) awaitArm(t *testing.T) time.Duration {
 
 func (c *retirementAckClock) awaitDisarm(t *testing.T) {
 	t.Helper()
-	// TRIPWIRE: disarm delivery is synchronous on the ack channel; the expected disarm is virtual-time, not wall-time.
 	testwait.Receive(t, "the timer disarm", c.disarms)
 }
 
@@ -173,7 +172,7 @@ func (h *retirementRunHarness) awaitCall(t *testing.T) *RetirementClaim {
 	select {
 	case c := <-h.calls:
 		return c
-	case <-time.After(10 * time.Second): // TRIPWIRE: the consumer call follows a test-driven tick with no wall-clock dependency.
+	case <-time.After(10 * time.Second):
 		t.Fatal("retire consumer not called")
 		return nil
 	}
@@ -506,7 +505,6 @@ func TestRetirementTimerRunStopsWithContext(t *testing.T) {
 	clk.awaitArm(t)
 
 	cancel()
-	// TRIPWIRE: Run must return promptly once its context is canceled; synchronization is the done channel.
 	err := testwait.Receive(t, "the run to stop with its context", done)
 	if err != nil {
 		t.Fatalf("Run returned %v, want nil on context cancellation", err)

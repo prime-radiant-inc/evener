@@ -69,7 +69,7 @@ func TestStopFailure_FiresOnceAndNotStop(t *testing.T) {
 	sess.hookRunner = runner
 	drainSessionEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter and hooks; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "write the plan", nil); err == nil {
 		t.Fatal("expected a provider error from ProcessInput")

@@ -132,9 +132,6 @@ func TestSessionLaunchesInitialPromptNamerAsynchronously(t *testing.T) {
 	}
 
 	sess.launchInitialPromptNamer(context.Background(), "initial task")
-	// TRIPWIRE: the namer goroutine is launched in-process against a scripted
-	// fake adapter with no real I/O; it normally signals in well under a
-	// second. The wait only fires on a genuine hang.
 	testwait.Receive(t, "the initial prompt namer to start", started)
 	close(done)
 }
@@ -162,9 +159,6 @@ func TestSessionInitialPromptNamerSkipsWhilePending(t *testing.T) {
 	}
 
 	sess.launchInitialPromptNamer(context.Background(), "initial task")
-	// TRIPWIRE: the namer goroutine is launched in-process against a scripted
-	// fake adapter with no real I/O; it normally signals in well under a
-	// second. The wait only fires on a genuine hang.
 	testwait.Receive(t, "the initial prompt namer to start", entered)
 
 	// While the first namer goroutine is still in flight, a second launch must
@@ -211,9 +205,6 @@ func TestSessionProcessInput_LaunchesInitialPromptNamerWithoutConfiguredCheapMod
 	if out, err := sess.ProcessInput(context.Background(), "ship the router cleanup", nil); err != nil || strings.TrimSpace(out) != "done" {
 		t.Fatalf("ProcessInput = %q, %v; want done, nil", out, err)
 	}
-	// TRIPWIRE: the namer goroutine is launched in-process against a scripted
-	// fake adapter with no real I/O; it normally signals in well under a
-	// second. The wait only fires on a genuine hang.
 	got := testwait.Receive(t, "the initial prompt namer to start", started)
 	if got != "ship the router cleanup" {
 		t.Fatalf("namer text = %q, want initial prompt", got)
@@ -373,9 +364,6 @@ func TestSessionLaunchesCompactionNamerAsynchronously(t *testing.T) {
 	}
 
 	sess.launchCompactionNamer(context.Background(), schema.NewTurn(schema.TurnCheckpoint, llm.User("[CONTEXT CHECKPOINT]\nrouter cleanup")))
-	// TRIPWIRE: the namer goroutine is launched in-process against a scripted
-	// fake adapter with no real I/O; it normally signals in well under a
-	// second. The wait only fires on a genuine hang.
 	testwait.Receive(t, "the compaction namer to start", started)
 	close(done)
 }

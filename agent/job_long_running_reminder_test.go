@@ -181,7 +181,7 @@ func TestActiveTurnReceivesLongRunningJobReminder(t *testing.T) {
 			return "aged", nil
 		})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter; fires only on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := r.sess.ProcessInput(ctx, "start", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -794,7 +794,7 @@ func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
 		jobID := r.startShell(t)
 		r.sess.getOrCreateGoalStore().Set("investigate service logs", r.clock.Now())
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter on fake clock.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := r.sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
 			t.Fatalf("initial continuation: %v", err)
@@ -895,7 +895,7 @@ func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
 		jobID := r.startShell(t)
 		r.sess.getOrCreateGoalStore().Set("wait across phases", r.clock.Now())
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter on fake clock.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := r.sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
 			t.Fatalf("initial continuation: %v", err)
@@ -966,7 +966,7 @@ func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
 		// Park an active goal: holderJob sustains the hold, while exhaustedJob
 		// is ineligible and must not receive another check-in.
 		r.sess.getOrCreateGoalStore().Set("wait on holder", r.clock.Now())
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter on fake clock.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := r.sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
 			t.Fatalf("park continuation: %v", err)

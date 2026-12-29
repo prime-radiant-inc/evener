@@ -931,7 +931,7 @@ func TestDelegateControllerCloseWakesParkedStopReconcileDriver(t *testing.T) {
 	}
 	select {
 	case <-parked:
-	case <-time.After(5 * time.Second): // TRIPWIRE: in-process park signal; only fires on a hang
+	case <-time.After(5 * time.Second):
 		t.Fatal("stop reconcile driver never parked on stop progress")
 	}
 
@@ -946,7 +946,7 @@ func TestDelegateControllerCloseWakesParkedStopReconcileDriver(t *testing.T) {
 
 	select {
 	case <-driver.done:
-	case <-time.After(5 * time.Second): // TRIPWIRE: in-process wake; only fires if the driver is orphaned
+	case <-time.After(5 * time.Second):
 		t.Fatal("stop reconcile driver was orphaned by close: driver.done never closed")
 	}
 }
@@ -1008,7 +1008,7 @@ func requireDrainStopsUnderCancellation(t *testing.T, c *delegateTreeController,
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("drainStop error = %v, want context.Canceled", err)
 		}
-	case <-time.After(5 * time.Second): // TRIPWIRE: the drain is in-process and immediate; only a spin reaches this
+	case <-time.After(5 * time.Second):
 		t.Fatal("drainStop spun on a busy boundary after its context was cancelled")
 	}
 }

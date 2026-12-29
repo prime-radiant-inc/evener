@@ -18,10 +18,6 @@ import (
 	"primeradiant.com/evener/internal/testwait"
 )
 
-// TRIPWIRE: every real process this file spawns does milliseconds of work — a
-// shell writing one file, or a signalled child running a trap that stats one
-// directory. A ceiling this generous fires only when a process wedges, never
-// because the runner is loaded.
 const processTripwire = 30 * time.Second
 
 // TestEnableSandboxProvisionsSeatbeltBackend: EnableSandbox provisions the kernel

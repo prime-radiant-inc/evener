@@ -1237,9 +1237,6 @@ func TestHubWatchEndRetryYieldsToReplacement(t *testing.T) {
 		if err != nil && !strings.Contains(err.Error(), "journal write failed") {
 			t.Fatalf("a yielded end reported an unexpected error: %v", err)
 		}
-		// TRIPWIRE: the retry delay is 10ms in this test, so a yielding end
-		// returns within one or two attempts; only a broken retry that never
-		// yields (the mutation this test guards against) reaches the bound.
 	case <-time.After(10 * time.Second):
 		t.Fatal("the end retry did not yield to the replacement")
 	}

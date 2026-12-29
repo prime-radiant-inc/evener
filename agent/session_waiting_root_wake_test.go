@@ -54,7 +54,6 @@ func TestWaitingRootIsWokenByItsDelegateReport(t *testing.T) {
 		}
 	})
 
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx, cancel := context.WithTimeout(context.Background(), stallHandshakeTimeout)
 	defer cancel()
 	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {

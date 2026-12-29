@@ -1396,7 +1396,6 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileDelegateReportsActivity(t *testin
 	case <-entered:
 	case outcome := <-sendOutcome:
 		t.Fatalf("the long turn's send returned before it started: %+v", outcome.result)
-	// TRIPWIRE: the scripted wedge turn starts in-process in milliseconds; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
 	case <-time.After(testwait.Budget(t)):
 		delegateSub := root.subagents.get(fixture.childID)
 		var running, driving, subClosed bool
@@ -1450,7 +1449,6 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileDelegateReportsActivity(t *testin
 			t.Fatalf("the long turn failed after the prune: %v", outcome.result.Err)
 		}
 		settleSendDelivery(t, root, outcome)
-	// TRIPWIRE: the released wedge returns and the run settles within seconds; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
 	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the long turn never finished after release")
 	}
@@ -1511,10 +1509,6 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileRetainedChildNotifies(t *testing.
 	flushErr := lane.driveUntil(entered)
 	select {
 	case <-entered:
-	// TRIPWIRE: the armed attention turns over within seconds of the send
-	// settling; this bound only fires on a genuine hang. It covers a shard
-	// loaded with the rest of this package's parallel tests, where spawn and
-	// the arm both stretch.
 	case <-time.After(30 * time.Second):
 		// Reproduce the drive's own preconditions, in its order, so the
 		// failure names the one that declined: the drive's boolean cannot.
@@ -1644,10 +1638,6 @@ func (l *sharedDescendantLane) releaseSeededAnnounceHold(t *testing.T) {
 	l.delegateSub.mu.Unlock()
 	select {
 	case <-done:
-	// TRIPWIRE: the tail finishes within a couple of drain passes of the
-	// release; testwait.Budget is the shared hang ceiling and only fires on
-	// a genuine hang, absorbing a loaded shard's stretched finalize tails
-	// and git retries.
 	case <-time.After(testwait.Budget(t)):
 		t.Fatalf("the delegate's finalize tail never finished after the seeded announce release")
 	}
@@ -1852,8 +1842,6 @@ func TestColdDelegateAttentionHeldLaneLeavesDrainQuiescence(t *testing.T) {
 	}
 	select {
 	case <-entered:
-	// TRIPWIRE: the scripted in-process adapter answers as soon as the restored
-	// run reaches it; 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the restored cold delegate never presented its owed report")
 	}
@@ -1907,9 +1895,6 @@ func TestDelegateAttentionStopMidPresentationDoesNotReopenReport(t *testing.T) {
 	flushErr := lane.driveUntil(entered)
 	select {
 	case <-entered:
-	// TRIPWIRE: the worker's initial pass launches the parked presentation,
-	// and its notification wakes re-drive after; the bound only fires on a
-	// genuine hang, not a loaded shard's scheduling delay.
 	case <-time.After(30 * time.Second):
 		lastFlushErr := flushErr()
 		deferred := lane.delegateSess.hasPendingDelegateDeliveries()
@@ -1944,8 +1929,6 @@ func TestDelegateAttentionStopMidPresentationDoesNotReopenReport(t *testing.T) {
 	lane.delegateSub.mu.Unlock()
 	select {
 	case <-runDone:
-	// TRIPWIRE: the settle tail — the reopen decision included — finishes
-	// right after the turn settles; the bound only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the stopped presentation run never completed its settle tail")
 	}
@@ -2043,9 +2026,6 @@ func TestDelegateAttentionBusyCommitReopensConsumedReport(t *testing.T) {
 	flushErr := lane.driveUntil(entered)
 	select {
 	case <-entered:
-	// TRIPWIRE: the third drive presents the twice-reopened row within a
-	// couple of loop passes; the bound only fires on a genuine hang, not a
-	// loaded shard's scheduling delay.
 	case <-time.After(30 * time.Second):
 		pending, pendErr := lane.delegateSess.pendingDelegateAttentionIDs()
 		lastFlushErr := flushErr()
@@ -2115,10 +2095,6 @@ func TestDelegateAttentionUserStopsRunWithoutReArmingTheReport(t *testing.T) {
 	lane.delegateSub.mu.Unlock()
 	select {
 	case <-delegateDone:
-	// TRIPWIRE: the tail finishes within a couple of drain passes of the
-	// release; testwait.Budget is the shared hang ceiling and only fires on
-	// a genuine hang, absorbing a loaded shard's stretched finalize tails
-	// and git retries.
 	case <-time.After(testwait.Budget(t)):
 		t.Fatalf("the delegate's finalize tail never finished after the seeded announce release")
 	}
@@ -2136,9 +2112,6 @@ func TestDelegateAttentionUserStopsRunWithoutReArmingTheReport(t *testing.T) {
 	flushErr := lane.driveUntil(entered)
 	select {
 	case <-entered:
-	// TRIPWIRE: the first drive presents the report within a couple of loop
-	// passes; the bound only fires on a genuine hang, not a loaded shard's
-	// scheduling delay.
 	case <-time.After(30 * time.Second):
 		lastFlushErr := flushErr()
 		pending, pendErr := lane.delegateSess.pendingDelegateAttentionIDs()
@@ -2162,8 +2135,6 @@ func TestDelegateAttentionUserStopsRunWithoutReArmingTheReport(t *testing.T) {
 	releaseOnce.Do(func() { close(release) })
 	select {
 	case <-runDone:
-	// TRIPWIRE: the cancelled run settles within seconds of the release; the
-	// bound only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the user-stopped run never completed its settle tail")
 	}
@@ -2258,7 +2229,6 @@ func TestWorktreeSweep_OrphanArmSparesLaneThroughSilentToolCall(t *testing.T) {
 			t.Fatalf("the silent turn failed after the prune: %v", outcome.result.Err)
 		}
 		settleSendDelivery(t, root, outcome)
-	// TRIPWIRE: the released silent turn settles within seconds; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
 	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the silent turn never finished after release")
 	}
@@ -2392,7 +2362,6 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileCoordinatorDrainsForDescendant(t 
 			t.Fatalf("the coordinator failed after the prune: %v", outcome.result.Err)
 		}
 		settleSendDelivery(t, root, outcome)
-	// TRIPWIRE: the drain completes within seconds of the descendant's release; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
 	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the coordinator never settled after the descendant finished")
 	}
@@ -2504,7 +2473,6 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileWokenDescendantWorks(t *testing.T
 			t.Fatalf("the coordinator's turn failed: %v; %s", outcome.result.Err, dumpState())
 		}
 		settleSendDelivery(t, root, outcome)
-	// TRIPWIRE: the whole scripted sequence settles in seconds, and 70s sits above the send's own 60s budget so the send's error surfaces first; only a genuine hang reaches this arm.
 	case <-time.After(70 * time.Second):
 		t.Fatalf("the coordinator never settled; %s", dumpState())
 	}
@@ -2814,7 +2782,6 @@ func TestWorktreeSweep_OrphanArmSparesLiveOwnerWhileWakeRuns(t *testing.T) {
 		if !drove {
 			t.Fatal("the tree's own notification wake did not drive its turn")
 		}
-	// TRIPWIRE: the scripted drive launches in-process in milliseconds; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
 	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the notification drive never reported its handoff")
 	}
@@ -3015,10 +2982,6 @@ func TestDrainSkipsChildWhoseLaneRefusedDriveValidation(t *testing.T) {
 	sendCancel()
 	select {
 	case <-sendOutcome:
-		// The cancel cuts the generation's drain mid-wait; either outcome
-		// leaves the state this test needs — settled child, live job, no
-		// drain holding the completion notification's delivery.
-	// TRIPWIRE: the cancelled generation settles within seconds; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
 	case <-time.After(testwait.Budget(t)):
 		t.Fatal("the cancelled send never settled")
 	}
@@ -3047,9 +3010,6 @@ func TestDrainSkipsChildWhoseLaneRefusedDriveValidation(t *testing.T) {
 		return err == nil && len(ids) > 0
 	})
 
-	// The parent's drain must give up on the child it can no longer deliver
-	// to instead of holding every future drain open.
-	// TRIPWIRE: the stamped child is skipped within seconds, far inside the drain's own grace windows; testwait.Budget is the shared hang ceiling and only fires on a genuine hang.
 	drainCtx, drainCancel := context.WithTimeout(context.Background(), testwait.Budget(t))
 	defer drainCancel()
 	if _, err := root.DrainJobTree(drainCtx); err != nil {

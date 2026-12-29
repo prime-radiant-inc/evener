@@ -105,7 +105,7 @@ func TestStartAnnouncementHoldsTheTranscriptDoor(t *testing.T) {
 		select {
 		case <-gotDoor:
 			t.Error("the announcement did not hold the transcript's write door: an append can record a poisoning between the health decision and the publication")
-		case <-time.After(500 * time.Millisecond): // TRIPWIRE: the other side already holds no lock and is running; half a second is orders of magnitude above the instant it needs.
+		case <-time.After(500 * time.Millisecond):
 		}
 	})
 }
@@ -1027,7 +1027,6 @@ func startSampledTurnGate(t *testing.T, sess *Session) (sample func() *transcrip
 		select {
 		case writer := <-sampled:
 			return writer
-		// TRIPWIRE: the gate goroutine is in process; only a hang reaches it.
 		case <-time.After(30 * time.Second):
 			t.Fatal("the turn gate never sampled the transcript writer")
 			return nil

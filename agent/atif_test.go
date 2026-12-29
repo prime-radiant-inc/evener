@@ -74,9 +74,6 @@ func TestSession_ExcludesConfiguredCredentialFromResponseEndpointArtifacts(t *te
 		t.Fatalf("NewSession: %v", err)
 	}
 	muteNoteElicitation(sess)
-	// TRIPWIRE: the adapter talks to an in-process httptest.Server on
-	// localhost with a scripted single-round response; this normally
-	// completes in well under a second. 30s only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	if output, err := sess.ProcessInput(ctx, "reply once", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)

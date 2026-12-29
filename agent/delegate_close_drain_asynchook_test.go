@@ -68,8 +68,6 @@ func TestIncompleteCloseHookDoesNotHoldTheWorkAfterItsPublication(t *testing.T) 
 	// about a dispatch in flight rather than one that never happened.
 	select {
 	case <-gate.started:
-	// TRIPWIRE: the adapter is in-process and both channels are this test's; this
-	// ceiling only fires if the publication never dispatched the hook at all.
 	case <-time.After(10 * time.Second):
 		t.Fatal("the incomplete-close publication never dispatched its Notification hook")
 	}
@@ -78,8 +76,6 @@ func TestIncompleteCloseHookDoesNotHoldTheWorkAfterItsPublication(t *testing.T) 
 	// dispatch cannot: the adapter stays parked until release below.
 	select {
 	case <-dispatched:
-	// TRIPWIRE: the hook is provably in flight and this test owns its release, so
-	// this ceiling only fires if the publication is waiting for it.
 	case <-time.After(10 * time.Second):
 		t.Fatal("the incomplete-close publication did not return while its Notification hook was still " +
 			"running: a slow hook spends the cascade the worktree removals that follow need")
@@ -122,7 +118,6 @@ func TestIncompleteCloseHookDoesNotHoldTheWorkAfterItsPublication(t *testing.T) 
 	gate.releaseHook()
 	select {
 	case <-joined:
-	// TRIPWIRE: the release above is the only thing the hook waits for.
 	case <-time.After(10 * time.Second):
 		t.Fatal("waitCloseDrainHooks did not return after the hook finished: the close would wait out " +
 			"the rest of its cascade on a dispatch that is already over")

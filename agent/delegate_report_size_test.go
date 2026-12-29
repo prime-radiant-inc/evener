@@ -74,18 +74,13 @@ func runLargeDelegateReportDelivery(t *testing.T, report string) (*Session, stri
 		}
 		cfg.testOnly.delegateSendBeforePositiveWaitAdmission = func() {
 			release()
-			// The first generation's report must be held for this turn before
-			// the send starts, so the send's reply carries it as an earlier
-			// result. TRIPWIRE: every answer is scripted in process; only a
-			// hang reaches it.
 			select {
 			case <-firstReportDeferred:
-			case <-time.After(10 * time.Second): // TRIPWIRE: the scripted in-process child reports in milliseconds; only a genuine hang reaches this.
+			case <-time.After(10 * time.Second):
 			}
 		}
 	})
 
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "start", nil); err != nil {

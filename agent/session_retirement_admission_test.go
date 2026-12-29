@@ -353,7 +353,6 @@ func TestRetirementAdmissionFilesystemBarrier(t *testing.T) {
 			case <-fs.entered:
 			case r := <-done:
 				t.Fatalf("effect missed write barrier: %v", r.err)
-				// TRIPWIRE: fixture I/O/provider entry takes milliseconds; completion is the channel above, not this bound.
 			case <-time.After(5 * time.Second):
 				t.Fatal("write barrier was not reached")
 			}
@@ -371,7 +370,6 @@ func TestRetirementAdmissionFilesystemBarrier(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				// TRIPWIRE: fixture I/O/provider entry takes milliseconds; completion is the channel above, not this bound.
 			case <-time.After(5 * time.Second):
 				t.Fatal("claim waited on mutation journal I/O")
 			}
@@ -482,7 +480,6 @@ func TestRetirementStartReplayExecutesOnce(t *testing.T) {
 	case <-entered:
 	case err := <-done:
 		t.Fatalf("runner missed provider: %v", err)
-	// TRIPWIRE: fixture I/O/provider entry takes milliseconds; completion is the channel above, not this bound.
 	case <-time.After(5 * time.Second):
 		t.Fatal("provider not entered")
 	}

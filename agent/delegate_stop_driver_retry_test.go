@@ -54,7 +54,6 @@ func stopDriverEnd(t *testing.T, c *delegateTreeController) *delegateStopDriver 
 	c.mu.Unlock()
 	select {
 	case <-driver.done:
-	// TRIPWIRE: a hang guard only; nothing the driver waits for is still running.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the stop's driver never ended")
 	}

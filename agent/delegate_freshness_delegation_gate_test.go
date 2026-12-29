@@ -50,7 +50,7 @@ func TestDelegationDisabledSessionSkipsTheFreshnessProbe(t *testing.T) {
 
 	select {
 	case <-returned:
-	case <-time.After(delegationDisabledProbeTripwire): // TRIPWIRE: a pointless probe ran
+	case <-time.After(delegationDisabledProbeTripwire):
 		t.Fatal("a session with delegation disabled probed delegate reachability, whose answer cannot affect any surface it exposes")
 	}
 	select {
@@ -89,7 +89,7 @@ func TestDelegatingSessionStillProbes(t *testing.T) {
 	}()
 	select {
 	case <-done:
-	case <-time.After(delegatingProbeTripwire): // TRIPWIRE: a delegating session never probed
+	case <-time.After(delegatingProbeTripwire):
 		t.Fatal("a delegating session never resolved its reachability decision, so the exclusion would never lift")
 	}
 	if s.rosterExclusion() {

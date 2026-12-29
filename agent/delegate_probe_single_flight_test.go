@@ -109,7 +109,7 @@ func TestProbeKeepsOneOutstandingCheckPerWorkspace(t *testing.T) {
 	cancel()
 	select {
 	case <-stalled.started:
-	case <-time.After(singleFlightTripwire): // TRIPWIRE: the fixture never reached the stall
+	case <-time.After(singleFlightTripwire):
 		t.Fatal("the check never reached the git call, so this fixture did not exercise a stall")
 	}
 	if got := stalled.calls.Load(); got != 1 {
@@ -128,7 +128,7 @@ func TestProbeKeepsOneOutstandingCheckPerWorkspace(t *testing.T) {
 			if got {
 				t.Errorf("request %d reported current evidence for a workspace whose check never answered", i+1)
 			}
-		case <-time.After(singleFlightTripwire): // TRIPWIRE: a second check was started or joined
+		case <-time.After(singleFlightTripwire):
 			t.Fatalf("request %d waited on a check already outstanding for this workspace", i+1)
 		}
 	}
@@ -155,7 +155,7 @@ func TestProbeKeepsOneOutstandingCheckPerWorkspace(t *testing.T) {
 	release()
 	select {
 	case <-stalled.firstReturned:
-	case <-time.After(singleFlightTripwire): // TRIPWIRE: the released mount never answered
+	case <-time.After(singleFlightTripwire):
 		t.Fatal("the released mount never answered, so the removal below could not be observed")
 	}
 	testwait.Until(t, "the finished check to leave the in-flight set", func() bool {

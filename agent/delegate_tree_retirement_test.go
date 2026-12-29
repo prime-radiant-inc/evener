@@ -262,8 +262,6 @@ func retirementSettleDelegate(t *testing.T, root *Session, result delegateResult
 	sub.mu.Lock()
 	done := sub.done
 	sub.mu.Unlock()
-	// TRIPWIRE: completion is the runner's channel, never a timing guess. The
-	// bound only prevents a broken fixture from hanging the package indefinitely.
 	select {
 	case <-done:
 	case <-time.After(retirementRunnerCompletionTripwire):
@@ -859,8 +857,6 @@ func (a *retirementModelBarrier) Complete(ctx context.Context, req llm.Request) 
 
 func retirementAwait(t *testing.T, ready <-chan struct{}) {
 	t.Helper()
-	// TRIPWIRE: model/file rendezvous decides ordering, never elapsed time.
-	// TRIPWIRE: fixture rendezvous normally takes milliseconds; this only bounds a deadlock.
 	testwait.Receive(t, "the external dependency barrier", ready)
 }
 
@@ -2261,7 +2257,6 @@ func TestRetirementDelegateStopAdmittedFirst(t *testing.T) {
 	if err := root.executeDelegateMutationPlans(plans); err != nil {
 		t.Fatal(err)
 	}
-	// TRIPWIRE: stop.done/driver evidence determines completion, not the timeout.
 	ctx, finish := context.WithTimeout(context.Background(), 10*time.Second)
 	defer finish()
 	if err := tree.drainStop(ctx, stop, root); err != nil {

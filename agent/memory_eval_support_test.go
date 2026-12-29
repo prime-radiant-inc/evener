@@ -53,7 +53,6 @@ func memoryEvalCaptureToolchain() (string, error) {
 // test binary from its compiled-in root, and falls back to PATH Go when the
 // binary was trimmed and carries none.
 func memoryEvalResolveToolchain(compiledRoot string) (string, error) {
-	// TRIPWIRE: offline go env normally returns immediately, twenty seconds only detects a wedged process.
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	goBinary, selection, proxy := "go", runtime.Version(), "off"

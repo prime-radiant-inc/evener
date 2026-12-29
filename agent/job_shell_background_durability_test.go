@@ -81,7 +81,6 @@ func receiveShellResult(t *testing.T, results <-chan shellResult) shellResult {
 	select {
 	case result := <-results:
 		return result
-	// TRIPWIRE: the staged clock or context transition has already happened.
 	case <-time.After(30 * time.Second):
 		t.Fatal("shell did not return after staged transition")
 		return shellResult{}

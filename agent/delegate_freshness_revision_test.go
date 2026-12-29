@@ -93,7 +93,7 @@ func TestStaleProbeCannotEraseANewerWorkspaceDecision(t *testing.T) {
 	go func() { firstAnswer <- s.probeCLIEvidenceFresh(context.Background(), envB) }()
 	select {
 	case <-checked:
-	case <-time.After(staleProbeHoldTripwire): // TRIPWIRE: the probe never reached its check
+	case <-time.After(staleProbeHoldTripwire):
 		t.Fatal("the first probe never finished its check, so this fixture did not exercise the held window")
 	}
 

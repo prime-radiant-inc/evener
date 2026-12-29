@@ -55,12 +55,8 @@ func TestInterruptMarkerOfMutationNamedTurnCarriesTheTurn(t *testing.T) {
 		defer close(done)
 		_, _, _ = sess.ProcessPendingUserInput(ctx, nil)
 	}()
-	// TRIPWIRE: the model is in-process and the turn has already started; this
-	// fires only if the turn never reaches the model at all, not under load.
 	testwait.Receive(t, "the turn to reach the model", entered)
 	cancel()
-	// TRIPWIRE: the cancelled turn unwinds in-process; this fires only on a
-	// genuine hang.
 	testwait.Receive(t, "the interrupted turn to return", done)
 
 	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(sess.stateDir, sess.id), "")

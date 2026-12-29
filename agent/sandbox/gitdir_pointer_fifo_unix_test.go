@@ -48,7 +48,7 @@ func TestClassifyWorkspaceDoesNotBlockOnAFIFOPointer(t *testing.T) {
 		if err == nil {
 			t.Fatal("classified a FIFO .git entry; it must be refused")
 		}
-	case <-time.After(gitPointerStallTripwire): // TRIPWIRE: the pointer read blocked
+	case <-time.After(gitPointerStallTripwire):
 		release()
 		t.Fatal("sandbox classification blocked on a FIFO .git entry")
 	}

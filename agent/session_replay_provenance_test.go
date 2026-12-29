@@ -102,7 +102,7 @@ func TestChatSessionReplaysFullReasoningAcrossToolRounds(t *testing.T) {
 		adapter := newFakeAdapter("gw", func(llm.Request) llm.Response { return round }, func(llm.Request) llm.Response { return agenttest.FinalResponse("done") })
 		profile := provider.FromResolved(registry.Resolved{Instance: "gw", ModelID: "chat-row", WireID: "chat-row", Protocol: registry.ProtocolOpenAIChat, Surface: registry.SurfaceGeneric, Caps: registry.Caps{Reasoning: new(on)}}, nil)
 		sess := newSession(t, withProfile(profile), withAdapter(adapter))
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: only a genuine hang.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		_, err := sess.ProcessInput(ctx, "go", nil)
 		if reqs := adapter.Requests(); err != nil || len(reqs) < 2 {

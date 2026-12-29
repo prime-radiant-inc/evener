@@ -430,8 +430,6 @@ func (r *stalledMemoryRefresh) stalledBoundary(t *testing.T) *memoryview.IndexFl
 	r.stall.Store(true)
 	done := make(chan struct{})
 	go func() { r.boundary(); close(done) }()
-	// TRIPWIRE: the fixture settles on its own channels; only a genuine hang
-	// reaches these bounds (see stalledRefreshTripwire).
 	awaitWithin(t, stalledRefreshTripwire, "the stalled personal index read reaching the boundary's I/O seam", func() { <-r.started })
 	// The 250ms is a literal, not memoryBoundaryBudget: the fixture advances
 	// exactly the production budget, so raising that budget leaves the boundary

@@ -210,7 +210,7 @@ func TestSession_ProviderRefusalWarning_StreamingAnthropicWire(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	eventsDone := captureSessionEvents(sess)
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: bounded loopback SSE script.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "trigger streaming refusal", nil)
 	sess.Close()

@@ -63,7 +63,7 @@ func TestMemoryContextContinuationRequest(t *testing.T) {
 			if tc.newAnchor {
 				sess.history = append(sess.history, anchor)
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process provider, only fires on a genuine hang.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if _, err := sess.ProcessInput(ctx, "opaque-current-input-3730", nil); err != nil {
 				t.Fatal(err)

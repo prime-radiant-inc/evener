@@ -79,8 +79,6 @@ func installWatchBelowValidation(t *testing.T, jm *jobManager, a watchArgs) {
 // waitForTestSignal waits for ch to close, failing with label if it does not.
 func waitForTestSignal(t *testing.T, ch <-chan struct{}, label string) {
 	t.Helper()
-	// TRIPWIRE: callers signal in-process with no real I/O; the guard only
-	// fires on a genuine hang.
 	testwait.Receive(t, label, ch)
 }
 

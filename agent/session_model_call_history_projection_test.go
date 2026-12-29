@@ -122,7 +122,6 @@ func runHistoryProjectionContractTurn(t *testing.T, sess *Session, adapter *fake
 	adapter.setSteps([]func(llm.Request) llm.Response{
 		func(llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c9", "ok")) },
 	})
-	// TRIPWIRE: scripted in-process adapter; the timeout only catches a hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {

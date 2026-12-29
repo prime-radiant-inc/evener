@@ -92,7 +92,7 @@ func TestSession_TranscriptAPILogSeparationAndAttemptGroupJoin(t *testing.T) {
 		phase9MatchingAnchor("resp_phase5b_anchor"),
 	)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: in-process httptest server with a scripted response, no real network I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "trigger the anchor-rejection retry", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)

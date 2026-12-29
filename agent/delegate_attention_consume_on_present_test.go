@@ -172,7 +172,7 @@ func TestDelegateAttentionReserveCommitGapStopAbortsWithoutLeaking(t *testing.T)
 	}
 	select {
 	case <-driver.done:
-	case <-time.After(5 * time.Second): // TRIPWIRE: an idle target reconciles immediately; only a stuck drain reaches this
+	case <-time.After(5 * time.Second):
 		t.Fatal("the gap stop's reconcile driver did not drain")
 	}
 

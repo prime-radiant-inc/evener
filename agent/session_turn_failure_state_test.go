@@ -85,7 +85,6 @@ func failedCarrierWithPendingQuestion(t *testing.T, dir string, cfg SessionConfi
 	if err != nil {
 		t.Fatal(err)
 	}
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
@@ -135,7 +134,6 @@ func TestWireState_InterruptIsNotAFailedTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer sess.Close()
-	// TRIPWIRE: blockingAdapter is an in-process fake; only fires on a genuine hang.
 	outer, outerCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer outerCancel()
 	turnCtx, stop := context.WithCancel(outer)

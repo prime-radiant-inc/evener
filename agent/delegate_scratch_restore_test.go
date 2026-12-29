@@ -65,9 +65,6 @@ func TestDelegateIdleRelease_ColdRestoreReopensItsScratch(t *testing.T) {
 	defer s.Close()
 	tree := s.delegateController
 
-	// TRIPWIRE: scripted adapters plus an in-process sandboxed child; the runs
-	// and releases normally settle in well under a second each. 30s per stage
-	// only bounds a genuine hang.
 	ctx := tripwireCtx(t)
 	res := s.createDelegate(ctx, delegateArgs{Task: "own scratch", Sandbox: "workspace-write", DelegationAllowance: new(0)})
 	if res.Err != nil {
@@ -109,12 +106,9 @@ func TestDelegateIdleRelease_ColdRestoreReopensItsScratch(t *testing.T) {
 		// scratch. Wait for that exact runtime's teardown first.
 		select {
 		case <-teardownDoneFor(prev.sess):
-		// TRIPWIRE: teardown normally settles in milliseconds; 15s only bounds a genuine hang.
 		case <-time.After(15 * time.Second):
 			t.Fatalf("idle teardown of %s did not finish", label)
 		}
-		// TRIPWIRE: the scripted send and restore complete in well under a
-		// second; 30s only bounds a genuine hang.
 		sendCtx, sendCancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer sendCancel()
 		send := (delegateRuntime{owner: s}).send(sendCtx, res.DelegateID, "run "+label, 0).result

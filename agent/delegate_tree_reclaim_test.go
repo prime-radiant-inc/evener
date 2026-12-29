@@ -748,13 +748,6 @@ func driveWideSubtreeIdleRelease(t *testing.T, wideChildren, limit int, parkDead
 		if !isChild {
 			return
 		}
-		// Rendezvous: hold this child's teardown until the whole wave is in
-		// flight. TRIPWIRE: when the release launches the full depth in one
-		// batch the last child arrives within milliseconds, so the wait
-		// costs nothing; a capped or serial release burns parkDeadline per
-		// batch instead, and the callers read the observed concurrency off
-		// maxInFlight either way. testwait.Until cannot run here: the
-		// probe fires on a teardown goroutine, not the test's.
 		deadline := time.Now().Add(parkDeadline)
 		for {
 			probeMu.Lock()

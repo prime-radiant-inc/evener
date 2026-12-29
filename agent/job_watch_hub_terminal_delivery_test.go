@@ -62,7 +62,6 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 			} else {
 				go func() { finished <- jm.endHubWatch(watch.WatchID, "target replaced; re-register", nil) }()
 			}
-			// TRIPWIRE: local journal detachment normally finishes below a second; this only catches a deadlock.
 			awaitWithin(t, 10*time.Second, "endHubWatch detachment boundary", func() { <-detached })
 			finalPending := 0
 			for _, event := range loadJobStoreEvents(t, jm) {
@@ -157,7 +156,6 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 				t.Fatal(err)
 			}
 			releaseBoundary()
-			// TRIPWIRE: after releasing the barrier, local final-send recording is sub-second work.
 			awaitWithin(t, 10*time.Second, "endHubWatch final send recording", func() {
 				if err := <-finished; err != nil {
 					t.Errorf("endHubWatch: %v", err)
@@ -166,7 +164,6 @@ func TestHubWatchTerminalDeliverySurvivesPriorLastNoticeSettlement(t *testing.T)
 			jm.testOnlyAfterHubWatchDetach = nil
 
 			var token jobNotification
-			// TRIPWIRE: recording already queued the token; this bound detects a lost delivery, not normal latency.
 			awaitWithin(t, 10*time.Second, "final caller wake token", func() { token = <-tokens })
 			if token.WatchSend == nil {
 				t.Fatalf("queued caller token has no watch send: %#v", token)
@@ -244,7 +241,6 @@ func TestHubWatchCompletionWakeQueuedBeforeEndedPublished(t *testing.T) {
 	terminal.Metadata.EndReason = "done"
 	terminal.Metadata.TerminalAccepted = &accepted
 	go func() { finished <- jm.onHubObservation(watch.WatchID, terminal) }()
-	// TRIPWIRE: local detachment is sub-second work; this only catches a deadlock.
 	awaitWithin(t, 10*time.Second, "completion ending its watch", func() { <-atEnded })
 
 	page, err := root.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", root.ID())})

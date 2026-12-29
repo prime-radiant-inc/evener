@@ -31,8 +31,6 @@ func assertManualRetireRefusedAtOnce(t *testing.T, c *RetirementController, clk 
 		if !hasRetirementBlockerFor(got.snapshot.Blockers, category, sessionID) {
 			t.Fatalf("refusal snapshot lost the %s obligation: %+v", category, got.snapshot.Blockers)
 		}
-	// TRIPWIRE: a refusal returns at once; 30s only fires if the retire waited
-	// on the fake clock for the namer.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("manual retire waited for the namer beside %s", category)
 	}

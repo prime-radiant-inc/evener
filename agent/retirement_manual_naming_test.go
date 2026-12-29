@@ -83,8 +83,6 @@ func assertRefusedAtOnce(t *testing.T, done <-chan manualClaimResult, during str
 		if got.err != nil || got.claim != nil {
 			t.Fatalf("manual retire during %s = claim %v, %v; want a refusal", during, got.claim, got.err)
 		}
-	// TRIPWIRE: a refusal returns at once; 30s only fires if the retire
-	// waited on the fake clock for the namer.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("manual retire waited for the namer during %s", during)
 	}

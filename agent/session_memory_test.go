@@ -591,7 +591,6 @@ func TestMemoryScopeRootRecoveryRetirement(t *testing.T) {
 			go func() { s.Close(); close(closed) }()
 			select {
 			case <-closed:
-			// TRIPWIRE: Close must return while the I/O latch stays held, three seconds detects a dependency on that latch.
 			case <-time.After(3 * time.Second):
 				unblock()
 				<-closed
@@ -1113,7 +1112,6 @@ func TestMemoryStorageWaitAndRecovery(t *testing.T) {
 				go func() { clk.BlockUntil(1); close(armed) }()
 				select {
 				case <-armed:
-				// TRIPWIRE: the fake-clock timer arms synchronously, three seconds detects a missing timer rather than advancing time.
 				case <-time.After(3 * time.Second):
 					unblock()
 					<-done
@@ -1125,7 +1123,6 @@ func TestMemoryStorageWaitAndRecovery(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-				// TRIPWIRE: the fake deadline has already fired, three seconds detects a stuck completion channel while I/O stays held.
 				case <-time.After(3 * time.Second):
 					unblock()
 					<-done
@@ -1205,7 +1202,6 @@ func TestMemoryStorageSharedWaitAndClose(t *testing.T) {
 				go func() { s.Close(); close(closed) }()
 				select {
 				case <-closed:
-				// TRIPWIRE: Close must return while both filesystem latches stay held, three seconds detects a forbidden join.
 				case <-time.After(3 * time.Second):
 					unblock()
 					<-closed
@@ -1214,7 +1210,6 @@ func TestMemoryStorageSharedWaitAndClose(t *testing.T) {
 			}
 			select {
 			case <-done:
-			// TRIPWIRE: completion follows cancellation or the advanced fake clock, three seconds detects a stuck boundary, not refresh latency.
 			case <-time.After(3 * time.Second):
 				unblock()
 				<-done

@@ -25,7 +25,6 @@ func TestRetainedDelegateReservesSessionUntilOwnerReleases(t *testing.T) {
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	// TRIPWIRE: the scripted provider must receive the child request.
 	testwait.Receive(t, "the child to reach the provider", adapter.entered)
 	child := root.subagents.get(result.ChildSessionID)
 	child.mu.Lock()
@@ -51,7 +50,6 @@ func TestRetainedDelegateReservesSessionUntilOwnerReleases(t *testing.T) {
 			}
 		}
 	}()
-	// TRIPWIRE: await the actual child completion.
 	testwait.Receive(t, "the child to complete", done)
 	if err := contender.ReserveSession(result.ChildSessionID); !errors.Is(err, llm.ErrAPILogTargetLocked) {
 		t.Fatalf("retained child ownership = %v", err)

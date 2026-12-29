@@ -25,7 +25,6 @@ func TestListMemoryPagesSkipsFIFO(t *testing.T) {
 		pages []Page
 		err   error
 	}
-	// TRIPWIRE: page listing refuses a FIFO page in milliseconds; without a bound a regressed FIFO read would hang the whole test binary.
 	got := agenttest.WithinFIFODeadline(t, 10*time.Second, "listMemoryPages(FIFO page)", func() listResult {
 		pages, err := listMemoryPages(env)
 		return listResult{pages: pages, err: err}

@@ -30,7 +30,7 @@ func awaitRetirementReport(t *testing.T, reports chan RetirementAttempt) Retirem
 	select {
 	case attempt := <-reports:
 		return attempt
-	case <-time.After(10 * time.Second): // TRIPWIRE: the report follows a test-driven tick with no wall-clock dependency.
+	case <-time.After(10 * time.Second):
 		t.Fatal("no retirement attempt reported")
 		return RetirementAttempt{}
 	}

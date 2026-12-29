@@ -210,7 +210,6 @@ func TestManagerModeKeepsRunningAndIdleOwnedDelegateSend(t *testing.T) {
 			if start.result.Err != nil || start.result.Action != "started" {
 				t.Fatalf("start owned delegate: %+v", start.result)
 			}
-			// TRIPWIRE: scripted model request blocks at this signal only.
 			testwait.Receive(t, "the owned delegate to reach running state", entered)
 			send := func(message string) {
 				t.Helper()
@@ -285,7 +284,6 @@ func TestManagerRequestActualPolicyMatrix(t *testing.T) {
 					root.SetHubClient(&managerStateForUnit{})
 					return root, adapter
 				}
-				// TRIPWIRE: scripted responses finish promptly; this guards a hung request.
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
 				for _, manager := range []bool{false, true} {

@@ -79,7 +79,6 @@ func TestMigrateMemoryScopeSkipsAFIFOPage(t *testing.T) {
 	agenttest.MkfifoAt(t, filepath.Join(scope, "x.md"))
 
 	ctx := t.Context()
-	// TRIPWIRE: migration of a FIFO page returns in milliseconds; without a bound a regressed FIFO read would hang the whole test binary.
 	if err := agenttest.WithinFIFODeadline(t, 10*time.Second, "MigrateScopeCtx(FIFO page)", func() error {
 		return MigrateScopeCtx(ctx, env)
 	}); err != nil {
@@ -99,7 +98,6 @@ func TestMigrateMemoryScopeSkipsAFIFOIndex(t *testing.T) {
 	agenttest.MkfifoAt(t, filepath.Join(scope, "MEMORY.md"))
 
 	ctx := t.Context()
-	// TRIPWIRE: migration past a FIFO index returns in milliseconds; without a bound a regressed FIFO read would hang the whole test binary.
 	if err := agenttest.WithinFIFODeadline(t, 10*time.Second, "MigrateScopeCtx(FIFO index)", func() error {
 		return MigrateScopeCtx(ctx, env)
 	}); err != nil {

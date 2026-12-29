@@ -769,7 +769,7 @@ func TestProgressTimerFiresPeriodically(t *testing.T) {
 	for fire := 1; fire <= 3; fire++ {
 		select {
 		case <-fired:
-		case <-time.After(2 * time.Second): // TRIPWIRE: 10ms interval × 3 ≈ 30ms; 2s only fires on a genuine hang.
+		case <-time.After(2 * time.Second):
 			t.Fatalf("progress timer fire %d/3 did not arrive within 2s", fire)
 		}
 	}
@@ -800,8 +800,6 @@ func TestProgressTimerStopsOnClose(t *testing.T) {
 		if n.JobID != "" {
 			t.Fatalf("session progress notification job_id = %q, want empty", n.JobID)
 		}
-	// TRIPWIRE: the timer is set to a 10ms interval above; this only fires on
-	// a genuine hang, not a slow machine.
 	case <-time.After(30 * time.Second):
 		t.Fatal("progress timer did not fire before close")
 	}
@@ -823,9 +821,6 @@ drained:
 	// catching the goroutine-leak mutation.
 	select {
 	case <-stop:
-	// TRIPWIRE: close() closes progressStop synchronously as part of
-	// closeWatchConfig; this only fires on a genuine hang (the leak this test
-	// guards against).
 	case <-time.After(30 * time.Second):
 		t.Fatal("close() did not close progressStop channel; goroutine would leak")
 	}
@@ -835,9 +830,6 @@ drained:
 	select {
 	case <-fired:
 		t.Fatal("progress timer fired after close")
-	// TRIPWIRE: negative wait -- asserts the stopped timer does NOT fire
-	// again. There is no completion signal to await instead; kept short by
-	// design since lengthening it only slows the suite without proving more.
 	case <-time.After(50 * time.Millisecond):
 	}
 }

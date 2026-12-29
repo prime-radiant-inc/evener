@@ -479,7 +479,7 @@ func newRetirementPreservationFixture(t *testing.T) *retirementPreservationFixtu
 // wedged tree; a well-formed tree quiesces on its own.
 func awaitTreeQuiesced(t *testing.T, root *Session) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second) // TRIPWIRE: DrainJobTree returns on its real completion signal (no job notification, delegate attention, delivery or running child left); this ceiling sits orders of magnitude above the scripted in-process drain and only fires on a genuinely wedged tree.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	if _, err := root.DrainJobTree(ctx); err != nil {
 		t.Fatalf("settle delegate tree before retirement: %v", err)
@@ -714,7 +714,7 @@ func (f *retirementPreservationFixture) assertRestored() *Session {
 			sub.mu.Unlock()
 			select {
 			case <-done:
-			case <-time.After(30 * time.Second): // TRIPWIRE: the run's own completion channel is the mechanism; this only bounds a deadlock in the fixture.
+			case <-time.After(30 * time.Second):
 				f.t.Fatalf("cold-sent delegate %s run did not finish", delegateID)
 			}
 		} else {
@@ -768,7 +768,7 @@ func (f *retirementPreservationFixture) coldSendThroughParent(restored *Session,
 	sub.mu.Unlock()
 	select {
 	case <-done:
-	case <-time.After(30 * time.Second): // TRIPWIRE: the parent turn's own completion channel is the mechanism; this only bounds a deadlock in the fixture.
+	case <-time.After(30 * time.Second):
 		f.t.Fatal("parent delegate turn did not finish")
 	}
 	if _, err := restored.ProcessInput(context.Background(), "settle-nested-restore", nil); err != nil {
@@ -928,7 +928,7 @@ func TestRetirementTreeSettleDrainsPendingRootAttention(t *testing.T) {
 	// attention stays genuinely undelivered -- the state the flake retired in.
 	select {
 	case <-done:
-	case <-time.After(30 * time.Second): // TRIPWIRE: bounds a fixture bug only.
+	case <-time.After(30 * time.Second):
 		t.Fatal("delegate runner did not finish")
 	}
 	// done does not cover the namer the child's first turn launched; the

@@ -71,7 +71,6 @@ func (a *messagingAdapter) requestsFor(key string) []llm.Request {
 // waitForRequests waits until key's script has answered at least n requests.
 func (a *messagingAdapter) waitForRequests(t *testing.T, key string, n int) []llm.Request {
 	t.Helper()
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	deadline := time.After(30 * time.Second)
 	for {
 		if requests := a.requestsFor(key); len(requests) >= n {
@@ -236,7 +235,6 @@ func requireSoleChildIdle(t *testing.T, root *Session) *Session {
 func awaitSignal(t *testing.T, ch <-chan struct{}, what string) {
 	select {
 	case <-ch:
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	case <-time.After(testwait.BudgetOrCeiling(t)):
 		t.Errorf("timed out waiting for %s", what)
 	}

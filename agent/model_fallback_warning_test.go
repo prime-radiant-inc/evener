@@ -107,7 +107,7 @@ func TestModelFallbackWarning_AnthropicEndToEnd(t *testing.T) {
 			t.Cleanup(sess.Close)
 
 			collect := drainEvents(sess)
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: bounded loopback script.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
 				t.Fatal(err)

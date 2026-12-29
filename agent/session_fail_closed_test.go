@@ -45,18 +45,10 @@ func serveFailClosedSession(s *Session) *servedEvents {
 
 // settle closes the session and returns every event it emitted.
 //
-// TRIPWIRE: both waits ride testwait's shared budget. A served session
-// normally closes and drains in well under a second; the budget only fires
-// on a genuine hang, such as a durability-retry goroutine parked on a fake
-// clock that no later Advance will ever fire. The close context bounds the
-// whole teardown cascade, including the joins that wait for detached event
-// senders. A close that spends the whole budget did not finish inside it;
-// the known hang mode is an abandoned join, and the drain cannot tell: an
-// abandoned join still closes the event stream, so settle would otherwise
-// return green with the join's goroutine stranded. settle fails on the
-// spent budget itself, named; a cleanup's later Close is then a no-op
-// rather than a deadlock on the same teardown. The receive bounds the
-// drain tail itself.
+// A close that spends the whole budget did not finish inside it; the known
+// hang mode is an abandoned join, and the drain cannot tell: an abandoned
+// join still closes the event stream, so settle would otherwise return
+// green with the join's goroutine stranded.
 func (e *servedEvents) settle(t testing.TB, s *Session) []events.SessionEvent {
 	t.Helper()
 	closeCtx, cancel := context.WithTimeout(context.Background(), testwait.Budget(t))

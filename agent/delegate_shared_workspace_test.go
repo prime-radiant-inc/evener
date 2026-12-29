@@ -123,10 +123,6 @@ func (a *sharedWorkspaceBarrier) isParked(sessionID string) bool {
 func (a *sharedWorkspaceBarrier) awaitRun(t *testing.T) string {
 	t.Helper()
 	var sessionID string
-	// TRIPWIRE: this is a scripted in-process adapter with no real I/O; the
-	// delegate normally reaches its first model request in well under a
-	// second. 30s only fires on a genuine hang, not scheduler contention
-	// under a loaded suite.
 	awaitWithin(t, 30*time.Second, "delegate's first model request", func() {
 		sessionID = <-a.entered
 	})

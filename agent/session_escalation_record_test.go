@@ -111,7 +111,7 @@ func TestEscalation_RecordsNoDecisionWithoutAHuman(t *testing.T) {
 			if !got.IsError {
 				t.Fatal("Close must still resolve a blocked escalation to the typed denial")
 			}
-		case <-time.After(30 * time.Second): // TRIPWIRE: in-process; fires only if Close fails to unblock the escalation.
+		case <-time.After(30 * time.Second):
 			t.Fatal("Close did not unblock the escalation")
 		}
 		if got := approvalDecisions(t, s); len(got) != 0 {

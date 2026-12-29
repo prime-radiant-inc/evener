@@ -28,8 +28,6 @@ import (
 func TestAskUser_RejectedInterruptUsesDurableBoundary(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// TRIPWIRE: scripted in-process provider and local transcript I/O; 30s is
-	// far above the expected completion time and only guards a genuine hang.
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 	turnCtx, cancelTurn := context.WithCancel(parentCtx)
@@ -91,8 +89,6 @@ func TestAskUser_RejectedInterruptUsesDurableBoundary(t *testing.T) {
 func TestFoldTail_CanceledAskPairRidingTailDoesNotResurrectAfterRestore(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// TRIPWIRE: scripted in-process providers and local transcript I/O; 30s is
-	// far above the expected completion time and only guards a genuine hang.
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 
@@ -217,8 +213,6 @@ func TestFoldTail_CanceledAskPairRidingTailDoesNotResurrectAfterRestore(t *testi
 func TestFoldTail_FailedPairTombstoneKeepsSnapshotPositions(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// TRIPWIRE: scripted in-process providers and local transcript I/O; 30s is
-	// far above the expected completion time and only guards a genuine hang.
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 

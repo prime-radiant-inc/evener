@@ -1143,10 +1143,6 @@ func TestUnlockOwnManagedWorktreeAtClose_BoundedByCloseBudget(t *testing.T) {
 	if !anyContainsAll(msgs, path, "unlocking own worktree", "failed") {
 		t.Errorf("no warning naming the lane the pass could not release: %v", msgs)
 	}
-	// TRIPWIRE: the wedged unlock fails immediately, so the pass finishes in
-	// milliseconds. This bound derives from the release budget rather than a
-	// wall-clock literal and sits orders of magnitude above that, so it trips only
-	// if the pass starts waiting a budget out instead of honouring its deadline.
 	if bound := laneCloseReleaseBudget(context.Background()) / 4; elapsed > bound {
 		t.Errorf("pass took %s, want well under %s", elapsed, bound)
 	}
@@ -1426,11 +1422,6 @@ func TestCloseBudget_ExhaustedMidPass_LanesLeftSafe(t *testing.T) {
 	idA, pathA, _ := r.seedIsolationLane(t)
 	idB, pathB, _ := r.seedIsolationLane(t)
 
-	// TRIPWIRE: this deadline stands in for an effectively-unlimited close
-	// budget; the fake git runner below calls cancel() explicitly on the
-	// first "worktree list" query, so this hour-long value is never actually
-	// awaited and only bounds the test if that manual cancellation itself
-	// regresses and never fires.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
 	defer cancel()
 	cancelled := false

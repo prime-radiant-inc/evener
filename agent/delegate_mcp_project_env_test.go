@@ -493,8 +493,6 @@ func TestColdRestoredWorktreeDelegateKeepsCommittedProjectMCPConfig(t *testing.T
 	child.mu.Unlock()
 	select {
 	case <-done:
-		// TRIPWIRE: the fixture's provider answers in-process in milliseconds; this
-		// bound catches a wedged child, not a slow one.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the created delegate never finished its first turn")
 	}
@@ -653,7 +651,6 @@ func TestNestedSandboxedDelegateDoesNotEscalateFallbackProjectLayer(t *testing.T
 	settled.mu.Unlock()
 	select {
 	case <-depth1Done:
-		// TRIPWIRE: the fixture's provider answers in-process in milliseconds.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the depth-1 delegate never finished its first turn")
 	}

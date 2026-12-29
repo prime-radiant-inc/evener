@@ -109,8 +109,6 @@ func TestDrainJobTreeNoJobsReturnsImmediately(t *testing.T) {
 
 	select {
 	case <-done:
-	// TRIPWIRE: awaits done, DrainJobTree's own return signal; with no jobs in
-	// flight it should return at once. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("DrainJobTree blocked with no jobs in flight; expected immediate return")
 	}
@@ -256,9 +254,6 @@ func TestDrainJobTreeWaitsWhilePendingDelegateDeliveryUnflushed(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("drainJobTreeWith error = %v, want context.Canceled: a pending delegate delivery must keep the drain open, not let it quiesce", err)
 		}
-	// TRIPWIRE: awaits done, drainJobTreeWith's own return signal, after
-	// cancel(); a correctly blocked drain observes ctx.Err() and returns as
-	// soon as it reaches waitDrainWake. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("drainJobTreeWith did not return after context cancellation")
 	}
@@ -433,9 +428,6 @@ func TestDrainJobTreeReturnsOnContextCancel(t *testing.T) {
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("DrainJobTree error = %v, want context.Canceled", err)
 				}
-			// TRIPWIRE: awaits done, DrainJobTree's own return signal, after
-			// cancel(); it should observe ctx.Err() and return immediately.
-			// 30s only fires on a genuine hang.
 			case <-time.After(30 * time.Second):
 				t.Fatal("DrainJobTree did not return after context cancellation; hang-safety backstop failed")
 			}
@@ -493,9 +485,6 @@ func TestCancelledManagedShellDrainStopsOnSessionClose(t *testing.T) {
 		if kick != 1 {
 			t.Fatalf("first drain kick = %d, want 1", kick)
 		}
-	// TRIPWIRE: awaits kickEntered, the drain loop's own per-iteration signal;
-	// the goroutine above sends on it synchronously as soon as it enters the
-	// kick. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("managed-job drain did not enter its first cycle")
 	}
@@ -509,8 +498,6 @@ func TestCancelledManagedShellDrainStopsOnSessionClose(t *testing.T) {
 	}()
 	select {
 	case <-tickConsumed:
-	// TRIPWIRE: awaits tickConsumed, closed once the drain loop reads the
-	// controlled recheck tick above. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("managed-job drain did not consume the controlled recheck")
 	}
@@ -519,8 +506,6 @@ func TestCancelledManagedShellDrainStopsOnSessionClose(t *testing.T) {
 		if kick != 2 {
 			t.Fatalf("second drain kick = %d, want 2", kick)
 		}
-	// TRIPWIRE: awaits kickEntered again for the second iteration. 30s only
-	// fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("managed-job drain did not re-enter after consuming its wait")
 	}
@@ -536,9 +521,6 @@ func TestCancelledManagedShellDrainStopsOnSessionClose(t *testing.T) {
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("DrainJobTree error = %v, want context.Canceled", err)
 		}
-	// TRIPWIRE: awaits drainDone, the drain goroutine's own exit signal, after
-	// cancel(); it should observe ctx.Err() and return immediately. 30s only
-	// fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("DrainJobTree did not return after caller cancellation")
 	}
@@ -690,9 +672,6 @@ func TestDrainSettlesRootDurableOnlyPending(t *testing.T) {
 				t.Fatalf("precondition: expected empty in-memory queue, got %d", p)
 			}
 
-			// TRIPWIRE: scripted in-process adapter steps plus fully in-memory
-			// job-manager fixtures, no real I/O; only fires on a genuine hang
-			// (a wedged drain, the regression this test guards against).
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if _, err := sess.DrainJobTree(ctx); err != nil {
@@ -739,9 +718,6 @@ func TestDrainSettlesAlreadyInjectedDurablePending(t *testing.T) {
 			}
 			blocksBefore := countHistoryNeedle(sess, `job_id="`+tt.jobID+`"`)
 
-			// TRIPWIRE: scripted in-process adapter steps plus fully in-memory
-			// job-manager fixtures, no real I/O; only fires on a genuine hang
-			// (a wedged drain, the regression this test guards against).
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if _, err := sess.DrainJobTree(ctx); err != nil {
@@ -824,9 +800,6 @@ func TestDrainSettlesChildDurableOnlyPending(t *testing.T) {
 				t.Fatalf("precondition: child in-memory queue must be empty, got %d", p)
 			}
 
-			// TRIPWIRE: scripted in-process adapter steps for both sessions,
-			// no real I/O; only fires on a genuine hang (a wedged drain, the
-			// regression this test guards against).
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if _, err := root.DrainJobTree(ctx); err != nil {
@@ -845,8 +818,6 @@ func TestDrainJobTreeBatchesQueuedShellNotifications(t *testing.T) {
 	seedOwnedDurablePending(t, jm, "shell-batch-one", jobstore.JobShell)
 	seedOwnedDurablePending(t, jm, "shell-batch-two", jobstore.JobShell)
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a
-	// genuine hang.
 	ctx := tripwireCtx(t)
 	result, err := sess.DrainJobTree(ctx)
 	if err != nil {
@@ -941,8 +912,6 @@ func TestDrainJobTreeWaitsForRunningDelegate(t *testing.T) {
 		t.Fatalf("createDelegate: %v", res.Err)
 	}
 
-	// TRIPWIRE: scripted in-process adapter steps for both the root and the
-	// delegate child, no real I/O; only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.DrainJobTree(ctx); err != nil {
 		t.Fatalf("DrainJobTree: %v", err)
@@ -992,9 +961,6 @@ func TestDrainJobTreeWaitsForForegroundPromotedShell(t *testing.T) {
 	var shell shellResult
 	select {
 	case shell = <-resultCh:
-	// TRIPWIRE: awaits resultCh, runShell's own return signal, after the fake
-	// clock above has already been advanced past the block timeout; the call
-	// should return immediately. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("runShell did not return after the foreground wait bound")
 	}
@@ -1015,8 +981,6 @@ func TestDrainJobTreeWaitsForForegroundPromotedShell(t *testing.T) {
 	}
 
 	releaseShell()
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a
-	// genuine hang.
 	ctx := tripwireCtx(t)
 	result, err := sess.DrainJobTree(ctx)
 	if err != nil {
@@ -1088,8 +1052,6 @@ func TestDrainDoesNotExcuseFiredReadinessWatch(t *testing.T) {
 	if !fired || !live {
 		t.Fatalf("attach lifecycle did not fire and retain watch: fired=%v live=%v", fired, live)
 	}
-	// TRIPWIRE: notification delivery is synchronous; testwait.Budget is the
-	// shared hang ceiling and only fires if the real session turn wedges.
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Budget(t))
 	defer cancel()
 	if _, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {

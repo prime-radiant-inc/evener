@@ -178,8 +178,6 @@ func TestNotificationTurnOwnsDurableReminderAndPendingClientSteering(t *testing.
 	if _, err := sess.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
 	}
-	// TRIPWIRE: scripted provider execution should accept steering promptly;
-	// this bound prevents a broken notification turn from hanging the suite.
 	testwait.Receive(t, "the notification provider call to accept client steering", steerAccepted)
 	_, starts := recorder.snapshot()
 	if len(starts) != 1 || starts[0].TurnID == "" {
@@ -1006,7 +1004,7 @@ func TestNotification_BreakerFiresUnderSustainedNotifications(t *testing.T) {
 
 	sess.getOrCreateGoalStore().Set("never-progress objective", time.Now())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second) // TRIPWIRE: scripted in-process adapter driving many sustained-notification rounds; no real I/O, only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 	// The call may end in nil (breaker fired, idle) — the goal status is the
 	// authoritative assertion, not the call's error, so we don't fail on err here.

@@ -145,8 +145,6 @@ func TestSession_Enqueue_DrainCarriesImagesIntoUserTurn(t *testing.T) {
 		t.Fatalf("EnqueueWithImages: %v", err)
 	}
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; the turn normally
-	// completes in well under a second. 30s only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "first input", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)

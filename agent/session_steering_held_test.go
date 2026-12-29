@@ -520,11 +520,6 @@ func TestDrainJobTreeDoesNotHangWithAHeldSteer(t *testing.T) {
 		t.Fatal("precondition: Stop did not set SteeringHeld")
 	}
 
-	// TRIPWIRE: this test awaits the real completion signal (done, below) --
-	// testwait.Budget is the shared hang ceiling: a hang guard only, sitting
-	// well above the sub-millisecond work this session actually has (no
-	// managed jobs, no delegates), so it fires only if DrainJobTree genuinely
-	// wedges.
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Budget(t))
 	defer cancel()
 	done := make(chan struct{})

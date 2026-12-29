@@ -158,7 +158,6 @@ func TestInlineDelegate_PacketUpdateNeverLeaksL1WakeOrDeadlocks(t *testing.T) {
 		}
 	}()
 
-	// TRIPWIRE: scripted in-process provider settles in milliseconds; 15s only fires on a hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -251,7 +250,6 @@ func TestInlineDelegate_AbortedCommitAfterSettleDismissesInlinePendingDelivery(t
 	}
 	root := newInlineTestSession(t, adapter, nil)
 
-	// TRIPWIRE: scripted in-process provider settles in milliseconds; 15s only fires on a hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 
@@ -353,7 +351,6 @@ func TestInlineDelegate_ParallelSpawnAbortAvoidsStopSlotBusyAndDeliveriesSelfDea
 	}()
 	select {
 	case <-teardownDone:
-	// TRIPWIRE: TeardownCell stops scripted in-process children immediately; 15s only fires on deadlock.
 	case <-time.After(15 * time.Second):
 		t.Fatal("TeardownCell deadlocked or timed out stopping parallel children B and C")
 	}
@@ -498,16 +495,11 @@ func TestInlineDelegate_AncestorStopDuringNestedInlineAgentDoesNotDeadlock(t *te
 
 	select {
 	case <-stopDone:
-	// TRIPWIRE: every provider turn here is scripted and answered in-process,
-	// so this normally settles in milliseconds; 5s only fires on the
-	// covered-stop self-deadlock this test exists to catch.
 	case <-time.After(5 * time.Second):
 		t.Fatal("ancestor Stop deadlocked while the child unwound its nested inline cell")
 	}
 	select {
 	case <-childTeardownDone:
-	// TRIPWIRE: the child's TeardownCell runs on the same scripted path; 5s
-	// only fires on a nested teardown parked behind the ancestor stop.
 	case <-time.After(5 * time.Second):
 		t.Fatal("child TeardownCell deadlocked behind the ancestor stop")
 	}
@@ -1273,7 +1265,6 @@ func TestInlineDelegate_SpawnHonorsTimeoutMS(t *testing.T) {
 	}
 	select {
 	case <-childBlocked:
-	// TRIPWIRE: scripted in-process child starts immediately; 10s only fires on hang.
 	case <-time.After(10 * time.Second):
 		t.Fatal("spawned child did not start")
 	}
@@ -1288,14 +1279,12 @@ func TestInlineDelegate_SpawnHonorsTimeoutMS(t *testing.T) {
 		if !errors.Is(waitErr, context.DeadlineExceeded) {
 			t.Fatalf("Wait error = %v, want context.DeadlineExceeded", waitErr)
 		}
-	// TRIPWIRE: spawn timeout_ms=80 must expire well inside 3s; 3s only fires if Wait ignores spawn timeout_ms.
 	case <-time.After(3 * time.Second):
 		root.codeAgents.TeardownCell(context.Background(), "cell-spawn-to")
 		t.Fatal("agents.wait hung past spawn timeout_ms=80")
 	}
 	select {
 	case <-childStopped:
-	// TRIPWIRE: expired spawn timeout stops the child generation immediately; 5s only fires if leaked.
 	case <-time.After(5 * time.Second):
 		t.Fatal("expired spawn timeout did not stop the child generation")
 	}
@@ -1304,13 +1293,6 @@ func TestInlineDelegate_SpawnHonorsTimeoutMS(t *testing.T) {
 func TestInlineDelegate_PostHookStopOnSpawnFencesCell(t *testing.T) {
 	t.Parallel()
 
-	// TRIPWIRE: every delegate host call — agents.spawn included — pauses the
-	// cell timer across its synchronous wait, so this budget bounds only the
-	// cell's scripted worker path, never the spawn or send machinery. Both
-	// subtests pin the hook stopping the cell before natural completion and
-	// fail red in well under 5s when it does not; the pause itself is pinned
-	// by TestInlineDelegate_SpawnPausesCellTimerAcrossPostToolUseHook with a
-	// hook slower than this budget.
 	const cellTimeoutMS = 5_000
 
 	t.Run("PostToolUse continue:false on delegate stops cell before subsequent llm.query", func(t *testing.T) {
@@ -1726,9 +1708,7 @@ func TestInlineDelegate_SendFollowUpIsInlineOnlyAndTornDownByTeardownCell(t *tes
 		sendDone <- sendErr
 	}()
 
-	// TRIPWIRE: scripted in-process child emits progress and blocks immediately; the wait budget only fires on hang.
 	testwait.Receive(t, "the follow-up generation to reach round 2", childBlocked)
-	// TRIPWIRE: progress event is already queued on root.Events() before round 2; the wait budget only fires if missing.
 	testwait.Receive(t, "the follow-up progress event on root.Events()", progressSeen)
 
 	mu.Lock()
@@ -1747,7 +1727,6 @@ func TestInlineDelegate_SendFollowUpIsInlineOnlyAndTornDownByTeardownCell(t *tes
 	root.codeAgents.TeardownCell(context.Background(), "cell-send-1")
 	select {
 	case <-childStopped:
-	// TRIPWIRE: TeardownCell cancels the follow-up generation immediately; 5s only fires if leaked.
 	case <-time.After(5 * time.Second):
 		t.Fatal("TeardownCell did not stop in-flight agents.send follow-up generation")
 	}
@@ -1815,7 +1794,6 @@ func TestInlineDelegate_SendTimeoutStopsFollowUpGeneration(t *testing.T) {
 	fixture.root.cfg.testOnly.delegateInlineWaitReady = func(waitCtx context.Context, duration time.Duration) {
 		select {
 		case <-fixture.childBlocked:
-		// TRIPWIRE: the scripted in-process child starts immediately once launched; 10s only fires on hang.
 		case <-time.After(10 * time.Second):
 			t.Fatal("follow-up generation did not reach the scripted provider before the wait began")
 		}
@@ -1839,13 +1817,11 @@ func TestInlineDelegate_SendTimeoutStopsFollowUpGeneration(t *testing.T) {
 		if want := time.Duration(timeoutMS) * time.Millisecond; observation.duration != want {
 			t.Fatalf("explicit opts.timeout_ms applied %s, want %s", observation.duration, want)
 		}
-	// TRIPWIRE: the inline wait starts as soon as the scripted child runs; 10s only fires if no wait was registered.
 	case <-time.After(10 * time.Second):
 		t.Fatal("agents.send with an explicit timeout did not enter an inline wait")
 	}
 	select {
 	case <-fixture.childStopped:
-	// TRIPWIRE: the expired per-call timeout stops the follow-up generation before Send returns; 5s only fires if leaked.
 	case <-time.After(5 * time.Second):
 		t.Fatal("expired agents.send opts.timeout_ms left the follow-up generation running")
 	}
@@ -1890,14 +1866,12 @@ func TestInlineDelegate_SendWaitCeiling(t *testing.T) {
 
 			select {
 			case <-fixture.childBlocked:
-			// TRIPWIRE: scripted in-process child starts immediately; 10s only fires on hang.
 			case <-time.After(10 * time.Second):
 				t.Fatal("follow-up generation did not start")
 			}
 			var observation inlineWaitObservation
 			select {
 			case observation = <-observed:
-			// TRIPWIRE: the inline wait starts once the child is launched; 10s only fires on hang.
 			case <-time.After(10 * time.Second):
 				t.Fatal("agents.send did not enter an inline wait")
 			}
@@ -1917,14 +1891,12 @@ func TestInlineDelegate_SendWaitCeiling(t *testing.T) {
 				if !errors.Is(sendErr, context.Canceled) {
 					t.Fatalf("agents.send error after cell cancellation = %v, want context.Canceled", sendErr)
 				}
-			// TRIPWIRE: cancelCell ends the cell context immediately; 10s only fires if the wait ignores it.
 			case <-time.After(10 * time.Second):
 				t.Fatal("agents.send did not return when the cell context ended")
 			}
 			fixture.root.codeAgents.TeardownCell(context.Background(), cellID)
 			select {
 			case <-fixture.childStopped:
-			// TRIPWIRE: TeardownCell stops the blocked follow-up generation; 5s only fires if leaked.
 			case <-time.After(5 * time.Second):
 				t.Fatal("TeardownCell did not stop the blocked follow-up generation")
 			}
@@ -1974,8 +1946,6 @@ func TestInlineDelegate_SendFailedFollowUpMarksHandleSettledForTeardown(t *testi
 		t.Fatalf("agents.send of a failed resumed generation returned nil error, want failure (status=%q text=%q)", sendRes.Status, sendRes.Text)
 	}
 
-	// TRIPWIRE: a settled failed child needs no stop, so teardown returns at
-	// once; 5s only fires while TeardownCell stalls on its 30s stop ceiling.
 	teardownCtx, cancelTeardown := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancelTeardown()
 	teardownDone := make(chan []string, 1)
@@ -2050,8 +2020,6 @@ func TestInlineDelegate_SendRejectsUnawaitedSpawnHandle(t *testing.T) {
 			return len(delegateAggregateSnapshot(t, root.delegateController, spawned.ID).PendingDeliveries) == 1
 		})
 
-		// TRIPWIRE: a refused send returns at once; 2s only fires while it
-		// blocks on the unawaited handle's undrained receipt.
 		sendCtx, cancelSend := context.WithTimeout(context.Background(), 2*time.Second)
 		defer cancelSend()
 		_, sendErr := root.codeAgents.Send(sendCtx, tripwireCtx(t), outerCallID, cellID, codemode.BridgeAgentSendRequest{
@@ -2200,7 +2168,6 @@ func TestInlineDelegate_StopUnblocksConcurrentWaitWithoutHanging(t *testing.T) {
 	if err != nil {
 		t.Fatalf("agents.spawn: %v", err)
 	}
-	// TRIPWIRE: scripted in-process child blocks immediately; the wait budget only fires on hang.
 	testwait.Receive(t, "the spawned child to reach its blocking round", childBlocked)
 
 	waitCtx, cancelWait := context.WithCancel(tripwireCtx(t))
@@ -2224,7 +2191,6 @@ func TestInlineDelegate_StopUnblocksConcurrentWaitWithoutHanging(t *testing.T) {
 		if !errors.Is(waitErr, context.Canceled) {
 			t.Fatalf("Wait error after Stop = %v, want context.Canceled", waitErr)
 		}
-	// TRIPWIRE: Stop must unblock the concurrent Wait immediately; 3s only fires on deadlock.
 	case <-time.After(3 * time.Second):
 		t.Fatal("Wait deadlocked forever after Stop withdrew its inline waiter without resolving it")
 	}
@@ -2279,7 +2245,6 @@ func TestInlineDelegate_ConcurrentWaitsShareSingleResult(t *testing.T) {
 	close(release)
 
 	for idx, ch := range []chan waitOut{ch1, ch2} {
-		// TRIPWIRE: both parallel Wait calls settle immediately once child completes; the wait budget only fires on hang.
 		out := testwait.Receive(t, fmt.Sprintf("the shared wait result for wait[%d]", idx), ch)
 		if out.err != nil || out.res.Text != "shared-wait-ok" {
 			t.Fatalf("wait[%d] = (text:%q err:%v), want shared-wait-ok", idx, out.res.Text, out.err)

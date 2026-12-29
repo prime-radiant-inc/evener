@@ -55,7 +55,7 @@ func TestLive_Hooks_PromptWithRealLLM(t *testing.T) {
 		runner.Add(event, hooks...)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: real LLM API round trip; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	result := runner.RunPreToolUse(ctx, hooks.Input{
@@ -154,7 +154,7 @@ func TestLive_Session_WithPlugin(t *testing.T) {
 	}
 
 	// Process a simple input through the session.
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second) // TRIPWIRE: real LLM session turn over MCP+hooks; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	result, err := sess.ProcessInput(ctx, "What is 2+2? Reply with just the number.", nil)
@@ -219,7 +219,7 @@ func TestLive_Session_MCPToolCall(t *testing.T) {
 		close(done)
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second) // TRIPWIRE: real LLM tool-call round trip over MCP; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
 	// Ask the LLM to use the MCP echo tool.

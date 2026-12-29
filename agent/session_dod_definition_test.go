@@ -811,8 +811,6 @@ func TestSession_AbortSignal_KeepsSessionAliveAndEmitsInterruptedSessionEnd(t *t
 		if err == nil {
 			t.Fatalf("expected abort error, got nil")
 		}
-	// TRIPWIRE: abort is observed and returned in-process with no real
-	// I/O; only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("ProcessInput did not abort promptly")
 	}
@@ -953,8 +951,6 @@ func TestSession_AbortThenFollowup(t *testing.T) {
 		if err == nil {
 			t.Fatalf("turn 1: expected abort error, got nil")
 		}
-	// TRIPWIRE: abort is observed and returned in-process with no real
-	// I/O; only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("turn 1: ProcessInput did not abort promptly")
 	}
@@ -1060,8 +1056,6 @@ func TestSession_AbortDrainsQueuedInputWithFreshContext(t *testing.T) {
 		if !strings.Contains(got.out, "queued turn completed") {
 			t.Fatalf("ProcessInput output=%q, want queued turn completion", got.out)
 		}
-	// TRIPWIRE: abort is observed and returned in-process with no real
-	// I/O; only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("ProcessInput did not drain queued input after interrupt")
 	}
@@ -1133,8 +1127,6 @@ func TestSession_AbortErrorDrainsQueuedInputWithFreshContext(t *testing.T) {
 		if !strings.Contains(got.out, "queued turn completed after abort error") {
 			t.Fatalf("ProcessInput output=%q, want queued abort-error turn completion", got.out)
 		}
-	// TRIPWIRE: abort is observed and returned in-process with no real
-	// I/O; only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatalf("ProcessInput did not drain queued input after abort error")
 	}

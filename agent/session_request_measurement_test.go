@@ -270,7 +270,7 @@ func TestRequestMeasurementRecordsLiveTurns(t *testing.T) {
 			return resp
 		},
 	))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	for _, want := range []int{600, 5000} {

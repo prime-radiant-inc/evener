@@ -692,11 +692,6 @@ func TestLocateLocalJob_FIFOJournalRejectedWithoutBlocking(t *testing.T) {
 	}()
 	select {
 	case <-done:
-		// The call returned without blocking — pass. The FIFO is rejected
-		// by the Lstat+IsRegular guard; whether err is nil (silently dropped)
-		// or non-nil (unreadable journal) is acceptable — the key invariant
-		// is that we did NOT block.
-		// TRIPWIRE: the Lstat+IsRegular guard rejects the FIFO in microseconds; 5s only fires on a genuine hang (pre-fix os.Open(FIFO) blocks forever).
 	case <-time.After(5 * time.Second):
 		t.Fatal("locateLocalJob blocked on a FIFO journal for 5s; the " +
 			"journal must be Lstat'd and required to be a regular file " +
@@ -734,7 +729,6 @@ func TestLocateLocalJobRetainedTarget_FIFOOutputRejectedWithoutBlocking(t *testi
 	select {
 	case err := <-done:
 		_ = err // returned without blocking — pass
-		// TRIPWIRE: the Lstat+IsRegular guard rejects the FIFO in microseconds; 5s only fires on a genuine hang (pre-fix os.Open(FIFO) blocks forever).
 	case <-time.After(5 * time.Second):
 		t.Fatal("locateLocalJobRetainedTarget blocked on a FIFO output " +
 			"file for 5s; the output path must be Lstat'd and required " +

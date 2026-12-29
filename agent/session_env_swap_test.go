@@ -557,7 +557,7 @@ func closeWalkedPastHeldWork(t *testing.T, fenced, violation <-chan struct{}) bo
 	select {
 	case <-fenced:
 	case <-violation:
-	case <-time.After(closeFenceTripwire): // TRIPWIRE: a scripted close signals in well under a second; this only catches a hang.
+	case <-time.After(closeFenceTripwire):
 		t.Error("the close neither waited at its environment-work join nor reached the step it must not take while work is held")
 		return false
 	}
@@ -576,7 +576,7 @@ func awaitCloseFenceSignal(t *testing.T, signal <-chan struct{}, what string) {
 	t.Helper()
 	select {
 	case <-signal:
-	case <-time.After(closeFenceTripwire): // TRIPWIRE: a scripted operation reaches its held point in well under a second; this only catches a hang.
+	case <-time.After(closeFenceTripwire):
 		t.Errorf("%s never happened", what)
 	}
 }

@@ -73,7 +73,6 @@ func TestLiveGeminiManagerToolSchemas(t *testing.T) {
 
 	send := func(t *testing.T, catalog []llm.ToolDefinition) error {
 		t.Helper()
-		// TRIPWIRE: live network requests settle in ~3-10s; 90s bounds hung streams only.
 		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 		defer cancel()
 		maxTok := 32

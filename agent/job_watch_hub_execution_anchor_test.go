@@ -13,8 +13,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// TRIPWIRE: this test uses only the scripted provider boundary and a local
-// transcript index; it has no network or model I/O.
 func TestManagerWatchModelSwitchExecutionAnchor(t *testing.T) {
 	t.Parallel()
 	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response { return agenttest.CommunicateResponse(true, "execution A completed") })

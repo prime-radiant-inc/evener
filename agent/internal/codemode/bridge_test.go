@@ -2219,7 +2219,6 @@ func TestCodeModeBridge_AgentCallsHandOffCPUPermitToChild(t *testing.T) {
 			parentLease := acquireScriptedLease(t, pool, "parent-session")
 			defer parentLease.Release()
 
-			// TRIPWIRE: the permit handoff completes immediately; 3s only fires on the MaxActiveCPU=1 deadlock.
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			res := ExecuteCell(ctx, CellRequest{

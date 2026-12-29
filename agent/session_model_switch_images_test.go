@@ -50,7 +50,6 @@ func runOneTurn(t *testing.T, sess *Session, adapter *fakeAdapter) llm.Request {
 	adapter.setSteps([]func(req llm.Request) llm.Response{
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c1", "ok")) },
 	})
-	// TRIPWIRE: scripted in-process adapters; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
@@ -298,7 +297,6 @@ func TestFallbackRequestDropsMediaTheFallbackCannotSee(t *testing.T) {
 	)
 	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
 
-	// TRIPWIRE: scripted in-process adapters; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
@@ -353,7 +351,6 @@ func TestFallbackRetainsImagesThePrimaryCannotSee(t *testing.T) {
 	)
 	sess.appendTurn(schema.TurnToolResults, imageToolResultMessage())
 
-	// TRIPWIRE: scripted in-process adapters; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
@@ -732,7 +729,6 @@ func TestImageBlindTargetKeepsNewUserImage(t *testing.T) {
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(communicateCall("c1", "ok")) },
 	})
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "look at this", []ImageAttachment{{MediaType: "image/png", Data: []byte("new-png")}}); err != nil {
@@ -810,7 +806,6 @@ func TestImageBlindTargetKeepsSteeringImageAdmittedAfterTurnStart(t *testing.T) 
 		},
 	})
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "keep going", nil); err != nil {
@@ -879,7 +874,6 @@ func TestImageBlindTargetKeepsOpeningPromptAndSteeringImages(t *testing.T) {
 		},
 	})
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "look at this", []ImageAttachment{{MediaType: "image/png", Data: promptImage}}); err != nil {
@@ -969,8 +963,6 @@ func TestImageBlindTargetKeepsImageSteeredDuringOpeningPromptHook(t *testing.T) 
 				},
 			})
 
-			// TRIPWIRE: the hook blocks on a marker file this test controls; the
-			// 30s context and testwait's budget only catch a genuine hang.
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			done := make(chan error, 1)
@@ -1079,7 +1071,6 @@ func TestImageBlindFallbackKeepsSteeringImageAdmittedAfterTurnStart(t *testing.T
 	)
 	sess.appendTurn(schema.TurnUserInput, userImageMessage("what was in the old image?"))
 
-	// TRIPWIRE: scripted in-process adapters; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "keep going", nil); err != nil {
@@ -1136,7 +1127,6 @@ func TestImageBlindSkillRebuildKeepsSteeringImageAdmittedMidTurn(t *testing.T) {
 		func(req llm.Request) llm.Response { return agenttest.FinalResponse("ok") },
 	})
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	var timings events.RoundTimings

@@ -76,8 +76,6 @@ func TestIncompleteCloseHookRunsOnTheCascadeWhileItsLifecycleTakesTheCutoff(t *t
 
 	select {
 	case <-done:
-	// TRIPWIRE: emitCloseDrainWarnings starts the hook and returns, so this
-	// ceiling only fires if the publication itself parked on the full buffer.
 	case <-time.After(10 * time.Second):
 		t.Fatal("the incomplete-close publication never returned on a full buffer: a send in the " +
 			"hook's lifecycle took the live cascade instead of the publication cutoff, so a stalled " +

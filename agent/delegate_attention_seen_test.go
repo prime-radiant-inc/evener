@@ -236,7 +236,6 @@ func TestDelegateStopAfterConsumingPresentedAttentionCompletesWithLaterAttention
 	sendAndAcknowledge(t, root, fixture.delegateID, "run the gates")
 	select {
 	case <-driveReached:
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the successor attention drive was not reached")
 	}

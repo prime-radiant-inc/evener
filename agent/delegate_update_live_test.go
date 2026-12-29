@@ -64,8 +64,6 @@ func TestDelegateUpdateGetsItsParentsAnswerLive(t *testing.T) {
 		"You do not know the codename: ask your parent for it with communicate(next=\\\"send_and_continue\\\"), then list the working directory with the shell while you wait, " +
 		"and write the file once your parent's answer arrives. Finish with communicate(next=\\\"send_and_end_turn\\\").\" " +
 		"When the delegate asks you for the codename, answer it. The codename is " + codename + ". Do not write report.txt yourself."
-	// TRIPWIRE: real provider round trips across two sessions; only a wedged
-	// live call reaches it.
 	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Minute)
 	defer cancel()
 	var modelFailures []string
@@ -92,8 +90,6 @@ wait:
 
 	sawUpdate := slices.ContainsFunc(rootAttentionFold(t, root).order, func(id string) bool { return strings.Contains(id, "/update/") })
 	answer := classifyParentAnswer(toolCallsAfterQuestion(rootEntries(t, root)), codename)
-	// TRIPWIRE: a delegate that already reported settles within moments; the
-	// bound only keeps a wedged one from hanging the run.
 	settleCtx, stopSettling := context.WithTimeout(context.Background(), time.Minute)
 	defer stopSettling()
 	delegates := delegateRuns(settleCtx, t, root)

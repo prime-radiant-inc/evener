@@ -157,8 +157,6 @@ func TestRecordedHookDescendantEntriesCarryTheChildSessionID(t *testing.T) {
 		if sessionID != child.ID() {
 			t.Fatalf("a completion arrived for session %q, want the child %q", sessionID, child.ID())
 		}
-	// TRIPWIRE: scripted in-process adapter, no real I/O; the child's turn
-	// normally completes in well under a second. 30s only fires on a hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the child's completion never reached the descendant recorded func")
 	}

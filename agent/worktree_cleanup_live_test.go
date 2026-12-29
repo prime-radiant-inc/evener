@@ -108,8 +108,6 @@ func TestWorktreeCleanupLive(t *testing.T) {
 					default:
 					}
 				})
-				// TRIPWIRE: real provider round trips across two sessions; only
-				// a wedged live call reaches it.
 				ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 				defer cancel()
 

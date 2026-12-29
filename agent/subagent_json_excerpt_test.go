@@ -83,9 +83,6 @@ func TestSubagentSeesFailingInputExcerpt(t *testing.T) {
 		<-drainDone
 	}()
 
-	// TRIPWIRE: parent and child adapters are scripted in-process calls with no
-	// real I/O; this normally completes in well under a second. 30s only fires
-	// on a genuine hang.
 	ctx := tripwireCtx(t)
 	res := sess.createDelegate(ctx, delegateArgs{Task: "write the report", DelegationAllowance: new(0)})
 	if res.Err != nil {
@@ -231,9 +228,6 @@ func TestSubagentUnquotedKeyToolCallRecoversAndExecutes(t *testing.T) {
 		<-drainDone
 	}()
 
-	// TRIPWIRE: parent and child adapters are scripted in-process calls with no
-	// real I/O; this normally completes in well under a second. 30s only fires
-	// on a genuine hang.
 	ctx := tripwireCtx(t)
 	res := sess.createDelegate(ctx, delegateArgs{Task: "track the child task", DelegationAllowance: new(0)})
 	if res.Err != nil {

@@ -144,7 +144,6 @@ func TestDelegateForkContextInheritsDisplayPins(t *testing.T) {
 	sub.mu.Lock()
 	done := sub.done
 	sub.mu.Unlock()
-	// TRIPWIRE: scripted completion; synchronization is the closed run channel.
 	testwait.Receive(t, "the child to complete", done)
 	if _, b, err := htmlapps.ReadRecorded(t.Context(), root.stateDir, delegate.ChildSessionID, display.DisplayID); err != nil || string(b) != "blue" {
 		t.Fatalf("delegate recorded read = %q, %v; want the pinned display's bytes", b, err)

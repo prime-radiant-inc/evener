@@ -265,8 +265,6 @@ func TestHydration_DoesNotTakeTheSessionLock(t *testing.T) {
 	}()
 	select {
 	case <-appended:
-	// TRIPWIRE: the append is a few memory writes once the reader releases the
-	// lock, so ten seconds only expires when the reader still holds it.
 	case <-time.After(10 * time.Second):
 		t.Fatal("a stub's transcript read held the session lock across its IO")
 	}

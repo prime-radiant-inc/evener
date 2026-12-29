@@ -211,8 +211,6 @@ func collectWarnings(sess *Session) <-chan events.SessionEvent {
 // never the mechanism.
 func awaitWarningNaming(t *testing.T, ch <-chan events.SessionEvent, want string) {
 	t.Helper()
-	// TRIPWIRE: the matching warning is emitted synchronously during the
-	// turn, so the receives are the await; 30s only fires on a hang.
 	deadline := time.NewTimer(30 * time.Second)
 	defer deadline.Stop()
 	for {
@@ -612,8 +610,6 @@ func TestEnqueueWithImages_DrainPersistsAttachment(t *testing.T) {
 	if err := sess.EnqueueWithImages(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
 		t.Fatalf("EnqueueWithImages: %v", err)
 	}
-	// TRIPWIRE: scripted in-process adapter, no real I/O; 30s only fires on
-	// a genuine hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "first input", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
