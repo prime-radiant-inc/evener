@@ -59,6 +59,23 @@ func blockProvidersWrites(t *testing.T, tomlPath string) {
 	blockWritesInDir(t, filepath.Dir(tomlPath))
 }
 
+// occupyAuthPathAfterDelete wraps deleteAuth so the OAuth record's path is
+// occupied by a directory right after the entry is removed, which keeps the
+// atomic restore from landing.
+func occupyAuthPathAfterDelete(t *testing.T, f *instancesFixture, authPath string) {
+	t.Helper()
+	originalDelete := f.ctl.auth.deleteAuth
+	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
+		removed, err := originalDelete(dir, name)
+		if err == nil && removed {
+			if mkErr := os.Mkdir(authPath, 0o700); mkErr != nil {
+				t.Errorf("Mkdir(%s): %v", authPath, mkErr)
+			}
+		}
+		return removed, err
+	}
+}
+
 // blockWritesInDir removes the write bit from dir for the rest of the test,
 // which is how a test refuses a writer that stages its temp file under a random
 // name in dir. The mode is restored when the test ends so the temp-dir cleanup
