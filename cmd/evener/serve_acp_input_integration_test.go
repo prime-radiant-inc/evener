@@ -4,6 +4,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -442,6 +443,68 @@ func TestServeACPInputStartParkedByAStopRunsOnceNothingIsAhead(t *testing.T) {
 		t.Fatal(err)
 	}
 	p.awaitPrompts("hold", "parked start")
+}
+
+// Removing a selected queued message after the harness exits needs only the
+// shared journal: the chosen unsent entry leaves the queue, a sibling remains,
+// an unmatched entry identity refuses, and new work still requires the harness.
+func TestServeACPInputCancelQueuedAfterHarnessExit(t *testing.T) {
+	p := newInputPeer(t)
+	if _, err := p.start("start-a", "hold:a"); err != nil {
+		t.Fatal(err)
+	}
+	p.awaitPrompts("hold:a")
+	if _, err := p.queue("queue-1", "q one"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.queue("queue-2", "q two"); err != nil {
+		t.Fatal(err)
+	}
+	state := p.awaitQueue(2, "q one", "q two")
+
+	pid := readProcessIDFile(t, p.wd, "peer-pid")
+	peer, err := os.FindProcess(pid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer peer.Release()
+	if err := peer.Kill(); err != nil {
+		t.Fatalf("end harness peer %d: %v", pid, err)
+	}
+	testwait.Until(t, "owner observes harness exit", func() bool {
+		row := p.thread()
+		return row.Status.Type == appwire.ThreadStatusSystemError && !row.Evener.Capabilities.Send
+	})
+	state = p.awaitQueue(2, "q one", "q two")
+
+	cancelled, err := p.cancelQueued("cancel-after-exit", 0, state.IDs[0])
+	if err != nil || cancelled.Receipt.Disposition != appwire.MutationDispositionApplied || cancelled.RemovedText != "q one" {
+		t.Fatalf("cancel queued after harness exit: %+v %v", cancelled, err)
+	}
+	remaining := p.awaitQueue(1, "q two")
+	if !reflect.DeepEqual(remaining.IDs, state.IDs[1:]) {
+		t.Fatalf("remaining queue ids = %v, want %v", remaining.IDs, state.IDs[1:])
+	}
+	if _, err := p.cancelQueued("cancel-wrong", 0, state.IDs[0]); err == nil {
+		t.Fatal("cancel with the removed entry's identity succeeded")
+	} else if wire, ok := errors.AsType[appwire.WireError](err); !ok || wire.Code != appwire.CodeConflict {
+		t.Fatalf("cancel with the removed entry's identity = %v, want CodeConflict", err)
+	}
+	unchanged := p.awaitQueue(1, "q two")
+	if !reflect.DeepEqual(unchanged.IDs, state.IDs[1:]) {
+		t.Fatalf("queue after refused cancel = %v, want %v", unchanged.IDs, state.IDs[1:])
+	}
+
+	if _, err := p.start("start-after-exit", "after"); err == nil {
+		t.Fatal("start succeeded after harness exit")
+	} else if wire, ok := errors.AsType[appwire.WireError](err); !ok || wire.Code != appwire.CodeUnavailable {
+		t.Fatalf("start after harness exit = %v, want CodeUnavailable", err)
+	}
+	if _, err := p.queue("queue-after-exit", "after"); err == nil {
+		t.Fatal("queue succeeded after harness exit")
+	} else if wire, ok := errors.AsType[appwire.WireError](err); !ok || wire.Code != appwire.CodeUnavailable {
+		t.Fatalf("queue after harness exit = %v, want CodeUnavailable", err)
+	}
 }
 
 func (p *inputPeer) awaitPendingMutation(id string, want bool) {
