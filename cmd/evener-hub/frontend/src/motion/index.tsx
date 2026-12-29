@@ -18,11 +18,12 @@ import {
   MotionConfig,
   m,
   type Transition,
+  useIsPresent,
   useReducedMotion,
 } from "motion/react";
 import type { ReactNode } from "react";
 
-export { AnimatePresence, animate, m, useReducedMotion };
+export { AnimatePresence, animate, m, useIsPresent, useReducedMotion };
 
 export function MotionProvider({ children }: { children: ReactNode }) {
   return (

@@ -2,8 +2,16 @@
 // uses the same rail as a transient overlay without changing that preference.
 // StackHost owns the mobile drawer.
 import { ACTIONS } from "@evener/appwire-client";
-import { type JSX, useCallback, useEffect, useState } from "react";
+import { type JSX, useCallback, useEffect, useMemo, useState } from "react";
 import { keybindingsRegistry } from "../../keybindings/appRegistry";
+import {
+  m,
+  ReducedMotionPresence,
+  spatialExitTransition,
+  spatialTransition,
+  useIsPresent,
+  useReducedMotion,
+} from "../../motion";
 import { selectNeedsYouCount } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
 import { clampSidebarWidth, overviewYieldsRail, prefsStore, usePrefsStore } from "../../stores/prefs";
@@ -32,32 +40,79 @@ interface DesktopRailFrameProps {
   sidebarWidth: number;
   revealTarget: string | null;
   onRevealConsumed: () => void;
+  drawer: { close: () => void; dismiss: () => void } | undefined;
 }
 
-// Toggle the dock in a single layout pass. Sliding a second copy across
-// the newly resized workspace obscures the title and moves the toggle.
-function DesktopRailFrame({ sidebarWidth, revealTarget, onRevealConsumed }: DesktopRailFrameProps): JSX.Element {
-  const hidden = usePrefsStore((s) => s.sidebarHidden);
-  const yielded = useChromeStore((s) => s.railYieldedForOverview);
-  const offscreen = hidden || yielded;
+// A leaving frame gives up its layout slot and focus immediately. Keep the
+// same presence key on a quick reversal so there is only one session tree.
+function DesktopRailFrame({
+  sidebarWidth,
+  revealTarget,
+  onRevealConsumed,
+  drawer,
+}: DesktopRailFrameProps): JSX.Element {
+  const present = useIsPresent();
+  const yielded = useChromeStore((s) => s.railYieldedForOverview) && !drawer;
+  const offscreen = !present || yielded;
+  const reduced = useReducedMotion();
+  const enter = useMemo(spatialTransition, []);
+  const leave = useMemo(spatialExitTransition, []);
+  const frame = offscreen ? `${CLASS.railFrame} ${CLASS.railFrameExiting}` : CLASS.railFrame;
+  const rail = (
+    <Rail
+      onHide={drawer?.close ?? (() => prefsStore.getState().setSidebarHidden(true))}
+      width={sidebarWidth}
+      {...(drawer ? {} : { onWidthChange: (width: number) => prefsStore.getState().setSidebarWidth(width) })}
+      revealTarget={revealTarget}
+      onRevealConsumed={onRevealConsumed}
+      scrollOwner="rail"
+    />
+  );
   return (
-    <aside
-      className={offscreen ? `${CLASS.railFrame} ${CLASS.railFrameExiting}` : CLASS.railFrame}
-      aria-label="Sessions"
-      aria-hidden={yielded || undefined}
-      inert={offscreen || undefined}
-    >
-      <PaneVisibilityContext.Provider value={!offscreen}>
-        <Rail
-          onHide={() => prefsStore.getState().setSidebarHidden(true)}
-          width={sidebarWidth}
-          onWidthChange={(width) => prefsStore.getState().setSidebarWidth(width)}
-          revealTarget={revealTarget}
-          onRevealConsumed={onRevealConsumed}
-          scrollOwner="rail"
-        />
-      </PaneVisibilityContext.Provider>
-    </aside>
+    <>
+      {drawer && (
+        <m.div
+          className={styles.backdrop}
+          inert={!present || undefined}
+          initial={reduced ? false : { opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={reduced ? undefined : { opacity: 0, transition: leave }}
+          transition={reduced ? { duration: 0 } : enter}
+        >
+          <Button
+            variant="quiet"
+            block
+            style={{ height: "100%" }}
+            tabIndex={-1}
+            aria-label="Dismiss sidebar"
+            onClick={drawer.close}
+          >
+            {null}
+          </Button>
+        </m.div>
+      )}
+      <m.aside
+        className={drawer ? styles.overlay : frame}
+        data-rail-overlay={drawer && present ? "" : undefined}
+        aria-label="Sessions"
+        aria-hidden={offscreen || undefined}
+        inert={offscreen || undefined}
+        initial={reduced ? false : { x: "-100%" }}
+        animate={{ x: yielded ? "-100%" : 0 }}
+        exit={reduced ? undefined : { x: "-100%", transition: leave }}
+        transition={reduced ? { duration: 0 } : yielded ? leave : enter}
+      >
+        <PaneVisibilityContext.Provider value={!offscreen}>
+          {drawer ? (
+            <FocusScope trap={present} autoFocus={false} className={styles.drawerBody}>
+              <NavigationChromeProvider value={drawer.dismiss}>{rail}</NavigationChromeProvider>
+            </FocusScope>
+          ) : (
+            rail
+          )}
+        </PaneVisibilityContext.Provider>
+      </m.aside>
+    </>
   );
 }
 
@@ -194,46 +249,20 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
   const label = needsYou > 0 ? `Show sidebar (${needsYou} need attention)` : "Show sidebar";
   return (
     <>
-      {!overlay && !hidden ? (
-        <DesktopRailFrame
-          key="desktop-rail"
-          sidebarWidth={dockWidth}
-          revealTarget={revealTarget}
-          onRevealConsumed={clearReveal}
-        />
-      ) : null}
-      {overlay && drawerOpen && (
-        <>
-          <div className={styles.backdrop}>
-            <Button
-              variant="quiet"
-              block
-              style={{ height: "100%" }}
-              tabIndex={-1}
-              aria-label="Dismiss sidebar"
-              onClick={closeDrawer}
-            >
-              {null}
-            </Button>
-          </div>
-          <aside data-rail-overlay="" aria-label="Sessions" className={styles.overlay}>
-            <FocusScope trap autoFocus={false} className={styles.drawerBody}>
-              <NavigationChromeProvider value={dismiss}>
-                <Rail
-                  onHide={closeDrawer}
-                  width={clampSidebarWidth(sidebarWidth)}
-                  revealTarget={revealTarget}
-                  onRevealConsumed={clearReveal}
-                  scrollOwner="rail"
-                />
-              </NavigationChromeProvider>
-            </FocusScope>
-          </aside>
-        </>
-      )}
-      {effectiveHidden ? (
-        <div className={CLASS.chipBar} data-rail-chip="" inert={overlay && drawerOpen ? true : undefined}>
-          <EvenerMark testId="collapsed-rail-mark" />
+      <ReducedMotionPresence key={overlay ? "overlay" : "dock"}>
+        {(overlay ? drawerOpen : !hidden) && (
+          <DesktopRailFrame
+            key="desktop-rail"
+            sidebarWidth={overlay ? clampSidebarWidth(sidebarWidth) : dockWidth}
+            revealTarget={revealTarget}
+            onRevealConsumed={clearReveal}
+            drawer={overlay ? { close: closeDrawer, dismiss } : undefined}
+          />
+        )}
+      </ReducedMotionPresence>
+      <div className={CLASS.chipBar} data-rail-chip={effectiveHidden ? "" : undefined}>
+        <EvenerMark testId="collapsed-rail-mark" />
+        {effectiveHidden && !(overlay && drawerOpen) && (
           <IconButton
             data-rail-toggle=""
             label={label}
@@ -244,8 +273,8 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
             onClick={show}
             aria-expanded={overlay ? drawerOpen : undefined}
           />
-        </div>
-      ) : null}
+        )}
+      </div>
     </>
   );
 }

@@ -288,7 +288,21 @@
 }
 .rail .brand {min-height: 52px; padding-left: 4px;}
 .rail .wordmark {font-size: calc(17px * var(--font-scale)); font-weight: 650; letter-spacing: -.035em; text-transform: capitalize;}
-.rail .brand:has(.wordmark) .mark {display: none;}
+/* The desktop shell owns the stationary mark. Keep its place beside the
+   wordmark even at the narrow end of the resize range. */
+.rail[data-desktop-list] .mark {
+  visibility: hidden;
+  width: var(--speaker-avatar-size);
+  height: var(--speaker-avatar-size);
+}
+@container railheader (max-width: 220px) {
+  .rail .wordmark { display: none; }
+}
+@media (any-pointer: coarse) {
+  @container railheader (max-width: 256px) {
+    .rail .wordmark { display: none; }
+  }
+}
 .rail .filterRow input {font-size: var(--font-size-ui); min-height: 32px; border-radius: 6px;}
 .filterBand {
   display: grid;
@@ -524,9 +538,14 @@
 
 .rail[data-desktop-list] .brand {
   padding-left: 3px;
-  min-height: 54px;
+  min-height: calc(var(--space-3) * 2 + var(--space-6));
 }
 
+@media (any-pointer: coarse) {
+  .rail[data-desktop-list] .brand {
+    min-height: calc(var(--space-2) * 2 + var(--tap-min));
+  }
+}
 .rail[data-desktop-list] .filterRow {
   gap: 2px;
   margin-right: -4px;

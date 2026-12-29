@@ -126,7 +126,7 @@ describe("hide / show", () => {
 
     await user.click(screen.getByRole("button", { name: /hide sidebar/i }));
     expect(prefsStore.getState().sidebarHidden).toBe(true);
-    expect(screen.queryByTestId("rail-search")).toBeNull();
+    expect(screen.queryByRole("button", { name: /hide sidebar/i })).toBeNull();
 
     const show = screen.getByRole("button", { name: /show sidebar/i });
     const chipBar = show.closest("[data-rail-chip]");
@@ -264,7 +264,7 @@ describe("resizable width", () => {
     const resized = separator().getAttribute("aria-valuenow");
 
     await user.click(screen.getByRole("button", { name: /hide sidebar/i }));
-    expect(screen.queryByTestId("rail-resize-handle")).toBeNull(); // nothing to resize while hidden
+    expect(screen.queryByRole("separator")).toBeNull(); // nothing to resize while hidden
     await user.click(screen.getByRole("button", { name: /show sidebar/i }));
 
     expect(separator().getAttribute("aria-valuenow")).toBe(resized);
@@ -324,13 +324,16 @@ describe("desktop dock visibility", () => {
         <RailHost />
       </MotionProvider>,
     );
+    const mark = screen.getByTestId("collapsed-rail-mark");
     for (let i = 0; i < 3; i++) {
       const frame = screen.getByRole("complementary", { name: "Sessions" });
-      expect(frame.style.transform).toBe("");
+      expect(frame.contains(mark)).toBe(false);
       fireEvent.click(screen.getByRole("button", { name: /hide sidebar/i }));
-      expect(frame.isConnected).toBe(false);
+      expect(frame.hasAttribute("inert")).toBe(true);
+      expect(screen.getByTestId("collapsed-rail-mark")).toBe(mark);
       fireEvent.click(screen.getByRole("button", { name: /show sidebar/i }));
       expect(screen.getAllByRole("complementary", { name: "Sessions" })).toHaveLength(1);
+      expect(screen.getByTestId("collapsed-rail-mark")).toBe(mark);
     }
   });
 
