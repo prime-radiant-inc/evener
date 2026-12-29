@@ -85,9 +85,8 @@ beforeAll(async () => {
   await import("../panes/session/Session");
   await import("../panes/settings/Settings");
   await import("../panes/spawn/Spawn");
-  // AppShell.tsx now React.lazy()s DockHost itself (Task 7's bundle split -
-  // dockview is dead weight on the mobile path) - pre-warmed for the same
-  // reason as the two panes above.
+  // DockRegion lazy-loads DockHost (dockview is dead weight on the mobile
+  // path) - pre-warmed for the same reason as the two panes above.
   await import("./DockHost");
 
   // Then render each pane once, for the React.lazy half of the cost - see
@@ -507,14 +506,14 @@ async function saveLegacyNestedMainLayout(): Promise<void> {
   resetWorkspaceStoreForTests();
 }
 
-// --- routing -> workspace glue (this task) ---------------------------
+// --- routing -> workspace glue ---------------------------
 
 test("deep-linking to /s/{ref} opens that session pane", async () => {
   window.history.pushState({}, "", "/s/local:ref_abc123");
   installLocationForRoute("local:ref_abc123");
   render(<AppShell client={new FakeClient("ready")} />);
 
-  // The real session pane (wave 4) shows the ref it was opened with while
+  // The real session pane shows the ref it was opened with while
   // loading - proving the deep link actually threaded through openPane
   // into a real dockview panel, not just that urlToPane() parsed the URL
   // correctly in isolation (routing.test.ts already covers that). No
@@ -524,7 +523,7 @@ test("deep-linking to /s/{ref} opens that session pane", async () => {
   // is a lazy-loaded component behind Suspense, so this waits for the pane
   // body's own loading text FIRST (it exists only once Suspense resolves),
   // THEN checks the ref appears in the tab and pane body title. The pane's
-  // status bar now leads with repository location, not another session title.
+  // status bar leads with repository location, not another session title.
   expect(await screen.findByText(/loading transcript/i)).toBeTruthy();
   expect(screen.getAllByText("local:ref_abc123")).toHaveLength(2);
 });
@@ -809,7 +808,7 @@ test("a failed first location read keeps a nested chain's workspace until recove
   expect(workspaceStore.getState().focusedPaneId).toBe(paneFor(grandchild)?.id);
 });
 
-// kata 9r5y: the DockHost first-mount race regression test. React fires
+// The DockHost first-mount race test. React fires
 // child effects before parent effects within a commit, so DockHost's
 // handleReady (called from DockviewReact's own mount effect, a descendant
 // of AppShell) runs BEFORE any plain useEffect in AppShell. handleReady's
@@ -823,24 +822,24 @@ test("a failed first location read keeps a nested chain's workspace until recove
 // The render-phase openRouteAsPane call exists to beat that race: it opens
 // the route's pane during render, before ANY effect fires, so handleReady
 // captures it as a routed pane and re-applies it through replacePrimary
-// (which the "welcome" route is excluded from re-applying - kata eve5 -
-// because welcome is never itself part of a saved layout, so a re-open
-// always resolves to "genuinely new" and would steal focus into a fresh
-// secondary tab). This test pins the race end-to-end through the real
-// AppShell + DockHost: a saved real layout, reloaded at the welcome route,
-// restores exactly that layout with NO spurious welcome tab.
+// (which the "welcome" route is excluded from re-applying because welcome
+// is never itself part of a saved layout, so a re-open always resolves to
+// "genuinely new" and would steal focus into a fresh secondary tab). This
+// test checks the race end-to-end through the real AppShell + DockHost: a
+// saved real layout, reloaded at the welcome route, restores exactly that
+// layout with NO spurious welcome tab.
 //
-// It fails red against the naive "move the open into useEffect" fix:
-// handleReady restores the saved session+doc, then the effect opens
-// welcome into the secondary slot beside them.
-test("kata 9r5y: a reload at the welcome route over a saved layout restores the layout with no spurious welcome tab", async () => {
-  // Phase 1: save a REAL layout - a session in main and a doc in secondary -
+// Moving the open into a useEffect would lose that race: handleReady would
+// restore the saved session+doc, then the effect would open welcome into the
+// secondary slot beside them.
+test("A reload at the welcome route over a saved layout restores the layout with no spurious welcome tab", async () => {
+  // Save a REAL layout - a session in main and a doc in secondary -
   // through the real AppShell/DockHost save path.
   await saveRealSessionLayout();
   // localStorage now holds the saved layout (saveRealSessionLayout asserted
   // it), and resetWorkspaceStoreForTests has reset the in-memory workspace.
 
-  // Phase 2: fresh mount at the welcome route ("/"). Deliberately NOT calling
+  // Fresh mount at the welcome route ("/"). Deliberately NOT calling
   // localStorage.clear() - the whole point is the saved layout is restored,
   // and the welcome route's pane must NOT land alongside it as a spurious
   // extra tab.
@@ -1016,7 +1015,7 @@ test("browser Back and Forward route notifications replace the primary through A
 
 // Rail activation must update the canonical URL as well as the workspace. A
 // direct store-only activation leaves the shell on /settings, so the next
-// Settings click is the same-path navigation the app no longer handles.
+// Settings click is the same-path navigation the app does not handle.
 test("rail activation updates the URL and a later Settings activation returns Settings to main", async () => {
   const user = userEvent.setup();
   window.history.pushState({}, "", "/settings");
@@ -1263,7 +1262,7 @@ test("a restored secondary cascade for the routed nested session is not duplicat
 });
 
 // Closing a deleted session's pane is not enough for the pane the ADDRESS BAR
-// names (kata 1hdc): the route-application effect below re-runs on every
+// names: the route-application effect below re-runs on every
 // workspace change, so a URL still naming the deleted session re-opens a pane
 // for it the instant the rail closes it - "Loading transcript…" forever, for a
 // session whose files are gone. The rail's delete path leaves that dead route
@@ -1424,14 +1423,13 @@ test("navigating from Settings to /new replaces Settings and clears secondary pa
   expect(workspaceStore.getState().mainPane()?.slot).toBe("main");
 });
 
-// A characterization pin for pre-existing glue the 2026-08-16 settings
-// mobile-nav design now depends on: settings' two URL levels (/settings and
-// /settings/{section}) swap the SINGLETON pane's params in place via
-// replacePrimary on every popstate - the pane id never changes, which is
-// exactly why StackHost's focus-keyed back-stack can't see the transition
-// and the pane publishes paneBack instead (see chromeStore.ts). The pane-
-// level halves of this contract are covered red-first in Settings.test.tsx;
-// this covers the routing glue between them.
+// A characterization test for the settings mobile-nav glue: settings' two URL
+// levels (/settings and /settings/{section}) swap the SINGLETON pane's params
+// in place via replacePrimary on every popstate - the pane id never changes,
+// which is exactly why StackHost's focus-keyed back-stack can't see the
+// transition and the pane publishes paneBack instead (see chromeStore.ts). The
+// pane-level halves of this contract are covered in Settings.test.tsx; this
+// covers the routing glue between them.
 test("popstate between settings URL levels updates the singleton pane's params in place", async () => {
   window.history.pushState({}, "", "/settings/storage");
   render(<AppShell client={new FakeClient("ready")} />);
@@ -1643,11 +1641,10 @@ test("a fresh navigation to a held child focuses it when the location read is te
 test("a deferred deep link preserves a restored cascade main and its neighbors", async () => {
   const { cascadeId, secondaryId } = await saveRealCascadeLayout();
 
-  // Phase 2: reload the same deep link with the location read still in
-  // flight - the boot shape a loaded machine produces. The restored cascade
-  // must survive the route's late placement instead of being replaced by a
-  // plain pane of the same session (which discarded every neighboring pane
-  // with it).
+  // Reload the same deep link with the location read still in flight - the
+  // boot shape a loaded machine produces. The restored cascade must survive
+  // the route's late placement instead of being replaced by a plain pane of
+  // the same session.
   resetNavigationStoreForTests();
   navigationStore.setState({ mode: "v3" });
   window.history.pushState({}, "", "/s/local:session-a");
@@ -2035,9 +2032,9 @@ test("a fresh child pathname waits for real location then focuses its existing c
   window.history.pushState({}, "", "/s/local:owner");
   await act(async () => render(<AppShell client={held.client} />));
   expect(workspaceStore.getState().focusedPaneId).toBe(cascadeId);
-  // The cascade column's "Open conversation" link is gone - the column embeds
-  // the conversation directly - so the explicit child conversation pane this
-  // journey needs is seeded through the workspace seam the link once drove.
+  // The cascade column embeds the conversation directly, so the explicit
+  // child conversation pane this journey needs is seeded through the
+  // workspace seam.
   await act(async () => {
     workspaceStore.getState().openPane("session", { ref: "local:child" });
   });
@@ -2128,9 +2125,8 @@ test.each(["transcript", "fallback"] as const)(
     expect(workspaceStore.getState().mainPane()).toBe(main);
     expect(workspaceStore.getState().focusedPaneId).toBe(inspectorId);
     expect(workspaceStore.getState().panes.find((pane) => pane.id === inspectorId)?.slot).toBe("secondary");
-    // The cascade column's "Open conversation" link is gone (the column
-    // embeds the conversation), so the explicit child conversation opens
-    // through the workspace seam the link once drove.
+    // The cascade column embeds the conversation, so the explicit child
+    // conversation opens through the workspace seam.
     await act(async () => {
       workspaceStore.getState().openPane("session", { ref: "local:inspected" });
     });
@@ -2719,21 +2715,21 @@ test("navigating from a 404 straight to a session deep link opens only that pane
 });
 
 test("a saved welcome layout is replaced by a fresh routed primary, which lands focused", async () => {
-  // Phase 1: generate a REAL saved layout at the default route (the
-  // welcome pane). The welcome pane's own addPanel() schedules the debounced
-  // save (addPanel fires onDidLayoutChange - see DockHost.test.tsx's own
-  // probe-verified comment on that), and unmount FLUSHES that pending save
-  // rather than dropping it, so the write has landed by the time unmount()
-  // returns - no waiting out the 400ms debounce on the real clock, which is
-  // what used to make this the slowest test in the file.
+  // Generate a REAL saved layout at the default route (the welcome pane). The
+  // welcome pane's own addPanel() schedules the debounced save (addPanel fires
+  // onDidLayoutChange - see DockHost.test.tsx's own comment on that), and
+  // unmount FLUSHES that pending save rather than dropping it, so the write
+  // has landed by the time unmount() returns - no waiting out the 400ms
+  // debounce on the real clock.
   window.history.pushState({}, "", "/");
   const { unmount } = render(<AppShell client={new FakeClient("ready")} />);
   await findShellLandmark("welcome");
   unmount();
   // Asserting the saved layout actually CONTAINS the welcome pane, not
-  // merely that the key exists: phase 2's whole subject is a saved welcome
-  // layout being replaced by a routed primary, so an empty or degenerate
-  // layout here would leave that assertion passing for the wrong reason.
+  // merely that the key exists: the fresh mount's whole subject is a saved
+  // welcome layout being replaced by a routed primary, so an empty or
+  // degenerate layout here would leave that assertion passing for the wrong
+  // reason.
   const savedPanels = (
     JSON.parse(localStorage.getItem(LAYOUT_KEY) ?? "null") as {
       panels?: Record<string, { params?: { paneType?: string } }>;
@@ -2742,11 +2738,11 @@ test("a saved welcome layout is replaced by a fresh routed primary, which lands 
   expect(Object.values(savedPanels ?? {}).map((p) => p.params?.paneType)).toEqual(["welcome"]);
   resetWorkspaceStoreForTests(); // simulates a fresh page load: in-memory workspace state resets
 
-  // Phase 2: fresh mount at a NEW deep link. Deliberately NOT calling
+  // Fresh mount at a NEW deep link. Deliberately NOT calling
   // localStorage.clear() here, unlike every other test in this file (see
   // beforeEach above, which blinds the rest of the suite to this path) -
-  // the whole point is proving the stale saved welcome layout from phase 1
-  // is replaced by this freshly-routed primary rather than leaving the
+  // the whole point is proving the stale saved welcome layout from the first
+  // mount is replaced by this freshly-routed primary rather than leaving the
   // welcome pane beside it.
   window.history.pushState({}, "", "/s/local:ref_new_session");
   installLocationForRoute("local:ref_new_session");
@@ -2831,7 +2827,7 @@ test("deep-linking to /settings replaces any existing main pane", async () => {
   expect(workspace.panes.find((pane) => pane.slot === "secondary" && pane.type === "settings")).toBeUndefined();
 });
 
-// --- single-pane mode (/thread/{ref} share link, wave 8 T1) -----------
+// --- single-pane mode (/thread/{ref} share link) -----------
 
 test("deep-linking to /thread/{ref} opens the session pane chrome-stripped (rail hidden, marker set)", async () => {
   window.history.pushState({}, "", "/thread/local:ref_shared");
@@ -2846,9 +2842,9 @@ test("deep-linking to /thread/{ref} opens the session pane chrome-stripped (rail
   // /thread/{ref} routes to the SESSION pane (its loading text proves the
   // pane mounted), not the never-URL'd transcript pane.
   expect(await screen.findByText(/loading transcript/i)).toBeTruthy();
-  // The shell root carries the single-pane marker T6 keys its layout off.
+  // The shell root carries the single-pane marker the layout keys off.
   expect(document.querySelector("[data-single-pane]")).not.toBeNull();
-  // The rail chrome (its search/new/settings entry points, floor §2.3) is
+  // The rail chrome (its search/new/settings entry points) is
   // stripped - RailHost isn't rendered at all.
   expect(screen.queryByTestId("rail-search")).toBeNull();
 });
@@ -2880,7 +2876,7 @@ test("the session status bar belongs to its pane with no shell-wide duplicate", 
   expect(column?.contains(await screen.findByTestId("rail-search"))).toBe(false);
 });
 
-// --- settings routing (this task) -------------------------------------
+// --- settings routing -------------------------------------
 
 test("navigating to /settings/{section} shows that section, replacing main settings and removing secondary settings", async () => {
   workspaceStore.setState({
@@ -2988,9 +2984,9 @@ test("navigating from one settings section to another, post-mount, updates the S
   expect(workspaceStore.getState().mainPane()?.id).toBe(initialPaneId);
 });
 
-// --- kata 11ee: spawn singleton refocus must still apply a fresh ?dir= ----
+// --- spawn singleton refocus must still apply a fresh ?dir= ----
 
-test("kata 11ee: navigating to /new?dir= a second time, with the spawn pane already open, still prefills the new dir", async () => {
+test("Navigating to /new?dir= a second time, with the spawn pane already open, still prefills the new dir", async () => {
   window.history.pushState({}, "", "/new?dir=%2Fhome%2Fme%2Fapp");
   render(<AppShell client={new FakeClient("ready")} />);
   // The working directory is a PathField: its closed trigger holds the path as
@@ -3003,7 +2999,7 @@ test("kata 11ee: navigating to /new?dir= a second time, with the spawn pane alre
   // A second /new?dir= navigation (e.g. RailRow's own spawnInProject, for a
   // DIFFERENT project) while the spawn pane is already open and focused -
   // openPane's singleton dedup refocuses the same pane rather than opening
-  // (or remounting) a second one, exactly the shape this kata's own
+  // (or remounting) a second one, exactly the shape the
   // openRouteAsPane -> workspaceStore.openPane("spawn", {}) path produces.
   act(() => {
     window.history.pushState({}, "", "/new?dir=%2Fhome%2Fother");

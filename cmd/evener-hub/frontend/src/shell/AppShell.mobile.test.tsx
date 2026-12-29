@@ -62,9 +62,8 @@ beforeAll(async () => {
   await import("../panes/session/Session");
   await import("../panes/settings/Settings");
   await import("../panes/spawn/Spawn");
-  // AppShell.tsx now React.lazy()s DockHost itself (Task 7's bundle split -
-  // dockview is dead weight on the mobile path) - pre-warmed for the same
-  // reason as the two panes above.
+  // DockRegion lazy-loads DockHost (dockview is dead weight on the mobile
+  // path) - pre-warmed for the same reason as the two panes above.
   await import("./DockHost");
 
   // Then render each pane once, for the React.lazy half of the cost - see
@@ -856,8 +855,8 @@ test.each(["missing", "cycle"])(
 // A /s/{ref} route can remain deferred until the AppWire location read says
 // whether the ref is nested, and no read can resolve inside the first commit.
 // StackHost fills an empty stack with welcome and publishes the focused pane's
-// URL, which used to overwrite the address bar with "/" during exactly that
-// beat: the deep link was gone before the location arrived, and no later
+// URL, which would overwrite the address bar with "/" during exactly that
+// beat: the deep link would be gone before the location arrived, and no later
 // evener/changed push could name it again.
 test("mobile: a /s/{ref} deep link still opens once the tree lands, instead of being overwritten by welcome", async () => {
   navigationStore.setState({ mode: "v3" });
@@ -997,17 +996,17 @@ test("mobile: a session tap places and dismisses before its location read answer
   expect(within(topBar).queryAllByRole("button")).toHaveLength(0);
 });
 
-// --- kata 098n: a /thread share link is not rewritten into /s ------------
+// --- a /thread share link is not rewritten into /s ------------
 
 // A /thread/{ref} share link is a single-pane route: isSinglePaneRoute
 // (singlePane.ts) keys the chrome-stripped layout off the PATHNAME, so the
 // mode survives only as long as the address bar keeps naming it. On mobile
 // StackHost publishes the focused pane's URL, and a session pane serializes
-// back to /s/{ref} - so the share link used to be rewritten out from under
-// the user the moment the routed pane took focus, silently turning
-// single-pane mode off. Desktop never rewrites it (DockHost writes no URL at
-// all), which is the behaviour this pins mobile to.
-test("kata 098n: on mobile a /thread/{ref} share link keeps its URL and its single-pane chrome", async () => {
+// back to /s/{ref} - so the share link would be rewritten out from under the
+// user the moment the routed pane takes focus, silently turning single-pane
+// mode off. Desktop never rewrites it (DockHost writes no URL at all), which
+// is the behaviour this pins mobile to.
+test("On mobile a /thread/{ref} share link keeps its URL and its single-pane chrome", async () => {
   installMobileViewport();
   window.history.pushState({}, "", "/thread/local:s1");
   render(<AppShell client={new FakeClient("ready")} />);
@@ -1024,7 +1023,7 @@ test("kata 098n: on mobile a /thread/{ref} share link keeps its URL and its sing
   expect(screen.queryByRole("button", { name: "Sessions" })).toBeNull();
 });
 
-// --- kata p5w9: one boot, one baseline AppWire navigation read -------------------------
+// --- one boot, one baseline AppWire navigation read -------------------------
 
 // A desktop boot has two consumers of the same navigation snapshot:
 // initNotifications()'s baseline and the rail. Both must share the typed

@@ -286,7 +286,7 @@ describe("sendBatch", () => {
   });
 });
 
-describe("active tab (kata 99yf)", () => {
+describe("active tab", () => {
   // setupBatch hydrates one batch holding `questions` and returns its id.
   async function setupBatch(fake: FakeClient, questions: Array<Record<string, unknown>>): Promise<string> {
     fake.on("thread/read", () => readResponse("ref_a"));
@@ -644,8 +644,8 @@ describe("an answer taken back from the outbox", () => {
 // answered by another client AND a new ask is pending, in one reconcile.
 // Batch ids are disjoint, but the set never reads empty - so an
 // empty-only greeting reset would leave the new questions treated as
-// already-announced: no focus activation, no new-content pill (roborev PR
-// #854). Same-set additions (a sibling batch while one is sending) must
+// already-announced: no focus activation, no new-content pill. Same-set
+// additions (a sibling batch while one is sending) must
 // NOT re-arm - that no-steal contract stands.
 describe("activation epochs", () => {
   function pendingModel(ref: string, items: Array<Record<string, unknown>>) {
