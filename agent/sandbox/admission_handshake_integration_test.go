@@ -16,6 +16,7 @@ import (
 
 	"golang.org/x/sys/unix"
 
+	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/internal/testwait"
 )
 
@@ -24,16 +25,16 @@ import (
 // a process waiting on the block fd never runs, and Admit returns.
 
 // fakeLauncher writes a bubblewrap stand-in that starts a process waiting on
-// the block fd, which creates ran when it reads past the wait. Once that process
-// has written its pid to pidFile, the stand-in does what report says.
+// the block fd, which creates ran when it reads past the wait. The stand-in
+// writes that process's pid to pidFile and then does what report says.
 func fakeLauncher(t *testing.T, report string) (w *Wrapper, ran, pidFile string) {
 	t.Helper()
 	facts := requireRealBwrap(t)
 	dir := t.TempDir()
 	ran, pidFile = filepath.Join(dir, "ran"), filepath.Join(dir, "pid")
 	script := "#!/bin/bash\ninfo=$2 block=$4\n" +
-		"( exec {info}>&-; echo $BASHPID > " + pidFile + "; read -r -u \"$block\" _; touch " + ran + " ) &\n" +
-		"until [ -s " + pidFile + " ]; do sleep 0.01; done\n" +
+		"( exec {info}>&-; read -r -u \"$block\" _; touch " + shellquote.Literal(ran) + " ) &\n" +
+		"echo $! > " + shellquote.Literal(pidFile) + " || exit 1\n" +
 		report + "\n"
 	launcher := filepath.Join(dir, "launcher")
 	if err := os.WriteFile(launcher, []byte(script), 0o755); err != nil {
