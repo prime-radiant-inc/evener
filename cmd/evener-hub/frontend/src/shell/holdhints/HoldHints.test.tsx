@@ -30,27 +30,12 @@ import { resetKeybindingsStoreForTests } from "../../stores/keybindings";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { resetPrefsStoreForTests } from "../../stores/prefs";
 import { AppShell } from "../AppShell";
-import { findShellLandmark } from "../appShellTestUtils";
+import { findShellLandmark, installMobileViewport } from "../appShellTestUtils";
 import { paletteStore } from "../palette/paletteController";
-import { MOBILE_QUERY, resetMobileViewportForTests } from "../useIsMobile";
+import { resetMobileViewportForTests } from "../useIsMobile";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
 import { HoldHints } from "./HoldHints";
 import { HARD_TIMEOUT_MS, HOLD_THRESHOLD_MS, holdHintsStore, resetHoldHintsForTests } from "./holdHintsController";
-
-// CheatsheetOverlay.test.tsx's installMobileViewport, verbatim: the mobile
-// query matches, every other query (the reduced-motion read included) does
-// not.
-function installMobileViewport(): void {
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((media: string) => ({
-      media,
-      matches: media === MOBILE_QUERY,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    })),
-  );
-}
 
 function resetRegistryToDefaults(): void {
   for (const binding of keybindingsRegistry.getState().bindings) {

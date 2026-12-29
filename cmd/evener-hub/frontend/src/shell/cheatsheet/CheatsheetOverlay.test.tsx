@@ -31,27 +31,12 @@ import { keybindingsStore, resetKeybindingsStoreForTests } from "../../stores/ke
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { prefsStore, resetPrefsStoreForTests } from "../../stores/prefs";
 import { AppShell } from "../AppShell";
-import { findShellLandmark } from "../appShellTestUtils";
+import { findShellLandmark, installMobileViewport } from "../appShellTestUtils";
 import { paletteStore } from "../palette/paletteController";
-import { MOBILE_QUERY, resetMobileViewportForTests } from "../useIsMobile";
+import { resetMobileViewportForTests } from "../useIsMobile";
 import { resetWorkspaceStoreForTests } from "../workspace";
 import { CheatsheetOverlay } from "./CheatsheetOverlay";
 import { cheatsheetStore, closeCheatsheet, openCheatsheet } from "./cheatsheetController";
-
-// jsdom's window is desktop-width, so the mobile test installs its own
-// matchMedia: the mobile query matches, every
-// other query does not - appShellTestUtils.tsx's installMobileViewport, verbatim.
-function installMobileViewport(): void {
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((media: string) => ({
-      media,
-      matches: media === MOBILE_QUERY,
-      addEventListener: () => {},
-      removeEventListener: () => {},
-    })),
-  );
-}
 
 function resetRegistryToDefaults(): void {
   for (const binding of keybindingsRegistry.getState().bindings) {
