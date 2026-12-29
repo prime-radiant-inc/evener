@@ -58,30 +58,10 @@ func TestE2E_TurnControlReachesTheSession(t *testing.T) {
 		queuedText    = "EVENER-E2E-QUEUED-TEXT"
 	)
 
-	started, err := clientRequest[appwire.ThreadStartResponse](ctx, client, appwire.MethodThreadStart, appwire.ThreadStartParams{
-		Harness:         "evener",
-		CWD:             stack.workDir,
-		Input:           []appwire.InputItem{{Type: "text", Text: openingPrompt}},
-		Model:           stack.model,
-		LaunchOverrides: &appwire.LaunchConfigLayer{Sandbox: "off"},
-	})
-	if err != nil {
-		t.Fatalf("thread/start: %v", err)
-	}
-	ref := started.Thread.Evener.Ref
-	if ref == "" {
-		t.Fatalf("thread/start returned no evener ref: %+v", started.Thread)
-	}
 	// The daemon is a grandchild process that deliberately outlives the hub,
 	// so killing the hub alone leaks it. Shut the thread down first —
 	// t.Cleanup is LIFO, so this runs before startHubStack's hub kill.
-	t.Cleanup(func() {
-		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancelShutdown()
-		if _, err := clientRequest[appwire.EmptyResponse](shutdownCtx, client, appwire.MethodThreadShutdown, appwire.ThreadShutdownParams{Ref: ref}); err != nil {
-			t.Errorf("thread/shutdown left the daemon running: %v", err)
-		}
-	})
+	ref := startLiveThread(ctx, t, client, stack, openingPrompt)
 
 	// Round 1: held open, so the turn is genuinely in flight while the three
 	// controls fire. This is the state the composer calls "busy".
@@ -193,24 +173,7 @@ func TestE2E_TurnControlReachesAnAgentStartedTurn(t *testing.T) {
 		steerText     = "EVENER-E2E-GOAL-STEER"
 	)
 
-	started, err := clientRequest[appwire.ThreadStartResponse](ctx, client, appwire.MethodThreadStart, appwire.ThreadStartParams{
-		Harness:         "evener",
-		CWD:             stack.workDir,
-		Input:           []appwire.InputItem{{Type: "text", Text: openingPrompt}},
-		Model:           stack.model,
-		LaunchOverrides: &appwire.LaunchConfigLayer{Sandbox: "off"},
-	})
-	if err != nil {
-		t.Fatalf("thread/start: %v", err)
-	}
-	ref := started.Thread.Evener.Ref
-	t.Cleanup(func() {
-		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancelShutdown()
-		if _, err := clientRequest[appwire.EmptyResponse](shutdownCtx, client, appwire.MethodThreadShutdown, appwire.ThreadShutdownParams{Ref: ref}); err != nil {
-			t.Errorf("thread/shutdown left the daemon running: %v", err)
-		}
-	})
+	ref := startLiveThread(ctx, t, client, stack, openingPrompt)
 
 	// Settle the opening turn, so what starts the next one is the goal's own
 	// idle kick and not a client mutation.
@@ -307,24 +270,7 @@ func TestE2E_TurnControlReachesANotificationTurn(t *testing.T) {
 	const releaseName = "release-the-job"
 	releasePath := filepath.Join(stack.workDir, releaseName)
 
-	started, err := clientRequest[appwire.ThreadStartResponse](ctx, client, appwire.MethodThreadStart, appwire.ThreadStartParams{
-		Harness:         "evener",
-		CWD:             stack.workDir,
-		Input:           []appwire.InputItem{{Type: "text", Text: "EVENER-E2E-NOTIFICATION-OPENING"}},
-		Model:           stack.model,
-		LaunchOverrides: &appwire.LaunchConfigLayer{Sandbox: "off"},
-	})
-	if err != nil {
-		t.Fatalf("thread/start: %v", err)
-	}
-	ref := started.Thread.Evener.Ref
-	t.Cleanup(func() {
-		shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancelShutdown()
-		if _, err := clientRequest[appwire.EmptyResponse](shutdownCtx, client, appwire.MethodThreadShutdown, appwire.ThreadShutdownParams{Ref: ref}); err != nil {
-			t.Errorf("thread/shutdown left the daemon running: %v", err)
-		}
-	})
+	ref := startLiveThread(ctx, t, client, stack, "EVENER-E2E-NOTIFICATION-OPENING")
 
 	// Round 1: launch a background job that waits on a file that does not exist
 	// yet. Round 2: end the turn, so the session is idle when the job finishes.
