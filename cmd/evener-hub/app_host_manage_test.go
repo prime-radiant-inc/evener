@@ -1320,6 +1320,12 @@ func writeSideHostConfig(t *testing.T, configPath string) *hostreg.Registry {
 // after the commit point is reported as a committed-with-teardown-failure with
 // the seam named, and recovery is forward (retry the teardown / re-apply),
 // never a restore of the prior bytes".
+// This test pins that the committed removal's remnant carries the removed
+// incarnation's pinned pair — the identity `teardown-retry` validates against,
+// never the registry's current values. This test also pins the remnant's
+// durability: a boot over the file the failed removal wrote reads the same
+// open remnant back, with its pinned target and cleanup handle intact — "the
+// disk wins" (spec §6).
 func TestHostManageRemoveCommitsWithRemnantWhenLiveTeardownFails(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "hub.toml")
@@ -1432,46 +1438,6 @@ func TestHostManageRemoveCommitsWithRemnantWhenLiveTeardownFails(t *testing.T) {
 		t.Fatal("Add over the restarted fence succeeded")
 	} else if data, ok := wireData(err).(appwire.RemnantOpenErrorData); !ok || data.RemnantID != arm.RemnantID {
 		t.Fatalf("Add refusal = %v, want remnant-open naming %q", err, arm.RemnantID)
-	}
-}
-
-// TestHostManageRemoveRemnantKeepsThePinnedIdentity pins that the committed
-// removal's remnant carries the removed incarnation's pinned pair — the identity
-// `teardown-retry` validates against, never the registry's current values.
-func TestHostManageRemoveRemnantKeepsThePinnedIdentity(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	// The manager has no registry of its own, so the removal's live teardown
-	// can never complete and the removal commits with a remnant.
-	sideHosts := writeSideHostConfig(t, configPath)
-	manager := sshconn.New(nil, sshconn.Options{})
-	t.Cleanup(func() { _ = manager.Close() })
-	m := newHubHostManager(appsource.NewRegistry(), manager, hubcore.WebConfig{}, configPath, sideHosts, nil)
-
-	before, ok := m.cfg.hosts.Get("side")
-	if !ok || !completeIdentity(before) {
-		t.Fatalf("the boot left no complete live identity: %+v", before)
-	}
-	result, err := m.RemoveResult(context.Background(), removeRequest(t, m, "side"))
-	if err != nil {
-		t.Fatalf("Remove = %v", err)
-	}
-	arm := result.HostMutationTeardownFailureRemoved
-	if arm == nil {
-		t.Fatalf("Remove = %+v, want the teardown-failure arm", result)
-	}
-	remnant, ok := m.cfg.store.remnantByID(arm.RemnantID)
-	if !ok {
-		t.Fatalf("no durable remnant %q", arm.RemnantID)
-	}
-	if remnant.Generation != before.Generation || remnant.IncarnationID != before.IncarnationID ||
-		remnant.PendingTeardown.Generation != before.Generation ||
-		remnant.PendingTeardown.IncarnationID != before.IncarnationID {
-		t.Fatalf("remnant = %+v, want the pinned pair %d/%s", remnant, before.Generation, before.IncarnationID)
-	}
-	if remnant.CleanupHandle.Generation != before.Generation ||
-		remnant.CleanupHandle.IncarnationID != before.IncarnationID {
-		t.Fatalf("cleanup handle = %+v, want the pinned identity", remnant.CleanupHandle)
 	}
 }
 
@@ -1905,65 +1871,6 @@ func TestHostManageRemoveWindowFencesTheNameAndKeepsConcurrentCommits(t *testing
 		t.Fatalf("re-Add after the removal finished: %v", err)
 	}
 	assertHubTOMLHostNames(t, pr.configPath, "keep", "other", "side")
-}
-
-// TestHostManageRemoveRollbackKeepsTheLiveIdentity pins the property roborev
-// round 7's rollback finding asks for, on the branch it names: a compensated
-// removal leaves the live entry's whole (generation, incarnation id, presence
-// epoch) triple exactly as it was, and hub.toml's records and the store row stay
-// that same triple. Compensation touches the store row and the file only — no
-// rollback path re-applies a captured entry through the registry's minting
-// methods (Add/Update), which would mint a fresh identity there while the
-// restored file kept the old triple. If such a re-apply were ever introduced,
-// this test would fail on the mismatched triple.
-// TestHostManageRemoveRemnantIsDurableAcrossRestart pins the remnant's
-// durability: a boot over the file the failed removal wrote reads the same
-// open remnant back, with its pinned target and cleanup handle intact — "the
-// disk wins" (spec §6).
-func TestHostManageRemoveRemnantIsDurableAcrossRestart(t *testing.T) {
-	dir := t.TempDir()
-	configPath := filepath.Join(dir, "hub.toml")
-	// The manager has no registry of its own, so the removal's live teardown
-	// can never complete and the removal commits with a remnant.
-	sideHosts := writeSideHostConfig(t, configPath)
-	manager := sshconn.New(nil, sshconn.Options{})
-	t.Cleanup(func() { _ = manager.Close() })
-	m := newHubHostManager(appsource.NewRegistry(), manager, hubcore.WebConfig{}, configPath, sideHosts, nil)
-	before, ok := m.cfg.hosts.Get("side")
-	if !ok || !completeIdentity(before) {
-		t.Fatalf("the boot left no complete live identity: %+v", before)
-	}
-	result, err := m.RemoveResult(context.Background(), removeRequest(t, m, "side"))
-	if err != nil {
-		t.Fatalf("Remove = %v", err)
-	}
-	arm := result.HostMutationTeardownFailureRemoved
-	if arm == nil {
-		t.Fatalf("Remove = %+v, want the teardown-failure arm", result)
-	}
-
-	// The next boot reads the durable records: the tombstone, the receipt, and
-	// the open remnant with the pinned identity the commit staged.
-	restarted := bootHostManager(t, configPath)
-	remnant, ok := restarted.cfg.store.remnantByID(arm.RemnantID)
-	if !ok || !remnant.open() {
-		t.Fatalf("the restarted manager lost remnant %q: %+v", arm.RemnantID, remnant)
-	}
-	if remnant.Generation != before.Generation || remnant.IncarnationID != before.IncarnationID {
-		t.Fatalf("remnant = %+v, want the pinned pair %d/%s", remnant, before.Generation, before.IncarnationID)
-	}
-	if _, tombstoned := restarted.cfg.store.tombstoneSnapshot()["side"]; !tombstoned {
-		t.Fatal("the restarted manager lost the removal's tombstone")
-	}
-	// The fence is live on the restarted manager too: the name is tombstone-only
-	// and its fence answers `remnant-open`, never not-found.
-	if _, err := restarted.AddResult(context.Background(), appwire.HostAddParams{
-		Entry: appwire.HostEntry{Name: "side", Address: "x.example"},
-	}); err == nil {
-		t.Fatal("Add over the restarted fence succeeded")
-	} else if data, ok := wireData(err).(appwire.RemnantOpenErrorData); !ok || data.RemnantID != arm.RemnantID {
-		t.Fatalf("Add refusal = %v, want remnant-open naming %q", err, arm.RemnantID)
-	}
 }
 
 // wireData returns a wire error's data, or nil when err is not one.
