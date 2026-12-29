@@ -156,8 +156,9 @@ hydration, replay, page merging and derived caches. Absent metadata does not pro
 either an author or inheritance. See
 [original transcript authors](history-content.md#original-transcript-authors).
 
-For [automatic session names](../internals/session-auto-naming.md), **S09** validates and
-saves the title. **S06** refreshes that session’s history row when the roster
+For [automatic session names](../internals/session-auto-naming.md), **S09**
+checks [title precedence and compaction freshness](../../agent/session_namer.go)
+before saving a result. **S06** refreshes that session’s history row when the roster
 observes a name change, even if the session stays idle. Until history indexes
 a new session, including one created by Clear, the sidebar uses its live name.
 Renaming a live session goes to its daemon, which announces the title to every
@@ -606,10 +607,16 @@ priced request and original inputs for fallback. The session retains
 list, deferred schemas, byte count and generation as one
 [advertisement](../../agent/tool_advertisement.go).
 [External turns](../../agent/tools_only.go) share tools without a native run.
+S18's [skill reload receipts](../../agent/session_skill_compaction.go) keep
+handoffs in delivery order across compaction, failed saves and restore.
 The [notes store](../../agent/notes_state.go) publishes saved notes and links
 together. The [mutation journal](../../agent/internal/mutationstore) remains
 the source of the human note. [Session projection](../../agent/session_notes_projection.go)
 serializes a render with edits and appends it to history when it changes.
+
+S12 uses the same [role grant](../../agent/subagents.go) to list delegate
+tools and start a child. Its [drain policy](../../agent/session_jobtree_drain.go)
+can stop waiting for a stalled run without skipping its successor.
 
 S12 refuses wait-shaped actions at the tool boundary: a repeat `job_status` on
 an unchanged running target and a sleep-only `shell` command return a

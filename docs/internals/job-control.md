@@ -760,6 +760,14 @@ notices, pending watch sends, delegate attention, and active children
 throughout the live tree. A forwarded record alone cannot keep an
 ancestor waiting. Skip stopped or abandoned branches.
 
+[`delegateDrainPolicy`](../../agent/session_jobtree_drain.go) waits two
+grace windows before giving up on a stalled delegate run. The first starts
+at the recorded Stop request. Without a Stop, it starts when the parent
+drains after a final answer, and productive work restarts it. A quiet yield
+leaves that clock off. Delivering a notification turn restarts the second
+window. Each drain tracks its own windows. A decision to stop waiting
+persists across drains but applies only to that run, never its successor.
+
 The drain can batch completions into an `EntryNotification` turn.
 Its nonempty result can replace the earlier answer. Scan again for
 work that turn started. A native delegate can likewise replace a
