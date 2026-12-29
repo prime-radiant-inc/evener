@@ -1044,26 +1044,19 @@ func (s *Session) priceRoundRoute(profile *provider.Profile, req llm.Request) ro
 // delivery whose tool-results turn sits before the anchor, since the delta never
 // carried it.
 func (s *Session) planResponsesContinuation(ctx context.Context, profile *provider.Profile, route roundRoute, req llm.Request, historyTurns []schema.Turn, stream bool, heldDropped bool) (llm.Request, []llm.Message, []schema.Turn) {
-	if heldDropped {
-		// A projection that kept a held row out is a nonstandard view of the
-		// resident history: no stored exchange matches its prefix, and the
-		// state its own exchange would store is missing turns the resident
-		// history keeps. It must not continue from an anchor, and the
-		// exchange it settles must not become one — dispatch full-history
-		// with no continuation metadata, so the response turn records no
-		// anchor fingerprint and no later request continues from it.
+	// A projection that kept a held row out is a nonstandard view of the
+	// resident history: no stored exchange matches its prefix, and the state
+	// its own exchange would store is missing turns the resident history
+	// keeps. It must not continue from an anchor, and the exchange it settles
+	// must not become one — dispatch full-history with no continuation
+	// metadata, so the response turn records no anchor fingerprint and no later
+	// request continues from it.
+	if !responsesContinuationPlanningAllowed(s.cfg.OpenAIResponsesContinuation, heldDropped) {
 		if req.HistoryMode == "" {
 			req.HistoryMode = llm.HistoryModeFullHistory
 		}
 		return req, nil, nil
 	}
-	if llm.ResponsesContinuationMode(strings.TrimSpace(s.cfg.OpenAIResponsesContinuation)) != llm.ResponsesContinuationAuto {
-		if req.HistoryMode == "" {
-			req.HistoryMode = llm.HistoryModeFullHistory
-		}
-		return req, nil, nil
-	}
-
 	registry := s.responsesContinuationSupportRegistry()
 	if !responsesContinuationRegistryHasEnabledSupport(registry) {
 		if req.HistoryMode == "" {
@@ -1085,19 +1078,12 @@ func (s *Session) planResponsesContinuation(ctx context.Context, profile *provid
 		req.HistoryMode = llm.HistoryModeFullHistory
 		return route.withInputEstimate(req), nil, nil
 	}
-	support := llm.ResponsesContinuationSupportFor(registry, plan.EndpointFamily)
-	decision := llm.DecideResponsesContinuationForRequest(
-		llm.ResponsesContinuationAuto,
-		support,
-		req,
-	)
+	support, decision := responsesContinuationPlanDecision(registry, req, plan)
 	if decision.HistoryMode != llm.HistoryModeResponsesDelta {
 		req.HistoryMode = llm.HistoryModeFullHistory
 		return route.withInputEstimate(req), nil, nil
 	}
-	if !plan.ContinuationStorageAllowed &&
-		support.StorageShapeProven &&
-		plan.StoragePolicyLabel == llm.ResponsesStoragePolicyPublicOpenAINoStore {
+	if responsesContinuationStorageOverrideNeeded(plan, support) {
 		storedReq, _ := llm.ApplyResponsesContinuationStoreOverride(req, llm.ResponsesStoragePolicyPublicOpenAIStore)
 		storedPlan, err := s.client.PlanResponsesContinuation(ctx, storedReq)
 		if err == nil && storedPlan.ContinuationStorageAllowed {
@@ -1114,57 +1100,21 @@ func (s *Session) planResponsesContinuation(ctx context.Context, profile *provid
 	// actually planned against.
 	boundary := responsesContinuationBoundaryIdentity(historyTurns)
 	if s.responsesContinuationDisabledForPlan(req, plan, stream) {
-		return responsesContinuationFullHistoryRequestForPlan(route, req, plan, boundary), nil, nil
+		return route.withInputEstimate(responsesContinuationFullHistoryRequestForPlan(req, plan, boundary)), nil, nil
 	}
 
-	reservation := reserveResponsesContinuationHistoryBase(historyTurns)
-	historyCurrent := responsesContinuationHistoryBaseStillCurrent(reservation, historyTurns)
-	if s.cfg.testOnly.responsesContinuationHistoryCurrentFunc != nil {
-		historyCurrent = s.cfg.testOnly.responsesContinuationHistoryCurrentFunc(reservation, historyTurns)
-	}
-	if !historyCurrent {
+	if !responsesContinuationHistoryStillCurrent(historyTurns, s.cfg.testOnly.responsesContinuationHistoryCurrentFunc) {
 		req.HistoryMode = llm.HistoryModeFullHistory
 		return route.withInputEstimate(req), nil, nil
 	}
 
-	candidate, anchorDecision := selectResponsesContinuationAnchorCandidate(s.configSnapshot(), historyTurns)
-	if anchorDecision.HistoryMode == llm.HistoryModeResponsesDelta &&
-		responsesContinuationCandidateMatchesPlan(candidate, plan) {
-		fullHistory := append([]llm.Message(nil), req.Messages...)
-		req, _ = llm.ApplyResponsesContinuationStoreOverride(req, plan.StoragePolicyLabel)
-		req.HistoryMode = llm.HistoryModeResponsesDelta
-		req.PreviousResponseID = strings.TrimSpace(candidate.Turn.ResponseID)
-		req.Messages = s.projectToolResultMediaFor(profile, responsesContinuationDeltaMessages(req.Messages, candidate.Delta))
-		req.Continuation = &llm.ContinuationMetadata{
-			PreviousResponseIDHash:  candidate.Turn.ResponseIDHash,
-			AnchorTurnIndex:         candidate.TurnIndex,
-			DeltaTurnCount:          len(candidate.Delta),
-			DeltaTurnKinds:          responsesContinuationTurnKinds(candidate.Delta),
-			EndpointFamily:          string(plan.EndpointFamily),
-			RequestFingerprint:      plan.RequestFingerprint,
-			ContextMarker:           responseContextMarkerV2,
-			ContextBoundary:         boundary,
-			StoragePolicyLabel:      plan.StoragePolicyLabel,
-			StorageScopeFingerprint: plan.StorageScopeFingerprint,
-		}
-		return route.withInputEstimate(req), fullHistory, candidate.Delta
+	req, fullHistory, deltaTurns := responsesContinuationRequestForPlan(s.configSnapshot(), req, plan, historyTurns, boundary)
+	if req.HistoryMode == llm.HistoryModeResponsesDelta {
+		req.Messages = s.projectToolResultMediaFor(profile, req.Messages)
+		return route.withInputEstimate(req), fullHistory, deltaTurns
 	}
 
-	return responsesContinuationFullHistoryRequestForPlan(route, req, plan, boundary), nil, nil
-}
-
-func responsesContinuationFullHistoryRequestForPlan(route roundRoute, req llm.Request, plan llm.ResponsesContinuationPlan, boundary string) llm.Request {
-	req, _ = llm.ApplyResponsesContinuationStoreOverride(req, plan.StoragePolicyLabel)
-	req.HistoryMode = llm.HistoryModeFullHistory
-	req.Continuation = &llm.ContinuationMetadata{
-		EndpointFamily:          string(plan.EndpointFamily),
-		RequestFingerprint:      plan.RequestFingerprint,
-		ContextMarker:           responseContextMarkerV2,
-		ContextBoundary:         boundary,
-		StoragePolicyLabel:      plan.StoragePolicyLabel,
-		StorageScopeFingerprint: plan.StorageScopeFingerprint,
-	}
-	return route.withInputEstimate(req)
+	return route.withInputEstimate(req), nil, nil
 }
 
 func (s *Session) applyResponsesContinuationShadowEstimate(route roundRoute, req llm.Request) llm.Request {
@@ -1246,13 +1196,6 @@ func (s *Session) attachFullHistoryInputEstimate(req llm.Request, history []sche
 		req.FullHistoryInputTokensEstimate = estimate
 	}
 	return req
-}
-
-func responsesContinuationCandidateMatchesPlan(candidate responsesContinuationAnchorCandidate, plan llm.ResponsesContinuationPlan) bool {
-	return strings.TrimSpace(candidate.Turn.ResponseID) != "" &&
-		candidate.Turn.ResponseRequestFingerprint == plan.RequestFingerprint &&
-		candidate.Turn.ResponseStorageScopeFingerprint == plan.StorageScopeFingerprint &&
-		candidate.Turn.ResponseContextMarker == responseContextMarkerV2
 }
 
 func responsesContinuationDeltaMessages(base []llm.Message, deltaTurns []schema.Turn) []llm.Message {
@@ -1462,68 +1405,21 @@ func (s *Session) responsesContinuationSupportRegistry() map[llm.ResponsesEndpoi
 	return llm.DefaultResponsesContinuationSupportRegistry()
 }
 
-type responsesContinuationDisabledKey struct {
-	Provider                string
-	Model                   string
-	EndpointFamily          string
-	StorageScopeFingerprint string
-	StoragePolicyLabel      string
-	Stream                  bool
-}
-
-func responsesContinuationDisabledKeyForPlan(req llm.Request, plan llm.ResponsesContinuationPlan, stream bool) responsesContinuationDisabledKey {
-	return responsesContinuationDisabledKey{
-		Provider:                strings.TrimSpace(req.Provider),
-		Model:                   strings.TrimSpace(req.Model),
-		EndpointFamily:          strings.TrimSpace(string(plan.EndpointFamily)),
-		StorageScopeFingerprint: strings.TrimSpace(plan.StorageScopeFingerprint),
-		StoragePolicyLabel:      strings.TrimSpace(plan.StoragePolicyLabel),
-		Stream:                  stream,
-	}
-}
-
-func responsesContinuationDisabledKeyForMetadata(req llm.Request, meta *llm.ContinuationMetadata, stream bool) responsesContinuationDisabledKey {
-	if meta == nil {
-		return responsesContinuationDisabledKey{}
-	}
-	return responsesContinuationDisabledKey{
-		Provider:                strings.TrimSpace(req.Provider),
-		Model:                   strings.TrimSpace(req.Model),
-		EndpointFamily:          strings.TrimSpace(meta.EndpointFamily),
-		StorageScopeFingerprint: strings.TrimSpace(meta.StorageScopeFingerprint),
-		StoragePolicyLabel:      strings.TrimSpace(meta.StoragePolicyLabel),
-		Stream:                  stream,
-	}
-}
-
 func (s *Session) responsesContinuationDisabledForPlan(req llm.Request, plan llm.ResponsesContinuationPlan, stream bool) bool {
 	key := responsesContinuationDisabledKeyForPlan(req, plan, stream)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.responsesContinuationDisabled[key]
+	return s.responsesContinuation.rejected(key)
 }
 
 func (s *Session) disableResponsesContinuationForRequest(req llm.Request, stream bool) {
-	key := responsesContinuationDisabledKeyForMetadata(req, req.Continuation, stream)
-	if key.Provider == "" || key.Model == "" || key.EndpointFamily == "" ||
-		key.StorageScopeFingerprint == "" || key.StoragePolicyLabel == "" {
+	key, ok := responsesContinuationDisabledKeyForRequest(req, stream)
+	if !ok {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.responsesContinuationDisabled == nil {
-		s.responsesContinuationDisabled = map[responsesContinuationDisabledKey]bool{}
-	}
-	s.responsesContinuationDisabled[key] = true
-}
-
-func responsesContinuationRegistryHasEnabledSupport(registry map[llm.ResponsesEndpointFamily]llm.ResponsesContinuationSupport) bool {
-	for _, support := range registry {
-		if support.Enabled {
-			return true
-		}
-	}
-	return false
+	s.responsesContinuation.reject(key)
 }
 
 // handleModelError reacts to a failed model call. It returns retry=true when the
@@ -2734,83 +2630,6 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 		}
 	}
 	return withPreviews(modelResp), req, attempt, usedProfile, nil
-}
-
-func shouldRetryResponsesContinuationAsFullHistory(req llm.Request, err error) bool {
-	if req.HistoryMode != llm.HistoryModeResponsesDelta {
-		return false
-	}
-	if strings.TrimSpace(req.PreviousResponseID) == "" {
-		return false
-	}
-	// An unhealthy verdict settles the round from any group (spec: component 2),
-	// and the recovery re-call is another full retry group against the endpoint
-	// RetryStream just indicted. Checked before the llm.Error match because the
-	// verdict unwraps to its last attempt error, so an anchor-missing attempt
-	// error would otherwise be read straight through the verdict.
-	if _, ok := errors.AsType[*llm.ProviderUnhealthyError](err); ok {
-		return false
-	}
-	var llmErr llm.Error
-	if !errors.As(err, &llmErr) {
-		return false
-	}
-	code := strings.ToLower(strings.TrimSpace(llmErr.ErrorCode()))
-	if code == "previous_response_not_found" {
-		return true
-	}
-	message := strings.ToLower(strings.TrimSpace(llmErr.Error()))
-	return (strings.Contains(message, "previous_response") && strings.Contains(message, "not found")) ||
-		(strings.Contains(message, "previous response") && (strings.Contains(message, "not found") || strings.Contains(message, "expired")))
-}
-
-// responsesContinuationFullHistoryFallbackRequest rebuilds the delta request as
-// the full history the round kept for it, for the one retry a rejected anchor
-// earns. route is priced for the request it builds: both its history and its
-// tool list change with the rebuild.
-func responsesContinuationFullHistoryFallbackRequest(route roundRoute, req llm.Request, fullHistory []llm.Message) llm.Request {
-	fallbackReq := req
-	fallbackReq.HistoryMode = llm.HistoryModeFullHistoryFallback
-	fallbackReq.Messages = append([]llm.Message(nil), fullHistory...)
-	fallbackReq.MaxTokens = nil
-	fallbackReq.InputTokensEstimate = 0
-	fallbackReq.PreviousResponseID = ""
-	fallbackReq.ConversationID = ""
-	fallbackReq.Continuation = nil
-	return route.withFullHistoryInputEstimate(fallbackReq)
-}
-
-// responsesContinuationModelFallbackRequest un-anchors a request for a
-// different model. A continuation delta can be relabeled as full history only
-// when the round retained that full history; otherwise it refuses construction.
-// The returned request carries res's identity and the round's full history,
-// unpriced: a fallback that projects the messages for its own target would
-// waste an estimate taken here, so the caller prices it once, after those
-// projections.
-func responsesContinuationModelFallbackRequest(res registry.Resolved, req llm.Request, fullHistory []llm.Message) (llm.Request, bool) {
-	if req.HistoryMode == llm.HistoryModeResponsesDelta && len(fullHistory) == 0 {
-		return llm.Request{}, false
-	}
-	fallbackReq := req
-	// The request now belongs to the fallback's row, so it carries that row's
-	// identity before anything prices it: the estimator reads the names a request
-	// carries alongside the resolved row, and the primary's names would decide a
-	// media family or a name-based thinking rule the fallback never speaks.
-	fallbackReq.Provider = res.Instance
-	fallbackReq.Model = res.ModelID
-	fallbackReq.HistoryMode = llm.HistoryModeFullHistory
-	if len(fullHistory) > 0 {
-		fallbackReq.Messages = append([]llm.Message(nil), fullHistory...)
-	}
-	fallbackReq.MaxTokens = nil
-	// Both shadows describe the primary's request, so neither may ride a request
-	// rebuilt for another row: the caller stamps its own.
-	fallbackReq.InputTokensEstimate = 0
-	fallbackReq.FullHistoryInputTokensEstimate = 0
-	fallbackReq.PreviousResponseID = ""
-	fallbackReq.ConversationID = ""
-	fallbackReq.Continuation = nil
-	return fallbackReq, true
 }
 
 // responsesContinuationFallbackRequest builds the request one fallback model

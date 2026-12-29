@@ -92,7 +92,7 @@ var sessionFieldOwners = map[string]string{
 	"workMillis": "metadata", "turnStartedAt": "conversation", "lastTurnEndedAt": "metadata", "lastMessage": "metadata",
 	"turnBoundaries": "conversation", "turnBaselineCaptured": "conversation", "turnInputCarriesImages": "conversation", "history": "conversation",
 	"historyRevision": "conversation", "recorder": "transcript", "newestPublishedFoldRevision": "transcript",
-	"responsesContinuationDisabled": "models", "hydration": "transcript", "requestMeasurement": "execution", "currentRoundRecorder": "execution",
+	"responsesContinuation": "models", "hydration": "transcript", "requestMeasurement": "execution", "currentRoundRecorder": "execution",
 	"salvagedTurnRound": "execution", "fork": "identity", "reg": "tools", "closeDrainWarnings": "events", "lockTracer": "identity",
 	"closeDrainHooksWG": "events", "inbox": "steering",
 	"activeProvenance": "conversation", "completedInputProvenance": "conversation", "unrenewedSessionMessageIDs": "conversation",
