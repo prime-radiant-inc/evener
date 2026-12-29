@@ -3,7 +3,7 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, renderHook } from "@testing-library/react";
 import { IDBFactory } from "fake-indexeddb";
 import { lazy } from "react";
-import { afterAll, afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, expect, test, vi } from "vitest";
 import { appliedReceipt } from "../../mutationReceiptTestUtils";
 import { ALL_CAPABILITIES as CAPS } from "../../threadTestUtils";
 import "../../panes/sessionPanels";
@@ -17,7 +17,6 @@ import {
 } from "@evener/appwire-client";
 import { flushPendingTurnsProjectionForTests } from "../../panes/session/composer/queue/testing/flushPendingTurnsProjection";
 import { resetFindRequestsForTests, useFindRequest } from "../../panes/session/find/findRequest";
-import { installLocalStorage, MemoryStorage } from "../../storageTestUtils";
 import { useCommandCatalog } from "../../stores/commandCatalog";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
@@ -63,10 +62,6 @@ afterAll(
     component: lazy(() => Promise.resolve({ default: () => null })),
   }),
 );
-
-beforeAll(() => {
-  installLocalStorage(new MemoryStorage());
-});
 
 const NO_CAPS: ThreadCapabilities = {
   send: false,
