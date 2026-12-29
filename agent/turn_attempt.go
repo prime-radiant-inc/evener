@@ -208,7 +208,9 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		// A speculative document strip this attempt never dispatched cannot
 		// have resolved anything; restore the payload before another
 		// recovery branch runs (#4465).
-		s.rollbackSpeculativeToolResultDocuments()
+		s.mu.Lock()
+		s.mediaReplay.rollbackSpeculatedDocuments()
+		s.mu.Unlock()
 		if run.claimLocalAdmissionCompaction(prepareErr, s.contextMgr != nil) {
 			s.emit(warningDataFromError(
 				"Local context admission failed; compacting context and retrying", prepareErr))
@@ -222,7 +224,9 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 	if err == nil {
 		// A speculative document strip whose retry succeeded was the fix:
 		// keep those payloads out of later requests (#4465).
-		s.commitSpeculativeToolResultDocuments()
+		s.mu.Lock()
+		s.mediaReplay.commitSpeculatedDocuments()
+		s.mu.Unlock()
 		if abortErr := errors.Join(s.abortResponseProcessing(ctx), sessionLifecycleFault(ctx, "abort_after_model")); abortErr != nil {
 			return false, abortErr
 		}
@@ -232,7 +236,9 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		// The attempt carrying a speculative strip failed, so the strip did
 		// not resolve the error: restore the payload before any recovery
 		// branch below, including compaction (#4465).
-		s.rollbackSpeculativeToolResultDocuments()
+		s.mu.Lock()
+		s.mediaReplay.rollbackSpeculatedDocuments()
+		s.mu.Unlock()
 		if run.claimLocalAdmissionCompaction(err, s.contextMgr != nil) {
 			s.emit(warningDataFromError(
 				"Local context admission failed; compacting context and retrying", err))
@@ -250,7 +256,9 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 			s.mu.Lock()
 			s.clearPendingToolPreviewsLocked()
 			s.mu.Unlock()
-			s.speculateRejectedToolResultDocuments(ids)
+			s.mu.Lock()
+			s.mediaReplay.speculateDocuments(ids)
+			s.mu.Unlock()
 			s.emit(bareWarningDataFromError(
 				"Provider rejected the request size for a tool-result document — retrying without the document payload", err))
 			s.resetCommunicatePreviews(run.communicatePreviewCalls)
@@ -283,7 +291,9 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 			s.mu.Lock()
 			s.clearPendingToolPreviewsLocked()
 			s.mu.Unlock()
-			s.speculateRejectedToolResultDocuments(ids)
+			s.mu.Lock()
+			s.mediaReplay.speculateDocuments(ids)
+			s.mu.Unlock()
 			s.emit(bareWarningDataFromError(
 				"Context length exceeded with tool-result documents — retrying without the document payload", err))
 			s.resetCommunicatePreviews(run.communicatePreviewCalls)

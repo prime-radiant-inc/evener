@@ -227,31 +227,9 @@ type Session struct {
 	// longer validate against the new profile). Nil until a switch drops any.
 	// The model-switch marker surfaces it as a warning line.
 	lastDroppedModelFallbacks []string
-	// rejectedToolResultDocuments holds tool-call IDs whose document payload a
-	// provider rejected. Request assembly omits those bytes for the rest of the
-	// session (the transcript keeps them); the rejection recovery adds the IDs
-	// and retries once. Guarded by mu.
-	rejectedToolResultDocuments map[string]struct{}
-	// evictedToolResultImages holds tool-call IDs whose image payload Evener
-	// evicted to fit a provider's per-request image cap (#8569). Request
-	// assembly omits those bytes silently (keeping the tool result's text and
-	// transcript bytes intact) without marking them as delivery failures.
-	// Guarded by mu.
-	evictedToolResultImages map[string]struct{}
-	// pendingToolResultDocuments holds tool-call IDs a speculative document
-	// recovery stripped from the retry before the provider named a document.
-	// A successful retry promotes them to rejectedToolResultDocuments; a failed
-	// retry rolls them back, so an unrelated invalid request cannot suppress a
-	// document the provider accepted (#4465). Guarded by mu.
-	pendingToolResultDocuments map[string]struct{}
-	// nativeImageUnsupported latches (provider, model) pairs after a 4xx
-	// unsupported-image rejection; describedToolResultImages tracks tool-call
-	// IDs already steered by the vision side-channel. Both guarded by mu.
-	nativeImageUnsupported    map[nativeImageUnsupportedKey]bool
-	describedToolResultImages map[string]struct{}
-	// A rejected user attachment affects history replay, not tool delivery.
-	// Guarded by mu.
-	rejectedUserImages map[nativeImageUnsupportedKey]bool
+	// mediaReplay owns per-call and per-model media omission and replay
+	// decisions. Guarded by mu.
+	mediaReplay mediaReplay
 	// httpClient issues the web_fetch HTTP GET. Nil means the production default
 	// (http.DefaultClient); tests set it on their own session to serve a fabricated
 	// response through an injected transport without touching the network.
@@ -2228,11 +2206,6 @@ func (s *Session) SetVisionModel(ref string) error {
 	s.emit(events.VisionModelChangedData{OldVisionModel: oldCanonical, NewVisionModel: ref})
 	s.maybeAutoSave()
 	return nil
-}
-
-type nativeImageUnsupportedKey struct {
-	Provider string
-	Model    string
 }
 
 // canonicalVisionModelOff normalizes only the complete bare off sentinel.

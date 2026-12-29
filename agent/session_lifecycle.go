@@ -1236,7 +1236,11 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// A speculative document strip that this input never resolves must not
 	// outlive it: cancellation, a round cap, or a recovery branch can exit
 	// before the retry that would commit or roll it back (#4465).
-	defer s.rollbackSpeculativeToolResultDocuments()
+	defer func() {
+		s.mu.Lock()
+		s.mediaReplay.rollbackSpeculatedDocuments()
+		s.mu.Unlock()
+	}()
 	defer func() {
 		for callID := range run.communicatePreviewCalls {
 			s.emit(events.CommunicatePreviewResetData{CallID: callID})

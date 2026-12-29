@@ -316,20 +316,8 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// replace a retracted frontier before this request stages its inputs.
 	historyCoverage := s.snapshotConversationCoverageLocked(historyTurns)
 	boundaries := s.turnBoundaries
-	suppressedDocuments := make(map[string]struct{}, len(s.rejectedToolResultDocuments)+len(s.pendingToolResultDocuments))
-	for id := range s.rejectedToolResultDocuments {
-		suppressedDocuments[id] = struct{}{}
-	}
-	for id := range s.pendingToolResultDocuments {
-		suppressedDocuments[id] = struct{}{}
-	}
-	var evictedImages map[string]struct{}
-	if len(s.evictedToolResultImages) > 0 {
-		evictedImages = make(map[string]struct{}, len(s.evictedToolResultImages))
-		for id := range s.evictedToolResultImages {
-			evictedImages[id] = struct{}{}
-		}
-	}
+	suppressedDocuments := s.mediaReplay.suppressedDocuments()
+	evictedImages := s.mediaReplay.evictedImages()
 	unfoldedPreviews := s.snapshotPendingToolPreviewsLocked()
 	afterSnapshot := s.cfg.testOnly.afterModelHistorySnapshot
 	s.mu.Unlock()
@@ -1314,8 +1302,13 @@ func (s *Session) toolResultMediaReplayScope(res registry.Resolved, dropImages b
 			if tr == nil || !llm.IsImageMediaType(tr.ImageMediaType) {
 				return ""
 			}
-			if tr.ToolCallID != "" && s.isToolResultImageDescribed(tr.ToolCallID) {
-				return ""
+			if tr.ToolCallID != "" {
+				s.mu.Lock()
+				described := s.mediaReplay.isToolResultImageDescribed(tr.ToolCallID)
+				s.mu.Unlock()
+				if described {
+					return ""
+				}
 			}
 			return visionUnavailableSteering("")
 		}
@@ -1371,7 +1364,7 @@ func (s *Session) projectUserImagesForTarget(profile *provider.Profile, messages
 		return messages
 	}
 	s.mu.Lock()
-	rejected := s.rejectedUserImages[nativeImageUnsupportedKey{Provider: profile.ID(), Model: profile.Model()}]
+	rejected := s.mediaReplay.userImagesRejected(nativeImageUnsupportedKey{Provider: profile.ID(), Model: profile.Model()})
 	carries := s.turnInputCarriesImages
 	s.mu.Unlock()
 	if !rejected && !llm.RowRulesOutImages(profile.Resolved()) {
@@ -1437,10 +1430,7 @@ func (s *Session) recoverUserImageHistory(err error, req *llm.Request, target re
 	}
 	key := nativeImageUnsupportedKey{Provider: target.Instance, Model: target.ModelID}
 	s.mu.Lock()
-	if s.rejectedUserImages == nil {
-		s.rejectedUserImages = make(map[nativeImageUnsupportedKey]bool)
-	}
-	s.rejectedUserImages[key] = true
+	s.mediaReplay.rejectUserImages(key)
 	carries := s.turnInputCarriesImages
 	s.mu.Unlock()
 	// The opening prompt and steering admitted since it started belong to
@@ -1566,7 +1556,9 @@ func responsesContinuationRegistryHasEnabledSupport(registry map[llm.ResponsesEn
 func (s *Session) handleModelError(ctx context.Context, err error, req llm.Request, contentFilterRetried, documentRejectRetried *bool, contextWarningEmitted bool) (retry bool, ferr error) {
 	// A document-stripped retry that still fails did not resolve the error, so
 	// its speculative suppression must not outlive it (#4465).
-	s.rollbackSpeculativeToolResultDocuments()
+	s.mu.Lock()
+	s.mediaReplay.rollbackSpeculatedDocuments()
+	s.mu.Unlock()
 	// A provider that rejects a tool-result document fails the whole request.
 	// Omit those bytes and retry the round once (#4465); the transcript keeps
 	// them, and the warning says what happened. Only a rejection that names a
@@ -1581,11 +1573,15 @@ func (s *Session) handleModelError(ctx context.Context, err error, req llm.Reque
 				subject = pluralizedUnit(len(ids), "tool-result document")
 			}
 			if documentRejectionEvidence(err) {
-				s.suppressRejectedToolResultDocuments(ids)
+				s.mu.Lock()
+				s.mediaReplay.suppressDocuments(ids)
+				s.mu.Unlock()
 				s.emit(bareWarningDataFromError(
 					"Provider rejected "+subject+" — retrying without the document payload", err))
 			} else {
-				s.speculateRejectedToolResultDocuments(ids)
+				s.mu.Lock()
+				s.mediaReplay.speculateDocuments(ids)
+				s.mu.Unlock()
 				s.emit(bareWarningDataFromError(
 					"Provider rejected the request — retrying without the tool-result document payload", err))
 			}
@@ -1707,65 +1703,6 @@ type roundFallbackSource struct {
 	previews map[string]string
 }
 
-// suppressRejectedToolResultDocuments records tool-call IDs whose document
-// payload the provider rejected, so request assembly omits those bytes from
-// every later request this session makes (#4465). The transcript keeps them.
-func (s *Session) suppressRejectedToolResultDocuments(ids []string) {
-	if len(ids) == 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.rejectedToolResultDocuments == nil {
-		s.rejectedToolResultDocuments = map[string]struct{}{}
-	}
-	for _, id := range ids {
-		s.rejectedToolResultDocuments[id] = struct{}{}
-	}
-}
-
-// speculateRejectedToolResultDocuments records IDs whose document bytes a
-// speculative retry omits. The strip becomes permanent only if the retry
-// resolves the error (#4465).
-func (s *Session) speculateRejectedToolResultDocuments(ids []string) {
-	if len(ids) == 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.pendingToolResultDocuments == nil {
-		s.pendingToolResultDocuments = map[string]struct{}{}
-	}
-	for _, id := range ids {
-		s.pendingToolResultDocuments[id] = struct{}{}
-	}
-}
-
-// rollbackSpeculativeToolResultDocuments drops a speculative strip that did
-// not resolve the error, so later requests carry the payload again (#4465).
-func (s *Session) rollbackSpeculativeToolResultDocuments() {
-	s.mu.Lock()
-	s.pendingToolResultDocuments = nil
-	s.mu.Unlock()
-}
-
-// commitSpeculativeToolResultDocuments promotes a speculative strip whose
-// retry succeeded: the rejection was in fact about the documents (#4465).
-func (s *Session) commitSpeculativeToolResultDocuments() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.pendingToolResultDocuments) == 0 {
-		return
-	}
-	if s.rejectedToolResultDocuments == nil {
-		s.rejectedToolResultDocuments = map[string]struct{}{}
-	}
-	for id := range s.pendingToolResultDocuments {
-		s.rejectedToolResultDocuments[id] = struct{}{}
-	}
-	s.pendingToolResultDocuments = nil
-}
-
 // documentRejectionEvidence reports whether a provider rejection names the
 // document payload — the only evidence that justifies suppressing it for the
 // rest of the session (#4465). It reads the provider's own rejection, not
@@ -1820,23 +1757,6 @@ func isUnsupportedImageRejection(err error) bool {
 		"not a vision", "no vision", "without vision", "text-only", "text only",
 		"not allowed", "not permitted", "not enabled", "not available", "not accepted", "not compatible",
 	})
-}
-
-// evictToolResultImages records tool-call IDs whose image bytes Evener evicted
-// to fit a provider's per-request image cap (#8569). Request assembly omits
-// those bytes silently while keeping the result text and transcript intact.
-func (s *Session) evictToolResultImages(ids []string) {
-	if len(ids) == 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.evictedToolResultImages == nil {
-		s.evictedToolResultImages = map[string]struct{}{}
-	}
-	for _, id := range ids {
-		s.evictedToolResultImages[id] = struct{}{}
-	}
 }
 
 // imageCountLimitPattern matches a stated per-request image cap, either
@@ -1948,7 +1868,10 @@ func (s *Session) recoverNativeImageRejection(ctx context.Context, prov, model s
 	s.emit(bareWarningDataFromError(
 		"Provider rejected native image input for "+prov+"/"+model+" — retrying without raw image bytes", err))
 	for _, img := range images {
-		if s.isToolResultImageDescribed(img.res.CallID) {
+		s.mu.Lock()
+		described := s.mediaReplay.isToolResultImageDescribed(img.res.CallID)
+		s.mu.Unlock()
+		if described {
 			continue
 		}
 		if sideErr := s.runVisionSideChannelForResult(ctx, img.path, img.res, true); sideErr != nil {
@@ -2054,7 +1977,9 @@ func (s *Session) recoverToolResultImageCap(err error, req llm.Request) bool {
 		// one so a provider counting differently still makes progress.
 		drop = max(1, total-maxImages)
 	}
-	s.evictToolResultImages(toolIDs[:min(drop, len(toolIDs))])
+	s.mu.Lock()
+	s.mediaReplay.evictImages(toolIDs[:min(drop, len(toolIDs))])
+	s.mu.Unlock()
 	s.emit(bareWarningDataFromError("Request exceeded the provider's per-request image limit — retrying without the oldest tool-result images", err))
 	return true
 }
