@@ -24,6 +24,7 @@ import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
 import {
   installSessionSuite,
   readResponse,
+  renderFocusedSession,
   scrollRootOf,
   stubScrolledAway,
   stubSessionSlots,
@@ -44,11 +45,7 @@ test("mounts Composer with inline session controls and no standalone footer chro
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a"));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   const composer = await screen.findByTestId("composer-form");
   const footer = screen.getByTestId("pane-footer");
@@ -69,11 +66,7 @@ test("a mobile local session with a working directory omits the repository foote
     fake.on("evener/thread/activity/read", ({ scope }) => activitySummary(ref, scope));
     fake.on("evener/git/head", () => ({ head: "main" }));
 
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
+    renderFocusedSession(fake, ref);
 
     await waitFor(() => expect(threadsStore.getState().threads.has(ref)).toBe(true));
     await screen.findByTestId("composer-slot");
@@ -89,11 +82,7 @@ test("mounts Composer even when the transcript is empty (no turns yet) - the com
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a")); // testThread's default has no turns
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   await screen.findByTestId("empty-state");
   expect(await screen.findByTestId("composer-slot")).toBeTruthy();
@@ -127,11 +116,7 @@ test("transcript changes leave the editor alone while status and draft changes r
     };
   });
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   const editor = await screen.findByRole("textbox");
   await flushPendingTurnsProjectionForTests();
@@ -261,11 +246,7 @@ test("treats a transcript whose only turn is the synthetic prelude (turn_system)
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   await screen.findByTestId("empty-state");
   expect(screen.queryByTestId("transcript-row")).toBeNull();
@@ -307,11 +288,7 @@ test("does not treat the prelude turn as empty once a real turn exists alongside
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   expect(await screen.findByText("hello")).toBeTruthy();
   expect(screen.queryByTestId("empty-state")).toBeNull();
@@ -374,11 +351,7 @@ test("a dormant session's transcript follows new content the instant its first r
     }),
   );
 
-  const { container } = render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  const { container } = renderFocusedSession(fake, "ref_a");
   // The ordinary entry route publishes the model a task behind the first
   // paint; the live turn below must arrive against a real model/repository.
   await waitFor(() => expect(threadsStore.getState().threads.has("ref_a")).toBe(true));
@@ -460,11 +433,7 @@ test("a pending ask_user batch renders as the transcript's last row, not inside 
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => versionedReadResponse("ref_a"));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.queryByText(/loading/i)).toBeNull());
 
   // Same notification sequence AskDock.test.tsx's hydrateWithOneAsk drives:
@@ -556,11 +525,7 @@ test("a pending ask counts the dock row in the scroll coordinator's rendered row
     const fake = connectReadyFakeClient();
     fake.on("thread/read", () => versionedReadResponse("ref_a"));
 
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
+    renderFocusedSession(fake, "ref_a");
     await waitFor(() => expect(screen.queryByText(/loading/i)).toBeNull());
 
     const item = {
@@ -688,11 +653,7 @@ test("a dormant live session keeps an idle drain in the QueueStrip", async () =>
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await act(async () => {
     await seedHeld("drain", "", { ref: "ref_a" });
   });
@@ -765,11 +726,7 @@ test.each<[string, Partial<Thread>, () => void]>([
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", overrides));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByTestId("composer-slot")).toBeTruthy());
   armFence();
   await act(async () => {
@@ -809,11 +766,7 @@ test("a resume-required session keeps its unattempted queued send's waiting row 
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByTestId("composer-slot")).toBeTruthy());
   await act(async () => {
     await getMutationStorage().enqueueIntent({
@@ -858,11 +811,7 @@ test.each(["shell", "run_code"])("a %s call cut off with its daemon reads as an 
         ],
       }),
     );
-    const view = render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
+    const view = renderFocusedSession(fake, "ref_a");
     const row = await screen.findByTestId("tool-call-item");
     // React numbers its generated ids per mount.
     const markup = row.outerHTML.replace(/ aria-controls="[^"]*"/g, "");
@@ -913,11 +862,7 @@ test("a session whose daemon died shows the input it accepted and never ran", as
   let response = saved;
   fake.on("thread/read", () => response);
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   const stack = await screen.findByTestId("pending-row-stack");
   await flushPendingTurnsProjectionForTests();
   const rowsWith = (text: string) =>
@@ -991,11 +936,7 @@ test("Stop keeps a dormant session's unattempted row in local queue ownership", 
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   // The daemon's queued row renders inline: exactly one transcript row for
   // the one undelivered message so far.
   await waitFor(() => {
@@ -1055,11 +996,7 @@ test("a dormant session announces held delivery after transcript reflection", as
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByTestId("composer-slot")).toBeTruthy());
   const id = await act(async () => seedHeld("steer", "focus on the parser", { ref: "ref_a", attempted: true }));
   await waitFor(() => expect(screen.getByTestId("pending-row-stack")).toBeTruthy());
@@ -1117,11 +1054,7 @@ test("a dormant session keeps the held outcome region through final rejected gho
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByTestId("empty-state").getAttribute("data-reason")).toBe("no-turns"));
   expect(screen.queryByTestId("transcript-virtual-list")).toBeNull();
   const announcements = screen.getByTestId("held-steer-announcements");
@@ -1156,11 +1089,7 @@ test("a held steer renders as the live-edge trailing row, under the AskDock when
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => versionedReadResponse("ref_a", liveSurfaceThread()));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await act(async () => {
     await seedHeld("steer", "focus on the parser", { ref: "ref_a", attempted: true });
   });
@@ -1234,11 +1163,7 @@ test("no trailing row renders when neither an ask nor held steering exists", asy
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", liveSurfaceThread()));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy());
   // Scoped to the trailing row's id: ordinary turn rows carry their own
   // data-row-id values and must keep rendering.
@@ -1270,11 +1195,7 @@ test.each<[string, "steer" | "queue", string]>([
     const fake = connectReadyFakeClient();
     fake.on("thread/read", () => readResponse("ref_a", liveSurfaceThread()));
 
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
+    renderFocusedSession(fake, "ref_a");
     await waitFor(() => {
       expect(captured.length).toBeGreaterThan(0);
       expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy();
@@ -1321,11 +1242,7 @@ test("heldEpoch bumps on arrival only - never on removal", async () => {
       });
     });
 
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
+    renderFocusedSession(fake, "ref_a");
     await act(async () => {
       await seedHeld("steer", "focus on the parser", { ref: "ref_a", attempted: true });
     });
@@ -1372,11 +1289,7 @@ test("heldEpoch bumps on a foreign queue arrival, not only this client's holds",
   try {
     const fake = connectReadyFakeClient();
     fake.on("thread/read", () => versionedReadResponse("ref_a", liveSurfaceThread()));
-    render(
-      <ClientProvider client={fake}>
-        <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      </ClientProvider>,
-    );
+    renderFocusedSession(fake, "ref_a");
     await waitFor(() => expect(screen.getByText("earlier reply")).toBeTruthy());
     const baseline = Math.max(...epochs);
     // A foreign arrival: another client (or the TUI) queues a message. No
@@ -1546,11 +1459,7 @@ test("held steering renders only on a live surface: a notLoaded session shows no
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", { ...liveSurfaceThread(), status: { type: "notLoaded" } }));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   // Wait for hydration first: with the model still pending there is no row
   // for a different reason, and this test must fail on the status gate alone.
   await waitFor(() => expect(screen.getByText("earlier reply")).toBeTruthy());
@@ -1572,11 +1481,7 @@ test("the held-steer announcements region lives outside the virtual list", async
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", liveSurfaceThread()));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await act(async () => {
     await seedHeld("steer", "focus on the parser", { ref: "ref_a", attempted: true });
   });
@@ -1611,11 +1516,7 @@ async function expectLiveEdgeMessage(
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", thread()));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy());
   await act(async () => {
     await seed();
@@ -1779,11 +1680,7 @@ test("the live-edge region with a queued row renders below the server's transcri
     }),
   );
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   await waitFor(() => {
     const liveEdge = document.querySelector('[data-row-id="live-edge"]');
@@ -1802,11 +1699,7 @@ test("a queued row appearing while scrolled away fires the new-content pill", as
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", liveSurfaceThread()));
 
-  const { container } = render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  const { container } = renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy());
   const root = scrollRootOf(container);
   stubScrolledAway(root);
@@ -1832,11 +1725,7 @@ test("a refused-recovery row's Edit focuses the composer's editor", async () => 
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", liveSurfaceThread()));
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy());
   await act(async () => {
     const storage = new MutationOutboxIndexedDB();
@@ -1907,11 +1796,7 @@ test("a busy retry keeps its keyboard focus through the in-flight window", async
     });
   });
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await waitFor(() => expect(screen.getByTestId("transcript-virtual-list")).toBeTruthy());
   await flushPendingTurnsProjectionForTests();
   await act(async () => {
@@ -2149,11 +2034,7 @@ test("a queued row's steer action preserves the entry's selections and never its
     return { receipt: appliedReceipt("m_promote", "thr_ref_a") };
   });
 
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
 
   const row = await waitFor(() => {
     const liveEdge = document.querySelector('[data-row-id="live-edge"]');
