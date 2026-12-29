@@ -704,7 +704,7 @@ func TestDrainNeverAbandonsADelegateWhoseRunFinished(t *testing.T) {
 		t.Fatal("precondition: the run must be open before the finish")
 	}
 	f.clk.Advance(DrainStallTimeout * 10)
-	if !delegateAbandonedByDrain(open, f.clk.Now(), drainStartedAt) {
+	if !delegateFirstGraceWindowComplete(open, f.clk.Now(), drainStartedAt) {
 		t.Fatal("precondition: an open run under a long-unanswered stop completed window one, or this test proves nothing")
 	}
 
@@ -713,7 +713,7 @@ func TestDrainNeverAbandonsADelegateWhoseRunFinished(t *testing.T) {
 	if finished.currentRunOpen {
 		t.Fatal("the finish did not close the run")
 	}
-	if delegateAbandonedByDrain(finished, f.clk.Now(), drainStartedAt) {
+	if delegateFirstGraceWindowComplete(finished, f.clk.Now(), drainStartedAt) {
 		t.Fatal("a delegate whose run has FINISHED was abandoned: its terminal packet is deliverable work, not a wedge")
 	}
 }
@@ -1025,15 +1025,149 @@ func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
 func TestDelegateAbandonedByDrainExplicitStopStillWorksWithoutDrainReference(t *testing.T) {
 	base := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
 	open := delegateSnapshot{currentRunOpen: true, pendingStopAt: base}
-	if !delegateAbandonedByDrain(open, base.Add(DrainStallTimeout), time.Time{}) {
+	if !delegateFirstGraceWindowComplete(open, base.Add(DrainStallTimeout), time.Time{}) {
 		t.Fatal("explicit stop did not abandon after the stall window without a drain reference")
 	}
-	if delegateAbandonedByDrain(open, base.Add(DrainStallTimeout-time.Nanosecond), time.Time{}) {
+	if delegateFirstGraceWindowComplete(open, base.Add(DrainStallTimeout-time.Nanosecond), time.Time{}) {
 		t.Fatal("explicit stop abandoned before the stall window")
 	}
 	unstopped := delegateSnapshot{currentRunOpen: true, latestProductiveActivityAt: base}
-	if delegateAbandonedByDrain(unstopped, base.Add(DrainStallTimeout*10), time.Time{}) {
+	if delegateFirstGraceWindowComplete(unstopped, base.Add(DrainStallTimeout*10), time.Time{}) {
 		t.Fatal("unstopped delegate abandoned without a terminal drain reference")
+	}
+}
+
+func TestDelegateDrainOldStopGetsFullSecondWindow(t *testing.T) {
+	var policy delegateDrainPolicy
+	base := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	childID := "child-old-stop"
+	row := delegateSnapshot{
+		id: "dlg_old_stop", generation: 1, currentRunOpen: true,
+		pendingStopAt: base,
+	}
+	observedAt := base.Add(DrainStallTimeout * 10)
+	if got := policy.advanceGrace(childID, row, observedAt, observedAt, true); got != drainGracePending {
+		t.Fatalf("first pass result = %v, want pending", got)
+	}
+	phase, armed := policy.graceForRow(childID, row)
+	if !armed || !phase.secondWindowStartedAt.Equal(observedAt) {
+		t.Fatalf("phase = %#v armed=%v, want second window started at first observation %s", phase, armed, observedAt)
+	}
+	if got := policy.advanceGrace(childID, row, observedAt.Add(DrainStallTimeout), observedAt, true); got != drainGracePending {
+		t.Fatalf("exact second boundary result = %v, want pending", got)
+	}
+	if got := policy.advanceGrace(childID, row, observedAt.Add(DrainStallTimeout+time.Nanosecond), observedAt, true); got != drainGraceAbandoned {
+		t.Fatalf("past second boundary result = %v, want abandoned", got)
+	}
+	if _, armed := policy.graceForRow(childID, row); armed {
+		t.Fatal("abandoned generation kept its grace phase")
+	}
+}
+
+func TestDelegateDrainGraceProgressRestartsSecondWindow(t *testing.T) {
+	var policy delegateDrainPolicy
+	base := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	childID := "child-progress"
+	row := delegateSnapshot{
+		id: "dlg_progress", generation: 1, currentRunOpen: true,
+		pendingStopAt: base,
+	}
+	observedAt := base.Add(DrainStallTimeout * 2)
+	if got := policy.advanceGrace(childID, row, observedAt, observedAt, true); got != drainGracePending {
+		t.Fatalf("first pass result = %v, want pending", got)
+	}
+
+	progressAt := observedAt.Add(DrainStallTimeout - time.Nanosecond)
+	policy.restartGraceWindows(progressAt)
+	phase, armed := policy.graceForRow(childID, row)
+	if !armed || !phase.secondWindowStartedAt.Equal(progressAt) {
+		t.Fatalf("phase after progress = %#v armed=%v, want second window restarted at %s", phase, armed, progressAt)
+	}
+	if !phase.latestProductiveActivityAt.Equal(row.latestProductiveActivityAt) {
+		t.Fatalf("progress reset changed first-window activity from %v to %v", row.latestProductiveActivityAt, phase.latestProductiveActivityAt)
+	}
+	if got := policy.advanceGrace(childID, row, progressAt.Add(DrainStallTimeout), observedAt, true); got != drainGracePending {
+		t.Fatalf("exact restarted boundary result = %v, want pending", got)
+	}
+	if got := policy.advanceGrace(childID, row, progressAt.Add(DrainStallTimeout+time.Nanosecond), observedAt, true); got != drainGraceAbandoned {
+		t.Fatalf("past restarted boundary result = %v, want abandoned", got)
+	}
+}
+
+func TestDelegateDrainGraceFreshInvocationClearsWindows(t *testing.T) {
+	var policy delegateDrainPolicy
+	base := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	childID := "child-fresh-drain"
+	row := delegateSnapshot{
+		id: "dlg_fresh_drain", generation: 1, currentRunOpen: true,
+		pendingStopAt: base,
+	}
+	if !policy.recordAbandoned("child-stamped", "dlg_stamped", 1) {
+		t.Fatal("first abandonment stamp was not recorded")
+	}
+	observedAt := base.Add(DrainStallTimeout * 2)
+	if got := policy.advanceGrace(childID, row, observedAt, observedAt, true); got != drainGracePending {
+		t.Fatalf("first invocation pass result = %v, want pending", got)
+	}
+
+	policy.clearGraceWindows()
+	if _, armed := policy.graceForRow(childID, row); armed {
+		t.Fatal("grace window survived a fresh drain invocation")
+	}
+	if _, ok := policy.abandonedAtGeneration("child-stamped", 1); !ok {
+		t.Fatal("fresh invocation erased a per-generation abandonment stamp")
+	}
+
+	nextInvocationAt := observedAt.Add(DrainStallTimeout + time.Nanosecond)
+	if got := policy.advanceGrace(childID, row, nextInvocationAt, nextInvocationAt, true); got != drainGracePending {
+		t.Fatalf("fresh invocation first pass result = %v, want pending", got)
+	}
+	phase, armed := policy.graceForRow(childID, row)
+	if !armed || !phase.secondWindowStartedAt.Equal(nextInvocationAt) {
+		t.Fatalf("fresh invocation phase = %#v armed=%v, want second window started at %s", phase, armed, nextInvocationAt)
+	}
+}
+
+func TestDelegateDrainGraceDoesNotFenceSuccessorGeneration(t *testing.T) {
+	var policy delegateDrainPolicy
+	base := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	childID := "child-successor"
+	generationOne := delegateSnapshot{
+		id: "dlg_successor", generation: 1, currentRunOpen: true,
+		pendingStopAt: base,
+	}
+	observedAt := base.Add(DrainStallTimeout * 2)
+	if got := policy.advanceGrace(childID, generationOne, observedAt, observedAt, true); got != drainGracePending {
+		t.Fatalf("generation-one first pass result = %v, want pending", got)
+	}
+	if !policy.recordAbandoned(childID, generationOne.id, generationOne.generation) {
+		t.Fatal("generation-one abandonment stamp was not recorded")
+	}
+	if policy.recordAbandoned(childID, generationOne.id, generationOne.generation) {
+		t.Fatal("duplicate abandonment stamp reported a new stamp")
+	}
+
+	generationTwo := delegateSnapshot{
+		id: "dlg_successor", generation: 2, currentRunOpen: true,
+		pendingStopAt: base.Add(DrainStallTimeout * 3),
+	}
+	if _, abandoned := policy.abandonedAtGeneration(childID, generationTwo.generation); abandoned {
+		t.Fatal("generation-one abandonment stamp fenced the successor generation")
+	}
+	if _, armed := policy.graceForRow(childID, generationTwo); armed {
+		t.Fatal("generation-one grace phase fenced the successor generation")
+	}
+	successorAt := base.Add(DrainStallTimeout * 5)
+	if got := policy.advanceGrace(childID, generationTwo, successorAt, successorAt, true); got != drainGracePending {
+		t.Fatalf("successor first pass result = %v, want pending", got)
+	}
+	phase, armed := policy.graceForRow(childID, generationTwo)
+	if !armed || phase.generation != generationTwo.generation || !phase.secondWindowStartedAt.Equal(successorAt) {
+		t.Fatalf("successor phase = %#v armed=%v, want fresh second window for generation %d at %s",
+			phase, armed, generationTwo.generation, successorAt)
+	}
+	if got := policy.advanceGrace(childID, generationTwo, successorAt.Add(DrainStallTimeout+time.Nanosecond), successorAt, true); got != drainGraceAbandoned {
+		t.Fatalf("successor past second boundary result = %v, want abandoned", got)
 	}
 }
 

@@ -90,7 +90,7 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// Exclusion rules.
 	{agentPackagePath, "Session", "delegateExclusionsMu"}:   lockExclusion, // nothing takes s.mu while held
 	{agentPackagePath, "Session", "evidenceProbesMu"}:       lockExclusion, // no other lock, I/O, emit, or channel wait under it
-	{agentPackagePath, "Session", "drainAbandonedMu"}:       lockExclusion, // leaf: nothing is taken under it
+	{agentPackagePath, "delegateDrainPolicy", "mu"}:         lockExclusion, // leaf: nothing is taken under it
 	{agentPackagePath, "Session", "laneEvidenceMu"}:         lockExclusion, // leaf: nothing is taken under it
 	{agentPackagePath, "Session", "childCommittedSendMu"}:   lockExclusion, // leaf: nothing is taken under it
 	{agentPackagePath, "Session", "uploadsInitMu"}:          lockExclusion, // no staging while the sweep holds it

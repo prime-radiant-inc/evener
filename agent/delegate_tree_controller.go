@@ -974,8 +974,8 @@ func (c *delegateTreeController) sampleDrainHoldLocked(delegateID string) delega
 
 // childDrainAbandonedLocked reports whether the parent delegate's own session
 // gave up waiting on childID's current generation. The stamp lives on that
-// session under drainAbandonedMu, which session.go documents as a leaf, so
-// reading it here costs no lock-order inversion. The caller holds c.mu.
+// session's delegateDrain policy, whose mutex session.go documents as a leaf,
+// so reading it here costs no lock-order inversion. The caller holds c.mu.
 func (c *delegateTreeController) childDrainAbandonedLocked(parentID string, aggregate *delegatestore.Aggregate) bool {
 	if aggregate == nil || aggregate.Descriptor.ChildSessionID == "" {
 		return false
@@ -984,7 +984,8 @@ func (c *delegateTreeController) childDrainAbandonedLocked(parentID string, aggr
 	if parent == nil {
 		return false
 	}
-	return parent.drainAbandonedAtGeneration(aggregate.Descriptor.ChildSessionID, aggregate.Generation)
+	_, abandoned := parent.delegateDrain.abandonedAtGeneration(aggregate.Descriptor.ChildSessionID, aggregate.Generation)
+	return abandoned
 }
 
 // drainHoldForDelegateLocked samples the delegate's hold and returns the

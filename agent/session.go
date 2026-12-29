@@ -357,8 +357,8 @@ type Session struct {
 	//   delegateDeliveryMu > mu
 	//   metaSaveMu > mu                     (maybeAutoSave)
 	//   goalUpdateMu > mu, notesUpdateMu > mu (emit runs after mu is released)
-	// drainAbandonedMu and childCommittedSendMu are leaves: nothing is taken under
-	// them.
+	// delegateDrain.mu and childCommittedSendMu are leaves: nothing is taken
+	// under them.
 	//
 	// Every field whose comment says "Guarded by mu" (or s.mu) is guarded by mu.
 	// The group below is the original core set; later fields carry their own
@@ -479,33 +479,24 @@ type Session struct {
 	// bundle (emit + appendTurn + counter bump) against teardown.
 	// LOCK ORDER: responseSideEffectsMu > mu (Close acquires it before mu).
 	responseSideEffectsMu tracedMutex
-	// drainAbandonedMu guards drainAbandonedChildren and drainGraceChildren.
-	// Drain walks and drive paths read these sets under a child's sub.mu.
-	// A drive turn takes Session.mu under sub.mu; close takes the subagent
-	// manager mutex under Session.mu.
-	// LOCK ORDER: drainAbandonedMu is a leaf — nothing is acquired under it.
-	drainAbandonedMu sync.Mutex
+	// delegateDrain owns the drain's per-invocation grace windows and
+	// per-child-generation abandonment stamps. Drain walks and drive paths read
+	// these sets under a child's sub.mu. A drive turn takes Session.mu under
+	// sub.mu; close takes the subagent manager mutex under Session.mu.
+	// LOCK ORDER: delegateDrain.mu is a leaf — nothing is acquired under it.
+	delegateDrain delegateDrainPolicy
 	// laneEvidenceMu guards the managed-job lane-evidence hold: the count of
 	// this session's running managed jobs while it is a delegate child, and
-	// the evidence ticker the first job started. A leaf like drainAbandonedMu —
+	// the evidence ticker the first job started. A leaf like delegateDrain.mu —
 	// the job manager calls in and out of it at lifecycle transitions.
 	// LOCK ORDER: laneEvidenceMu is a leaf; the hold's ticker goroutine never
 	// re-enters it.
 	laneEvidenceMu   sync.Mutex
 	laneEvidenceJobs int
 	laneEvidenceStop func()
-	// drainAbandonedChildren maps a direct child SESSION id to the exact
-	// delegate generation the drain gave up waiting on. A resumed generation
-	// under the same child session must not inherit the old gate.
-	drainAbandonedChildren map[string]drainAbandonedChild
-	// drainGraceChildren holds delegates whose first grace window completed and
-	// whose second continuous-stall window is in progress. It is transient to one
-	// DrainJobTree invocation and generation-scoped for the same reason as the
-	// final abandonment record.
-	drainGraceChildren map[string]drainGraceChild
 	// childCommittedSendMu guards childCommittedSendChildren. It is a leaf lock of
 	// its own — nothing is acquired under it — and is deliberately separate from
-	// drainAbandonedMu so the send-start claim never couples to drain state.
+	// delegateDrain.mu so the send-start claim never couples to drain state.
 	// LOCK ORDER: leaf.
 	childCommittedSendMu sync.Mutex
 	// childCommittedSendChildren holds the child SESSION ids with a committed send
