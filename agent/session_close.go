@@ -709,8 +709,7 @@ func (s *Session) beginClosing(forceTerminal, markClosed bool) (turns int, emitE
 		s.endTurnLocked() // dying turn's work counts and it ends now
 	}
 	s.closing = true
-	s.outerToolResults = nil
-	s.outerToolResultsBytes = 0
+	s.outerToolResultHistory.Clear()
 	for _, cancel := range s.hubWatchCancels {
 		cancel()
 	}

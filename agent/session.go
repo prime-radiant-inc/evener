@@ -204,12 +204,10 @@ type Session struct {
 	ownsArtifactStore    bool
 	codeWorkerPool       *codemode.WorkerPool
 	ownsCodeWorkerPool   bool
-	// outerToolResults is the bounded newest-last ring of settled outer tool
-	// calls retained for transparent artifacts.* access from code cells
-	// (call:/last refs); outerToolResultsBytes tracks its inline UTF-8 total.
-	// Both are guarded by mu.
-	outerToolResults          []outerToolResult
-	outerToolResultsBytes     int
+	// outerToolResultHistory is the bounded newest-last window of settled
+	// outer tool calls retained for transparent artifacts.* access from code
+	// cells (call:/last refs). Guarded by mu.
+	outerToolResultHistory    codemode.ResultHistory
 	codeWorkspace             *codemode.WorkspaceStore
 	lastCodeWorkspaceGenID    string
 	lastCodeWorkspaceManifest string
