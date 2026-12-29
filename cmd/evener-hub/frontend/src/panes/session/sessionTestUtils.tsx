@@ -1,10 +1,12 @@
 import type { Thread, ThreadReadResponse } from "@evener/appwire-client";
 import { keyID } from "@evener/appwire-client/state/navigation";
 import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
-import { act, cleanup } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { IDBFactory, IDBKeyRange } from "fake-indexeddb";
+import type { ReactNode } from "react";
 import { afterEach, beforeAll, beforeEach, vi } from "vitest";
 import { resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
+import { ClientProvider } from "../../shell/clientContext";
 import * as StatusBarModule from "../../shell/statusbar/StatusBar";
 import { resetMobileViewportForTests } from "../../shell/useIsMobile";
 import { resetWorkspaceStoreForTests } from "../../shell/workspace";
@@ -24,6 +26,7 @@ import { refreshPendingTurnsProjection, resetPendingTurnsStoreForTests } from ".
 import { flushPendingTurnsProjectionForTests } from "./composer/queue/testing/flushPendingTurnsProjection";
 import "./index";
 import "./testing/editorGeometry";
+import { CommittedSession as Session } from "./testing/CommittedSession";
 import { resetTranscriptPagingForTests } from "./transcript/useTranscript";
 
 export function testThread(ref: string, overrides: Partial<Thread> = {}): Thread {
@@ -331,4 +334,15 @@ export async function seedPendingSend(
   await refreshPendingTurnsProjection(ref);
   await flushPendingTurnsProjectionForTests();
   return record.clientMutationId;
+}
+
+/** Renders a committed Session on pane `p1` inside the provider for `client`,
+ * with optional trailing siblings. */
+export function renderFocusedSession(client: FakeClient, ref: string, siblings?: ReactNode) {
+  return render(
+    <ClientProvider client={client}>
+      <Session params={{ ref }} paneId="p1" focused={true} />
+      {siblings}
+    </ClientProvider>,
+  );
 }

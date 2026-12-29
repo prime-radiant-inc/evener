@@ -32,6 +32,7 @@ import {
   FAKE_CLOCK_ONLY,
   installSessionSuite,
   readResponse,
+  renderFocusedSession,
   resumeViaSend,
   seedPendingSend,
   stubSessionSlots,
@@ -46,11 +47,7 @@ const getMutationStorage = installSessionSuite();
 test("an incompatible session shows a plain degraded notice with no buttons", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", { status: { type: "restartRequired" } }));
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   const notice = await screen.findByRole("alert");
   expect(notice.getAttribute("data-reason")).toBe("version-mismatch");
   // The alert announces its content: it must have some.
@@ -67,11 +64,7 @@ test("picks up a daemon exit automatically on evener/thread/resync", async () =>
   const fake = connectReadyFakeClient();
   let exited = false;
   fake.on("thread/read", () => readResponse("ref_a", { status: { type: exited ? "idle" : "restartRequired" } }));
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   const notice = await screen.findByRole("alert");
   expect(notice.getAttribute("data-reason")).toBe("version-mismatch");
   expect(within(notice).queryByRole("button")).toBeNull();
@@ -537,11 +530,7 @@ test("a saved harness reconnects without sending the parked prompt", async ({ on
     cold = false;
     return snapshot();
   });
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, ref);
   await screen.findByText("Saved harness output");
   expect(screen.queryByTestId("composer-submit")).toBeNull();
   let parked = "";
@@ -569,11 +558,7 @@ test("a daemon exit clears the notice without closing its pane", async () => {
   const fake = connectReadyFakeClient();
   let replaced = false;
   fake.on("thread/read", () => readResponse("ref_a", { status: { type: replaced ? "idle" : "restartRequired" } }));
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await screen.findByRole("alert");
   replaced = true;
   await emitDaemonGoneResync(fake);
@@ -597,12 +582,7 @@ test("a failed notice resume surfaces as the composer toast, not an inline error
   fake.on("thread/resume", () => {
     throw new Error("resume rejected");
   });
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      <Toast />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a", <Toast />);
   // Send is the recovery action; its failed resume reaches the same one
   // channel - the resumeFailures slice, toasted by the composer.
   await resumeViaSend("ref_a");
@@ -645,12 +625,7 @@ test("a refused resume keeps the missing program's install pointer in the toast"
       install: "https://vendor.example/install",
     });
   });
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      <Toast />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a", <Toast />);
   await screen.findByText("Saved codex output");
   await userEvent.click(screen.getByTestId("reconnect-harness"));
   await waitFor(() =>
@@ -694,12 +669,7 @@ test("a refused resume shows its diagnostic", async ({ onTestFinished }) => {
       },
     });
   });
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      <Toast />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a", <Toast />);
   await screen.findByText("Saved codex output");
   await userEvent.click(screen.getByTestId("reconnect-harness"));
   const notice = await screen.findByTestId("resume-harness-diagnostic");
@@ -752,12 +722,7 @@ test("a refused resume's own diagnostic replaces the saved harness failure", asy
       },
     });
   });
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-      <Toast />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a", <Toast />);
   await screen.findByText("Saved codex output");
   expect(screen.getByTestId("thread-harness-diagnostic").textContent).toContain("SAVED-HEADLINE-MARKER");
   await userEvent.click(screen.getByTestId("reconnect-harness"));
@@ -769,11 +734,7 @@ test("a refused resume's own diagnostic replaces the saved harness failure", asy
 test.each([false, true])("restart-required empty transcript suppresses first-send UI (pending=%s)", async (pending) => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_a", { status: { type: "restartRequired" } }));
-  render(
-    <ClientProvider client={fake}>
-      <Session params={{ ref: "ref_a" }} paneId="p1" focused={true} />
-    </ClientProvider>,
-  );
+  renderFocusedSession(fake, "ref_a");
   await screen.findByRole("alert");
   if (pending) await act(async () => seedPendingSend(getMutationStorage()));
   expect(emptyStateReasons(document.body)).not.toContain("no-turns");
