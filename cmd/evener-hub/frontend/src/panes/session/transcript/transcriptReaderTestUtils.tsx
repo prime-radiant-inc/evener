@@ -1,8 +1,10 @@
 import {
+  type ItemModel,
   makeTranscriptDisplayConfig,
   type ThreadModel,
   type ThreadReadResponse,
   type TranscriptDisplayConfigV1,
+  type TurnModel,
 } from "@evener/appwire-client";
 import { act, fireEvent, render } from "@testing-library/react";
 import { createRef, type ReactNode, type RefObject } from "react";
@@ -399,4 +401,33 @@ export function readerWireTurns(ref: string): ThreadReadResponse["thread"]["turn
       },
     ],
   }));
+}
+
+/** A system notice item whose id and text use the given id. */
+export function noticeItem(id: string): ItemModel {
+  return {
+    id,
+    turnId: "t1",
+    type: "systemMessage",
+    text: `notice ${id}`,
+    status: "completed",
+  };
+}
+
+/** One completed t1 turn holding the item built for each id in order. */
+export function turnWithItems(ids: readonly string[], buildItem: (id: string) => ItemModel): TurnModel {
+  return {
+    id: "t1",
+    status: "completed",
+    items: ids.map((id) => buildItem(id)),
+  };
+}
+
+/** The completed head turn holding its one user message entry. */
+export function headTurn(): TurnModel {
+  return {
+    id: "head",
+    status: "completed",
+    items: [{ id: "head-entry", turnId: "head", type: "userMessage", text: "head", status: "completed" }],
+  };
 }
