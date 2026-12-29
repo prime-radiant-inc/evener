@@ -1649,7 +1649,7 @@ queued row. Even a committed start leaves the row pending. This is a
 private generation under the ordinary lease rules.
 
 A settled model request can cover several IDs in any leased generation.
-[Attention coverage](../../agent/attention_coverage.go) counts only the request
+[Attention coverage](../../agent/internal/delivery/attention.go) counts only the request
 that successfully finishes the round. A continuation delta covers only the
 inline results it carries. A full-history fallback also covers the attention
 messages in that history.

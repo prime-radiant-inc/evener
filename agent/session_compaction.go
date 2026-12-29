@@ -350,7 +350,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 		commit.prepareVoicePresentationLocked(voiceBefore, published)
 	}
 	// The appended turns may reallocate, so the history takes the new slice.
-	published, restoredAt := s.attentionCov.restoreUncovered(published, keptAttention)
+	published, restoredAt := s.attentionCov.RestoreUncovered(published, keptAttention)
 	s.history = published
 	// The merge-back rewrite set: every append/write pair since this fold's
 	// snapshot (snapAppends), identified by its pair-log ref — never the live

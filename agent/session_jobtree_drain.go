@@ -419,7 +419,7 @@ func (s *Session) subagentHasDrainableWork() (bool, error) {
 		if !keepAll && !isDelegateUpdateAttentionID(id) {
 			continue
 		}
-		if s.attentionCov.hasPresented(id) {
+		if s.attentionCov.HasPresented(id) {
 			continue
 		}
 		return true, nil

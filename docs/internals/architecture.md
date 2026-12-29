@@ -379,7 +379,7 @@ queues or resolves a row also derives `NeedsAttention`, so no second pass can
 leave a resolved row arming a wake or a lowered flag hiding a row. Delegate,
 quiet, observer, and shell attention is still appended to the receiver
 transcript as the rendered message history a request presents. The queue rows
-decide what is pending. [Attention coverage](../../agent/attention_coverage.go)
+decide what is pending. [Attention coverage](../../agent/internal/delivery/attention.go)
 tracks which messages reached the model on the successful attempt of each round.
 A leased delegate resolves those rows at turn exit even if a later step failed.
 Restore re-arms pending rows from the journal without constructing a provider

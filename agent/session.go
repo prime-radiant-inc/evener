@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/installid"
@@ -1263,7 +1264,7 @@ type Session struct {
 	// the contracts live on stagePresentedAttentionCoverage,
 	// promoteStagedAttentionCoverage and unionCoveredAttention. Guarded by
 	// attentionMu; reset at each turn start.
-	attentionCov attentionCoverage
+	attentionCov delivery.AttentionCoverage
 
 	// turnNameRetryMu guards turnNameRetry alone. The paced wake it schedules
 	// runs while the session goroutine is mid-stand-down, so it must not queue

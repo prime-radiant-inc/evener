@@ -275,11 +275,7 @@ func TestPresentedAttentionCauseJoinsTheRunningTurn(t *testing.T) {
 	root := fixture.root
 	const attentionID = "delegate:dlg_x/update/7"
 	root.delegateController.attentionCauses.remember(attentionID, provenance.WithMessage(nil, "child-session", attentionID))
-	root.attentionMu.Lock()
-	root.attentionCov.staged = map[string]struct{}{attentionID: {}}
-	root.attentionMu.Unlock()
-
-	root.promoteStagedAttentionCoverage(llm.Request{})
+	presentAttentionIDsForTest(root, attentionID)
 	if got := provenance.MessagesFrom(root.activeCausalProvenance(), "child-session"); got != 1 {
 		t.Fatalf("the running turn's lineage holds %d messages from the delegate, want the presented update", got)
 	}
@@ -297,10 +293,7 @@ func TestAcceptedTriggerCauseReachesTheGenerationItLaunches(t *testing.T) {
 
 	root.holdAcceptedTrigger(trigger) // accept latches the trigger, then resolves it
 	causes.forget(trigger)            // resolution drops the controller's copy
-	root.attentionMu.Lock()
-	root.attentionCov.staged = map[string]struct{}{trigger: {}}
-	root.attentionMu.Unlock()
-	root.promoteStagedAttentionCoverage(llm.Request{})
+	presentAttentionIDsForTest(root, trigger)
 
 	if got := provenance.MessagesFrom(root.activeCausalProvenance(), "child-session"); got != 1 {
 		t.Fatalf("the launched generation's lineage holds %d messages behind its trigger, want 1", got)
@@ -323,10 +316,7 @@ func TestAcceptedTriggerCauseSurvivesTheStickyCommitRetry(t *testing.T) {
 	causes.forget(trigger)            // its resolution drops the controller's copy
 	root.holdAcceptedTrigger(trigger) // the sticky retry re-holds the same trigger
 
-	root.attentionMu.Lock()
-	root.attentionCov.staged = map[string]struct{}{trigger: {}}
-	root.attentionMu.Unlock()
-	root.promoteStagedAttentionCoverage(llm.Request{})
+	presentAttentionIDsForTest(root, trigger)
 	if got := provenance.MessagesFrom(root.activeCausalProvenance(), "child-session"); got != 1 {
 		t.Fatalf("the retried generation's lineage holds %d messages behind its trigger, want 1", got)
 	}
@@ -360,10 +350,7 @@ func TestParentDelegateExchangesWithTwoUpdatesKeepTheRunawayFuseVisible(t *testi
 		root.replaceActiveProvenance(nil)
 		root.resetAttentionCoverage()
 		for _, update := range updates {
-			root.attentionMu.Lock()
-			root.attentionCov.staged = map[string]struct{}{update: {}}
-			root.attentionMu.Unlock()
-			root.promoteStagedAttentionCoverage(llm.Request{})
+			presentAttentionIDsForTest(root, update)
 		}
 		causes.forget(updates...)
 		return root.activeCausalProvenance()
@@ -538,10 +525,7 @@ func TestParentDelegateExchangesWithRepeatedSettledRequestsKeepTheFuseVisible(t 
 		root.replaceActiveProvenance(nil)
 		root.resetAttentionCoverage()
 		for range 4 {
-			root.attentionMu.Lock()
-			root.attentionCov.staged = map[string]struct{}{update: {}}
-			root.attentionMu.Unlock()
-			root.promoteStagedAttentionCoverage(llm.Request{})
+			presentAttentionIDsForTest(root, update)
 		}
 		causes.forget(update)
 		return root.activeCausalProvenance()
@@ -565,24 +549,13 @@ func TestLaterArrivingUpdateCauseStillJoinsTheTurn(t *testing.T) {
 	causes := &root.delegateController.attentionCauses
 	const first = "delegate:dlg_x/update/1"
 	const late = "delegate:dlg_x/update/2"
-	stage := func(ids ...string) {
-		root.attentionMu.Lock()
-		staged := make(map[string]struct{}, len(ids))
-		for _, id := range ids {
-			staged[id] = struct{}{}
-		}
-		root.attentionCov.staged = staged
-		root.attentionMu.Unlock()
-	}
 	root.resetAttentionCoverage()
 	causes.remember(first, provenance.WithMessage(nil, "child-session", first))
-	stage(first)
-	root.promoteStagedAttentionCoverage(llm.Request{})
+	presentAttentionIDsForTest(root, first)
 
 	// The second update arrives mid-turn; a later request presents both.
 	causes.remember(late, provenance.WithMessage(nil, "child-session", late))
-	stage(first, late)
-	root.promoteStagedAttentionCoverage(llm.Request{})
+	presentAttentionIDsForTest(root, first, late)
 
 	if got := provenance.MessagesFrom(root.activeCausalProvenance(), "child-session"); got != 2 {
 		t.Fatalf("the turn's lineage holds %d messages from the delegate, want both updates", got)
@@ -602,23 +575,13 @@ func TestRepresentingAnItemInTheSameTurnMergesItsCauseOnce(t *testing.T) {
 	root := fixture.root
 	causes := &root.delegateController.attentionCauses
 	const update = "delegate:dlg_x/update/1"
-	stage := func(ids ...string) {
-		root.attentionMu.Lock()
-		staged := make(map[string]struct{}, len(ids))
-		for _, id := range ids {
-			staged[id] = struct{}{}
-		}
-		root.attentionCov.staged = staged
-		root.attentionMu.Unlock()
-	}
 	root.resetAttentionCoverage()
 	causes.remember(update, provenance.WithMessage(nil, "child-session", update))
 
 	// Four settled requests of one turn present the same item, the way one
 	// delegate update surfaces on more than one request.
 	for range 4 {
-		stage(update)
-		root.promoteStagedAttentionCoverage(llm.Request{})
+		presentAttentionIDsForTest(root, update)
 	}
 
 	// Count the chain itself: MessagesFrom reports distinct delivery ids, so it
