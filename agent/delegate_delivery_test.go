@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
 
@@ -1333,6 +1334,165 @@ func (r *fakeDelegateDeliveryReceiver) appendDelegateNotificationDurably(attenti
 	r.present[attentionID] = true
 	r.writes++
 	return false, nil
+}
+
+// beginInlineDeliveryWithAdmittedReceipt produces a real InlineOnly pending
+// delivery whose waiter was claimed by the plan and whose receipt is admitted,
+// leaving the delivery between claim and resolution.
+func beginInlineDeliveryWithAdmittedReceipt(t *testing.T) (*delegateTreeController, delegateDeliveryPlan, *delegateInlineWaiter, delegateLease, delegateDeliveryToken) {
+	t.Helper()
+	c, _ := newDelegateControllerTestHarness(t, 2, 1)
+	c.rootRuntime = &Session{delegateController: c}
+	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	reservation, err := c.ReserveStart(rootDelegateActor(c.rootSessionID), "dlg_target")
+	if err != nil {
+		t.Fatalf("ReserveStart: %v", err)
+	}
+	waiter, err := c.RegisterInlineWaiter(reservation)
+	if err != nil {
+		t.Fatalf("RegisterInlineWaiter: %v", err)
+	}
+	if err := c.markReservationInlineOnly(reservation, "cell-inline-teardown", "outer-inline-teardown"); err != nil {
+		t.Fatalf("markReservationInlineOnly: %v", err)
+	}
+	started, err := c.CommitStart(reservation)
+	if err != nil {
+		t.Fatalf("CommitStart: %v", err)
+	}
+	plans := finishDelegateDeliveryGeneration(t, c, started.lease, "inline target")
+	if len(plans.deliveries) != 1 || plans.deliveries[0].waiter != waiter {
+		t.Fatalf("finish delivery plans = %#v, want one for the registered waiter", plans.deliveries)
+	}
+	plan := plans.deliveries[0]
+	token, admitted, err := c.BeginDelivery(plan)
+	if err != nil || !admitted {
+		t.Fatalf("BeginDelivery = token:%#v admitted:%t err:%v", token, admitted, err)
+	}
+	return c, plan, waiter, started.lease, token
+}
+
+func inlineTeardownHost(c *delegateTreeController, lease delegateLease, waiter *delegateInlineWaiter) (*sessionCodeAgentHost, *InlineDelegateHandle) {
+	host := &sessionCodeAgentHost{
+		session: &Session{delegateController: c},
+		cells:   map[string][]*InlineDelegateHandle{},
+		byID:    map[string]*InlineDelegateHandle{},
+	}
+	handle := &InlineDelegateHandle{
+		DelegateID:  lease.delegateID,
+		Generation:  lease.generation,
+		OuterCallID: "outer-inline-teardown",
+		CellID:      "cell-inline-teardown",
+		state:       &inlineDelegateState{waiter: waiter},
+	}
+	host.cells[handle.CellID] = []*InlineDelegateHandle{handle}
+	host.byID[handle.DelegateID] = handle
+	return host, handle
+}
+
+func abortInlineTeardownHandle(t *testing.T, c *delegateTreeController, host *sessionCodeAgentHost, handle *InlineDelegateHandle) delegateStopResult {
+	t.Helper()
+	handle.state.mu.Lock()
+	handle.state.aborted = true
+	handle.state.mu.Unlock()
+	host.withdrawAndAbortHandle(handle)
+	stop, cancelPlan, _, err := c.StopSubtree(rootDelegateActor(c.rootSessionID), handle.DelegateID)
+	if err != nil {
+		t.Fatalf("StopSubtree: %v", err)
+	}
+	executeDelegateCancelPlan(cancelPlan)
+	return stop
+}
+
+func reconcileInlineTeardownStop(t *testing.T, c *delegateTreeController, stop delegateStopResult) {
+	t.Helper()
+	if _, err := c.Reconcile(emptyDelegateReconcileEvidence(c)); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	select {
+	case <-stop.done:
+	default:
+		t.Fatal("stop still waits on the abandoned inline receipt")
+	}
+	c.mu.Lock()
+	deliveries := len(c.deliveries)
+	c.mu.Unlock()
+	if deliveries != 0 {
+		t.Fatalf("delivery receipts = %d, want 0 after teardown abandoned the waiter", deliveries)
+	}
+}
+
+func TestInlineTeardownBetweenDeliveryAdmissionAndResolutionAbandonsReceipt(t *testing.T) {
+	c, plan, waiter, lease, token := beginInlineDeliveryWithAdmittedReceipt(t)
+	host, handle := inlineTeardownHost(c, lease, waiter)
+	stop := abortInlineTeardownHandle(t, c, host, handle)
+
+	resolveDelegateInlineClaim(waiter, c.inlineDeliveryResolution(plan, token))
+
+	reconcileInlineTeardownStop(t, c, stop)
+	if got := len(waiter.resolution); got != 0 {
+		t.Fatalf("abandoned waiter holds %d resolution(s), want none", got)
+	}
+	if pending := pendingDeliveryIDs(c, lease.delegateID); len(pending) != 0 {
+		t.Fatalf("PendingDeliveries after abandoned teardown = %v, want empty", pending)
+	}
+}
+
+func TestInlineTeardownBetweenAdmissionAndResolutionHandlesCarriedReceipts(t *testing.T) {
+	c, _, _, carrying, waiter := heldDeliveryFixture(t)
+	c.rootRuntime = &Session{delegateController: c}
+	token, admitted, err := c.BeginDelivery(carrying)
+	if err != nil || !admitted {
+		t.Fatalf("BeginDelivery = token:%#v admitted:%t err:%v", token, admitted, err)
+	}
+	c.mu.Lock()
+	generation := c.durable["dlg_target"].Generation
+	receipts := len(c.deliveries)
+	c.mu.Unlock()
+	if receipts != 2 {
+		t.Fatalf("admitted receipts = %d, want held and carrying", receipts)
+	}
+	host, handle := inlineTeardownHost(c, delegateLease{delegateID: "dlg_target", generation: generation}, waiter)
+	stop := abortInlineTeardownHandle(t, c, host, handle)
+
+	resolution := c.inlineDeliveryResolution(carrying, token)
+	if len(resolution.earlier) != 1 {
+		t.Fatalf("resolution carried %d earlier receipt(s), want 1", len(resolution.earlier))
+	}
+	resolveDelegateInlineClaim(waiter, resolution)
+
+	reconcileInlineTeardownStop(t, c, stop)
+	if got := len(waiter.resolution); got != 0 {
+		t.Fatalf("abandoned waiter holds %d resolution(s), want none", got)
+	}
+}
+
+func TestInlineTeardownBetweenAdmissionAndResolutionLetsConcurrentWaitComplete(t *testing.T) {
+	c, plan, waiter, lease, token := beginInlineDeliveryWithAdmittedReceipt(t)
+	host, handle := inlineTeardownHost(c, lease, waiter)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waitDone := make(chan error, 1)
+	go func() {
+		_, err := host.Wait(ctx, lease.delegateID)
+		waitDone <- err
+	}()
+	testwait.Until(t, "Wait to enter the inline waiter", func() bool {
+		handle.state.mu.Lock()
+		defer handle.state.mu.Unlock()
+		return handle.state.waiting
+	})
+	stop := abortInlineTeardownHandle(t, c, host, handle)
+
+	resolveDelegateInlineClaim(waiter, c.inlineDeliveryResolution(plan, token))
+
+	waitErr := testwait.Receive(t, "Wait after the inline teardown", waitDone)
+	if !errors.Is(waitErr, context.Canceled) {
+		t.Fatalf("Wait error = %v, want context.Canceled", waitErr)
+	}
+	reconcileInlineTeardownStop(t, c, stop)
+	if pending := pendingDeliveryIDs(c, lease.delegateID); len(pending) != 0 {
+		t.Fatalf("PendingDeliveries after concurrent Wait teardown = %v, want empty", pending)
+	}
 }
 
 func TestDelegateControllerDeliveryReceiptBeforeStopDrainsAndCleans(t *testing.T) {
