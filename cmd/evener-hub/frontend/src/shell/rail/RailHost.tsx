@@ -103,9 +103,10 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
   const railYieldedForOverview = useChromeStore((s) => s.railYieldedForOverview);
   const { overlayRail, dockWidth } = useDesktopEdges();
   const overlay = !isMobile && overlayRail;
-  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerFocus, setDrawerFocus] = useState<"toggle" | "search" | null>(null);
+  const drawerOpen = drawerFocus !== null;
   const effectiveHidden = overlay || hidden || railYieldedForOverview;
-  const dismiss = useCallback(() => setDrawerOpen(false), []);
+  const dismiss = useCallback(() => setDrawerFocus(null), []);
   const closeDrawer = useCallback(() => {
     dismiss();
     requestAnimationFrame(() =>
@@ -114,16 +115,18 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
   }, [dismiss]);
   const show = useCallback(() => {
     if (!overlay) return showDesktopSidebar();
-    setDrawerOpen(true);
+    setDrawerFocus("search");
   }, [overlay]);
   useEffect(() => {
     if (!overlay) {
-      setDrawerOpen(false);
+      setDrawerFocus(null);
       return;
     }
-    if (!drawerOpen) return;
+    if (!drawerFocus) return;
+    // The toggle shortcut is intentionally disabled in text fields.
+    const target = drawerFocus === "toggle" ? "[data-rail-toggle]" : "[role=searchbox]";
     const frame = requestAnimationFrame(() =>
-      document.querySelector<HTMLElement>("[data-rail-overlay] [role=searchbox]")?.focus({ preventScroll: true }),
+      document.querySelector<HTMLElement>(`[data-rail-overlay] ${target}`)?.focus({ preventScroll: true }),
     );
     const esc = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
@@ -136,7 +139,7 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
       cancelAnimationFrame(frame);
       document.removeEventListener("keydown", esc);
     };
-  }, [overlay, drawerOpen, closeDrawer]);
+  }, [overlay, drawerFocus, closeDrawer]);
   const sidebarWidth = usePrefsStore((s) => s.sidebarWidth);
   const navigation = useNavigationStore();
   const needsYou = selectNeedsYouCount(navigation);
@@ -156,7 +159,7 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
     return keybindingsRegistry.getState().registerAction(ACTIONS.railToggle, () => {
       if (overlay) {
         if (drawerOpen) closeDrawer();
-        else show();
+        else setDrawerFocus("toggle");
         return;
       }
       if (prefsStore.getState().sidebarHidden || chromeStore.getState().railYieldedForOverview) {
@@ -165,7 +168,7 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
         prefsStore.getState().setSidebarHidden(true);
       }
     });
-  }, [isMobile, overlay, drawerOpen, closeDrawer, show]);
+  }, [isMobile, overlay, drawerOpen, closeDrawer]);
 
   // Reveal seam (railController /project, PIN-A). Reveal-first when hidden:
   // dock the rail so a <Rail/> is mounted to expand + scroll, then hand it

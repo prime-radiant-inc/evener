@@ -21,7 +21,7 @@
 .groups {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: var(--space-2);
 }
 
 .group {
@@ -49,13 +49,13 @@
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: var(--space-half);
+  gap: 0;
 }
 
 .webLink,
 .row {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
   padding: var(--space-1) var(--space-2);
@@ -73,11 +73,21 @@
   text-decoration: none;
 }
 
+.webLink > :is(img, svg) {
+  flex: none;
+  color: var(--ink-mid);
+}
+
 .label {
   color: var(--ink-hi);
   min-inline-size: 0;
   flex: 1 1 auto;
   overflow-wrap: anywhere;
+}
+
+.webLink .label {
+  color: var(--accent-ink);
+  font-weight: 570;
 }
 
 .webLink:hover,
@@ -98,23 +108,4 @@
 
 .action {
   flex: none;
-}
-
-.destinationBar {
-  position: sticky;
-  bottom: calc(var(--space-3) * -1);
-  margin: auto calc(var(--space-3) * -1) calc(var(--space-3) * -1);
-  padding: var(--space-2) var(--space-3);
-  border-top: 1px solid var(--edge);
-  background: var(--surface-canvas);
-  pointer-events: none;
-}
-
-.destinationText {
-  display: block;
-  font-family: var(--font-mono);
-  font-size: var(--font-size-caption);
-  color: var(--ink-mid);
-  overflow-wrap: anywhere;
-  white-space: normal;
 }

@@ -49,7 +49,12 @@ async function captureEvidence(browser, theme) {
   const page = await openDemo(browser, theme, { width: 1000, height: 1000 });
   await page.getByRole("button", { name: /^Show sidebar/ }).click();
   await page.getByText("Fix rounding on the printed").first().click();
-  await page.getByText("3 steps").click();
+  const steps = page.getByTestId("tool-run");
+  await steps.locator("summary").click();
+  // The tools preset opens the run at the intent level first.
+  for (const id of ["print-edit", "print-after"]) {
+    await steps.locator(`[data-item-id="${id}"]`).getByTestId("tool-row-intent").click();
+  }
   await page.getByRole("button", { name: "Edited tidewatch/printing.py" }).click();
   await page.getByRole("button", { name: "Ran pytest tests/test_print.py" }).last().click();
   // Off the list, so its hover card closes before the capture.

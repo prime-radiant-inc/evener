@@ -1,7 +1,7 @@
 import { hydrateThread } from "@evener/appwire-client";
 import { createNavigationStore } from "@evener/appwire-client/state/navigation";
 import { memoryNavigationPersistence } from "@evener/appwire-client/testing/navigationPersistence";
-import { act, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, expect, test } from "vitest";
 import { resetWorkspaceStoreForTests } from "../../shell/workspace";
 import { resetConnectionStoreForTests } from "../../stores/connection";
@@ -70,5 +70,11 @@ test("LinksTab stays pending while the thread model is an unconfirmed cached pre
     }));
   });
 
-  expect(screen.getByRole("link", { name: /PR #8322/ }).getAttribute("data-link-host")).toBe("github.com");
+  const link = screen.getByRole("link", { name: /PR #8322/ });
+  const icon = link.querySelector("img");
+  expect(icon?.getAttribute("src")).toBe("https://github.com/favicon.ico");
+  expect(icon?.getAttribute("referrerpolicy")).toBe("no-referrer");
+  fireEvent.error(icon as HTMLImageElement);
+  expect(link.querySelector("img")).toBeNull();
+  expect(link.querySelector("svg")).toBeTruthy();
 });

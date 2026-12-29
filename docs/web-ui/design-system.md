@@ -320,12 +320,10 @@ losing the conversation that made the evidence relevant.
   count underneath; About stays a single centered label) without wrapping onto
   multiple rows or shortening labels or counts, scrolling horizontally when
   larger text sizes or narrow widths exceed the strip. Links has its own tab
-  with its inline filter field and Recent / Grouped mode switch on one row,
-  per-link relative timestamps via `ActivityTime` in Recent mode when `addedAt`
-  is set, hover-underlined label rows (with Open beside for local files), and a
-  sticky bottom destination bar (`pointer-events: none`) that reveals the full
-  wrapped URL on hover or keyboard focus instead of stacking multi-line URLs
-  under every row. About omits empty groups. Its sections can include
+  with a filter and Recent / Grouped switch. Default to Grouped by type.
+  Compact rows pair labels with site icons (globe fallback) or Open beside
+  for local files. Keep the URL in the native tooltip. Recent adds relative
+  timestamps via `ActivityTime` when `addedAt` is set. About omits empty groups. Its sections can include
   inline-editable Goal (with a quiet empty row when the session supports goals,
   explicit Set goal or Save, Clear for an existing goal, and Cancel),
   Activity (subagent and task progress, running jobs, and watches),
@@ -685,7 +683,9 @@ on edge-gutter Duo drawers) instead of sitting beside the filter input.
 and a press is `--hover-2`. The selected row, the session the workspace is showing, uses
 `--accent-bg`, an inset indigo bar and semibold ink, the one selected-row
 recipe `Tree` and `ListRow` share. `Tree` owns the inset, all three states, the press and
-the nested levels' guide rails (§3); the rail contributes row content only. Section
+the nesting indent (§3). The sidebar uses indentation without vertical lines. In host-first
+order, the host heading identifies the projects beneath it. A top-level project keeps
+its remote host prefix. Section
 headings stay full-bleed above the rows. On desktop, the session list and transcript
 scroll independently. Rows below the fold, including their unread labels, never
 extend the page or move the composer out of view.

@@ -183,6 +183,22 @@ describe("⌘B toggles hidden", () => {
     return event.defaultPrevented;
   }
 
+  test("the keyboard can close the Sessions overlay with the same shortcut", async () => {
+    window.matchMedia = (query) => ({
+      ...defaultMatchMedia(query),
+      matches: /^\(max-width: \d{4}px\)$/.test(query),
+    });
+    try {
+      render(<RailHost />);
+      expect(pressCmdB()).toBe(true);
+      await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Hide sidebar"));
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: "b", metaKey: true });
+      expect(document.querySelector("[data-rail-overlay]")).toBeNull();
+    } finally {
+      window.matchMedia = defaultMatchMedia;
+    }
+  });
+
   test("toggles hidden -> docked -> hidden and preventDefaults the browser shortcut", () => {
     render(<RailHost />);
     expect(pressCmdB()).toBe(true);

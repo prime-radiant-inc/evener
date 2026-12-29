@@ -253,11 +253,10 @@
 }
 
 /* The field owns its text inset, so a narrow composer card can yield its
- * inline padding and column gap in every state. Three tap targets and half
- * the card remain available to the writing field without moving on expansion. */
+ * leading padding and column gap. Keep the trailing inset around Send. */
 @container (max-width: 340px) {
   :global([data-composer]) .card {
-    padding-inline: 0;
+    padding-inline-start: 0;
     column-gap: 0;
   }
   /* The composer's editor slot carries its own 8px inset there (and the 44px

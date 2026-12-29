@@ -1,6 +1,6 @@
 /* Row content (RailRow.tsx).
  * The outer role=treeitem div - its inset, rounded hover/pressed/selected
- * states, press, focus ring and the nested levels' guide rails - is owned by
+ * states, press, focus ring and the nesting indent - is owned by
  * widgets/tree/tree.module.css; these classes only style what renderRow puts
  * inside it, and read the treeitem's focus from the data-row-focused the row
  * sets from Tree's own row info.

@@ -31,16 +31,13 @@
   [data-agent-tree] [data-agent-depth] > button {
     padding: 3px 6px;
     column-gap: 6px;
-    min-height: 38px;
+    min-height: var(--tap-min, 32px);
     line-height: 1.3;
   }
   [data-agent-tree] button[aria-expanded] {
     width: 32px;
     height: 32px;
   }
-}
-[data-agent-tree] [data-agent-depth="0"]:not(:first-child) {
-  margin-top: 8px;
 }
 [data-agent-tree] button[data-agent-depth] [data-agent-name] {
   font-weight: 500;

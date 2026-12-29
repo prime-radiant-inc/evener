@@ -4044,6 +4044,24 @@ describe("host grouping (organize by)", () => {
     window.history.replaceState({}, "", "/");
   });
 
+  test.each(["host-project", "project-host"] as const)(
+    "shows the remote project host only at the root in %s",
+    (sidebarGrouping) => {
+      prefsStore.setState({ sidebarGrouping });
+      installState(
+        [
+          catalogResource([{ key: "r", name: "Remote", session_count: 1, sources: ["devbox"] }]),
+          projectResource("r", [summary({ ref: "devbox:r1", host_id: "devbox" })]),
+        ],
+        remoteManifest(),
+      );
+      const { container } = render(<Rail />);
+      const row = container.querySelector('[data-project-key="r"]');
+      expect(row).toBeTruthy();
+      expect(row?.querySelector(".sessionHost") !== null).toBe(sidebarGrouping === "project-host");
+    },
+  );
+
   test("a coalesced project's host copies launch with their own member working_dir", () => {
     prefsStore.setState({ sidebarGrouping: "host-project" });
     installState(

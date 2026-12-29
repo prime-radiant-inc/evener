@@ -359,8 +359,8 @@ button[data-overview-dismiss]:hover:not(:disabled):not([aria-disabled="true"]) {
 
   .sidebarMobile [data-agent-tree] button[data-agent-depth],
   .sidebarMobile [data-agent-tree] [data-agent-depth] > button {
-    min-height: 52px;
-    padding: 6px 8px;
+    min-height: var(--tap-min, 44px);
+    padding: 4px 8px;
     gap: 1px 6px;
     font-size: var(--font-size-activity);
     line-height: calc(1.43 * var(--density-scale, 1));

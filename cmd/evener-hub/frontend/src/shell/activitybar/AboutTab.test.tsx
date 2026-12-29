@@ -143,15 +143,17 @@ test("About renders the explicit remote session's hydrated accounting", async ()
   expect(webLink.getAttribute("href")).toBe("https://example.com/pr/1");
   expect(webLink.getAttribute("target")).toBe("_blank");
   expect(webLink.getAttribute("rel")?.split(/\s+/)).toEqual(expect.arrayContaining(["noopener", "noreferrer"]));
-  // Label-only at rest (no raw multi-line URL rendered inside the anchor),
-  // with full destination revealed on hover/focus in the verification bar, and
-  // relative timestamps shown in Recent mode when addedAt is present.
+  expect(screen.getByText("Pull Requests")).toBeTruthy();
   expect(within(webLink).queryByText("https://example.com/pr/1")).toBeNull();
-  const webTime = webLink.querySelector('[data-activity-time][data-meaning="added"]');
+  expect(webLink.getAttribute("title")).toBe(webLink.getAttribute("href"));
+  fireEvent.focus(webLink);
+  fireEvent.pointerOver(webLink);
+  expect(screen.queryByTestId("session-links-destination")).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: "Recent" }));
+  const recentLink = screen.getByTestId("about-link-u-web");
+  const webTime = recentLink.querySelector('[data-activity-time][data-meaning="added"]');
   expect(webTime).toBeTruthy();
   expect(webTime?.textContent?.trim()).toBeTruthy();
-  fireEvent.focus(webLink);
-  expect(screen.getByTestId("session-links-destination").textContent).toContain("https://example.com/pr/1");
   const fileRow = screen.getByTestId("about-link-u-file");
   expect(fileRow.querySelector("[data-activity-time]")).toBeNull();
   expect(within(fileRow).getByRole("button")).toBeTruthy();

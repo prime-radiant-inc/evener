@@ -1210,7 +1210,8 @@ function ProjectRow({
   // copy nested under one must not offer a launch that would silently fall
   // back to this hub (with the remote working_dir).
   const canSpawn = useHostLaunchable(node.spawnHost);
-  const owner = project.sources?.length === 1 ? project.sources[0] : undefined;
+  // Nested project rows already have a host heading. Only root projects need a prefix.
+  const owner = info.depth === 0 && project.sources?.length === 1 ? project.sources[0] : undefined;
   const remote = useNavigationStore((state) =>
     owner && owner !== LOCAL_HOST
       ? (selectSources(state).find((source) => source.id === owner)?.label ?? owner)

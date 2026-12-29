@@ -47,29 +47,8 @@
 
 .links [data-link-url] > :is(a, div) {
   min-width: 0;
-  padding-block: 10px;
+  padding-block: var(--space-1);
   font-size: var(--font-size-activity);
-}
-
-.links [data-link-url] > a {
-  display: grid;
-  grid-template-columns: minmax(0,1fr) auto;
-  gap: 3px 8px;
-}
-
-.links [data-link-url] > a > span:first-child {
-  color: var(--accent-ink);
-  font-weight: 570;
-}
-
-.links [data-link-url] > a[data-link-host]::after {
-  grid-column: 1 / -1;
-  content: attr(data-link-host) / "";
-  font: 400 var(--font-size-caption)/1.5 var(--font-sans);
-  color: var(--ink-mid);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  overflow: hidden;
 }
 
 .links h3 {
@@ -79,15 +58,6 @@
   letter-spacing: -.01em;
 }
 
-
-.links [data-testid="session-links-destination"] {
-  margin: 0;
-  padding: 10px 12px;
-  bottom: 0;
-  border: none;
-  border-radius: var(--radius-control);
-  background: var(--surface-inset);
-}
 
 .links [data-link-url] time {
   white-space: nowrap;

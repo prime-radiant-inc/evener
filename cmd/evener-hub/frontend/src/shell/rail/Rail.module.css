@@ -1,6 +1,7 @@
 /* --- rail chrome (Rail.tsx) --------------------------------------------- */
 
 .rail {
+  --tree-guide-width: 0px;
   --create-size: 48px;
   --create-inset: calc(16px + var(--dock-clearance));
   position: relative;
