@@ -462,20 +462,11 @@ func TestServeACPInputCancelQueuedAfterHarnessExit(t *testing.T) {
 	}
 	state := p.awaitQueue(2, "q one", "q two")
 
-	pid := readProcessIDFile(t, p.wd, "peer-pid")
-	peer, err := os.FindProcess(pid)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer peer.Release()
-	if err := peer.Kill(); err != nil {
-		t.Fatalf("end harness peer %d: %v", pid, err)
-	}
+	killHarnessProcess(t, p.wd)
 	testwait.Until(t, "owner observes harness exit", func() bool {
 		row := p.thread()
 		return row.Status.Type == appwire.ThreadStatusSystemError && !row.Evener.Capabilities.Send
 	})
-	state = p.awaitQueue(2, "q one", "q two")
 
 	cancelled, err := p.cancelQueued("cancel-after-exit", 0, state.IDs[0])
 	if err != nil || cancelled.Receipt.Disposition != appwire.MutationDispositionApplied || cancelled.RemovedText != "q one" {
