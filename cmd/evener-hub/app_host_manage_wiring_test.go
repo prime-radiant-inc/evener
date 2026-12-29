@@ -942,6 +942,105 @@ func TestHostManageRemoveReAddStillBlocksPostCaptureAddedHostRepublish(t *testin
 	}
 }
 
+// TestHostManageRemoveBlocksPostCaptureAddedHostRepublish pins the round-9
+// M2 finding end to end over the real server construction path: the remove
+// finish phase dropped the host's registration generation, but a refresh walk
+// that started before the host was added never captured it, so the late
+// publish read "not captured" as "belongs to the current registration" and
+// republished the removed host's rows — its sessions rendered live again
+// until the refresher's next tick. The publish now treats an uncaptured
+// source whose registration is gone as stale, so a host added and removed
+// inside one refresh walk stays removed.
+//
+// The re-added host row covers the re-add case: the old walk's uncaptured
+// rows must not publish under the re-added registration either.
+func TestHostManageRemovePostCaptureAddedHostRepublishRows(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		afterRemove func(*testing.T, *appwire.Client)
+		threadMsg   string
+		sourceMsg   string
+		treeMsg     string
+	}{
+		{
+			name:        "removed host",
+			afterRemove: func(*testing.T, *appwire.Client) {},
+			threadMsg:   "late walk resurrected thread %q for the removed host",
+			sourceMsg:   "late walk resurrected the removed host's per-source snapshot",
+			treeMsg:     "tree rows after the late publish = %d metas, %d live; want none",
+		},
+		{
+			// The refresh walk starts on a hub whose registry holds no remote source:
+			// its capture holds nothing for the host about to be added — the
+			// walk-start state the pre-round-10 refresher captured once, before it
+			// read anything.
+			// The host is added mid-walk and the walk reads its one session row under
+			// that registration.
+			// The churn completes while the walk is still in flight: the remove drops
+			// the registration the walk read, and the re-add registers the name under
+			// a new generation — live again, but not the registration that owned the
+			// rows the walk holds.
+			name: "re-added host",
+			afterRemove: func(t *testing.T, client *appwire.Client) {
+				if err := client.Request(context.Background(), appwire.MethodEvenerHostAdd, appwire.HostAddParams{Entry: appwire.HostEntry{Name: "web-side", Address: "ws.example"}}, nil); err != nil {
+					t.Fatalf("evener/host/add (re-add): %v", err)
+				}
+			},
+			// The walk finishes and publishes what it read. Nothing may come back
+			// under the re-added identity: not the tree rows, not the cache's rows,
+			// not the per-source entry.
+			threadMsg: "late walk published thread %q under the re-added identity",
+			sourceMsg: "late walk published the re-added name's per-source snapshot from the removed registration's rows",
+			treeMsg:   "tree rows after the late publish = %d metas, %d live; want none under the re-added identity",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			configPath := writeTempHubTOML(t, "")
+			cache := &hubcore.RemoteThreadCache{}
+			cfg := hubcore.WebConfig{
+				Past:                 hubcore.NewPastIndex(""),
+				RemoteHostConfigPath: configPath,
+				RemoteThreadCache:    cache,
+			}
+			hub, web := newHubRPCTestServerWithWeb(t, cfg)
+			defer hub.Close()
+			client := dialHubRPCInitialized(t, hub)
+
+			// The refresh walk starts on a hub whose registry holds no remote
+			// source: it captures the identity generations — an empty capture —
+			// before it reads anything, exactly where the background refresher
+			// captures them.
+			walkGenerations := map[string]uint64{}
+			// The host is added mid-walk and the walk reads its one session row
+			// before the remove commits.
+			if err := client.Request(context.Background(), appwire.MethodEvenerHostAdd, appwire.HostAddParams{Entry: appwire.HostEntry{Name: "web-side", Address: "ws.example"}}, nil); err != nil {
+				t.Fatalf("evener/host/add: %v", err)
+			}
+			walk := sideWalk()
+			// The remove commits while the walk is still in flight.
+			if err := client.Request(context.Background(), appwire.MethodEvenerHostRemove, wireRemoveRequest(t, client, "web-side"), nil); err != nil {
+				t.Fatalf("evener/host/remove: %v", err)
+			}
+			tc.afterRemove(t, client)
+
+			// The walk finishes and publishes what it read. Nothing may come back:
+			// not the tree rows, not the cache's rows, not the per-source entry.
+			cache.Store(walk, walkGenerations)
+			for _, thread := range cache.Snapshot().Threads {
+				if thread.Source == "web-side" {
+					t.Fatalf(tc.threadMsg, thread.ID)
+				}
+			}
+			if _, ok := cache.Snapshot().Sources["web-side"]; ok {
+				t.Fatal(tc.sourceMsg)
+			}
+			if metas, live := treeRowsFor(t, web); metas != 0 || live != 0 {
+				t.Fatalf(tc.treeMsg, metas, live)
+			}
+		})
+	}
+}
+
 // TestHostManageStillLiveHostAddedMidWalkPublishes guards the immediacy the
 // round-10 read-time capture preserves, end to end: a host added while the
 // walk is already running is captured when the walk reads it — under the
