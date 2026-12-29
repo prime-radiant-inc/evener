@@ -25,7 +25,7 @@ import "./testing/editorGeometry";
 import { StubResizeObserver } from "../../resizeObserverTestUtils";
 import { answerActivityRead } from "../../stores/sessionActivityTestUtils";
 import { connectReadyFakeClient } from "../../testing/connectionTestUtils";
-import { ALL_CAPABILITIES } from "../../threadTestUtils";
+import { ALL_CAPABILITIES, emitHistoryUpdated } from "../../threadTestUtils";
 import {
   installSessionSuite,
   readResponse,
@@ -561,44 +561,30 @@ test("cold-start skeleton stays through optimistic send and user echo, then ends
       method: "thread/status/changed",
       params: { threadId: "thr_ref_a", ref: "ref_a", status: { type: "active" }, activeTurnId: "turn_1" },
     } as AnyNotification);
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: "thread-1",
-        ref: "ref_a",
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        turns: [{ id: "turn_1", status: "inProgress", itemsView: "full" }],
-      },
-    } as AnyNotification);
+    emitHistoryUpdated(fake, "ref_a", "thread-1", {
+      snapshot: { incarnation: "inc-1", length: 1 },
+      turns: [{ id: "turn_1", status: "inProgress", itemsView: "full" }],
+    });
   });
   expect(screen.getByTestId("cold-start-skeleton")).toBeTruthy();
 
   act(() => {
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: "thr_ref_a",
-        ref: "ref_a",
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        items: [
-          {
-            ...{
-              id: "user_1",
-              turnId: "turn_1",
-              type: "userMessage",
-              text: "hello",
-              status: "completed",
-              clientMutationId,
-            },
+    emitHistoryUpdated(fake, "ref_a", "thr_ref_a", {
+      snapshot: { incarnation: "inc-1", length: 1 },
+      items: [
+        {
+          ...{
+            id: "user_1",
             turnId: "turn_1",
+            type: "userMessage",
+            text: "hello",
+            status: "completed",
+            clientMutationId,
           },
-        ],
-      },
-    } as AnyNotification);
+          turnId: "turn_1",
+        },
+      ],
+    });
   });
   const userMessage = screen.getByTestId("user-message-item");
   const skeleton = screen.getByTestId("cold-start-skeleton");
@@ -610,19 +596,10 @@ test("cold-start skeleton stays through optimistic send and user echo, then ends
   expect(screen.getAllByTestId("user-message-item")).toHaveLength(1);
 
   act(() => {
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: "thr_ref_a",
-        ref: "ref_a",
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        items: [
-          { ...{ id: "agent_1", turnId: "turn_1", type: "agentMessage", status: "inProgress" }, turnId: "turn_1" },
-        ],
-      },
-    } as AnyNotification);
+    emitHistoryUpdated(fake, "ref_a", "thr_ref_a", {
+      snapshot: { incarnation: "inc-1", length: 1 },
+      items: [{ ...{ id: "agent_1", turnId: "turn_1", type: "agentMessage", status: "inProgress" }, turnId: "turn_1" }],
+    });
   });
   await waitFor(() => expect(screen.queryByTestId("cold-start-skeleton")).toBeNull());
 });
@@ -644,40 +621,26 @@ test("cold-start skeleton stays through durable outbox settlement after an ident
       method: "thread/status/changed",
       params: { threadId: "thr_ref_a", ref: "ref_a", status: { type: "active" }, activeTurnId: "turn_1" },
     } as AnyNotification);
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: "thread-1",
-        ref: "ref_a",
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        turns: [{ id: "turn_1", status: "inProgress", itemsView: "full" }],
-      },
-    } as AnyNotification);
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: "thr_ref_a",
-        ref: "ref_a",
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        items: [
-          {
-            ...{
-              id: "user_1",
-              turnId: "turn_1",
-              type: "userMessage",
-              text: "hello",
-              status: "completed",
-              clientMutationId,
-            },
+    emitHistoryUpdated(fake, "ref_a", "thread-1", {
+      snapshot: { incarnation: "inc-1", length: 1 },
+      turns: [{ id: "turn_1", status: "inProgress", itemsView: "full" }],
+    });
+    emitHistoryUpdated(fake, "ref_a", "thr_ref_a", {
+      snapshot: { incarnation: "inc-1", length: 1 },
+      items: [
+        {
+          ...{
+            id: "user_1",
             turnId: "turn_1",
+            type: "userMessage",
+            text: "hello",
+            status: "completed",
+            clientMutationId,
           },
-        ],
-      },
-    } as AnyNotification);
+          turnId: "turn_1",
+        },
+      ],
+    });
   });
   const userMessage = screen.getByTestId("user-message-item");
   const skeleton = screen.getByTestId("cold-start-skeleton");
@@ -693,19 +656,10 @@ test("cold-start skeleton stays through durable outbox settlement after an ident
   expect(screen.getByTestId("cold-start-skeleton")).toBeTruthy();
 
   act(() => {
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: "thr_ref_a",
-        ref: "ref_a",
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        items: [
-          { ...{ id: "agent_1", turnId: "turn_1", type: "agentMessage", status: "inProgress" }, turnId: "turn_1" },
-        ],
-      },
-    } as AnyNotification);
+    emitHistoryUpdated(fake, "ref_a", "thr_ref_a", {
+      snapshot: { incarnation: "inc-1", length: 1 },
+      items: [{ ...{ id: "agent_1", turnId: "turn_1", type: "agentMessage", status: "inProgress" }, turnId: "turn_1" }],
+    });
   });
   await waitFor(() => expect(screen.queryByTestId("cold-start-skeleton")).toBeNull());
 });
@@ -719,28 +673,14 @@ test("cold-start skeleton clears when the first turn terminates without an autho
   await act(async () => seedPendingSend(getMutationStorage()));
 
   act(() => {
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: "thread-1",
-        ref: "ref_a",
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        turns: [{ id: "turn_1", status: "inProgress", itemsView: "full" }],
-      },
-    } as AnyNotification);
-    fake.emitNotification({
-      method: "history/updated",
-      params: {
-        threadId: "thr_ref_a",
-        ref: "ref_a",
-        bootGeneration: "1",
-        epoch: 1,
-        snapshot: { incarnation: "inc-1", length: 1 },
-        turns: [{ id: "turn_1", status: "failed", itemsView: "full", error: { message: "boom" } }],
-      },
-    } as AnyNotification);
+    emitHistoryUpdated(fake, "ref_a", "thread-1", {
+      snapshot: { incarnation: "inc-1", length: 1 },
+      turns: [{ id: "turn_1", status: "inProgress", itemsView: "full" }],
+    });
+    emitHistoryUpdated(fake, "ref_a", "thr_ref_a", {
+      snapshot: { incarnation: "inc-1", length: 1 },
+      turns: [{ id: "turn_1", status: "failed", itemsView: "full", error: { message: "boom" } }],
+    });
   });
 
   await waitFor(() => expect(screen.queryByTestId("cold-start-skeleton")).toBeNull());
@@ -776,17 +716,10 @@ test.each(["failed", "error", "cancelled"])(
     expect(screen.getByTestId("cold-start-skeleton")).toBeTruthy();
 
     act(() => {
-      fake.emitNotification({
-        method: "history/updated",
-        params: {
-          threadId: "thr_ref_a",
-          ref: "ref_a",
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: "inc-1", length: 1 },
-          turns: [{ id: "turn_1", status, itemsView: "full" }],
-        },
-      } as AnyNotification);
+      emitHistoryUpdated(fake, "ref_a", "thr_ref_a", {
+        snapshot: { incarnation: "inc-1", length: 1 },
+        turns: [{ id: "turn_1", status, itemsView: "full" }],
+      });
     });
 
     await waitFor(() => expect(screen.queryByTestId("cold-start-skeleton")).toBeNull());
