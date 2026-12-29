@@ -749,6 +749,7 @@ export function TranscriptBody({
     }
   };
 
+  const disclosureBaselinePendingRef = useRef(false);
   const viewRegistration = useTranscriptViewRegistration({
     enabled: surface !== "preview",
     id: viewId ?? `${surface}:${sessionRef ?? disclosureScope}`,
@@ -769,6 +770,7 @@ export function TranscriptBody({
     renderedRowCount: endInsetIndex + 1,
     canRestoreFocus: () => sourcePaneId === undefined || workspaceStore.getState().focusedPaneId === sourcePaneId,
     focusFallback: () => focusFallbackRef.current?.focus(),
+    disclosureBaselinePending: disclosureBaselinePendingRef,
     announce: onAnnounceViewChange,
   });
 
@@ -964,6 +966,7 @@ export function TranscriptBody({
       projection={projection}
       eligibleDisclosureIds={eligibleDisclosureIds}
       fullBaselineDisclosureIds={fullBaselineDisclosureIds}
+      baselinePendingRef={disclosureBaselinePendingRef}
       surface={surface}
       sessionRef={sessionRef}
       disclosureScope={disclosureScope}

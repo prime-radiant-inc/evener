@@ -2,6 +2,7 @@ import { type RefObject, useCallback, useLayoutEffect, useReducer, useRef } from
 import { isEntryTranscriptLocalOpening } from "../../../../stores/entryTranscriptRoutes";
 import { threadsStore } from "../../../../stores/threads";
 import type { CommittedVirtualListLayout, VirtualListHandle } from "../../../../widgets";
+import { useDisclosureSnapshot } from "../../../../widgets/disclosure/disclosureStore";
 import type { TranscriptReadView } from "../transcriptReadView";
 import { isAtBottom, readScrollMetrics, type ScrollMetrics } from "./scrollMetrics";
 import {
@@ -46,6 +47,8 @@ export interface UseTranscriptViewRegistrationOptions {
   announce?: (summary: string) => void;
   /** Reads the owning reader's live following-bottom intent for reflow captures. */
   followingBottom?: () => boolean;
+  /** Reports whether a disclosure baseline update awaits the commit that renders it. */
+  disclosureBaselinePending?: { current: boolean };
 }
 
 export interface UseTranscriptViewRegistrationResult {
@@ -77,6 +80,9 @@ function viewportChanged(captured: CapturedTranscriptView | undefined, el: HTMLE
 export function useTranscriptViewRegistration(
   options: UseTranscriptViewRegistrationOptions,
 ): UseTranscriptViewRegistrationResult {
+  // Re-render when a disclosure baseline commits so pending placement checks
+  // the new disclosure states.
+  useDisclosureSnapshot((state) => state.baselines);
   const { enabled, id, logicalRef, layout, readView } = options;
   const [, retryOpeningPlacement] = useReducer((revision: number) => revision + 1, 0);
   const optionsRef = useRef(options);
@@ -188,6 +194,7 @@ export function useTranscriptViewRegistration(
       return;
     }
     if (!currentOptions.enabled || !el || !committed?.isCurrent() || committed.virtualizer.scrollElement !== el) return;
+    if (currentOptions.disclosureBaselinePending?.current === true) return;
     if (currentOptions.logicalRef !== undefined && isEntryTranscriptLocalOpening(currentOptions.logicalRef)) {
       // An opening delays the restore by design; once it settles, an empty
       // plan is the answer the reader gets, not a plan still to come.
@@ -298,18 +305,6 @@ export function useTranscriptViewRegistration(
           measured.find((position) => position.members?.includes(restored.id) === true);
         if (current) {
           if (!current.height || current.height <= 0) return;
-          // A display transition can close a group whose expanded row is
-          // still measured until the disclosure baseline commits. Keep the
-          // selected group pending until the closed summary is measured
-          // instead of accepting the old expanded row and losing its anchor
-          // on the next layout.
-          if (
-            !pending.viewportReflow &&
-            anchor?.members !== undefined &&
-            anchor.closedGroup !== true &&
-            current.closedGroup !== true
-          )
-            return;
           // A member can disappear inside a group that folded or closed around
           // it: the item rows become one run summary, and the capture resolves
           // through that summary's members. The member's deep offset cannot

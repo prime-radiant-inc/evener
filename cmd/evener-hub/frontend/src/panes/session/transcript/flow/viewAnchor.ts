@@ -23,8 +23,6 @@ export interface ViewAnchorPosition {
   /** For a folded tool run (toolRuns.ts): the entry ids it stands in for. A
    * capture on any of them resolves to this anchor. */
   members?: readonly string[];
-  /** The anchor's box was measured on its closed disclosure summary. */
-  closedGroup?: true;
   /** Virtual row key of the row that owns this entry. A row keyed by its
    * leader (an intent or quiet-yield group) changes when a prepend adds
    * actions ahead of it, so a held member's row no longer matches. */
@@ -39,8 +37,6 @@ export interface ViewAnchor {
   /** Entry ids a closed group summary stands in for (TurnBlock's
    * data-view-anchor-members). Its own id is one of them. */
   members?: readonly string[];
-  /** Captured while the group was already a closed summary. */
-  closedGroup?: true;
 }
 
 export interface RestoredViewAnchor {
@@ -63,7 +59,6 @@ export function captureTopAnchor(position: ViewAnchorPosition): ViewAnchor {
     offset: position.offset,
     isMessage: position.isMessage,
     ...(position.members ? { members: position.members } : {}),
-    ...(position.closedGroup ? { closedGroup: true } : {}),
   };
 }
 
@@ -135,13 +130,7 @@ export function restoreTopAnchor(
 export function readAnchorPositions(el: HTMLElement): ViewAnchorPosition[] {
   const viewportTop = el.getBoundingClientRect().top;
   return Array.from(el.querySelectorAll<HTMLElement>("[data-view-anchor-id]")).map((row, renderedIndex) => {
-    const summary = closedGroupSummary(row);
-    const closedGroup =
-      summary !== undefined ||
-      row.querySelector(
-        'details[data-testid="quiet-yield-group"]:not([open]), details[data-testid="system-notice-group"]:not([open])',
-      ) !== null;
-    const rect = (summary ?? row).getBoundingClientRect();
+    const rect = (closedGroupSummary(row) ?? row).getBoundingClientRect();
     const sourceIndex = Number(row.dataset.viewAnchorSourceIndex ?? renderedIndex);
     const members = row.dataset.viewAnchorMembers;
     const sourceItemId = row.dataset.viewAnchorSourceItem;
@@ -154,7 +143,6 @@ export function readAnchorPositions(el: HTMLElement): ViewAnchorPosition[] {
       height: rect.height,
       isMessage: row.dataset.viewAnchorMessage === "true",
       ...(members ? { members: members.split(",") } : {}),
-      ...(closedGroup ? { closedGroup: true } : {}),
     };
   });
 }

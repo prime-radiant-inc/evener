@@ -2474,6 +2474,109 @@ test.each([
   },
 );
 
+test("a display change that keeps an expanded run open clears the restore", async () => {
+  const geometry = {
+    width: 152,
+    viewportHeight: 400,
+    rowHeights: [1600, 2000, 100],
+    entryBoxes: { summary: { top: 0, height: 40 } },
+  };
+  const mounted = await mountReadingBodyTracked({
+    geometry,
+    turns: [
+      {
+        id: "t1",
+        status: "completed",
+        items: [toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "glob")],
+      },
+      readingRow("tail"),
+    ],
+    config: makeTranscriptDisplayConfig({ kind: "preset", level: "full" }),
+    disclosureScope: "open-change",
+    viewId: "open-change",
+  });
+  const port = mounted.port();
+  await act(async () => {
+    mounted.notify();
+    port.scrollTop = 1000;
+    fireEvent.scroll(port);
+  });
+  await act(async () => {
+    port.scrollTop = 900;
+    fireEvent.scroll(port);
+  });
+  expect(captureTranscriptView("open-change")).toMatchObject({ anchorId: "run:a", anchorOffset: -900 });
+  setDisclosureOpen(scopedDisclosureId("open-change", "run:a"), true);
+  transitionTranscriptViews(() => {
+    mounted.rerender({ config: makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }) });
+  }, "Transcript display tools");
+  await act(async () => mounted.notify());
+  expect(port.scrollTop).toBe(900);
+  await act(async () => {
+    port.scrollTop = 1200;
+    fireEvent.scroll(port);
+  });
+  expect(captureTranscriptView("open-change")).toMatchObject({ anchorId: "run:a", anchorOffset: -1200 });
+});
+
+test("real display store transition retains the selected run at the old width", async () => {
+  resetTranscriptDisplayStoreForTests();
+  const full = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
+  const tools = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
+  transcriptDisplayStore.getState().setLocal("desktop", full);
+  function useDisplayConfig() {
+    return useStore(transcriptDisplayStore, (state) => state.local.desktop ?? full);
+  }
+  const geometry = {
+    width: 152,
+    viewportHeight: 400,
+    rowHeights: [1600, 2000, 100],
+    entryBoxes: { summary: { top: 0, height: 40 } },
+  };
+  const mounted = await mountReadingBodyTracked({
+    geometry,
+    turns: [
+      {
+        id: "t1",
+        status: "completed",
+        items: [toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "glob")],
+      },
+      readingRow("tail"),
+    ],
+    config: useDisplayConfig,
+    disclosureScope: "store-reflow",
+    viewId: "store-reflow",
+  });
+  try {
+    const port = mounted.port();
+    await act(async () => {
+      mounted.notify();
+      port.scrollTop = 1000;
+      fireEvent.scroll(port);
+    });
+    await act(async () => {
+      port.scrollTop = 900;
+      fireEvent.scroll(port);
+    });
+    expect(captureTranscriptView("store-reflow")).toMatchObject({ anchorId: "run:a", anchorOffset: -900 });
+    await act(async () => {
+      transcriptDisplayStore.getState().setLocal("desktop", tools);
+    });
+    geometry.rowHeights = [80, 2000, 100];
+    await act(async () => mounted.notify());
+    geometry.width = 352;
+    await act(async () => mounted.notify());
+    await act(async () => mounted.notify());
+    await waitFor(() => expect(port.scrollTop).toBe(0));
+    await waitFor(() =>
+      expect(captureTranscriptView("store-reflow")).toMatchObject({ anchorId: "run:a", anchorOffset: 0 }),
+    );
+  } finally {
+    mounted.dispose();
+    resetTranscriptDisplayStoreForTests();
+  }
+});
+
 test.each([
   { earlierHeight: 200, want: 0, wantOffset: 0 },
   { earlierHeight: 1000, want: 600, wantOffset: -600 },
