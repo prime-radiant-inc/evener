@@ -80,20 +80,23 @@ installSpawnTestHooks();
 // state. The preview is fail-open (an unmocked/failing resolve never blocks
 // Spawn) - only a CONFIRMED empty default does.
 
-test("the inherited model and its effort are visible without sending either override", async () => {
+test.each([
+  { configured: undefined, inherited: "high" },
+  { configured: "off", inherited: "none" },
+])("the inherited model and effort ($inherited) stay out of Start", async ({ configured, inherited }) => {
   const user = setupUser();
   scriptModelList([
     {
-      provider: "anthropic",
-      model: "claude-sonnet-4-5",
+      provider: "openai",
+      model: "gpt-5.5",
       supportsReasoning: true,
-      reasoningEffortLevels: ["low", "high"],
+      reasoningEffortLevels: ["none", "low", "high"],
       defaultReasoningEffort: "high",
     },
   ]);
   const fake = readyClient((f) => {
     f.on("evener/launch/resolve", () => ({
-      effective: { model: "anthropic/claude-sonnet-4-5" },
+      effective: { model: "openai/gpt-5.5", reasoningEffort: configured },
       layers: {},
       provenance: {},
     }));
@@ -104,8 +107,8 @@ test("the inherited model and its effort are visible without sending either over
   await setWorkingDir(user, "/tmp/project");
   await waitFor(() => expect(fake.calls.some((c) => c.method === "evener/launch/resolve")).toBe(true));
 
-  expectResolvedDefaultModel("anthropic/claude-sonnet-4-5");
-  await waitFor(() => expectEffortDefaultNames("high"));
+  expectResolvedDefaultModel("openai/gpt-5.5");
+  await waitFor(() => expectEffortDefaultNames(inherited));
   expect(screen.queryByRole("alert")).toBeNull();
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
 
