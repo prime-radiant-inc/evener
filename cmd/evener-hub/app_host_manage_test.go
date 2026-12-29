@@ -1331,6 +1331,10 @@ func TestHostManageRemoveCommitsWithRemnantWhenLiveTeardownFails(t *testing.T) {
 	sources := appsource.NewRegistry()
 	m := newHubHostManager(sources, manager, hubcore.WebConfig{}, configPath, sideHosts, nil)
 
+	before, ok := m.cfg.hosts.Get("side")
+	if !ok || !completeIdentity(before) {
+		t.Fatalf("the boot left no complete live identity: %+v", before)
+	}
 	result, err := m.RemoveResult(context.Background(), removeRequest(t, m, "side"))
 	if err != nil {
 		t.Fatalf("Remove = %v, want the committed-with-teardown-failure arm", err)
@@ -1394,6 +1398,41 @@ func TestHostManageRemoveCommitsWithRemnantWhenLiveTeardownFails(t *testing.T) {
 	// Replaying the original mutationId is a no-op receipt return of the same
 	// arm — never a second teardown (asserted against a fresh attempt's counted
 	// teardown calls in TestHostRemoveTeardownFailureCommitsWithRemnant).
+	remnant, ok = m.cfg.store.remnantByID(arm.RemnantID)
+	if !ok {
+		t.Fatalf("no durable remnant %q", arm.RemnantID)
+	}
+	if remnant.Generation != before.Generation || remnant.IncarnationID != before.IncarnationID ||
+		remnant.PendingTeardown.Generation != before.Generation ||
+		remnant.PendingTeardown.IncarnationID != before.IncarnationID {
+		t.Fatalf("remnant = %+v, want the pinned pair %d/%s", remnant, before.Generation, before.IncarnationID)
+	}
+	if remnant.CleanupHandle.Generation != before.Generation ||
+		remnant.CleanupHandle.IncarnationID != before.IncarnationID {
+		t.Fatalf("cleanup handle = %+v, want the pinned identity", remnant.CleanupHandle)
+	}
+	// The next boot reads the durable records: the tombstone, the receipt, and
+	// the open remnant with the pinned identity the commit staged.
+	restarted := bootHostManager(t, configPath)
+	remnant, ok = restarted.cfg.store.remnantByID(arm.RemnantID)
+	if !ok || !remnant.open() {
+		t.Fatalf("the restarted manager lost remnant %q: %+v", arm.RemnantID, remnant)
+	}
+	if remnant.Generation != before.Generation || remnant.IncarnationID != before.IncarnationID {
+		t.Fatalf("remnant = %+v, want the pinned pair %d/%s", remnant, before.Generation, before.IncarnationID)
+	}
+	if _, tombstoned := restarted.cfg.store.tombstoneSnapshot()["side"]; !tombstoned {
+		t.Fatal("the restarted manager lost the removal's tombstone")
+	}
+	// The fence is live on the restarted manager too: the name is tombstone-only
+	// and its fence answers `remnant-open`, never not-found.
+	if _, err := restarted.AddResult(context.Background(), appwire.HostAddParams{
+		Entry: appwire.HostEntry{Name: "side", Address: "x.example"},
+	}); err == nil {
+		t.Fatal("Add over the restarted fence succeeded")
+	} else if data, ok := wireData(err).(appwire.RemnantOpenErrorData); !ok || data.RemnantID != arm.RemnantID {
+		t.Fatalf("Add refusal = %v, want remnant-open naming %q", err, arm.RemnantID)
+	}
 }
 
 // TestHostManageRemoveRemnantKeepsThePinnedIdentity pins that the committed
