@@ -286,7 +286,7 @@ test("escapes a literal unordered-list marker at the start of copied prose", () 
 test("keeps block separators to one blank line around a horizontal rule", () => {
   withFixture("<p>before</p><hr><p>after</p>", (root, messageRoot) => {
     const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
-    expect(formats.markdown).toBe("before\n\n---\n\nafter");
+    expect(formats.markdown).toBe("before\n\n***\n\nafter");
   });
 });
 
@@ -569,5 +569,36 @@ test("moves link label whitespace outside the generated link", () => {
     expect(formats.markdown).toBe("See [the docs](https://example.com) for details");
     const { container } = render(<Markdown source={formats.markdown} />);
     expect(container.querySelector("p")?.textContent).toBe("See the docs for details");
+  });
+});
+
+test("resolves root-relative link destinations against the document base URL", () => {
+  const resolved = new URL("/doc/file?path=src%2Fretry.go", document.baseURI).href;
+  withFixture('<p>Open <a href="/doc/file?path=src%2Fretry.go">src/retry.go</a></p>', (root, messageRoot) => {
+    const paragraph = root.querySelector("p");
+    if (!paragraph) throw new Error("fixture has no paragraph");
+    const formats = selectionFormats(selectRange(paragraph, 0, paragraph, paragraph.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe(`Open [src/retry.go](${resolved})`);
+    expect(formats.html).toBe(`<p>Open <a href="${resolved}">src/retry.go</a></p>`);
+  });
+});
+
+test("preserves nonbreaking spaces in prose", () => {
+  withFixture("<p>10\u202f000 and\u00a0more</p>", (root, messageRoot) => {
+    const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("10\u202f000 and\u00a0more");
+    expect(formats.html).toBe("<p>10\u202f000 and\u00a0more</p>");
+  });
+});
+
+test("preserves a thematic break inside a list item", () => {
+  withFixture("<ul><li>Intro<hr>Details</li></ul>", (root, messageRoot) => {
+    const item = root.querySelector("li");
+    if (!item) throw new Error("fixture has no list item");
+    const formats = selectionFormats(selectRange(item, 0, item, item.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("- Intro\n  ***\n\n  Details");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelector("li hr")).not.toBeNull();
+    expect(container.querySelector("li h2")).toBeNull();
   });
 });

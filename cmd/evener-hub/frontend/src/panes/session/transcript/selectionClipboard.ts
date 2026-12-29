@@ -84,7 +84,22 @@ function escapeMarkdownText(value: string): string {
 }
 
 function normalizeInlineText(value: string): string {
-  return value.replace(/\s+/g, " ");
+  return value.replace(/[ \t\n\f\r]+/g, " ");
+}
+
+function trimCollapsible(value: string): string {
+  return value.replace(/^[ \t\n\f\r]+|[ \t\n\f\r]+$/g, "");
+}
+
+function linkDestination(element: Element): string | null {
+  const href = element.getAttribute("href");
+  if (href === null) return element.getAttribute("data-entity-href");
+  if (/^[a-z][a-z0-9+.-]*:/i.test(href)) return href;
+  try {
+    return new URL(href, element.ownerDocument.baseURI).href;
+  } catch {
+    return href;
+  }
 }
 
 function isBlockElement(node: Node | null): boolean {
@@ -92,7 +107,7 @@ function isBlockElement(node: Node | null): boolean {
 }
 
 function whitespaceBetweenBlocks(node: Text): boolean {
-  if ((node.nodeValue ?? "").trim() !== "") return false;
+  if (trimCollapsible(node.nodeValue ?? "") !== "") return false;
   return isBlockElement(node.previousSibling) || isBlockElement(node.nextSibling);
 }
 
@@ -205,7 +220,7 @@ function htmlFromNode(node: Node): string {
       return `<del>${children()}</del>`;
     case "A":
     case "SPAN": {
-      const href = node.getAttribute("href") ?? node.getAttribute("data-entity-href");
+      const href = linkDestination(node);
       return href ? `<a href="${escapeHtml(href)}">${children()}</a>` : children();
     }
     case "H1":
@@ -240,8 +255,8 @@ function htmlFromNode(node: Node): string {
 }
 
 function wrapInline(marker: string, content: string): string {
-  const leading = content.match(/^\s*/)?.[0] ?? "";
-  const trailing = content.match(/\s*$/)?.[0] ?? "";
+  const leading = content.match(/^[ \t\n\f\r]*/)?.[0] ?? "";
+  const trailing = content.match(/[ \t\n\f\r]*$/)?.[0] ?? "";
   const inner = content.slice(leading.length, content.length - trailing.length);
   if (inner === "") return content;
   return `${leading}${marker}${inner}${marker}${trailing}`;
@@ -259,14 +274,14 @@ function inlineCode(content: string): string {
   const needsPadding =
     content.startsWith("`") ||
     content.endsWith("`") ||
-    (content.startsWith(" ") && content.endsWith(" ") && content.trim() !== "");
+    (content.startsWith(" ") && content.endsWith(" ") && trimCollapsible(content) !== "");
   return `${fence}${needsPadding ? " " : ""}${content}${needsPadding ? " " : ""}${fence}`;
 }
 
 function markdownLink(label: string, href: string | null, title: string | null): string {
   if (!href) return label;
-  const leading = label.match(/^\s*/)?.[0] ?? "";
-  const trailing = label.match(/\s*$/)?.[0] ?? "";
+  const leading = label.match(/^[ \t\n\f\r]*/)?.[0] ?? "";
+  const trailing = label.match(/[ \t\n\f\r]*$/)?.[0] ?? "";
   const text = label.slice(leading.length, label.length - trailing.length);
   if (text === "") return label;
   const destination = /[\s()<>]/.test(href) ? `<${href.replace(/</g, "%3C").replace(/>/g, "%3E")}>` : href;
@@ -386,7 +401,7 @@ function alignSelectedTableColumns(container: Element, range: Range, messageRoot
 }
 
 function tableCellFragmentMarkdown(cell: Element): string {
-  return Array.from(cell.childNodes).map(markdownFromNode).join("").replace(/\n+/g, " ").trim();
+  return trimCollapsible(Array.from(cell.childNodes).map(markdownFromNode).join("").replace(/\n+/g, " "));
 }
 
 function tableCellMarkdown(cell: Element): string {
@@ -444,7 +459,7 @@ function renderListItem(item: Element, marker: string, indent: string, hasSiblin
   let hasInline = false;
   let afterNestedList = false;
   const flushInline = () => {
-    const trimmed = inline.trim();
+    const trimmed = trimCollapsible(inline);
     if (trimmed !== "") {
       if (afterNestedList && chunks.length > 0) chunks.push("");
       chunks.push(trimmed);
@@ -502,7 +517,7 @@ function renderList(list: Element, indent: string): string {
 }
 
 function markdownBlockquote(element: Element): string {
-  const inner = Array.from(element.childNodes).map(markdownFromNode).join("").trim();
+  const inner = trimCollapsible(Array.from(element.childNodes).map(markdownFromNode).join(""));
   const quoted = inner
     .split("\n")
     .map((line) => (line === "" ? ">" : `> ${line}`))
@@ -527,12 +542,12 @@ function markdownFromNode(node: Node): string {
     case "BR":
       return "  \n";
     case "HR":
-      return "---\n\n";
+      return "***\n\n";
     case "PRE":
       return markdownCodeBlock(node);
     case "CODE": {
       const link = node.querySelector("a[href], [data-entity-href]");
-      const href = link?.getAttribute("href") ?? link?.getAttribute("data-entity-href");
+      const href = link ? linkDestination(link) : null;
       const code = inlineCode(node.textContent ?? "");
       if (link && href && code !== "") return markdownLink(code, href, link.getAttribute("title"));
       return code;
@@ -547,11 +562,10 @@ function markdownFromNode(node: Node): string {
     case "S":
       return wrapInline("~~", children());
     case "A": {
-      const href = node.getAttribute("href") ?? node.getAttribute("data-entity-href");
-      return markdownLink(children(), href, node.getAttribute("title"));
+      return markdownLink(children(), linkDestination(node), node.getAttribute("title"));
     }
     case "SPAN": {
-      const href = node.getAttribute("data-entity-href");
+      const href = linkDestination(node);
       return href ? markdownLink(children(), href, node.getAttribute("title")) : children();
     }
     case "H1":
@@ -561,10 +575,10 @@ function markdownFromNode(node: Node): string {
     case "H5":
     case "H6": {
       const level = Number.parseInt(tag.slice(1), 10);
-      return `${"#".repeat(level)} ${children().trim()}\n\n`;
+      return `${"#".repeat(level)} ${trimCollapsible(children())}\n\n`;
     }
     case "P":
-      return `${children().trim()}\n\n`;
+      return `${trimCollapsible(children())}\n\n`;
     case "UL":
     case "OL":
       return `${renderList(node, "")}\n\n`;
@@ -578,7 +592,7 @@ function markdownFromNode(node: Node): string {
 }
 
 function tidyMarkdown(value: string): string {
-  return value.trim();
+  return trimCollapsible(value);
 }
 
 /** Reads a live selection range into plain, rich HTML, and Markdown forms.
