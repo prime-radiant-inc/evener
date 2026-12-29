@@ -11,7 +11,16 @@ import {
   normalizeConfig,
   type TranscriptDisplayConfigV1,
 } from "@evener/appwire-client";
-import { createContext, type ReactNode, use, useContext, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  createContext,
+  type ReactNode,
+  use,
+  useContext,
+  useInsertionEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { beginDisclosureBaseline } from "../widgets/disclosure/disclosureStore";
 import { EntityViewsProvider, type ObserveJobStatus } from "./entityViews";
 
@@ -152,6 +161,8 @@ export interface TranscriptRenderProviderProps extends Partial<Omit<TranscriptRe
   value?: TranscriptRenderContextValue;
   /** Reports whether a disclosure baseline update awaits the commit that renders it. */
   baselinePendingRef?: { current: boolean };
+  /** Requests the followup commit that renders an applied disclosure baseline. */
+  onBaselineCommit?: () => void;
   /** Shared entity index supplied by the owning transcript, republished to
    * EntityRef through the dedicated entity-views provider rather than carried
    * on the render context (which EntityRef no longer reads). */
@@ -232,6 +243,7 @@ export function TranscriptRenderProvider({
   fullBaselineDisclosureIds,
   fullBaselineGeneration,
   baselinePendingRef,
+  onBaselineCommit,
   thread,
   sourcePaneId,
   entities,
@@ -294,17 +306,9 @@ export function TranscriptRenderProvider({
     () => [...context.eligibleDisclosureIds, ...context.fullBaselineDisclosureIds],
     [context],
   );
-  const plannedBaseline = planDisclosureBaseline(
-    context,
-    previous.current,
-    full,
-    eligibleFingerprint,
-    fullBaselineFingerprint,
-    openBaselineIds,
-  );
-  if (baselinePendingRef) baselinePendingRef.current = previous.current !== undefined && plannedBaseline !== undefined;
-
-  useLayoutEffect(() => {
+  const plannedBaselineRef = useRef<BaselinePlan | undefined>(undefined);
+  const pendingBaselineRef = useRef(false);
+  useInsertionEffect(() => {
     const plan = planDisclosureBaseline(
       context,
       previous.current,
@@ -313,12 +317,19 @@ export function TranscriptRenderProvider({
       fullBaselineFingerprint,
       openBaselineIds,
     );
-    if (plan) {
+    plannedBaselineRef.current = plan;
+    pendingBaselineRef.current = previous.current !== undefined && plan !== undefined;
+    if (baselinePendingRef) baselinePendingRef.current = pendingBaselineRef.current;
+  });
+
+  useLayoutEffect(() => {
+    const plannedBaseline = plannedBaselineRef.current;
+    if (plannedBaseline) {
       // A generation change while already Full is an explicit new baseline.
       // Force the store through a closed boundary without touching choices in
       // unrelated scopes, then establish the open baseline for this scope.
-      if (plan.reset) beginDisclosureBaseline(context.disclosureScope, [], false);
-      beginDisclosureBaseline(context.disclosureScope, plan.ids, plan.open);
+      if (plannedBaseline.reset) beginDisclosureBaseline(context.disclosureScope, [], false);
+      beginDisclosureBaseline(context.disclosureScope, plannedBaseline.ids, plannedBaseline.open);
     }
     previous.current = {
       scope: context.disclosureScope,
@@ -327,6 +338,7 @@ export function TranscriptRenderProvider({
       eligible: eligibleFingerprint,
       openOnly: fullBaselineFingerprint,
     };
+    if (plannedBaseline && pendingBaselineRef.current) onBaselineCommit?.();
   }, [
     context,
     context.disclosureScope,
@@ -334,7 +346,7 @@ export function TranscriptRenderProvider({
     eligibleFingerprint,
     fullBaselineFingerprint,
     full,
-    openBaselineIds,
+    onBaselineCommit,
   ]);
 
   return (

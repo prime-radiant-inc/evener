@@ -2,7 +2,6 @@ import { type RefObject, useCallback, useLayoutEffect, useReducer, useRef } from
 import { isEntryTranscriptLocalOpening } from "../../../../stores/entryTranscriptRoutes";
 import { threadsStore } from "../../../../stores/threads";
 import type { CommittedVirtualListLayout, VirtualListHandle } from "../../../../widgets";
-import { useDisclosureSnapshot } from "../../../../widgets/disclosure/disclosureStore";
 import type { TranscriptReadView } from "../transcriptReadView";
 import { isAtBottom, readScrollMetrics, type ScrollMetrics } from "./scrollMetrics";
 import {
@@ -80,9 +79,6 @@ function viewportChanged(captured: CapturedTranscriptView | undefined, el: HTMLE
 export function useTranscriptViewRegistration(
   options: UseTranscriptViewRegistrationOptions,
 ): UseTranscriptViewRegistrationResult {
-  // Re-render when a disclosure baseline commits so pending placement checks
-  // the new disclosure states.
-  useDisclosureSnapshot((state) => state.baselines);
   const { enabled, id, logicalRef, layout, readView } = options;
   const [, retryOpeningPlacement] = useReducer((revision: number) => revision + 1, 0);
   const optionsRef = useRef(options);
