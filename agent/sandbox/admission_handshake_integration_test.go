@@ -5,6 +5,7 @@ package sandbox
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,6 +15,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"primeradiant.com/evener/internal/testwait"
 )
 
 // These tests stand a script in for bubblewrap to cover what admission does
@@ -21,8 +24,8 @@ import (
 // a process waiting on the block fd never runs, and Admit returns.
 
 // fakeLauncher writes a bubblewrap stand-in that starts a process waiting on
-// the block fd, which creates ran when it reads past the wait, and then does
-// what report says. The waiting process writes its pid to pidFile.
+// the block fd, which creates ran when it reads past the wait. Once that process
+// has written its pid to pidFile, the stand-in does what report says.
 func fakeLauncher(t *testing.T, report string) (w *Wrapper, ran, pidFile string) {
 	t.Helper()
 	facts := requireRealBwrap(t)
@@ -30,6 +33,7 @@ func fakeLauncher(t *testing.T, report string) (w *Wrapper, ran, pidFile string)
 	ran, pidFile = filepath.Join(dir, "ran"), filepath.Join(dir, "pid")
 	script := "#!/bin/bash\ninfo=$2 block=$4\n" +
 		"( exec {info}>&-; echo $BASHPID > " + pidFile + "; read -r -u \"$block\" _; touch " + ran + " ) &\n" +
+		"until [ -s " + pidFile + " ]; do sleep 0.01; done\n" +
 		report + "\n"
 	launcher := filepath.Join(dir, "launcher")
 	if err := os.WriteFile(launcher, []byte(script), 0o755); err != nil {
@@ -48,35 +52,26 @@ func fakeLauncher(t *testing.T, report string) (w *Wrapper, ran, pidFile string)
 }
 
 // requireWaiterGone checks that the process that waited on the block fd is
-// gone, or was killed before it started, and never ran past its wait.
+// gone and never ran past its wait.
 func requireWaiterGone(t *testing.T, ran, pidFile string) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		data, err := os.ReadFile(pidFile)
-		if err != nil || processGone(strings.TrimSpace(string(data))) {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
+	data, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read the waiting process's pid: %v", err)
 	}
-	if data, err := os.ReadFile(pidFile); err == nil && !processGone(strings.TrimSpace(string(data))) {
-		t.Fatalf("the process waiting on the block fd (pid %s) is still alive", strings.TrimSpace(string(data)))
+	pid, err := strconv.Atoi(strings.TrimSpace(string(data)))
+	if err != nil {
+		t.Fatalf("the waiting process's pid: %v", err)
 	}
+	testwait.Until(t, "the process waiting on the block fd to be gone", func() bool { return processGone(pid) })
 	if _, err := os.Lstat(ran); err == nil {
 		t.Fatal("a process waiting on the block fd ran past its wait")
 	}
 }
 
-// processGone reports whether pid names no live process. An empty pid is one
-// killed before it wrote its pid.
-func processGone(pid string) bool {
-	if pid == "" {
-		return true
-	}
-	if _, err := strconv.Atoi(pid); err != nil {
-		return false
-	}
-	stat, err := os.ReadFile("/proc/" + pid + "/stat")
+// processGone reports whether pid names no live process.
+func processGone(pid int) bool {
+	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
 	if err != nil {
 		return true
 	}
@@ -99,7 +94,7 @@ func startConfined(t *testing.T, w *Wrapper) *exec.Cmd {
 
 // A launcher that exits without naming a sandbox leaves nothing waiting.
 func TestAdmissionStopsWhatALauncherLeftWithoutNamingIt(t *testing.T) {
-	w, ran, pidFile := fakeLauncher(t, "sleep 0.2; exit 1")
+	w, ran, pidFile := fakeLauncher(t, "exit 1")
 	cmd := startConfined(t, w)
 	_ = Admit(context.Background(), cmd)
 	_ = cmd.Wait()
@@ -122,6 +117,10 @@ func TestAdmissionRefusesAnUnreadableReport(t *testing.T) {
 func TestAdmissionStopsALauncherThatNeverReportsOnceTheContextEnds(t *testing.T) {
 	w, ran, pidFile := fakeLauncher(t, "exec sleep 10")
 	cmd := startConfined(t, w)
+	testwait.Until(t, "the process waiting on the block fd to start", func() bool {
+		data, err := os.ReadFile(pidFile)
+		return err == nil && len(data) > 0
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
 	defer cancel()
 	begin := time.Now()
