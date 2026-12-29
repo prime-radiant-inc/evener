@@ -120,6 +120,139 @@ func TestHeadlessRecoveryStopFenceHonorsRecordedCompletion(t *testing.T) {
 	}
 }
 
+// A Stop that names a queued prompt whose user row is missing restores its
+// original text as an interrupted turn when the claim was incorporated; an
+// unincorporated claim stays held in the queue, and a recorded user row is not
+// restored a second time.
+func TestHeadlessRecoveryStopFenceQueuedPrompt(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name          string
+		incorporate   bool
+		recorded      bool
+		wantOutcome   bool
+		wantWriteText string
+		wantHeld      bool
+	}{
+		{
+			name:          "incorporated without user row",
+			incorporate:   true,
+			wantOutcome:   true,
+			wantWriteText: "queued prompt text",
+		},
+		{
+			name:     "claimed and never incorporated",
+			wantHeld: true,
+		},
+		{
+			name:        "incorporated with recorded user row",
+			incorporate: true,
+			recorded:    true,
+			wantOutcome: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
+			if _, err := store.AcceptTurnQueue(appwire.TurnQueueParams{
+				ClientMutationID:   "queue-fenced",
+				ExpectedInstanceID: headlessSessionID,
+				Input:              headlessTextInput("queued prompt text"),
+			}, schema.SessionActor{Kind: "human"}); err != nil {
+				t.Fatalf("queue: %v", err)
+			}
+			claim, ok, err := store.ClaimNextTurn(false)
+			if err != nil || !ok || claim.Kind != HeadlessInputQueue {
+				t.Fatalf("queue claim = %+v ok=%t err=%v", claim, ok, err)
+			}
+			if tc.incorporate {
+				if err := store.IncorporateClaim(claim); err != nil {
+					t.Fatalf("IncorporateClaim: %v", err)
+				}
+			}
+			armStopFence(t, store, "stop-queue", claim.TurnID)
+
+			reopened, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			index := HeadlessTranscriptIndex{
+				Turns:       map[string]HeadlessTranscriptTurn{},
+				Completions: map[string]HeadlessCompletion{},
+			}
+			if tc.recorded {
+				index.Turns["queue-fenced"] = HeadlessTranscriptTurn{
+					TurnID: claim.TurnID, StableTurnID: claim.TurnID, User: true,
+				}
+			}
+			recovery, err := reopened.RecoverTranscribed(index)
+			if err != nil {
+				t.Fatalf("RecoverTranscribed: %v", err)
+			}
+			if !tc.wantOutcome {
+				if len(recovery.Outcomes) != 0 {
+					t.Fatalf("recovery outcomes = %+v, want none for an unincorporated claim", recovery.Outcomes)
+				}
+			} else {
+				if len(recovery.Outcomes) != 1 {
+					t.Fatalf("recovery outcomes = %+v, want one interrupted queued turn", recovery.Outcomes)
+				}
+				outcome := recovery.Outcomes[0]
+				if outcome.TurnID != claim.TurnID || outcome.ClientMutationID != "queue-fenced" ||
+					outcome.Status != "interrupted" || outcome.WriteUserText != tc.wantWriteText {
+					t.Fatalf("outcome = %+v, want interrupted queue-fenced with original text %q", outcome, tc.wantWriteText)
+				}
+				again, err := reopened.RecoverTranscribed(index)
+				if err != nil {
+					t.Fatalf("second RecoverTranscribed: %v", err)
+				}
+				if len(again.Outcomes) != 1 || again.Outcomes[0] != outcome {
+					t.Fatalf("second recovery outcomes = %+v, want %+v", again.Outcomes, outcome)
+				}
+				if err := reopened.AcknowledgeRecoveryOutcome(outcome); err != nil {
+					t.Fatalf("AcknowledgeRecoveryOutcome: %v", err)
+				}
+				if third, err := reopened.RecoverTranscribed(index); err != nil || len(third.Outcomes) != 0 {
+					t.Fatalf("recovery after acknowledgment = %+v err=%v, want none", third, err)
+				}
+			}
+			queue, pending := reopened.QueueProjection()
+			if tc.wantHeld {
+				if !reopened.store.Snapshot().QueueHeld || queue.Depth != 1 || queue.ClientMutationIDs[0] != "queue-fenced" ||
+					len(pending) != 1 || pending[0].ExecutionState != "accepted" {
+					t.Fatalf("held queue = %+v pending=%+v QueueHeld=%t, want queue-fenced held",
+						queue, pending, reopened.store.Snapshot().QueueHeld)
+				}
+			} else if queue.Depth != 0 || len(pending) != 0 {
+				t.Fatalf("queue after recovery = %+v pending=%+v, want empty", queue, pending)
+			}
+			if _, ok, err := reopened.ClaimNextTurn(false); err != nil || ok {
+				t.Fatalf("ClaimNextTurn after recovery ok=%t err=%v, want nothing dispatched", ok, err)
+			}
+			if !tc.wantOutcome {
+				return
+			}
+			replay, err := reopened.AcceptTurnQueue(appwire.TurnQueueParams{
+				ClientMutationID:   "queue-fenced",
+				ExpectedInstanceID: headlessSessionID,
+				Input:              headlessTextInput("queued prompt text"),
+			}, schema.SessionActor{Kind: "human"})
+			if err != nil {
+				t.Fatalf("replay queued mutation: %v", err)
+			}
+			if replay.Receipt.Disposition != appwire.MutationDispositionReplayed {
+				t.Fatalf("replayed queued mutation = %+v, want replayed", replay)
+			}
+			if queue, _ := reopened.QueueProjection(); queue.Depth != 0 {
+				t.Fatalf("queue after replay = %+v, want nothing queued", queue)
+			}
+			if _, ok, err := reopened.ClaimNextTurn(false); err != nil || ok {
+				t.Fatalf("ClaimNextTurn after replay ok=%t err=%v, want nothing dispatched", ok, err)
+			}
+		})
+	}
+}
+
 func TestHeadlessRecoveryStartOutcomeSurvivesReplayUntilAcknowledged(t *testing.T) {
 	t.Parallel()
 	store, stateDir := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})

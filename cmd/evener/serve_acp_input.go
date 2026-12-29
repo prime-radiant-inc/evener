@@ -734,7 +734,10 @@ func (w *acpWorker) recoverInputs() error {
 			if err := w.store.BeginPromptTurn(outcome.TurnID); err != nil {
 				return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
 			}
-			row := agent.HeadlessUserInputTurn(outcome.ClientMutationID, outcome.TurnID, outcome.WriteUserText, acpHumanActor())
+			// The journal keeps the original actor, so a recovered Manager
+			// prompt keeps its sender link.
+			actor := w.input.MutationActor(outcome.ClientMutationID)
+			row := agent.HeadlessUserInputTurn(outcome.ClientMutationID, outcome.TurnID, outcome.WriteUserText, actor)
 			if err := w.store.RecordPromptTurn(row); err != nil {
 				return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
 			}
