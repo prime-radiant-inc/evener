@@ -313,7 +313,20 @@ button[data-overview-dismiss]:hover:not(:disabled):not([aria-disabled="true"]) {
   letter-spacing: -.012em;
   cursor: pointer;
 }
-.sidebarMobile .tabs button { min-height: 46px; }
+.sidebarMobile .tabs button { min-height: 46px; align-content: center; }
+.sidebarMobile .tabs button:has(.activeAgents) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 3px;
+}
+@container overview (width >= 320px) {
+  .sidebarMobile .tabs:has(.activeAgents) { grid-template-columns: 1fr .9fr 1.42fr .83fr 1.33fr .93fr; }
+}
+.activeAgents {
+  color: var(--accent);
+  font: 600 var(--font-size-caption)/1.15 var(--font-sans);
+}
 
 /* Keep one motion cue in a busy tree. Other running rows retain a small,
    quiet status mark, while error and attention indicators are unchanged. */

@@ -1182,24 +1182,34 @@ test("activity tabs keep a named keyboard tablist without a visible heading", as
   expect(activitySidebarStore.getState().tab).toBe("agents");
 });
 
-test("six labelled tabs expose counts through accessible names without a duplicate summary", async () => {
-  const client = activityClient();
-  client.on("evener/thread/activity/read", ({ ref, scope }) => ({
-    ...activitySummary(ref, scope),
-    delegates: { known: true, active: 1, total: 1, failed: 0, completed: 0 },
-  }));
-  connectionStore.getState().connect(client);
-  installFocusedScope(ref);
-  activitySidebarStore.getState().openWith("agents");
-  mount();
-  await screen.findByRole("button", { name: /inspect/ });
-  const tabs = screen.getAllByRole("tab");
-  expect(tabs.map((tab) => tab.textContent)).toEqual(["About", "Links", "Agents", "Jobs", "Watches", "Tasks"]);
-  expect(tabs[2]?.getAttribute("aria-label")).toMatch(/\d+ of \d+ active/);
-  expect(tabs[2]?.getAttribute("aria-selected")).toBe("true");
-  expect(screen.getByTestId("activity-sidebar").textContent).not.toContain("1 of 1 active");
-  expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(tabs[2]?.id);
-});
+test.each([false, true])(
+  "six labelled tabs expose counts through accessible names without a duplicate summary (mobile %s)",
+  async (mobile) => {
+    const client = activityClient();
+    client.on("evener/thread/activity/read", ({ ref, scope }) => ({
+      ...activitySummary(ref, scope),
+      delegates: { known: true, active: 1, total: 1, failed: 0, completed: 0 },
+    }));
+    connectionStore.getState().connect(client);
+    installFocusedScope(ref);
+    activitySidebarStore.getState().openWith("agents");
+    mount(mobile);
+    await screen.findByRole("button", { name: /inspect/ });
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "About",
+      "Links",
+      mobile ? "Agents1" : "Agents",
+      "Jobs",
+      "Watches",
+      "Tasks",
+    ]);
+    expect(tabs[2]?.getAttribute("aria-label")).toMatch(/\d+ of \d+ active/);
+    expect(tabs[2]?.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("activity-sidebar").textContent).not.toContain("1 of 1 active");
+    expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(tabs[2]?.id);
+  },
+);
 
 test("desktop Overview mounts a left-edge resize handle that persists width and clamps to the viewport; mobile omits it", async () => {
   const originalInnerWidth = window.innerWidth;

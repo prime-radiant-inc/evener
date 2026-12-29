@@ -555,15 +555,15 @@ export function ActivitySidebar({
             <div role="tablist" className={styles.tabs} aria-label="Overview kind" ref={strip}>
               {ACTIVITY_TABS.map((spec, index) => {
                 const Icon = sectionIcons[spec.id];
-                const label = spec.chipLabel(
+                const counts =
                   spec.id === "agents" && rootRef && rootRef !== ref
                     ? {
                         ...scope.counts,
                         activeSubagents: treeCounts?.active ?? null,
                         delegatesTotal: treeCounts?.total ?? null,
                       }
-                    : scope.counts,
-                );
+                    : scope.counts;
+                const label = spec.chipLabel(counts);
                 return (
                   <Button
                     variant="quiet"
@@ -604,6 +604,11 @@ export function ActivitySidebar({
                   >
                     <span>{spec.label}</span>
                     <Icon size={17} strokeWidth={1.7} aria-hidden />
+                    {mobile && spec.id === "agents" && (counts.activeSubagents ?? 0) > 0 && (
+                      <small className={styles.activeAgents} aria-hidden>
+                        {counts.activeSubagents}
+                      </small>
+                    )}
                   </Button>
                 );
               })}

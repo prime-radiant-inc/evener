@@ -1957,3 +1957,28 @@ test("touch controls cancel, then save a complete shortcut without physical keys
     vi.unstubAllGlobals();
   }
 });
+
+test.each([
+  ["1", "Digit1"],
+  ["/", "Slash"],
+])("touch Shift + %s stores the physical key", async (label, code) => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+  try {
+    await wireEditableClient();
+    const user = userEvent.setup();
+    renderEditor();
+    await enterCapture("Focus the composer");
+    await user.click(screen.getByRole("button", { name: "Shift" }));
+    const key = screen.getByRole("combobox", { name: "Shortcut key" });
+    await user.selectOptions(key, within(key).getByRole("option", { name: label }));
+    expect(keysOf(captureBox())).toEqual(["Shift", label]);
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(keybindingsStore.getState().rawOverrides).toEqual([
+        { action: ACTIONS.composerFocus, chord: `Shift+${code}` },
+      ]),
+    );
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

@@ -475,6 +475,7 @@ export {
   keyComparisonIdentity,
   modifierDisplayKey,
   parseChord,
+  pickerKeyCode,
   regexMatchesKeyValue,
   serializeChord,
   withOptionalModifier,

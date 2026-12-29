@@ -227,6 +227,13 @@ for (const [code, key] of Object.entries(CODE_TO_KEY_CANONICAL)) {
   else names.push(code);
 }
 
+// A touch picker has the base key label, not the shifted event.key.
+// Prefer the main keyboard code over a numpad alias for printable symbols.
+export function pickerKeyCode(label: string): string {
+  if (label.length !== 1 || /[a-z]/i.test(label)) return label;
+  return KEY_TO_CODE_NAMES[label]?.find((code) => !code.startsWith("Numpad")) ?? label;
+}
+
 /** The comparison identity of one press's key: regex keys by source, string
  * keys lowercased with code-name aliases folded to their key value. Shared by
  * this module's overlap predicate and keybindingValidation.ts's reserved check. */
@@ -265,7 +272,9 @@ const MODIFIER_DISPLAY: Record<string, string> = {
  * permissiveness, not the key the user presses. */
 export function chordDisplayKeys(chord: Chord): string[] {
   const key = chord.key instanceof RegExp ? chord.key.source : chord.key;
-  return [...chord.modifiers.map((m) => MODIFIER_DISPLAY[m] ?? m), key];
+  const label =
+    Object.hasOwn(CODE_TO_KEY_CANONICAL, key) && !/^(Key|Numpad)/.test(key) ? CODE_TO_KEY_CANONICAL[key] : key;
+  return [...chord.modifiers.map((m) => MODIFIER_DISPLAY[m] ?? m), label ?? key];
 }
 
 /** One modifier's display label (Ctrl / ⌘ / verbatim) - the chordDisplayKeys

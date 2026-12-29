@@ -2230,10 +2230,11 @@ test("a real session pane's scaffold-published title lands in the top bar", asyn
   await vi.waitFor(() => expect(screen.getByTestId("topbar-title").textContent).toBe("local:ref_titled"));
 });
 
-test.each(["button", "browser"])(
+test.each(["button", "browser", "native"])(
   "a mobile job log keeps Sessions left and survives Overview dismissal by %s",
   async (dismiss) => {
-    const restore = installMobileViewport();
+    const restore =
+      dismiss === "native" ? installNativeEdgeHost({ edgeToolbar: true }).restore : installMobileViewport();
     const previous = window.history.state;
     const key = OVERVIEW_HISTORY_KEY;
     const marker = "job:test";
@@ -2248,12 +2249,9 @@ test.each(["button", "browser"])(
         render(<StackHost />);
       });
       const topbar = within(screen.getByTestId("topbar"));
-      expect(topbar.getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
-        "Back",
-        "Sessions",
-        "Search",
-        "Overview",
-      ]);
+      expect(topbar.getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(
+        dismiss === "native" ? ["Overview"] : ["Back", "Sessions", "Search", "Overview"],
+      );
       const user = userEvent.setup();
       await user.click(topbar.getByRole("button", { name: "Overview" }));
       expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "local:owner", tab: "jobs" });

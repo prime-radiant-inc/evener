@@ -33,6 +33,7 @@ import {
   isActionCustomized,
   modifierDisplayKey,
   type OverrideRule,
+  pickerKeyCode,
   serializeChord,
   storeErrorText,
 } from "@evener/appwire-client";
@@ -94,7 +95,7 @@ const KEY_OPTIONS = [
     "PageDown",
     ..."/.,;[]-'=+?\\`",
     ...Array.from({ length: 12 }, (_, index) => `F${index + 1}`),
-  ].map((key) => ({ value: key, label: key })),
+  ].map((key) => ({ value: pickerKeyCode(key), label: key })),
 ];
 
 // Browser key values that collide with the tinykeys GRAMMAR need the

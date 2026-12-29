@@ -1308,13 +1308,14 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       {drawerLeads && paletteTrigger}
     </div>
   );
+  const logOverview = logOwner && <MobileOverviewButton sessionRef={logOwner} paneId={focusedPane?.id} />;
   const trailing = (
     <div className={styles.trailing}>
       {focusedSessionRef !== undefined && (
         <SessionInspectionActions sessionRef={focusedSessionRef} paneId={focusedPane?.id} singlePane={singlePane} />
       )}
       {focusedSessionRef === undefined && !drawerLeads && paletteTrigger}
-      {logOwner && <MobileOverviewButton sessionRef={logOwner} paneId={focusedPane?.id} />}
+      {logOverview}
       {inspectionRef === undefined && drawer}
     </div>
   );
@@ -1384,7 +1385,8 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
               {sessionHost && <span className="sessionHost">{sessionHost}</span>}
               {paneTitle}
             </Title>
-            {!actionsAtEdge && trailing}
+            {/* Native pane navigation supplies Back, Search and Sessions, but no job Overview. */}
+            {actionsAtEdge ? logOverview : trailing}
           </div>
           {paneEdge && !routeDeferred && !panelOpen && !activityOpen && (
             <IPhoneSessionsToolbar
