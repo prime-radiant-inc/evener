@@ -120,8 +120,8 @@ func execFileReadWith(ctx context.Context, args map[string]any, guard readGuard,
 
 func execFileReadWithMeta(ctx context.Context, args map[string]any, guard readGuard, richMeta bool, read func(path string, offset, limit *int) (string, execenv.ReadFileMeta, error)) (any, error) {
 	path := fmt.Sprint(args["file_path"])
-	offset := optionalIntArg(args, "offset")
-	limit := optionalIntArg(args, "limit")
+	offset := tool.OptionalIntArg(args, "offset")
+	limit := tool.OptionalIntArg(args, "limit")
 	visionAsk, _ := args["vision_prompt"].(string)
 	pages, _ := args["pages"].(string)
 	hasPages := strings.TrimSpace(pages) != ""

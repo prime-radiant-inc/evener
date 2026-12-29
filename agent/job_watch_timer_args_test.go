@@ -185,7 +185,7 @@ func TestWatchIntArg_MaterializedZeroOnCreateReadsAsAbsent(t *testing.T) {
 
 // TestWatchIntArg_BoundIsThePlatformIntRange pins the shared parser's numeric
 // bound to what int can hold. every predates the timer fields, its schema
-// documents no maximum, and it used to be read by shellIntArg, which accepted
+// documents no maximum, and it used to be read by tool.IntArg, which accepted
 // any integral float64 a provider sent; an int32 bound here would silently
 // shrink that argument.
 func TestWatchIntArg_BoundIsThePlatformIntRange(t *testing.T) {

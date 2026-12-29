@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -995,7 +996,7 @@ func (jm *jobManager) lockHubRosterReplacement(ctx context.Context) (func(), err
 // in sorted order so a call with several inapplicable arguments always
 // reports the same one first.
 func hubWatchOrdinaryArgs(args map[string]any) (watchArgs, error) {
-	a := watchArgs{Note: stringArg(args, "note")}
+	a := watchArgs{Note: tool.StringArg(args, "note")}
 	for _, field := range []struct {
 		key string
 		dst *int
@@ -1013,7 +1014,7 @@ func hubWatchOrdinaryArgs(args map[string]any) (watchArgs, error) {
 			*field.dst = n
 		}
 	}
-	a.OutputMatch = stringArg(args, "output_match")
+	a.OutputMatch = tool.StringArg(args, "output_match")
 	events, err := stringArrayArg(args, "events")
 	if err != nil {
 		return watchArgs{}, err

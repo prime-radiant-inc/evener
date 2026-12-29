@@ -145,7 +145,7 @@ func apiLogResultTranscriptPlaceholder(call llm.ToolCallData, result tool.ExecRe
 	var args map[string]any
 	callIsAPILog := false
 	if json.Unmarshal(call.Arguments, &args) == nil {
-		callIsAPILog = stringArg(args, "source") == apiLogSource || strings.TrimSpace(stringArg(args, "attempt_id")) != ""
+		callIsAPILog = tool.StringArg(args, "source") == apiLogSource || strings.TrimSpace(tool.StringArg(args, "attempt_id")) != ""
 	}
 	if !resultIsAPILog && !callIsAPILog {
 		return "", false
@@ -160,7 +160,7 @@ func apiLogResultTranscriptPlaceholder(call llm.ToolCallData, result tool.ExecRe
 	// model just read, not the current session.
 	reReadRef := resultIdentity.TranscriptRef
 	if reReadRef == "" {
-		reReadRef = stringArg(args, "transcript_ref")
+		reReadRef = tool.StringArg(args, "transcript_ref")
 	}
 	reRead := apiLogTranscriptReadHandle{
 		Tool:          "read_session_transcript",
@@ -341,7 +341,7 @@ func execReadTranscript(ctx context.Context, deps *toolDeps, args map[string]any
 		if operation == retainedReadSearch {
 			return searchJobTranscript(deps, parsed)
 		}
-		return readJobTranscript(deps, parsed.Ref, strings.TrimSpace(stringArg(args, "range")), strings.TrimSpace(stringArg(args, "format")))
+		return readJobTranscript(deps, parsed.Ref, strings.TrimSpace(tool.StringArg(args, "range")), strings.TrimSpace(tool.StringArg(args, "format")))
 	}
 	if len(parseIssues) > 0 {
 		return nil, errors.New("invalid_request: " + parseIssues[0].Reason)
@@ -359,8 +359,8 @@ type retainedReadParseIssue struct {
 
 func parseRetainedReadArgsWithIssues(args map[string]any) (retainedReadArgs, retainedReadOperation, []retainedReadParseIssue) {
 	parsed := retainedReadArgs{
-		Ref:         strings.TrimSpace(stringArg(args, "transcript_ref")),
-		OutputMatch: stringArg(args, "output_match"),
+		Ref:         strings.TrimSpace(tool.StringArg(args, "transcript_ref")),
+		OutputMatch: tool.StringArg(args, "output_match"),
 	}
 	_, outputMatchSet := args["output_match"]
 	_, contextSet := args["context_lines"]
@@ -368,7 +368,7 @@ func parseRetainedReadArgsWithIssues(args map[string]any) (retainedReadArgs, ret
 	if contextSet && !outputMatchSet {
 		issues = append(issues, retainedReadParseIssue{Field: "context_lines", Reason: "context_lines requires output_match"})
 	}
-	if value := optionalIntArg(args, "context_lines"); value != nil {
+	if value := tool.OptionalIntArg(args, "context_lines"); value != nil {
 		parsed.ContextLines = *value
 	}
 	if parsed.ContextLines < 0 || parsed.ContextLines > 10 {
@@ -377,7 +377,7 @@ func parseRetainedReadArgsWithIssues(args map[string]any) (retainedReadArgs, ret
 	if utf8.RuneCountInString(parsed.OutputMatch) > retainedOutputMatchMaxChars {
 		issues = append(issues, retainedReadParseIssue{Field: "output_match", Reason: fmt.Sprintf("output_match must be at most %d characters", retainedOutputMatchMaxChars)})
 	}
-	if value := optionalIntArg(args, "offset_bytes"); value != nil {
+	if value := tool.OptionalIntArg(args, "offset_bytes"); value != nil {
 		parsed.OffsetSet = true
 		parsed.OffsetBytes = int64(*value)
 	}
@@ -838,15 +838,15 @@ func execReadSessionTranscript(ctx context.Context, deps *toolDeps, args map[str
 
 func parseReadSessionTranscriptArgs(args map[string]any) (readSessionTranscriptArgs, error) {
 	parsed := readSessionTranscriptArgs{
-		TranscriptRef: strings.TrimSpace(stringArg(args, "transcript_ref")),
-		Format:        strings.TrimSpace(stringArg(args, "format")),
-		Range:         strings.TrimSpace(stringArg(args, "range")),
-		ExpandTurn:    optionalIntArg(args, "expand_turn"),
+		TranscriptRef: strings.TrimSpace(tool.StringArg(args, "transcript_ref")),
+		Format:        strings.TrimSpace(tool.StringArg(args, "format")),
+		Range:         strings.TrimSpace(tool.StringArg(args, "range")),
+		ExpandTurn:    tool.OptionalIntArg(args, "expand_turn"),
 	}
-	if value := optionalIntArg(args, "offset_bytes"); value != nil {
+	if value := tool.OptionalIntArg(args, "offset_bytes"); value != nil {
 		parsed.OffsetBytes = *value
 	}
-	if value := optionalIntArg(args, "max_bytes"); value != nil {
+	if value := tool.OptionalIntArg(args, "max_bytes"); value != nil {
 		parsed.MaxBytes = *value
 	}
 

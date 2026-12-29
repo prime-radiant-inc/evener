@@ -197,9 +197,9 @@ func formatSessionFindings(env findSessionsEnvelope) string {
 // execFindSessionTranscripts dispatches to execFindChildren when children_of is
 // set (it takes precedence over query per spec), otherwise to execFindAcrossSessions.
 func execFindSessionTranscripts(ctx context.Context, deps *toolDeps, args map[string]any) (any, error) {
-	query := strings.TrimSpace(stringArg(args, "query"))
-	childrenOf := strings.TrimSpace(stringArg(args, "children_of"))
-	limit := clampFindLimit(optionalIntArg(args, "limit"))
+	query := strings.TrimSpace(tool.StringArg(args, "query"))
+	childrenOf := strings.TrimSpace(tool.StringArg(args, "children_of"))
+	limit := clampFindLimit(tool.OptionalIntArg(args, "limit"))
 	// Filters are parsed (and validated) before the children_of branch so they
 	// compose with it: children_of is a filter, not a separate mode.
 	filters, err := parseFindFilters(args)
@@ -209,7 +209,7 @@ func execFindSessionTranscripts(ctx context.Context, deps *toolDeps, args map[st
 	if childrenOf != "" {
 		return execFindChildren(deps, childrenOf, limit, filters) // precedes query per spec
 	}
-	scope := strings.TrimSpace(stringArg(args, "scope"))
+	scope := strings.TrimSpace(tool.StringArg(args, "scope"))
 	if scope == "" {
 		scope = scopeCurrentProject
 	}
@@ -232,7 +232,7 @@ type findFilters struct {
 // rather than a silently ignored argument.
 func parseFindFilters(args map[string]any) (findFilters, error) {
 	var f findFilters
-	kind, err := optionalStringArg(args, "kind")
+	kind, err := tool.OptionalStringArg(args, "kind")
 	if err != nil {
 		return findFilters{}, err
 	}
@@ -245,16 +245,16 @@ func parseFindFilters(args map[string]any) (findFilters, error) {
 		return findFilters{}, fmt.Errorf("invalid_request: unknown kind %q: use root, subagent, fork, or any", kind)
 	}
 
-	hasChildren, err := optionalBoolArg(args, "has_children")
+	hasChildren, err := tool.OptionalBoolArg(args, "has_children")
 	if err != nil {
 		return findFilters{}, err
 	}
 	f.hasChildren = hasChildren
-	minTurns, err := optionalWholeIntArg(args, "min_turns")
+	minTurns, err := tool.OptionalWholeIntArg(args, "min_turns")
 	if err != nil {
 		return findFilters{}, err
 	}
-	maxTurns, err := optionalWholeIntArg(args, "max_turns")
+	maxTurns, err := tool.OptionalWholeIntArg(args, "max_turns")
 	if err != nil {
 		return findFilters{}, err
 	}
@@ -263,11 +263,11 @@ func parseFindFilters(args map[string]any) (findFilters, error) {
 		return findFilters{}, fmt.Errorf("invalid_request: min_turns %d is greater than max_turns %d", *f.minTurns, *f.maxTurns)
 	}
 
-	after, err := optionalTimeArg(args, "updated_after")
+	after, err := tool.OptionalTimeArg(args, "updated_after")
 	if err != nil {
 		return findFilters{}, err
 	}
-	before, err := optionalTimeArg(args, "updated_before")
+	before, err := tool.OptionalTimeArg(args, "updated_before")
 	if err != nil {
 		return findFilters{}, err
 	}

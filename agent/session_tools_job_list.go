@@ -550,7 +550,7 @@ type jobListEntry struct {
 
 func jobListFilterFromArgs(args map[string]any) (listFilter, error) {
 	limit := defaultJobListLimit
-	if n, ok := shellIntArg(args, "limit"); ok {
+	if n, ok := tool.IntArg(args, "limit"); ok {
 		limit = n
 	}
 	if limit <= 0 {
@@ -560,7 +560,7 @@ func jobListFilterFromArgs(args map[string]any) (listFilter, error) {
 		limit = maxJobListLimit
 	}
 	offset := 0
-	if n, ok := shellIntArg(args, "offset"); ok {
+	if n, ok := tool.IntArg(args, "offset"); ok {
 		offset = n
 	}
 	if offset < 0 {
@@ -580,13 +580,13 @@ func jobListFilterFromArgs(args map[string]any) (listFilter, error) {
 		Types:              types,
 		Limit:              limit,
 		Offset:             offset,
-		IncludeNested:      shellBoolArg(args, "include_nested"),
-		IncludeDescendants: shellBoolArg(args, "include_descendants"),
+		IncludeNested:      tool.BoolArg(args, "include_nested"),
+		IncludeDescendants: tool.BoolArg(args, "include_descendants"),
 	}, nil
 }
 
 func jobStatusArrayArg(args map[string]any, key string) ([]jobstore.Status, error) {
-	return stringListArg(args, key, func(s string) (jobstore.Status, error) {
+	return tool.StringListArg(args, key, func(s string) (jobstore.Status, error) {
 		status := jobstore.Status(s)
 		if appwire.JobListStatusFilterValid(s) {
 			return status, nil

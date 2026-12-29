@@ -1,17 +1,16 @@
-package agent
+package tool
 
 import (
+	"errors"
 	"math"
 	"testing"
 	"time"
-
-	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
-// The tool-argument decoders split into a strict family (a present value of
-// the wrong shape is rejected) and a lenient family (it reads as absent).
-// These tables pin which inputs each family accepts so consolidating the
-// helpers cannot change what a model may send.
+// The tool-argument decoders split into a strict family (a present value of the
+// wrong shape is rejected) and a lenient family (it reads as absent). These
+// tables pin which inputs each family accepts so consolidating the helpers
+// cannot change what a model may send.
 
 func samePtr[T comparable](a, b *T) bool {
 	if a == nil || b == nil {
@@ -38,7 +37,7 @@ func TestOptionalStringArg(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := optionalStringArg(tt.args, "k")
+			got, err := OptionalStringArg(tt.args, "k")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -67,7 +66,7 @@ func TestOptionalBoolArg(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := optionalBoolArg(tt.args, "k")
+			got, err := OptionalBoolArg(tt.args, "k")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -100,7 +99,7 @@ func TestOptionalWholeIntArg(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := optionalWholeIntArg(tt.args, "k")
+			got, err := OptionalWholeIntArg(tt.args, "k")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
@@ -130,44 +129,12 @@ func TestOptionalTimeArg(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, err := optionalTimeArg(tt.args, "k")
+			got, err := OptionalTimeArg(tt.args, "k")
 			if (err != nil) != tt.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
 			}
 			if (got == nil) != (tt.want == nil) || (got != nil && !got.Equal(*tt.want)) {
 				t.Fatalf("got %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestWatchIntArg(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		args    map[string]any
-		want    int
-		present bool
-		wantErr bool
-	}{
-		{name: "absent", args: map[string]any{}},
-		{name: "null", args: map[string]any{"k": nil}},
-		{name: "float whole", args: map[string]any{"k": 4.0}, want: 4, present: true},
-		{name: "native int", args: map[string]any{"k": 4}, want: 4, present: true},
-		{name: "negative", args: map[string]any{"k": -2.0}, want: -2, present: true},
-		{name: "fractional", args: map[string]any{"k": 1.5}, wantErr: true},
-		{name: "nan", args: map[string]any{"k": math.NaN()}, wantErr: true},
-		{name: "string", args: map[string]any{"k": "3"}, wantErr: true},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got, present, err := watchIntArg(tt.args, "k")
-			if (err != nil) != tt.wantErr {
-				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
-			}
-			if got != tt.want || present != tt.present {
-				t.Fatalf("got (%d, %v), want (%d, %v)", got, present, tt.want, tt.present)
 			}
 		})
 	}
@@ -188,7 +155,7 @@ func TestLenientStringArg(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := stringArg(tt.args, "k"); got != tt.want {
+			if got := StringArg(tt.args, "k"); got != tt.want {
 				t.Fatalf("got %q, want %q", got, tt.want)
 			}
 		})
@@ -213,72 +180,116 @@ func TestLenientOptionalIntArg(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := optionalIntArg(tt.args, "k"); !samePtr(got, tt.want) {
+			if got := OptionalIntArg(tt.args, "k"); !samePtr(got, tt.want) {
 				t.Fatalf("got %v, want %v", got, tt.want)
 			}
 		})
 	}
 }
 
-// The three list helpers differ in one detail a consolidation must keep:
-// stringArrayArg reads null as absent, while the status and type helpers
-// reject it.
-func TestStringListArgs(t *testing.T) {
+func TestLenientBoolArg(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name        string
-		args        map[string]any
-		wantStrErr  bool
-		wantStatErr bool
-		wantTypeErr bool
-		wantLen     int
+		name string
+		args map[string]any
+		want bool
 	}{
 		{name: "absent", args: map[string]any{}},
-		{name: "null", args: map[string]any{"k": nil}, wantStatErr: true, wantTypeErr: true},
-		{name: "empty array", args: map[string]any{"k": []any{}}},
-		{name: "not an array", args: map[string]any{"k": "running"}, wantStrErr: true, wantStatErr: true, wantTypeErr: true},
-		{name: "native string slice is not decoded JSON", args: map[string]any{"k": []string{"running"}}, wantStrErr: true, wantStatErr: true, wantTypeErr: true},
-		{name: "non-string element", args: map[string]any{"k": []any{1.0}}, wantStrErr: true, wantStatErr: true, wantTypeErr: true},
-		{name: "known status", args: map[string]any{"k": []any{"running"}}, wantTypeErr: true, wantLen: 1},
-		{name: "known type", args: map[string]any{"k": []any{"shell"}}, wantStatErr: true, wantLen: 1},
-		{name: "unknown value", args: map[string]any{"k": []any{"bogus"}}, wantStatErr: true, wantTypeErr: true, wantLen: 1},
+		{name: "null", args: map[string]any{"k": nil}},
+		{name: "true", args: map[string]any{"k": true}, want: true},
+		{name: "false", args: map[string]any{"k": false}},
+		{name: "string reads as false", args: map[string]any{"k": "true"}},
+		{name: "number reads as false", args: map[string]any{"k": 1.0}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			strs, err := stringArrayArg(tt.args, "k")
-			if (err != nil) != tt.wantStrErr {
-				t.Fatalf("stringArrayArg err = %v, wantErr %v", err, tt.wantStrErr)
-			}
-			if err == nil && len(strs) != tt.wantLen {
-				t.Fatalf("stringArrayArg len = %d, want %d", len(strs), tt.wantLen)
-			}
-			statuses, err := jobStatusArrayArg(tt.args, "k")
-			if (err != nil) != tt.wantStatErr {
-				t.Fatalf("jobStatusArrayArg err = %v, wantErr %v", err, tt.wantStatErr)
-			}
-			if err == nil && len(statuses) != tt.wantLen {
-				t.Fatalf("jobStatusArrayArg len = %d, want %d", len(statuses), tt.wantLen)
-			}
-			types, err := jobTypeArrayArg(tt.args, "k")
-			if (err != nil) != tt.wantTypeErr {
-				t.Fatalf("jobTypeArrayArg err = %v, wantErr %v", err, tt.wantTypeErr)
-			}
-			if err == nil && len(types) != tt.wantLen {
-				t.Fatalf("jobTypeArrayArg len = %d, want %d", len(types), tt.wantLen)
+			if got := BoolArg(tt.args, "k"); got != tt.want {
+				t.Fatalf("got %v, want %v", got, tt.want)
 			}
 		})
 	}
 }
 
-func TestJobStatusArrayArgKeepsOrder(t *testing.T) {
+func TestLenientIntArg(t *testing.T) {
 	t.Parallel()
 
-	statuses, err := jobStatusArrayArg(map[string]any{"k": []any{"completed", "running"}}, "k")
-	if err != nil {
-		t.Fatal(err)
+	tests := []struct {
+		name    string
+		args    map[string]any
+		want    int
+		present bool
+	}{
+		{name: "absent", args: map[string]any{}},
+		{name: "null", args: map[string]any{"k": nil}},
+		{name: "float whole", args: map[string]any{"k": 4.0}, want: 4, present: true},
+		{name: "float fractional truncates", args: map[string]any{"k": 1.5}, want: 1, present: true},
+		{name: "negative", args: map[string]any{"k": -2.0}, want: -2, present: true},
+		{name: "native int", args: map[string]any{"k": 4}, want: 4, present: true},
+		{name: "string reads as absent", args: map[string]any{"k": "3"}},
+		{name: "bool reads as absent", args: map[string]any{"k": true}},
 	}
-	if len(statuses) != 2 || statuses[0] != jobstore.StatusCompleted || statuses[1] != jobstore.StatusRunning {
-		t.Fatalf("statuses = %v", statuses)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, present := IntArg(tt.args, "k")
+			if got != tt.want || present != tt.present {
+				t.Fatalf("got (%d, %v), want (%d, %v)", got, present, tt.want, tt.present)
+			}
+		})
 	}
 }
+
+func TestStringListArg(t *testing.T) {
+	t.Parallel()
+
+	identity := func(s string) (string, error) { return s, nil }
+	tests := []struct {
+		name    string
+		args    map[string]any
+		want    []string
+		wantErr bool
+	}{
+		{name: "absent", args: map[string]any{}},
+		{name: "null", args: map[string]any{"k": nil}, wantErr: true},
+		{name: "empty array", args: map[string]any{"k": []any{}}, want: []string{}},
+		{name: "not an array", args: map[string]any{"k": "running"}, wantErr: true},
+		{name: "native string slice is not decoded JSON", args: map[string]any{"k": []string{"running"}}, wantErr: true},
+		{name: "non-string element", args: map[string]any{"k": []any{1.0}}, wantErr: true},
+		{name: "keeps order", args: map[string]any{"k": []any{"completed", "running"}}, want: []string{"completed", "running"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := StringListArg(tt.args, "k", identity)
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, tt.wantErr)
+			}
+			if err != nil {
+				return
+			}
+			if (got == nil) != (tt.want == nil) || len(got) != len(tt.want) {
+				t.Fatalf("got %#v, want %#v", got, tt.want)
+			}
+			for i := range got {
+				if got[i] != tt.want[i] {
+					t.Fatalf("got %#v, want %#v", got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+func TestStringListArgRejectsElementParseFailure(t *testing.T) {
+	t.Parallel()
+
+	_, err := StringListArg(map[string]any{"k": []any{"ok", "bogus"}}, "k", func(s string) (string, error) {
+		if s == "bogus" {
+			return "", errTestRejected
+		}
+		return s, nil
+	})
+	if !errors.Is(err, errTestRejected) {
+		t.Fatalf("err = %v, want errTestRejected", err)
+	}
+}
+
+var errTestRejected = errors.New("rejected")

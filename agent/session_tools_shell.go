@@ -220,7 +220,7 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefListDir(), ReadOnly: true,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			path := stringArg(args, "path")
+			path := tool.StringArg(args, "path")
 			depth := 1
 			if v, ok := args["depth"].(float64); ok && int(v) > 0 {
 				depth = int(v)
@@ -306,8 +306,8 @@ func registerShellTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefGlob(), ReadOnly: true,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			pat := stringArg(args, "pattern")
-			path := stringArg(args, "path")
+			pat := tool.StringArg(args, "pattern")
+			path := tool.StringArg(args, "path")
 			includeIgnored := false
 			if v, ok := args["include_ignored"].(bool); ok {
 				includeIgnored = v
@@ -411,7 +411,7 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 	}
 	parsed := shellArgs{
 		Command:     fmt.Sprint(args["command"]),
-		Description: stringArg(args, "description"),
+		Description: tool.StringArg(args, "description"),
 		// The registry stripped intent from args before dispatch; recover it
 		// from the exec context (see tool.IntentFromContext).
 		Intent:     tool.IntentFromContext(ctx),
@@ -421,13 +421,13 @@ func parseShellToolArgs(ctx context.Context, args map[string]any) (shellArgs, er
 		// resolved (relative paths joined against env.WorkingDirectory(), validated
 		// against the active command policy) by resolveShellWorkingDir before
 		// dispatch, which also supplies the env.WorkingDirectory() fallback.
-		WorkingDir: stringArg(args, "cwd"),
+		WorkingDir: tool.StringArg(args, "cwd"),
 	}
 	if strings.IndexByte(parsed.Command, 0) >= 0 {
 		return shellArgs{}, errors.New("shell command contains an embedded NUL byte (0x00); in JavaScript template literals \\x00 and \\0 evaluate to literal NUL bytes, so use String.raw`...`, escape as \\\\x00/\\\\0, or write scripts via write_file")
 	}
 	var ok bool
-	if parsed.MaxRuntimeMS, ok = shellIntArg(args, "max_runtime_ms"); !ok {
+	if parsed.MaxRuntimeMS, ok = tool.IntArg(args, "max_runtime_ms"); !ok {
 		parsed.MaxRuntimeMS = 0
 	}
 	if parsed.MaxRuntimeMS < 0 {
@@ -603,24 +603,6 @@ func (s *Session) shellToolForDiagnostics(t *tool.RegisteredTool) *tool.Register
 	narrowed := *t
 	narrowed.Definition.Parameters = params
 	return &narrowed
-}
-
-func shellBoolArg(args map[string]any, key string) bool {
-	if v, ok := args[key].(bool); ok {
-		return v
-	}
-	return false
-}
-
-func shellIntArg(args map[string]any, key string) (int, bool) {
-	switch v := args[key].(type) {
-	case float64:
-		return int(v), true
-	case int:
-		return v, true
-	default:
-		return 0, false
-	}
 }
 
 const (
@@ -1258,9 +1240,9 @@ type fileGrepArgs struct {
 
 func parseFileGrepArgs(args map[string]any) fileGrepArgs {
 	g := fileGrepArgs{
-		pattern:    stringArg(args, "pattern"),
-		path:       stringArg(args, "path"),
-		glob:       stringArg(args, "glob_filter"),
+		pattern:    tool.StringArg(args, "pattern"),
+		path:       tool.StringArg(args, "path"),
+		glob:       tool.StringArg(args, "glob_filter"),
 		maxResults: execenv.DefaultGrepMaxResults,
 	}
 	if v, ok := args["case_insensitive"].(bool); ok {
