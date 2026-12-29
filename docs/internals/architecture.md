@@ -240,6 +240,15 @@ captures which inputs each history summary covers alongside the copied
 turns. Each provider attempt freezes the input IDs it presents. Later
 steering or compaction cannot change which inputs that attempt saw.
 
+`requestMeasurement` ties the answering model's input count to the history
+prefix sent with the request. Appended turns count separately. Rewriting
+the prefix or changing the prompt or tool list invalidates the measurement.
+
+[Responses continuation](../../agent/responses_continuation_eligibility.go)
+can send only the turns after a matching response. If the provider reports
+that response missing or expired, the session retries with the full history
+before trying a fallback model. It remembers the rejection for that route.
+
 The session keeps [media replay decisions](../../agent/media_replay.go)
 across calls. A retry can omit a suspect document provisionally. Success
 confirms the omission; an unrelated failure rolls it back. Each request
@@ -249,6 +258,10 @@ so the list sent to the model and the byte count used for admission agree.
 `session_model_call.go` builds and dispatches the request, `session_stream.go`
 decodes the stream, and `session_tool_round.go` and `session_tools_*.go`
 execute tools. `agent/internal/contextmgr` backs `ManageContext` compaction.
+
+[Code Mode result history](../../agent/internal/codemode/result_history.go)
+keeps up to 64 settled outer tool calls and 8 MiB of inline output. The
+session checks access and reads artifacts when a caller requests a result.
 
 Compaction changes what the model has seen in its current context. It
 doesn't erase everything the session knows:
