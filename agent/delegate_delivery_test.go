@@ -1484,8 +1484,7 @@ func TestInlineTeardownBetweenAdmissionAndResolutionHandlesCarriedReceipts(t *te
 func TestInlineTeardownBetweenAdmissionAndResolutionLetsConcurrentWaitComplete(t *testing.T) {
 	c, plan, waiter, lease, token := beginInlineDeliveryWithAdmittedReceipt(t)
 	host, handle := inlineTeardownHost(c, lease, waiter)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	waitDone := make(chan error, 1)
 	go func() {
 		_, err := host.Wait(ctx, lease.delegateID)
