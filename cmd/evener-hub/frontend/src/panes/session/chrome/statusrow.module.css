@@ -334,7 +334,12 @@
   .identity [data-testid=model-switch-trigger] [aria-hidden=true] svg {width: 12px; height: 12px;}
   .identity [data-effort-control] > [aria-hidden=true] {display:none;}
   .identity [data-effort-control] > span:last-child {padding-inline:0 4px;}
+  .identity [data-testid="status-row-effort-value"] + [aria-hidden="true"] {
+    display: none;
+  }
+  /* Let effort yield space to the model before the menu or actions move. */
   .identity > [data-effort-control] {
+    flex: 0 1 max(44px, 4em);
     min-width: var(--tap-min, 0px);
   }
   .identity [data-effort-control] > span:last-child::before {

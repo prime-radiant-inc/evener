@@ -459,19 +459,3 @@
     .composer [data-prompt-card] { border-radius: calc(22px + var(--space-2) + 1px); }
   }
 }
-
-/* On narrow, expanded cards give the picker its own row before the
-   attachment and send actions consume the available text width. */
-@container (max-width: 372px) {
-  :global(body:is([data-font-size=l], [data-font-size=xl])) [data-testid=composer-controls],
-  [data-testid=composer-controls]:has([data-verb=steer]) {
-    &:has(.leading:not([data-folded]) [data-effort-control]) {
-      flex-wrap: wrap;
-      row-gap: var(--space-1);
-      & > .leading {
-        flex-basis: 100%;
-        padding-inline-start: 0;
-      }
-    }
-  }
-}
