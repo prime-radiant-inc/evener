@@ -194,12 +194,13 @@ func TestLoginShellPATHProbe_ReportsTimeoutDistinctly(t *testing.T) {
 func TestLoginShellPATHFailureTextKeepsRunesWhole(t *testing.T) {
 	t.Parallel()
 	prefix := strings.Repeat("a", 119)
+	want := prefix + "…"
 	got := loginShellPATHFailureText(errors.New(prefix + "é"))
 	if !utf8.ValidString(got) {
 		t.Fatalf("failure text is not valid UTF-8: %q", got)
 	}
-	if !strings.HasPrefix(got, prefix) || len(got) <= len(prefix) {
-		t.Fatalf("failure text = %d bytes, want the %d-byte retained prefix and a marker", len(got), len(prefix))
+	if got != want {
+		t.Fatalf("failure text = %d bytes, want %d-byte retained prefix plus %d-byte marker", len(got), len(prefix), len("…"))
 	}
 	exact := strings.Repeat("a", 117) + "世"
 	if got := loginShellPATHFailureText(errors.New(exact)); got != exact {

@@ -49,6 +49,7 @@ func TestCheckpointShellCommandKeepsRunesWhole(t *testing.T) {
 
 func TestCheckpointWorkingNotesKeepRunesWhole(t *testing.T) {
 	prefix := multibyteRun("a", 166) // 499 bytes; the 500-byte cap lands inside the next rune
+	want := prefix + "..."
 	history := []schema.Turn{
 		{Kind: schema.TurnUserInput, Message: llm.User("task")},
 		{Kind: schema.TurnAssistant, Message: llm.Assistant(multibyteRun("a", 200))},
@@ -62,8 +63,8 @@ func TestCheckpointWorkingNotesKeepRunesWhole(t *testing.T) {
 	if len(notes) != 1 {
 		t.Fatalf("working notes = %d, want 1", len(notes))
 	}
-	if !utf8.ValidString(notes[0]) || !strings.HasPrefix(notes[0], prefix) || len(notes[0]) <= len(prefix) {
-		t.Fatalf("working note = %d bytes (valid=%v), want the retained prefix and a marker", len(notes[0]), utf8.ValidString(notes[0]))
+	if !utf8.ValidString(notes[0]) || notes[0] != want {
+		t.Fatalf("working note = %d bytes (valid=%v), want %d-byte retained prefix plus %d-byte marker", len(notes[0]), utf8.ValidString(notes[0]), len(prefix), len("..."))
 	}
 	exact := strings.Repeat("a", 497) + "世" // 500 bytes exactly
 	history[1] = schema.Turn{Kind: schema.TurnAssistant, Message: llm.Assistant(exact)}
@@ -98,9 +99,10 @@ func TestSessionLogCheckpointOriginalPromptKeepsRunesWhole(t *testing.T) {
 		return got
 	}
 	prefix := multibyteRun("a", 166) // 499 bytes; the 500-byte cap lands inside the next rune
+	want := prefix + "..."
 	got := foldPrompt(multibyteRun("a", 200))
-	if !utf8.ValidString(got) || !strings.HasPrefix(got, prefix) || len(got) <= len(prefix) {
-		t.Fatalf("original prompt = %d bytes (valid=%v), want the retained prefix and a marker", len(got), utf8.ValidString(got))
+	if !utf8.ValidString(got) || got != want {
+		t.Fatalf("original prompt = %d bytes (valid=%v), want %d-byte retained prefix plus %d-byte marker", len(got), utf8.ValidString(got), len(prefix), len("..."))
 	}
 	exact := strings.Repeat("a", 497) + "世" // 500 bytes exactly
 	if got := foldPrompt(exact); got != exact {
