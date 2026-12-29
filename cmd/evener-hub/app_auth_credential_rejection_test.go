@@ -284,41 +284,6 @@ func TestCredentialRejection_AConfigurationChangeRetiresIt(t *testing.T) {
 	}
 }
 
-// A key written while a probe of the old key is in flight must not inherit
-// that probe's rejection. The old rejection is also not a verdict about the
-// replacement: the probe's caller gets the existing generic Conflict, never
-// auth_rejected, and the replacement is checked fresh.
-func TestCredentialRejection_AProbeThatRacedAWriteRecordsNothing(t *testing.T) {
-	client := &credentialProbeFakeClient{
-		listErr: llm.ErrorFromHTTPStatus("gateway", 401, "bad key", nil, nil),
-		started: make(chan struct{}),
-		release: make(chan struct{}),
-	}
-	c, _ := newRejectionController(t, client)
-	type outcome struct {
-		resp appwire.AuthTestResponse
-		err  error
-	}
-	done := make(chan outcome, 1)
-	go func() {
-		resp, err := c.TestCredentials(context.Background(), appwire.AuthTestParams{Provider: "gateway"})
-		done <- outcome{resp: resp, err: err}
-	}()
-	<-client.started
-	if _, err := c.ApiKeySet(appwire.AuthApiKeySetParams{Provider: "gateway", Value: "sk-replacement"}); err != nil {
-		t.Fatalf("ApiKeySet: %v", err)
-	}
-	close(client.release)
-	got := <-done
-	assertConflict(t, got.err)
-	if got.resp.Status == appwire.AuthTestStatusAuthRejected {
-		t.Fatalf("test status = %q, want a conflict: the old key's rejection is not a verdict about its replacement", got.resp.Status)
-	}
-	if got := gatewayError(t, c); got != "" {
-		t.Fatalf("error = %q: the old key's rejection landed on the key written during the probe", got)
-	}
-}
-
 // Clients re-read statuses on evener/auth/updated, so a rejection appearing or
 // clearing is announced; a probe that changes nothing is not.
 func TestCredentialRejection_AnnouncesOnlyChanges(t *testing.T) {

@@ -220,6 +220,28 @@ func waitProbe(t *testing.T, done <-chan probeOutcome) probeOutcome {
 	}
 }
 
+// requireRefused fails unless the probe was answered with the generic conflict
+// and did not publish forbidden as its verdict.
+func requireRefused(t *testing.T, got probeOutcome, forbidden string, why string) {
+	t.Helper()
+	assertGenericConflict(t, got.err)
+	if got.resp.Status == forbidden {
+		t.Fatal(why)
+	}
+}
+
+// requireCurrent fails unless the probe settled without error and reported
+// success.
+func requireCurrent(t *testing.T, got probeOutcome, why string) {
+	t.Helper()
+	if got.err != nil {
+		t.Fatalf("%s: %v", why, got.err)
+	}
+	if got.resp.Status != appwire.AuthTestStatusSuccess {
+		t.Fatalf("status = %q (%q), want success", got.resp.Status, got.resp.Message)
+	}
+}
+
 func (f *accessProbeFixture) status(t *testing.T, name string) appwire.AuthStatusResponse {
 	t.Helper()
 	status, err := f.auth.Status(appwire.AuthStatusParams{Provider: name})
@@ -348,15 +370,9 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		assertGenericConflict(t, got.err)
-		if got.resp.Status == appwire.AuthTestStatusSuccess {
-			t.Fatal("the held check of endpoint A reported success for the edited endpoint B")
-		}
+		requireRefused(t, got, appwire.AuthTestStatusSuccess, "the held check of endpoint A reported success for the edited endpoint B")
 		joinedGot := waitProbe(t, joined)
-		assertGenericConflict(t, joinedGot.err)
-		if joinedGot.resp.Status == appwire.AuthTestStatusSuccess {
-			t.Fatal("the joined caller inherited a success about endpoint A for endpoint B")
-		}
+		requireRefused(t, joinedGot, appwire.AuthTestStatusSuccess, "the joined caller inherited a success about endpoint A for endpoint B")
 
 		// A genuinely fresh check is evidence about the edited access: it dials
 		// B, and only after B's own answer may it succeed.
@@ -381,10 +397,7 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		assertGenericConflict(t, got.err)
-		if got.resp.Status == appwire.AuthTestStatusAuthRejected {
-			t.Fatal("the old endpoint's rejection was published as the edited endpoint's verdict")
-		}
+		requireRefused(t, got, appwire.AuthTestStatusAuthRejected, "the old endpoint's rejection was published as the edited endpoint's verdict")
 		if errText := f.status(t, "local").Error; errText != "" {
 			t.Fatalf("status error = %q: a keyless refusal created a credential-rejection record", errText)
 		}
@@ -421,15 +434,9 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		assertGenericConflict(t, got.err)
-		if got.resp.Status == appwire.AuthTestStatusSuccess {
-			t.Fatal("the old key's success was accepted for the replacement key")
-		}
+		requireRefused(t, got, appwire.AuthTestStatusSuccess, "the old key's success was accepted for the replacement key")
 		joinedGot := waitProbe(t, joined)
-		assertGenericConflict(t, joinedGot.err)
-		if joinedGot.resp.Status == appwire.AuthTestStatusSuccess {
-			t.Fatal("the joined caller inherited the old key's success for the replacement key")
-		}
+		requireRefused(t, joinedGot, appwire.AuthTestStatusSuccess, "the joined caller inherited the old key's success for the replacement key")
 		if errText := f.status(t, "local").Error; errText != "" {
 			t.Fatalf("status error = %q: the old key's outcome poisoned the replacement", errText)
 		}
@@ -507,10 +514,7 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 			t.Fatalf("precondition: the edit moved the public identity %+v -> %+v", before, after)
 		}
 		got := waitProbe(t, original)
-		assertGenericConflict(t, got.err)
-		if got.resp.Status == appwire.AuthTestStatusSuccess {
-			t.Fatal("the old key's success was accepted for the replacement the edit published")
-		}
+		requireRefused(t, got, appwire.AuthTestStatusSuccess, "the old key's success was accepted for the replacement the edit published")
 	})
 
 	t.Run("implicit equal effective access keeps a standing rejection and pending probe", func(t *testing.T) {
@@ -575,10 +579,7 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		}
 		b.unleash()
 		got := waitProbe(t, original)
-		assertGenericConflict(t, got.err)
-		if got.resp.Status == appwire.AuthTestStatusSuccess {
-			t.Fatal("the old keyless success was accepted after the access gained a stored key")
-		}
+		requireRefused(t, got, appwire.AuthTestStatusSuccess, "the old keyless success was accepted after the access gained a stored key")
 		if fresh := f.freshCheck(t, "local"); fresh.Status != appwire.AuthTestStatusSuccess {
 			t.Fatalf("fresh check = %q (%q), want success", fresh.Status, fresh.Message)
 		}
@@ -600,10 +601,7 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		}
 		b.unleash()
 		got := waitProbe(t, original)
-		assertGenericConflict(t, got.err)
-		if got.resp.Status == appwire.AuthTestStatusSuccess {
-			t.Fatal("the old keyless success was accepted after the access gained a credential header")
-		}
+		requireRefused(t, got, appwire.AuthTestStatusSuccess, "the old keyless success was accepted after the access gained a credential header")
 		if fresh := f.freshCheck(t, "local"); fresh.Status != appwire.AuthTestStatusSuccess {
 			t.Fatalf("fresh check = %q (%q), want success", fresh.Status, fresh.Message)
 		}
@@ -713,15 +711,9 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		assertGenericConflict(t, got.err)
-		if got.resp.Status == appwire.AuthTestStatusAuthRejected {
-			t.Fatal("the old key's rejection was published as the replacement's verdict")
-		}
+		requireRefused(t, got, appwire.AuthTestStatusAuthRejected, "the old key's rejection was published as the replacement's verdict")
 		joinedGot := waitProbe(t, joined)
-		assertGenericConflict(t, joinedGot.err)
-		if joinedGot.resp.Status == appwire.AuthTestStatusAuthRejected {
-			t.Fatal("the joined caller inherited the old key's rejection for the replacement")
-		}
+		requireRefused(t, joinedGot, appwire.AuthTestStatusAuthRejected, "the joined caller inherited the old key's rejection for the replacement")
 		if errText := f.status(t, "local").Error; errText != "" {
 			t.Fatalf("status error = %q: the old key's rejection was recorded against the replacement", errText)
 		}
@@ -759,12 +751,7 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		if got.err != nil {
-			t.Fatalf("an edit that re-authored the same access refused the probe: %v", got.err)
-		}
-		if got.resp.Status != appwire.AuthTestStatusSuccess {
-			t.Fatalf("status = %q (%q), want success", got.resp.Status, got.resp.Message)
-		}
+		requireCurrent(t, got, "an edit that re-authored the same access refused the probe")
 	})
 
 	t.Run("model-only change keeps the probe current", func(t *testing.T) {
@@ -780,12 +767,7 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		if got.err != nil {
-			t.Fatalf("a model-only change refused the probe: %v", got.err)
-		}
-		if got.resp.Status != appwire.AuthTestStatusSuccess {
-			t.Fatalf("status = %q (%q), want success", got.resp.Status, got.resp.Message)
-		}
+		requireCurrent(t, got, "a model-only change refused the probe")
 	})
 
 	t.Run("unrelated instance access edit keeps the probe current", func(t *testing.T) {
@@ -800,12 +782,7 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		if got.err != nil {
-			t.Fatalf("an unrelated instance's edit refused this probe: %v", got.err)
-		}
-		if got.resp.Status != appwire.AuthTestStatusSuccess {
-			t.Fatalf("status = %q (%q), want success", got.resp.Status, got.resp.Message)
-		}
+		requireCurrent(t, got, "an unrelated instance's edit refused this probe")
 	})
 
 	t.Run("failed edit that rolls back keeps the probe current", func(t *testing.T) {
@@ -823,12 +800,7 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		if got.err != nil {
-			t.Fatalf("a rolled-back edit refused the probe: %v", got.err)
-		}
-		if got.resp.Status != appwire.AuthTestStatusSuccess {
-			t.Fatalf("status = %q (%q), want success", got.resp.Status, got.resp.Message)
-		}
+		requireCurrent(t, got, "a rolled-back edit refused the probe")
 	})
 
 	t.Run("stored key replacement refuses the probe that dialed the old key", func(t *testing.T) {
@@ -849,10 +821,7 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		assertGenericConflict(t, got.err)
-		if got.resp.Status == appwire.AuthTestStatusSuccess {
-			t.Fatal("the old stored key's success was accepted after a replacement")
-		}
+		requireRefused(t, got, appwire.AuthTestStatusSuccess, "the old stored key's success was accepted after a replacement")
 	})
 
 	t.Run("stored key removal refuses the probe that dialed it", func(t *testing.T) {
@@ -873,10 +842,7 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		assertGenericConflict(t, got.err)
-		if got.resp.Status == appwire.AuthTestStatusSuccess {
-			t.Fatal("the removed key's success was accepted as the current access")
-		}
+		requireRefused(t, got, appwire.AuthTestStatusSuccess, "the removed key's success was accepted as the current access")
 	})
 
 	t.Run("vertex url literalization changes the auth header and refuses the old success", func(t *testing.T) {
@@ -919,15 +885,9 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		assertGenericConflict(t, got.err)
-		if got.resp.Status == appwire.AuthTestStatusSuccess {
-			t.Fatal("the old success was accepted for a replacement whose requests drop the quota-project header")
-		}
+		requireRefused(t, got, appwire.AuthTestStatusSuccess, "the old success was accepted for a replacement whose requests drop the quota-project header")
 		joinedGot := waitProbe(t, joined)
-		assertGenericConflict(t, joinedGot.err)
-		if joinedGot.resp.Status == appwire.AuthTestStatusSuccess {
-			t.Fatal("the joined caller inherited the old success for the replacement")
-		}
+		requireRefused(t, joinedGot, appwire.AuthTestStatusSuccess, "the joined caller inherited the old success for the replacement")
 
 		// The replacement's own answer is what may succeed now: same
 		// destination, same token, and the authentication header the
@@ -969,12 +929,7 @@ func TestCredentialProbeAccessTransitions(t *testing.T) {
 		b.unleash()
 
 		got := waitProbe(t, original)
-		if got.err != nil {
-			t.Fatalf("an edit that re-authored the template the instance already resolves from refused the probe: %v", got.err)
-		}
-		if got.resp.Status != appwire.AuthTestStatusSuccess {
-			t.Fatalf("status = %q (%q), want success", got.resp.Status, got.resp.Message)
-		}
+		requireCurrent(t, got, "an edit that re-authored the template the instance already resolves from refused the probe")
 		reqs := b.requests()
 		if len(reqs) != 1 || reqs[0].quotaProject != "fixture-project" {
 			t.Fatalf("probe requests = %+v, want the one held check still carrying the quota-project header", reqs)
