@@ -262,16 +262,7 @@ func TestInstances_RemoveMarksAppliedWhenTheConfigWriteFailsAndTheCredentialCann
 	if err := authopenai.SaveAuth(f.stateDir, "work", makeOAuthRecord("work", "")); err != nil {
 		t.Fatalf("SaveAuth: %v", err)
 	}
-	originalDelete := f.ctl.auth.deleteAuth
-	f.ctl.auth.deleteAuth = func(dir, name string) (bool, error) {
-		if err := os.Remove(f.tomlPath); err != nil {
-			t.Errorf("Remove(%s): %v", f.tomlPath, err)
-		}
-		if err := os.Mkdir(f.tomlPath, 0o700); err != nil {
-			t.Errorf("Mkdir(%s): %v", f.tomlPath, err)
-		}
-		return originalDelete(dir, name)
-	}
+	breakProvidersConfigWrite(t, f)
 	f.ctl.auth.setCredential = func(string, string) error { return errors.New("restore refused") }
 
 	err := f.ctl.Remove(appwire.InstanceRemoveParams{Name: "work"})
