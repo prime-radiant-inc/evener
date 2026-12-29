@@ -594,7 +594,7 @@ are outside this contract, and an opted-in root gains the MCP tools and
 delegation described above. Evener does not implement ACP client filesystem,
 terminal, or credential callbacks for the harness.
 
-If Evener receives a confirmed final answer and the harness then exits, the turn stays complete. The owner keeps the answer readable and disables Send for that session. If the ACP connection closes before the SDK confirms the result, the owner records the outcome as unknown and does not retry the prompt.
+If Evener receives a confirmed final answer and the harness then exits, the turn stays complete. The owner keeps the answer readable and disables Send for that session. After the harness exits, a queued message that was never sent stays visible and can still be removed through the healthy input journal; new sends, queues and steers are refused until a harness runs again. If the ACP connection closes before the SDK confirms the result, the owner records the outcome as unknown and does not retry the prompt.
 
 On the phone, Stop takes the place of Send while the harness is working and the draft is empty. Once the worker accepts Stop, it carries out the request even if the client disconnects. Retrying that Stop cannot cancel a later turn. If Stop times out, the worker retires the harness and disables Send. It preserves a confirmed turn result and records an unknown outcome when no result was confirmed. After the worker exits, `evener/mutation/status` can still return receipts for accepted sends and Stops without starting the harness.
 

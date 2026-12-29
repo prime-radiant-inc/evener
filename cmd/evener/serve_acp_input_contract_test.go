@@ -61,6 +61,45 @@ func TestACPWorkerReplaysLegacyACPStartAndStopReceipts(t *testing.T) {
 	}
 }
 
+// TestACPWorkerCancelQueuedKeepsShutdownFence pins the shutdown fence over
+// queue-only mutation: an admitted removal replays while the owner shuts down,
+// while an unseen one is refused without touching the queue.
+func TestACPWorkerCancelQueuedKeepsShutdownFence(t *testing.T) {
+	w := newTestACPWorker(t)
+	w.child = new(acpclient.Session)
+	w.active = &acpRun{id: "busy"}
+	for _, id := range []string{"queue-1", "queue-2"} {
+		if _, err := w.queue(appwire.TurnQueueParams{
+			ClientMutationID: id,
+			Input:            []appwire.InputItem{{Type: "text", Text: id}},
+		}); err != nil {
+			t.Fatalf("queue %s: %v", id, err)
+		}
+	}
+	queue, _ := w.input.QueueProjection()
+	if len(queue.IDs) != 2 {
+		t.Fatalf("seeded queue ids = %v, want 2 entries", queue.IDs)
+	}
+	params := appwire.TurnCancelQueuedParams{ClientMutationID: "cancel-known", Index: 0, ExpectedEntryID: queue.IDs[0]}
+	applied, err := w.cancelQueued(params)
+	if err != nil || applied.Receipt.Disposition != appwire.MutationDispositionApplied {
+		t.Fatalf("cancel before shutdown: %+v %v", applied, err)
+	}
+	w.shuttingDown.Store(true)
+	replayed, err := w.cancelQueued(params)
+	if err != nil || replayed.Receipt.Disposition != appwire.MutationDispositionReplayed || replayed.RemovedText != applied.RemovedText {
+		t.Fatalf("cancel replay during shutdown: %+v %v", replayed, err)
+	}
+	if _, err := w.cancelQueued(appwire.TurnCancelQueuedParams{
+		ClientMutationID: "cancel-unseen", Index: 0, ExpectedEntryID: queue.IDs[1],
+	}); delegationRefusalInfo(err) != string(acpDelegationShuttingDown) {
+		t.Fatalf("unseen cancel during shutdown refused with %q (%v), want %q", delegationRefusalInfo(err), err, acpDelegationShuttingDown)
+	}
+	if remaining, _ := w.input.QueueProjection(); len(remaining.IDs) != 1 || remaining.IDs[0] != queue.IDs[1] {
+		t.Fatalf("queue after shutdown refusals = %v, want only %s", remaining.IDs, queue.IDs[1])
+	}
+}
+
 func TestACPWorkerJournalOpenErrorKeepsHarnessRetryable(t *testing.T) {
 	stateDir, sessionID, cwd := t.TempDir(), "s-open-retry", t.TempDir()
 	store, err := acpbridge.Open(stateDir, sessionID, "fixture", cwd)
