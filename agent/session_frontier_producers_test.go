@@ -355,7 +355,7 @@ func TestExecutionFrontierWithoutEventSinkDoesNotStartEmitter(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = w.Close() })
 	s := &Session{}
-	t.Cleanup(func() { s.stopFrontierEmitter(); s.sendersWG.Wait() })
+	t.Cleanup(func() { s.announcements.stop(); s.sendersWG.Wait() })
 	s.attachTranscript(w, nil)
 	w.BeginExecution("turn_m406", false)
 	if rec, err := w.Record(schema.Turn{Kind: schema.TurnSteering}, transcript.RecordOptions{Place: transcript.PlaceAsync}); err != nil || !rec.Recorded {
@@ -364,7 +364,44 @@ func TestExecutionFrontierWithoutEventSinkDoesNotStartEmitter(t *testing.T) {
 	if got := s.LatestExecutionTurnID(); got != "turn_m406" {
 		t.Errorf("no-sink frontier = %q", got)
 	}
-	if s.frontierWake != nil {
+	s.announcements.mu.Lock()
+	wake := s.announcements.wake
+	s.announcements.mu.Unlock()
+	if wake != nil {
 		t.Fatal("session without an event sink started an unowned emitter")
+	}
+}
+
+func TestExecutionFrontierHookWithoutWakeDoesNotQueueAfterLaterWake(t *testing.T) {
+	t.Parallel()
+	w, err := transcript.NewWriter(filepath.Join(t.TempDir(), "transcript.jsonl"), transcript.Header{SessionID: "frontier-captured-wake"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	s := &Session{}
+	t.Cleanup(func() { s.announcements.stop(); s.sendersWG.Wait() })
+	s.attachTranscript(w, nil)
+	var created bool
+	s.SetTranscriptRecordedFunc(func(transcript.Record) {
+		wake, started := s.announcements.enableWake(true)
+		created = wake != nil && started
+	})
+	w.BeginExecution("turn_m407", false)
+	rec, err := w.Record(schema.Turn{Kind: schema.TurnSteering}, transcript.RecordOptions{Place: transcript.PlaceAsync})
+	if err != nil || !rec.Recorded {
+		t.Fatalf("record = %+v, %v", rec, err)
+	}
+	if !created {
+		t.Fatal("fixture did not register a later wake channel inside the in-flight hook")
+	}
+	if got := s.LatestExecutionTurnID(); got != "turn_m407" {
+		t.Errorf("frontier = %q", got)
+	}
+	s.announcements.mu.Lock()
+	pending, deferred := len(s.announcements.pending), len(s.announcements.deferred)
+	s.announcements.mu.Unlock()
+	if pending != 0 || deferred != 0 {
+		t.Fatalf("hook installed without a wake queued pending=%d deferred=%d after a later wake was created", pending, deferred)
 	}
 }

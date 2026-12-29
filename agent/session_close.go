@@ -936,7 +936,7 @@ func (s *Session) announceSessionEnd(budgetCtx context.Context, emitEnd bool, tu
 // closeEventStream joins the detached event producers and closes the events
 // channel.
 func (s *Session) closeEventStream(budgetCtx context.Context, joins eventJoinSignals) {
-	s.stopFrontierEmitter()
+	s.announcements.stop()
 	var abandoned []string
 	if !s.joinWithinCloseBudget(budgetCtx, joins.toolEvents) {
 		abandoned = append(abandoned, "in-flight tool events")

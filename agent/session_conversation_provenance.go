@@ -311,7 +311,9 @@ func (s *Session) publishTranscriptLocked(length int64) {
 	}
 	// The readable boundary now covers what was just recorded, so the recorded
 	// executions may be announced (#6816).
-	s.wakeFrontierPending()
+	if wake, turnID, ok := s.announcements.advanceReadable(); ok {
+		s.announceFrontier(wake, turnID)
+	}
 }
 
 // TranscriptPublicationHooks binds publication and frontier registration to one
