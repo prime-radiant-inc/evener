@@ -448,3 +448,41 @@ test("preserves a trailing newline in a selected code fence", () => {
     expect(container.querySelector("code")?.textContent).toBe("line\n");
   });
 });
+
+test("does not escape a pipe in a standalone table cell code span", () => {
+  withFixture("<table><tbody><tr><td><code>ls | sort</code></td></tr></tbody></table>", (root, messageRoot) => {
+    const code = root.querySelector("code")?.firstChild;
+    if (!code) throw new Error("fixture has no cell code text");
+    const text = code.textContent ?? "";
+    const formats = selectionFormats(selectRange(code, 0, code, text.length), messageRoot);
+    expect(formats.markdown).toBe("`ls | sort`");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelector("code")?.textContent).toBe("ls | sort");
+  });
+});
+
+test("preserves a space between inline words before a nested list", () => {
+  withFixture(
+    "<ul><li><strong>bold</strong> <em>italic</em><ul><li>nested</li></ul></li></ul>",
+    (root, messageRoot) => {
+      const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+      expect(formats.markdown).toBe("- **bold** *italic*\n  - nested");
+      expect(formats.html).toBe("<ul><li><strong>bold</strong> <em>italic</em><ul><li>nested</li></ul></li></ul>");
+    },
+  );
+});
+
+test("starts a selected code fence on its own line after list item prose", () => {
+  withFixture(
+    '<ul><li>Intro<div data-code-block=""><div data-code-header=""><span>go</span></div>' +
+      '<pre data-code-language="go"><code>code</code></pre></div></li></ul>',
+    (root, messageRoot) => {
+      const item = root.querySelector("li");
+      if (!item) throw new Error("fixture has no list item");
+      const formats = selectionFormats(selectRange(item, 0, item, item.childNodes.length), messageRoot);
+      expect(formats.markdown).toBe("- Intro\n  ```go\n  code\n  ```");
+      const { container } = render(<Markdown source={formats.markdown} />);
+      expect(container.querySelector("li pre code")?.textContent?.trim()).toBe("code");
+    },
+  );
+});

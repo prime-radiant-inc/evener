@@ -87,11 +87,13 @@ function normalizeInlineText(value: string): string {
   return value.replace(/\s+/g, " ");
 }
 
+function isBlockElement(node: Node | null): boolean {
+  return node !== null && isElement(node) && BLOCK_TAGS.has(tagOf(node));
+}
+
 function whitespaceBetweenBlocks(node: Text): boolean {
   if ((node.nodeValue ?? "").trim() !== "") return false;
-  const parent = node.parentElement;
-  if (!parent) return false;
-  return Array.from(parent.children).some((child) => BLOCK_TAGS.has(tagOf(child)));
+  return isBlockElement(node.previousSibling) || isBlockElement(node.nextSibling);
 }
 
 /** Text inside a node with UI chrome (copy buttons, icon glyphs, gutters)
@@ -345,8 +347,12 @@ function alignSelectedTableColumns(container: Element, range: Range, messageRoot
   });
 }
 
+function tableCellFragmentMarkdown(cell: Element): string {
+  return Array.from(cell.childNodes).map(markdownFromNode).join("").replace(/\n+/g, " ").trim();
+}
+
 function tableCellMarkdown(cell: Element): string {
-  return Array.from(cell.childNodes).map(markdownFromNode).join("").replace(/\n+/g, " ").replace(/\|/g, "\\|").trim();
+  return tableCellFragmentMarkdown(cell).replace(/\|/g, "\\|");
 }
 
 function tableAlignment(element: Element): string {
@@ -378,7 +384,7 @@ function markdownTable(table: Element): string {
       }
       return `${lines.join("\n")}\n\n`;
     }
-    return `${rowCells.map((cells) => cells.map(tableCellMarkdown).join(" | ")).join("\n")}\n\n`;
+    return `${rowCells.map((cells) => cells.map(tableCellFragmentMarkdown).join(" | ")).join("\n")}\n\n`;
   }
   const headerCells = tableCells(header);
   if (headerCells.length === 0) return "";
@@ -415,6 +421,8 @@ function renderListItem(item: Element, marker: string, indent: string, hasSiblin
       chunks.push(renderList(child, ""));
       afterNestedList = true;
     } else {
+      const isCodeBlock = isElement(child) && (tagOf(child) === "PRE" || child.querySelector("pre") !== null);
+      if (isCodeBlock && inline !== "" && !inline.endsWith("\n")) inline += "\n";
       inline += markdownFromNode(child);
     }
   }
