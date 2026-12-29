@@ -444,9 +444,15 @@ func TestDrainNeverStoppedDelegateNeedsTwoContinuousWindows(t *testing.T) {
 func TestDrainOldStopRequestStillGetsAFullSecondWindow(t *testing.T) {
 	f := newWedgedDelegateFixture(t, "dlg_old_stop")
 	f.requestStop(t)
-	// Window one may complete before the root reaches its terminal communicate;
-	// that historical time never consumes window two, which begins only when a
-	// drain pass observes the eligible still-open generation.
+	// An earlier pass through the live tree already armed a second window.
+	// The old Stop still qualifies on entry, so only clearing that window
+	// gives this drain its full second window.
+	priorStart := f.clk.Now()
+	f.clk.Advance(DrainStallTimeout)
+	f.root.markDrainAbandonedDelegates(f.clk.Now(), priorStart)
+	if !f.root.childDrainGracePending(f.child.ID()) {
+		t.Fatal("precondition: old Stop did not arm the second window")
+	}
 	f.clk.Advance(DrainStallTimeout * 10)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -704,7 +710,7 @@ func TestDrainNeverAbandonsADelegateWhoseRunFinished(t *testing.T) {
 		t.Fatal("precondition: the run must be open before the finish")
 	}
 	f.clk.Advance(DrainStallTimeout * 10)
-	if !delegateAbandonedByDrain(open, f.clk.Now(), drainStartedAt) {
+	if !delegateFirstGraceWindowComplete(open, f.clk.Now(), drainStartedAt) {
 		t.Fatal("precondition: an open run under a long-unanswered stop completed window one, or this test proves nothing")
 	}
 
@@ -713,7 +719,7 @@ func TestDrainNeverAbandonsADelegateWhoseRunFinished(t *testing.T) {
 	if finished.currentRunOpen {
 		t.Fatal("the finish did not close the run")
 	}
-	if delegateAbandonedByDrain(finished, f.clk.Now(), drainStartedAt) {
+	if delegateFirstGraceWindowComplete(finished, f.clk.Now(), drainStartedAt) {
 		t.Fatal("a delegate whose run has FINISHED was abandoned: its terminal packet is deliverable work, not a wedge")
 	}
 }
@@ -1024,15 +1030,15 @@ func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
 
 func TestDelegateAbandonedByDrainExplicitStopStillWorksWithoutDrainReference(t *testing.T) {
 	base := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
-	open := delegateSnapshot{currentRunOpen: true, pendingStopAt: base}
-	if !delegateAbandonedByDrain(open, base.Add(DrainStallTimeout), time.Time{}) {
+	open := delegateSnapshot{currentRunOpen: true, pendingStopSeq: 1, pendingStopAt: base}
+	if !delegateFirstGraceWindowComplete(open, base.Add(DrainStallTimeout), time.Time{}) {
 		t.Fatal("explicit stop did not abandon after the stall window without a drain reference")
 	}
-	if delegateAbandonedByDrain(open, base.Add(DrainStallTimeout-time.Nanosecond), time.Time{}) {
+	if delegateFirstGraceWindowComplete(open, base.Add(DrainStallTimeout-time.Nanosecond), time.Time{}) {
 		t.Fatal("explicit stop abandoned before the stall window")
 	}
 	unstopped := delegateSnapshot{currentRunOpen: true, latestProductiveActivityAt: base}
-	if delegateAbandonedByDrain(unstopped, base.Add(DrainStallTimeout*10), time.Time{}) {
+	if delegateFirstGraceWindowComplete(unstopped, base.Add(DrainStallTimeout*10), time.Time{}) {
 		t.Fatal("unstopped delegate abandoned without a terminal drain reference")
 	}
 }

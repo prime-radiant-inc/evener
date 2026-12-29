@@ -8,8 +8,8 @@ import "testing"
 // launchInitialPromptNamer in agent/session_namer.go; without an existing title
 // it schedules a goroutine that calls the provider and writes session-log and
 // autosave data, and ProcessInput does not wait for it. Rename records the
-// authored title with NameSource="user", the state launchInitialPromptNamer
-// checks (naming.set, naming.value) and shouldApplySessionNameLocked honors.
+// authored title with NameSource="user". That title prevents sessionName from
+// starting a prompt attempt or accepting a generated replacement.
 // This reads the session's own metadata rather than racing allocation counters.
 func TestContextFacetFixtureSuppressesAutomaticNaming(t *testing.T) {
 	fixture := newContextFacetFixture(t)

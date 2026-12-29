@@ -357,8 +357,8 @@ type Session struct {
 	//   delegateDeliveryMu > mu
 	//   metaSaveMu > mu                     (maybeAutoSave)
 	//   goalUpdateMu > mu, notesUpdateMu > mu (emit runs after mu is released)
-	// drainAbandonedMu and childCommittedSendMu are leaves: nothing is taken under
-	// them.
+	// delegateDrain.mu and childCommittedSendMu are leaves: nothing is taken
+	// under them.
 	//
 	// Every field whose comment says "Guarded by mu" (or s.mu) is guarded by mu.
 	// The group below is the original core set; later fields carry their own
@@ -479,33 +479,24 @@ type Session struct {
 	// bundle (emit + appendTurn + counter bump) against teardown.
 	// LOCK ORDER: responseSideEffectsMu > mu (Close acquires it before mu).
 	responseSideEffectsMu tracedMutex
-	// drainAbandonedMu guards drainAbandonedChildren and drainGraceChildren.
-	// Drain walks and drive paths read these sets under a child's sub.mu.
-	// A drive turn takes Session.mu under sub.mu; close takes the subagent
-	// manager mutex under Session.mu.
-	// LOCK ORDER: drainAbandonedMu is a leaf — nothing is acquired under it.
-	drainAbandonedMu sync.Mutex
+	// delegateDrain owns this session's shared grace windows and
+	// per-child-generation abandonment stamps. Drain walks and drive paths read
+	// these sets under a child's sub.mu. A drive turn takes Session.mu under
+	// sub.mu; close takes the subagent manager mutex under Session.mu.
+	// LOCK ORDER: delegateDrain.mu is a leaf — nothing is acquired under it.
+	delegateDrain delegateDrainPolicy
 	// laneEvidenceMu guards the managed-job lane-evidence hold: the count of
 	// this session's running managed jobs while it is a delegate child, and
-	// the evidence ticker the first job started. A leaf like drainAbandonedMu —
+	// the evidence ticker the first job started. A leaf like delegateDrain.mu —
 	// the job manager calls in and out of it at lifecycle transitions.
 	// LOCK ORDER: laneEvidenceMu is a leaf; the hold's ticker goroutine never
 	// re-enters it.
 	laneEvidenceMu   sync.Mutex
 	laneEvidenceJobs int
 	laneEvidenceStop func()
-	// drainAbandonedChildren maps a direct child SESSION id to the exact
-	// delegate generation the drain gave up waiting on. A resumed generation
-	// under the same child session must not inherit the old gate.
-	drainAbandonedChildren map[string]drainAbandonedChild
-	// drainGraceChildren holds delegates whose first grace window completed and
-	// whose second continuous-stall window is in progress. It is transient to one
-	// DrainJobTree invocation and generation-scoped for the same reason as the
-	// final abandonment record.
-	drainGraceChildren map[string]drainGraceChild
 	// childCommittedSendMu guards childCommittedSendChildren. It is a leaf lock of
 	// its own — nothing is acquired under it — and is deliberately separate from
-	// drainAbandonedMu so the send-start claim never couples to drain state.
+	// delegateDrain.mu so the send-start claim never couples to drain state.
 	// LOCK ORDER: leaf.
 	childCommittedSendMu sync.Mutex
 	// childCommittedSendChildren holds the child SESSION ids with a committed send
@@ -1851,19 +1842,6 @@ func (c communicateResult) quietBoundary() bool {
 	}
 }
 
-// sessionName holds the session's auto-generated display name and its
-// provenance. The namer goroutine (session_namer.go) assigns it; Meta and
-// Snapshot read it. Guarded by s.mu.
-type sessionName struct {
-	value          string    // display name ("" until assigned)
-	source         string    // provenance tag (sessionNameSource*)
-	updated        time.Time // when value last changed
-	set            bool      // a name has been assigned
-	promptPending  bool      // a naming LLM call is in flight
-	pending        int       // registered naming attempts, including compaction refreshes
-	quotaExhausted bool      // current model's allowance is spent; stop naming until SetModel
-}
-
 // forkInfo records a session's fork lineage — where it diverged from a parent
 // session. Set once at construction and read by Meta/Snapshot; the zero value
 // means "not a fork." Immutable after construction.
@@ -2070,9 +2048,9 @@ func (s *Session) VisionModel() string {
 }
 
 // Rename sets a user-chosen session title. It records NameSource="user" so the
-// auto-namers (prompt + compaction) will never overwrite it — shouldApplySession
-// NameLocked and shouldNameFromCompaction both reject any source that is not
-// "prompt"/"compaction". Persists meta so the name survives a daemon crash.
+// auto-namers (prompt + compaction) will never overwrite it: the naming state
+// accepts no generated source over a user title. Persists meta so the name
+// survives a daemon crash.
 func (s *Session) Rename(name string) error {
 	release, err := s.beginRetirementMutation("admission")
 	if err != nil {
@@ -2088,10 +2066,7 @@ func (s *Session) Rename(name string) error {
 		s.mu.Unlock()
 		return nil
 	}
-	s.naming.value = name
-	s.naming.source = sessionNameSourceUser
-	s.naming.updated = s.sclock().Now().UTC()
-	s.naming.set = true
+	s.naming.applyUser(name, s.sclock().Now().UTC())
 	s.mu.Unlock()
 	s.emit(events.SessionNameChangedData{Name: name, Source: sessionNameSourceUser})
 	// maybeAutoSave re-acquires s.mu via s.Meta(); must not hold the lock here.

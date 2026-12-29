@@ -409,7 +409,7 @@ zero model turns; model-bound transcript attention always runs the owner turn.
 list and the ordered lock pairs live in the `Session` struct comment
 (`agent/session.go`). Ordered pairs, outermost first: `responseSideEffectsMu > mu`,
 `delegateDeliveryMu > mu`, `metaSaveMu > mu`, `goalUpdateMu > mu`,
-`notesUpdateMu > mu`. `drainAbandonedMu` and `childCommittedSendMu` are leaves.
+`notesUpdateMu > mu`. `delegateDrain.mu` and `childCommittedSendMu` are leaves.
 
 **The forbidden re-entry.** `responseSideEffectsMu` is held across event emits
 (`emitAssistantResponse`, the tool-call-end emit). Observation paths and the `jobManager`'s

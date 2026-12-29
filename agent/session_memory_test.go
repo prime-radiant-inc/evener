@@ -1760,7 +1760,9 @@ func TestDelegateToolNameCeilingOmitsSaveTools(t *testing.T) {
 		allTools bool
 		allowed  []string
 	}{{"all-tools", true, nil}, {"listed", false, nativeMemoryToolNames}} {
-		ceiling := delegateToolNameCeiling(s.reg, s.resultToolName(), policy.allTools, policy.allowed, nil, false, "")
+		role := &plugin.Agent{AllTools: policy.allTools, Tools: policy.allowed}
+		grant := newSubagentToolGrant(role, false, "", s.reg.RegisteredNames(), s.reg, s.resultToolName())
+		ceiling := grant.ceiling(nil, nil)
 		for _, name := range memorySaveToolNames {
 			if slices.Contains(ceiling, name) {
 				t.Errorf("%s ceiling names %s: %v", policy.name, name, ceiling)

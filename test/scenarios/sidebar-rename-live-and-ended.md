@@ -4,9 +4,9 @@
 hub paths — the live-daemon path (`SetThreadName` through the source) and the
 ended meta-edit path (`cmd/evener-hub/app_rename.go#setThreadName`) — the rail's
 rename dialog, and the namer-suppression rule in
-`agent/session_namer.go`: once a session's name source is `"user"`, a later
-`"compaction"`-sourced suggestion must **not** overwrite it
-(`shouldApplySessionNameLocked`, `:374-382`; the source constants at `:21-23`).
+`sessionName.acceptsSource` in `agent/session_namer.go`: once a session's name
+source is `"user"`, a later `"compaction"`-sourced suggestion must **not**
+overwrite it.
 
 **Surface**: see `docs/developing-evener/agentic-testing.md`, "Driving the web UI" — the selector
 map there is the single place these hooks are maintained. Rows are
@@ -96,9 +96,8 @@ optimistic overlay.
   name with `"name_source":"user"`, unchanged, despite a genuine compaction
   turn having run; the rail row shows the same un-reverted title. Falsify: the
   title or `name_source` changes to a compaction-derived value — namer
-  suppression is broken. `shouldApplySessionNameLocked` only lets a
-  `compaction`-sourced name land when the current source is `prompt` or
-  `compaction` (`agent/session_namer.go:378-381`), never over `user`.
+  suppression is broken. `sessionName.acceptsSource` lets a compaction refresh
+  replace an existing title only if its source is `prompt` or `compaction`.
 - **Step 7 (exact)**: request id 2 has `"result":{}`; the name is trimmed to
   `<new>` and the ended meta-edit path stamps `Name`, `NameSource: "user"`, and
   `NameUpdatedAt` (`app_rename.go#mutateThreadName`). The meta file shows the

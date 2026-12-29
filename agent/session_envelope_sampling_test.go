@@ -139,9 +139,9 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.outputReductionMu.Lock()
 		return s.outputReductionMu.Unlock
 	}},
-	{owner: "Session", field: "drainAbandonedMu", hold: func(s *Session) func() {
-		s.drainAbandonedMu.Lock()
-		return s.drainAbandonedMu.Unlock
+	{owner: "delegateDrainPolicy", field: "mu", hold: func(s *Session) func() {
+		s.delegateDrain.mu.Lock()
+		return s.delegateDrain.mu.Unlock
 	}},
 	{owner: "Session", field: "laneEvidenceMu", hold: func(s *Session) func() {
 		s.laneEvidenceMu.Lock()
@@ -257,6 +257,7 @@ func TestEverySamplingRelevantMutexIsClassified(t *testing.T) {
 	}{
 		{"Session", reflect.TypeFor[Session]()},
 		{"closeDeadline", reflect.TypeFor[closeDeadline]()},
+		{"delegateDrainPolicy", reflect.TypeFor[delegateDrainPolicy]()},
 		{"eventStream", reflect.TypeFor[eventStream]()},
 		{"executionAnnouncements", reflect.TypeFor[executionAnnouncements]()},
 		{"subagent", reflect.TypeFor[subagent]()},
