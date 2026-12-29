@@ -99,7 +99,7 @@ func TestSession_FallbackUsesDispatchSnapshot(t *testing.T) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		resp, _, _, _, callErr := sess.callModelWithFallback(ctx, NewOpenAIProfile("primary"), req, nil, "", 0)
+		resp, _, _, _, callErr := sess.callModelWithFallback(ctx, directPreparedModelCall(sess, NewOpenAIProfile("primary"), req, nil, ""))
 		done <- outcome{resp: resp, err: callErr}
 	}()
 

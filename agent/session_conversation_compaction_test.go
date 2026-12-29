@@ -35,7 +35,7 @@ func TestConversationProvenance_RealFoldPreservesCoveredInputs(t *testing.T) {
 	}
 	forceRealRoundSummaryFold(t, s, 0.5, 0.85)
 	var rt events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 2, &rt); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 2, &rt); err != nil {
 		t.Fatal(err)
 	}
 	entries := readPersistedTranscriptEntries(t, s.stateDir, s.ID())
@@ -82,7 +82,7 @@ func TestConversationProvenance_FoldThenRestorePreservesEligibility(t *testing.T
 	s.contextMgr.PreserveRecentTurns = 0
 	forcePressureAbove(t, s, 0.92)
 	var timings events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 5, &timings); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 5, &timings); err != nil {
 		t.Fatal(err)
 	}
 	marker := false

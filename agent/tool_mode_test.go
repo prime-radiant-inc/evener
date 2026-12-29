@@ -401,7 +401,9 @@ func TestToolMode_CodeModeOnlyEnforcesDirectDispatchAllowsGoalAndImageAndSuppres
 	sess.mcpTools = append(sess.mcpTools, lateTool)
 	sess.rebuildToolDefsCache()
 	sess.mu.Unlock()
-	if _, _, _, lateReq, _, _, err := sess.prepareModelRequestWithError(tripwireCtx(t), 2, new(events.RoundTimings)); err != nil {
+	prepared, err := sess.prepareModelRequestWithError(tripwireCtx(t), 2, new(events.RoundTimings))
+	lateReq := prepared.request
+	if err != nil {
 		t.Fatalf("prepareModelRequestWithError after late MCP: %v", err)
 	} else if toolNameSetFromDefinitions(lateReq.Tools)["mcp_late__ping"] {
 		t.Fatal("code_mode_only must not expose late MCP tool directly on req.Tools")

@@ -180,7 +180,8 @@ func requestHistoryFoldPublications(tb testing.TB, s *Session) int {
 func prepareRequestHistoryRound(tb testing.TB, s *Session) ([]llm.Message, llm.Request) {
 	tb.Helper()
 	var timings events.RoundTimings
-	_, _, history, req, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings)
+	prepared, err := s.prepareModelRequestWithError(context.Background(), 0, &timings)
+	history, req := prepared.history, prepared.request
 	if err != nil {
 		tb.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -484,7 +485,7 @@ func BenchmarkPrepareModelRequestHistory(b *testing.B) {
 			var timings events.RoundTimings
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings); err != nil {
+				if _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings); err != nil {
 					b.Fatalf("prepareModelRequestWithError: %v", err)
 				}
 			}
@@ -505,7 +506,7 @@ func BenchmarkPrepareModelRequestHistoryFold(b *testing.B) {
 			var timings events.RoundTimings
 			b.ReportAllocs()
 			for b.Loop() {
-				if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings); err != nil {
+				if _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings); err != nil {
 					b.Fatalf("prepareModelRequestWithError: %v", err)
 				}
 			}

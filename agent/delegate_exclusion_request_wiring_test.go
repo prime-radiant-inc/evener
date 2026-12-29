@@ -132,7 +132,8 @@ type requestSnapshot struct {
 func prepareRequestSnapshot(t *testing.T, s *Session) requestSnapshot {
 	t.Helper()
 	var timings events.RoundTimings
-	_, sys, _, req, _, _, err := s.prepareModelRequestWithError(context.Background(), 0, &timings)
+	prepared, err := s.prepareModelRequestWithError(context.Background(), 0, &timings)
+	sys, req := prepared.systemPrompt, prepared.request
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}

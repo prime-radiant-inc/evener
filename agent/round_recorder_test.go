@@ -193,7 +193,7 @@ func TestRoundRecorder_FallbackTrickleNeverShadowsPrimaryPartial(t *testing.T) {
 	}
 	sess := unhealthyChainSession(t, a)
 
-	_, _, _, _, err := sess.callModelWithFallback(context.Background(), NewOpenAIProfile("primary"), unhealthyChainRequest(), nil, "", 1)
+	_, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, NewOpenAIProfile("primary"), unhealthyChainRequest(), nil, ""))
 	if err == nil {
 		t.Fatal("callModelWithFallback: got nil error, want the exhausted chain's last error")
 	}

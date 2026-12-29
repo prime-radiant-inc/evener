@@ -594,6 +594,11 @@ One [native run](../../agent/turn_run.go) tracks [rounds](../../agent/turn_round
 retries and [tool progress](../../agent/turn_tools.go) for one input. A
 [provider attempt](../../agent/turn_attempt.go) uses the model selected for
 that attempt, so a quota retry can switch models within the same turn.
+The [prepared call](../../agent/prepared_model_call.go) carries that attempt's
+priced request and original inputs for fallback. The session retains
+[media replay decisions](../../agent/media_replay.go) and publishes the tool
+list, deferred schemas, byte count and generation as one
+[advertisement](../../agent/tool_advertisement.go).
 [External turns](../../agent/tools_only.go) share tools without a native run.
 
 S12 refuses wait-shaped actions at the tool boundary: a repeat `job_status` on

@@ -238,7 +238,7 @@ func (s *Session) buildPromptData(env execenv.ExecutionEnvironment) (promptData,
 	// Use the same provider-visible tool definitions that are sent to the model.
 	// Prompting with canonical names while the API receives mapped names such as
 	// exec_command/grep_files/find_files is contradictory and confuses tool use.
-	actualDefs := append([]llm.ToolDefinition(nil), s.cachedToolDefs...)
+	actualDefs := s.toolAdvert.definitions()
 	data.HasUseSkill = toolNameSetFromDefinitions(actualDefs)["use_skill"]
 	data.CallableToolNames = toolNamesFromDefinitions(actualDefs)
 

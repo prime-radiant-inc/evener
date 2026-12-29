@@ -918,7 +918,8 @@ func TestSkillDelivery_RestoreRechecksAvailability(t *testing.T) {
 		if len(carriers) != 1 {
 			t.Fatalf("restored carrier envelopes=%d, want one", len(carriers))
 		}
-		_, _, _, planReq, _, _, err := restored.prepareModelRequestWithError(context.Background(), 0, &events.RoundTimings{})
+		prepared, err := restored.prepareModelRequestWithError(context.Background(), 0, &events.RoundTimings{})
+		planReq := prepared.request
 		if err != nil {
 			t.Fatalf("prepare a capable dispatch: %v", err)
 		}

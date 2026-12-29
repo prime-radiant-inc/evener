@@ -391,13 +391,8 @@ func TestSpawnAgent_PluginAgentType_RestrictsTools(t *testing.T) {
 	// job_stop, job_watch, and communicate.
 	allowed := map[string]bool{"read_file": true, "grep": true, "read_transcript": true, "task_list": true, "compact_context": true, "use_skill": true, "job_list": true, "job_status": true, "job_stop": true, "job_watch": true, "communicate": true}
 
-	// Check tool names against the allowed set.
-	// Note: OpenAI profile maps tool names (shell->exec_command, etc.), so we
-	// need to check using the names that actually appear in the request tools.
-	// The profile ToolDefinitions() applies the name map. But the registry uses
-	// canonical names. The allToolDefinitions() method on session returns
-	// profile.ToolDefinitions() which maps names. So the LLM request will have
-	// provider-mapped names. We check the registry canonical names instead.
+	// The allowlist uses canonical names. ToolDefinitions returns provider
+	// names, so check the registry before that mapping.
 	sub := sess.getSub(agentID)
 	if sub == nil {
 		t.Fatal("subagent not found")

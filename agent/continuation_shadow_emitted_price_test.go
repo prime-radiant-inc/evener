@@ -475,7 +475,8 @@ func geminiBudgetRound(t *testing.T, window, output int, defs []llm.ToolDefiniti
 	sess.strategy = nil
 	sess.history = []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("task"))}
 
-	_, _, _, req, _, _, err := sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	prepared, err := sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	req := prepared.request
 	if err != nil {
 		sess.Close()
 		t.Fatalf("prepareModelRequestWithError: %v", err)

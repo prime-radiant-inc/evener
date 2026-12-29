@@ -117,18 +117,16 @@ func TestDelegateRebuildWithholdsSteerAppendedAfterSnapshot(t *testing.T) {
 
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
 	var timings events.RoundTimings
-	_, _, history, _, _, _, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+	prepared, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+	history := prepared.history
 	if err != nil {
 		t.Fatalf("prepare delegate model request: %v", err)
 	}
 	if got := countMessageText(history, parentMessageAttribution+marker); got != 0 {
 		t.Fatalf("the rebuilt request presented a steer appended after the snapshot %d times, want 0: %#v", got, history)
 	}
-	source, ok := runtime.takeRoundFallbackSource()
-	if !ok {
-		t.Fatal("prepareModelRequestWithError recorded no fallback source")
-	}
-	fallbackHistory := runtime.requestMessages(source.system, expandHistory(source.turns, source.scope))
+	source := prepared.fallbackSource
+	fallbackHistory := runtime.requestMessages(prepared.systemPrompt, expandHistory(source.turns, source.scope))
 	if got := countMessageText(fallbackHistory, parentMessageAttribution+marker); got != 0 {
 		t.Fatalf("the fallback source presented a steer appended after the snapshot %d times, want 0", got)
 	}
@@ -149,7 +147,8 @@ func TestDelegateRebuildWithholdsSteerAppendedAfterSnapshot(t *testing.T) {
 		t.Fatalf("the rebuilt fallback source carries no failed outcome for inv-7205: the rebuild never ran, so this proof is vacuous")
 	}
 	// The steer is still owed: the next request binds it and presents it once.
-	_, _, next, _, _, _, err := runtime.prepareModelRequestWithError(ctx, 2, &timings)
+	prepared, err = runtime.prepareModelRequestWithError(ctx, 2, &timings)
+	next := prepared.history
 	if err != nil {
 		t.Fatalf("prepare second delegate model request: %v", err)
 	}
@@ -200,7 +199,8 @@ func TestDelegateRebuildEstimatesWithoutWithheldSteer(t *testing.T) {
 
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
 	var timings events.RoundTimings
-	_, _, _, req, _, _, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+	prepared, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+	req := prepared.request
 	if err != nil {
 		t.Fatalf("prepare delegate model request: %v", err)
 	}

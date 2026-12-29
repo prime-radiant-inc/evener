@@ -49,7 +49,7 @@ func TestBuildPromptDataHasUseSkillTracksCallableDefinitions(t *testing.T) {
 				// A pre-cache/legacy session has no final definitions. This is the
 				// only direct assignment here; the other cases exercise the real
 				// registry restriction and rebuildToolDefsCache lifecycle below.
-				s.cachedToolDefs = nil
+				s.toolAdvert = s.toolAdvert.cleared()
 			} else {
 				rebuildPromptToolCacheForTest(s, tc.keep...)
 			}

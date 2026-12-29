@@ -116,7 +116,8 @@ func TestFoldedRequestRestatesSwappedEnvironment(t *testing.T) {
 	s.contextMgr.PreserveRecentTurns = 0
 	forcePressureAbove(t, s, 0.85)
 	var rt events.RoundTimings
-	_, _, projected, _, _, _, err := s.prepareModelRequestWithError(t.Context(), 1, &rt)
+	prepared, err := s.prepareModelRequestWithError(t.Context(), 1, &rt)
+	projected := prepared.history
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -131,7 +132,7 @@ func TestFoldedRequestRestatesSwappedEnvironment(t *testing.T) {
 	}
 	// Deduplication survives the fold: a request that owes nothing restates nothing.
 	var rt2 events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(t.Context(), 2, &rt2); err != nil {
+	if _, err := s.prepareModelRequestWithError(t.Context(), 2, &rt2); err != nil {
 		t.Fatalf("second prepareModelRequestWithError: %v", err)
 	}
 	if got := countEnvironmentTurns(s); got != 1 {
@@ -176,7 +177,8 @@ func TestFoldedGoalContinuationRestatesEnvironmentBeforeGoalPrompt(t *testing.T)
 			forcePressureAbove(t, s, 0.85)
 
 			var rt events.RoundTimings
-			_, _, projected, _, _, _, err := s.prepareModelRequestWithError(t.Context(), 0, &rt)
+			prepared, err := s.prepareModelRequestWithError(t.Context(), 0, &rt)
+			projected := prepared.history
 			if err != nil {
 				t.Fatalf("prepareModelRequestWithError: %v", err)
 			}
@@ -263,7 +265,8 @@ func TestFoldedRequestPlacesEnvironmentBeforeTrailingSteering(t *testing.T) {
 	forcePressureAbove(t, s, 0.85)
 
 	var rt events.RoundTimings
-	_, _, projected, _, _, _, err := s.prepareModelRequestWithError(t.Context(), 0, &rt)
+	prepared, err := s.prepareModelRequestWithError(t.Context(), 0, &rt)
+	projected := prepared.history
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -480,7 +483,7 @@ func TestSwapEnvAndRefresh_NoGitForkWhileLocked(t *testing.T) {
 // TestSession_RegisterTool_NoRaceWithConcurrentEnvSwap is the carry-over
 // finding from Task 4: registerTool's cache rebuild (rebuildToolDefsCache +
 // refreshSystemPromptCache) used to run unlocked, racing swapEnvAndRefresh's
-// locked cache rebuild on the same s.cachedToolDefs/s.cachedSystemPrompt
+// locked cache rebuild on the same s.toolAdvert/s.cachedSystemPrompt
 // fields. Run under -race, this hammers both concurrently.
 func TestSession_RegisterTool_NoRaceWithConcurrentEnvSwap(t *testing.T) {
 	if !raceDetectorEnabled {

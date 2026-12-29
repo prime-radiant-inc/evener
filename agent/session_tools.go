@@ -145,7 +145,7 @@ func (s *Session) newToolResultsTurn(m llm.Message) schema.Turn {
 func (s *Session) registerTool(name, description string, params map[string]any, fn func(ctx context.Context, args any) (any, error)) {
 	// s.reg self-synchronizes (see the Session.mu lock discipline comment), so
 	// Register itself can happen outside s.mu. But the cache rebuild below
-	// writes s.cachedToolDefs/s.cachedSystemPrompt and reads s.env/s.envInfo,
+	// writes s.toolAdvert/s.cachedSystemPrompt and reads s.env/s.envInfo,
 	// all of which mu guards — those must happen under lock, mirroring
 	// SetModel's pattern, so they can't race a concurrent env swap or model
 	// switch.
@@ -351,7 +351,7 @@ func (s *Session) currentAdmittedDirectTools() *admittedDirectTools {
 		return nil
 	}
 	s.mu.Lock()
-	defs := append([]llm.ToolDefinition(nil), s.cachedToolDefs...)
+	defs := s.toolAdvert.definitions()
 	var nameMap map[string]string
 	if s.profile != nil {
 		nameMap = s.profile.ToolNameMap()

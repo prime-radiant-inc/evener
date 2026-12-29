@@ -208,8 +208,8 @@ round posts one or more `ask_user` questions, or the round budget runs out. Each
 flowchart TD
     PI["Session.ProcessInput"] --> AUI["acceptUserInput<br/>intake + drain queued steering"]
     AUI --> R{{"round loop<br/>round &lt; MaxToolRoundsPerInput"}}
-    R --> PR["prepareModelRequest<br/>(runs strategy.ManageContext = compaction)"]
-    PR --> MC["callModelWithFallback → consumeModelStream<br/>session_model_call.go · session_stream.go"]
+    R --> PR["prepareModelRequestWithError<br/>(runs strategy.ManageContext = compaction)"]
+    PR -->|preparedModelCall| MC["callModelWithFallback → consumeModelStream<br/>session_model_call.go · session_stream.go"]
     MC --> RU["recordResponseUsage + emitAssistantResponse"]
     RU --> TC{"tool calls?"}
     TC -->|no| HN["handleNoToolCalls<br/>nudge/retry, else finish"]
@@ -222,10 +222,21 @@ flowchart TD
     DL -->|no| R
 ```
 
-The phase names map onto the files in `package agent` that the turn loop was split into:
-`session_model_call.go` (request build + call), `session_stream.go` (streaming decode),
-`session_tool_round.go` + `session_tools_*.go` (tool execution), and the
-`ManageContext` compaction step backed by `agent/internal/contextmgr`.
+Each [provider attempt](../../agent/turn_attempt.go) passes a
+[prepared call](../../agent/prepared_model_call.go) directly from request
+assembly to dispatch. It carries the primary request and its priced route.
+If a fallback runs, it can project the original messages for its own model,
+including images the primary could not use.
+
+The session keeps [media replay decisions](../../agent/media_replay.go)
+across calls. A retry can omit a suspect document provisionally. Success
+confirms the omission; an unrelated failure rolls it back. Each request
+also captures one [tool advertisement](../../agent/tool_advertisement.go),
+so the list sent to the model and the byte count used for admission agree.
+
+`session_model_call.go` builds and dispatches the request, `session_stream.go`
+decodes the stream, and `session_tool_round.go` and `session_tools_*.go`
+execute tools. `agent/internal/contextmgr` backs `ManageContext` compaction.
 
 The [result tool](../product/session-replies.md) takes `content`,
 `next`, and optional `output`. An update lets the agent continue. A

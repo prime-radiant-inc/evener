@@ -1071,12 +1071,13 @@ func TestCommunicate_ModelFacingSchemaOmitsIntent(t *testing.T) {
 
 	var communicate *llm.ToolDefinition
 	var readFile *llm.ToolDefinition
-	for i := range sess.cachedToolDefs {
-		switch sess.cachedToolDefs[i].Name {
+	defs := sess.ToolDefinitions()
+	for i := range defs {
+		switch defs[i].Name {
 		case "communicate":
-			communicate = &sess.cachedToolDefs[i]
+			communicate = &defs[i]
 		case "read_file":
-			readFile = &sess.cachedToolDefs[i]
+			readFile = &defs[i]
 		}
 	}
 	if communicate == nil {
@@ -1115,9 +1116,10 @@ func TestCommunicate_ModelFacingSchemaOmitsIntentForResultAlias(t *testing.T) {
 	defer sess.Close()
 
 	var respond *llm.ToolDefinition
-	for i := range sess.cachedToolDefs {
-		if sess.cachedToolDefs[i].Name == "respond" {
-			respond = &sess.cachedToolDefs[i]
+	defs := sess.ToolDefinitions()
+	for i := range defs {
+		if defs[i].Name == "respond" {
+			respond = &defs[i]
 			break
 		}
 	}

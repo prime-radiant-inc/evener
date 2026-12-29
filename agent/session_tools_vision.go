@@ -315,49 +315,19 @@ func (s *Session) isNativeImageUnsupportedLocked(profile *provider.Profile) bool
 }
 
 func (s *Session) isNativeImageUnsupportedForLocked(providerName, modelID string) bool {
-	return s != nil && s.nativeImageUnsupported[nativeImageUnsupportedKey{
-		Provider: strings.TrimSpace(providerName), Model: strings.TrimSpace(modelID),
-	}]
+	return s != nil && s.mediaReplay.isNativeImageUnsupportedFor(providerName, modelID)
 }
 
 func (s *Session) latchNativeImageUnsupported(providerName, modelID string) {
-	key := nativeImageUnsupportedKey{Provider: strings.TrimSpace(providerName), Model: strings.TrimSpace(modelID)}
-	if s == nil || key.Provider == "" || key.Model == "" {
+	if s == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.nativeImageUnsupported == nil {
-		s.nativeImageUnsupported = map[nativeImageUnsupportedKey]bool{}
+	key, latched := s.mediaReplay.latchNativeImageUnsupported(providerName, modelID)
+	if latched && s.profile != nil && strings.TrimSpace(s.profile.ID()) == key.Provider && strings.TrimSpace(s.profile.Model()) == key.Model {
+		s.rebuildToolDefsCache()
 	}
-	if !s.nativeImageUnsupported[key] {
-		s.nativeImageUnsupported[key] = true
-		if s.profile != nil && strings.TrimSpace(s.profile.ID()) == key.Provider && strings.TrimSpace(s.profile.Model()) == key.Model {
-			s.rebuildToolDefsCache()
-		}
-	}
-}
-
-func (s *Session) markToolResultImageDescribed(callID string) {
-	if s == nil || callID == "" {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.describedToolResultImages == nil {
-		s.describedToolResultImages = map[string]struct{}{}
-	}
-	s.describedToolResultImages[callID] = struct{}{}
-}
-
-func (s *Session) isToolResultImageDescribed(callID string) bool {
-	if s == nil || callID == "" {
-		return false
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	_, ok := s.describedToolResultImages[callID]
-	return ok
 }
 
 // runVisionSideChannelForResult executes describeImageCallFor for one media-bearing
@@ -367,7 +337,9 @@ func (s *Session) runVisionSideChannelForResult(ctx context.Context, path string
 	vision := s.describeImageCallFor(ctx, r, forRecovery)
 	if vision.outcome == visionSideChannelOwnedTimeout || vision.outcome == visionSideChannelProviderFailure ||
 		vision.outcome == visionSideChannelUndeliverableDocument || vision.outcome == visionSideChannelUnsupportedImage {
-		s.markToolResultImageDescribed(r.CallID)
+		s.mu.Lock()
+		s.mediaReplay.markToolResultImageDescribed(r.CallID)
+		s.mu.Unlock()
 		owner := &struct{ _ byte }{}
 		if abortErr := s.withResponseSideEffects(ctx, func() {
 			s.trySteerTurnOwnedMessage(steeringMessage{Text: visionFailureSteering(path, vision), Kind: events.SteeringKindImageDescription}, owner)
@@ -380,7 +352,9 @@ func (s *Session) runVisionSideChannelForResult(ctx context.Context, path string
 	} else if vision.outcome == visionSideChannelParentCanceled {
 		return ctx.Err()
 	} else if vision.description != "" {
-		s.markToolResultImageDescribed(r.CallID)
+		s.mu.Lock()
+		s.mediaReplay.markToolResultImageDescribed(r.CallID)
+		s.mu.Unlock()
 		// Include the file path so the agent can correlate descriptions to
 		// specific files when multiple images/documents are read in one round.
 		label := "Image description (from vision)"

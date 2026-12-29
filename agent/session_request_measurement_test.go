@@ -32,7 +32,7 @@ func pricedTurns(n, chars int) []schema.Turn {
 func prepareRoundRequest(t *testing.T, sess *Session) []schema.Turn {
 	t.Helper()
 	var timings events.RoundTimings
-	if _, _, _, _, _, _, err := sess.prepareModelRequestWithError(context.Background(), 0, &timings); err != nil {
+	if _, err := sess.prepareModelRequestWithError(context.Background(), 0, &timings); err != nil {
 		t.Fatalf("prepare model request: %v", err)
 	}
 	return currentHistory(t, sess)
@@ -206,7 +206,7 @@ func TestFoldPublicationClearsTheRecordedInputCount(t *testing.T) {
 	}}
 
 	var timings events.RoundTimings
-	if _, _, _, _, _, _, err := sess.prepareModelRequestWithError(context.Background(), 1, &timings); err != nil {
+	if _, err := sess.prepareModelRequestWithError(context.Background(), 1, &timings); err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
 	folded := currentHistory(t, sess)
@@ -236,7 +236,8 @@ func TestRequestMeasurementSurvivesAnUnchangedRequestTimeFold(t *testing.T) {
 	sess.contextMgr.RecordInputTokens(900, len(history), "")
 
 	var timings events.RoundTimings
-	_, _, _, req, _, _, err := sess.prepareModelRequestWithError(context.Background(), 1, &timings)
+	prepared, err := sess.prepareModelRequestWithError(context.Background(), 1, &timings)
+	req := prepared.request
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -345,14 +346,12 @@ func TestRequestMeasurementFollowsTheDelegateSnapshot(t *testing.T) {
 
 	ctx := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, lease)
 	var timings events.RoundTimings
-	if _, _, _, _, _, _, err := runtime.prepareModelRequestWithError(ctx, 1, &timings); err != nil {
+	prepared, err := runtime.prepareModelRequestWithError(ctx, 1, &timings)
+	if err != nil {
 		t.Fatalf("prepare delegate model request: %v", err)
 	}
-	source, ok := runtime.takeRoundFallbackSource()
-	if !ok {
-		t.Fatal("prepareModelRequestWithError recorded no fallback source")
-	}
-	if got := countMessageText(runtime.requestMessages(source.system, expandHistory(source.turns, source.scope)), marker); got != 1 {
+	source := prepared.fallbackSource
+	if got := countMessageText(runtime.requestMessages(prepared.systemPrompt, expandHistory(source.turns, source.scope)), marker); got != 1 {
 		t.Fatalf("the projected request presents the between-snapshots turn %d times, want 1: the fixture never exercised the delegate snapshot", got)
 	}
 	if got, want := capturedMeasurementLen(t, runtime), len(source.turns); got != want {
@@ -376,13 +375,11 @@ func TestRequestMeasurementFollowsASkillRebuild(t *testing.T) {
 	sess.mu.Unlock()
 
 	var timings events.RoundTimings
-	if _, _, _, _, _, _, err := sess.prepareModelRequestWithError(context.Background(), 1, &timings); err != nil {
+	prepared, err := sess.prepareModelRequestWithError(context.Background(), 1, &timings)
+	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
-	source, ok := sess.takeRoundFallbackSource()
-	if !ok {
-		t.Fatal("prepareModelRequestWithError recorded no fallback source")
-	}
+	source := prepared.fallbackSource
 	carried := false
 	for _, turn := range source.turns {
 		if turn.SkillState == nil {

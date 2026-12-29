@@ -891,7 +891,7 @@ func hasCachedCallableToolDefinition(s *Session, name string) bool {
 	if mappedName := s.profile.ToolNameMap()[name]; mappedName != "" {
 		name = mappedName
 	}
-	for _, def := range s.cachedToolDefs {
+	for _, def := range s.ToolDefinitions() {
 		if def.Name == name {
 			return true
 		}

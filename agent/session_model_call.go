@@ -107,9 +107,10 @@ func effectiveReasoningEffort(cfg, override string) string {
 // then applies context management and expands history. It records the
 // SystemPrompt, ContextMgmt, and HistoryExpand phase timings into t.
 //
-// It also returns the full-history message list a planned continuation delta was
-// cut from. That list is the round's, not the request's: the retry after a
-// rejected anchor rebuilds from it, and nothing on the wire ever carries it.
+// The returned prepared value also carries the full-history message list a
+// planned continuation delta was cut from. That list is the round's, not the
+// request's: the retry after a rejected anchor rebuilds from it, and nothing on
+// the wire ever carries it.
 
 // admitCompactionAuxiliaryCall re-asks the controller for the lease this turn
 // holds, immediately before an auxiliary provider call (the compaction note
@@ -133,7 +134,16 @@ func (s *Session) admitCompactionAuxiliaryCall(ctx context.Context) error {
 	return s.delegateController.admitModelRequestLease(lease)
 }
 
-func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t *events.RoundTimings) (profile *provider.Profile, sys string, history []llm.Message, req llm.Request, fullHistory []llm.Message, reasoningEffort string, err error) {
+func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t *events.RoundTimings) (preparedModelCall, error) {
+	var (
+		profile         *provider.Profile
+		sys             string
+		history         []llm.Message
+		req             llm.Request
+		fullHistory     []llm.Message
+		reasoningEffort string
+		err             error
+	)
 	// A lease's admission comes FIRST, before any phase that can reach a
 	// provider. This function is not only a request builder: the
 	// context-management phase below elicits a compaction note
@@ -151,11 +161,11 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		// cancellation check and compaction's own start would otherwise let a
 		// fenced turn spend a summarizer request.
 		if err := s.admitCompactionAuxiliaryCall(ctx); err != nil {
-			return nil, "", nil, llm.Request{}, nil, "", err
+			return preparedModelCall{}, err
 		}
 	}
 	if err := s.flushPendingDelegateDeliveries(); err != nil {
-		return nil, "", nil, llm.Request{}, nil, "", err
+		return preparedModelCall{}, err
 	}
 	// A skill-bearing steering message whose admission never reached durable
 	// obligations is retained in memory (admitPreparedSkillSelection). Retry it
@@ -164,7 +174,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// is already durable, so dispatching without the selection would silently
 	// process the user's request with its instructions missing.
 	if err := s.admitPendingSkillSelections(); err != nil {
-		return nil, "", nil, llm.Request{}, nil, "", err
+		return preparedModelCall{}, err
 	}
 	// --- Phase: SystemPrompt ---
 	tPhaseStart := s.sclock().Now()
@@ -193,11 +203,12 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// is built once at session init (rebuildToolDefsCache) and rebuilt only when
 	// the tool set itself changes, so a round only takes the cached pair.
 	tToolDefsStart := s.sclock().Now()
-	toolDefs := s.cachedToolDefs
-	toolDefsJSONBytes := s.cachedToolDefsJSONBytes
-	// Read beside the list itself: the request sends this list, so its generation
-	// is the one the provider's input count covers.
-	toolDefsGen := s.toolDefsGen
+	// One version by value: the request sends this list, so its measured size
+	// and its generation are the ones the provider's input count covers.
+	advert := s.toolAdvert
+	toolDefs := advert.advertised
+	toolDefsJSONBytes := advert.jsonBytes
+	toolDefsGen := advert.generation
 	t.ToolDefs = s.since(tToolDefsStart)
 	// The task override applies to this round only; s.cfg.ReasoningEffort keeps
 	// the session's configured effort so it is restored when the task ends.
@@ -255,7 +266,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	mcpRecovered := s.envContextMCPConnected.Swap(false)
 	if foldRemoved || (round == 0 && s.communicateContractDrifted()) || (mcpRecovered && s.envContextDue()) {
 		if err := s.maybeAppendEnvironmentContextBeforeTrailingSteering(); err != nil {
-			return nil, "", nil, llm.Request{}, nil, "", err
+			return preparedModelCall{}, err
 		}
 	}
 
@@ -306,27 +317,15 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// replace a retracted frontier before this request stages its inputs.
 	historyCoverage := s.snapshotConversationCoverageLocked(historyTurns)
 	boundaries := s.turnBoundaries
-	suppressedDocuments := make(map[string]struct{}, len(s.rejectedToolResultDocuments)+len(s.pendingToolResultDocuments))
-	for id := range s.rejectedToolResultDocuments {
-		suppressedDocuments[id] = struct{}{}
-	}
-	for id := range s.pendingToolResultDocuments {
-		suppressedDocuments[id] = struct{}{}
-	}
-	var evictedImages map[string]struct{}
-	if len(s.evictedToolResultImages) > 0 {
-		evictedImages = make(map[string]struct{}, len(s.evictedToolResultImages))
-		for id := range s.evictedToolResultImages {
-			evictedImages[id] = struct{}{}
-		}
-	}
+	suppressedDocuments := s.mediaReplay.suppressedDocuments()
+	evictedImages := s.mediaReplay.evictedImages()
 	unfoldedPreviews := s.snapshotPendingToolPreviewsLocked()
 	afterSnapshot := s.cfg.testOnly.afterModelHistorySnapshot
 	s.mu.Unlock()
 	s.attentionMu.Unlock()
 	hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, historyTurns)
 	if hydrateErr != nil {
-		return nil, "", nil, llm.Request{}, nil, "", hydrateErr
+		return preparedModelCall{}, hydrateErr
 	}
 	historyTurns = hydrated
 	if afterSnapshot != nil {
@@ -379,7 +378,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		roundLease = &lease
 		claim, claimErr := s.delegateController.BeginModelRequest(lease)
 		if claimErr != nil {
-			return nil, "", nil, llm.Request{}, nil, "", claimErr
+			return preparedModelCall{}, claimErr
 		}
 		// The delegate projects its own snapshot, which can hold turns appended
 		// after historyTurns was taken, so its coverage and its in-flight
@@ -410,7 +409,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		hydrated, hydrateErr := s.hydrateCapturedTurns(ctx, snapshot)
 		if hydrateErr != nil {
 			_ = s.delegateController.AbortModelRequest(claim)
-			return nil, "", nil, llm.Request{}, nil, "", hydrateErr
+			return preparedModelCall{}, hydrateErr
 		}
 		snapshot = hydrated
 		historyCoverage = projection.coverage
@@ -422,7 +421,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 		presentedTurns, scope, claimErr = s.delegateController.CompleteModelRequest(claim, snapshot, scope)
 		if claimErr != nil {
 			_ = s.delegateController.AbortModelRequest(claim)
-			return nil, "", nil, llm.Request{}, nil, "", claimErr
+			return preparedModelCall{}, claimErr
 		}
 		// This snapshot can hold a turn appended after the capture above (a
 		// parent steer, say), and the request presents it, so the count the
@@ -477,11 +476,8 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// --- Phase: RequestBuild ---
 	tPhaseStart = s.sclock().Now()
 
-	// The expanded history keeps the target-policy thinking and every
-	// tool-result payload so the fallback chain can apply each target's own
-	// replay and media policy; the primary request is projected for the
-	// primary's wire before it is built and budgeted (#4563, #4217).
-	untrimmedHistory := history
+	// Project for the primary before budgeting. Fallback targets expand the
+	// captured turns separately so they can apply their own replay policy.
 	history = projectThinkingForTarget(profile, history)
 	history = s.projectToolResultMediaFor(profile, history)
 	history = s.projectUserImagesForTarget(profile, history, presentedTurns, scope)
@@ -495,10 +491,25 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// skill rebuild, and final admission all reuse one measurement. It rides the
 	// round's one handoff to the model call.
 	route := s.priceRoundRoute(profile, req)
-	s.setRoundFallbackSourceWithPreviews(sys, untrimmedHistory, presentedTurns, scope, route, unfoldedPreviews)
+	snapshot := func(err error) (preparedModelCall, error) {
+		return preparedModelCall{
+			profile:         profile,
+			systemPrompt:    sys,
+			history:         history,
+			request:         req,
+			fullHistory:     fullHistory,
+			reasoningEffort: reasoningEffort,
+			fallbackSource: roundFallbackSource{
+				turns:    presentedTurns,
+				scope:    scope,
+				route:    route,
+				previews: unfoldedPreviews,
+			},
+		}, err
+	}
 	var budget llm.TokenBudget
 	if req, budget, err = route.admit(req); err != nil {
-		return profile, sys, history, req, nil, reasoningEffort, err
+		return snapshot(err)
 	}
 	initialBudget := budget
 	// Continuation planning can REBUILD req.Messages from the turns it is
@@ -514,7 +525,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	var deltaTurns []schema.Turn
 	req, fullHistory, deltaTurns = s.planResponsesContinuation(ctx, profile, route, req, presentedTurns, true, heldDropped)
 	if req, budget, err = route.admit(req); err != nil {
-		return profile, sys, history, req, fullHistory, reasoningEffort, err
+		return snapshot(err)
 	}
 	// Admission runs before and after continuation planning because the latter
 	// can introduce a larger full-history shadow. Report the two-stage result as
@@ -604,20 +615,13 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 				return false, nil
 			}
 		}
-		// The appended turns land after both boundaries and project as-is;
-		// append them rather than re-running the delegate claim.
+		// The notifications land after both boundaries. Extend the primary
+		// messages and the fallback turns without re-running the delegate claim.
 		for _, notification := range appended {
-			// The appended turns carry no replay-sensitive thinking or
-			// tool-result media; both the dispatched history and the unprojected
-			// fallback source take them so a fallback sees the reloaded
-			// instructions too (#4563, #4217).
-			message := scope.projectTurnMessage(notification, true)
-			history = append(history, message)
-			untrimmedHistory = append(untrimmedHistory, message)
+			history = append(history, scope.projectTurnMessage(notification, true))
 		}
 		presentedTurns = append(slices.Clip(presentedTurns), appended...)
 		req = s.buildModelRequest(profile, sys, history, toolDefs, reasoningEffort, toolDefsJSONBytes)
-		s.setRoundFallbackSourceWithPreviews(sys, untrimmedHistory, presentedTurns, scope, route, unfoldedPreviews)
 		req = s.attachFullHistoryInputEstimate(req, historyTurns, len(sys))
 		baseReq = req
 		budgetedReq, budgeted, budgetErr := route.admit(req)
@@ -645,12 +649,12 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// obligation. The commit itself lands at callModel's final budget seam.
 	deliveryReq, deliveryCommit, deliveryErr := s.prepareSkillDelivery(ctx, profile, historyTurns, req)
 	if deliveryErr != nil {
-		return profile, sys, history, req, fullHistory, reasoningEffort, deliveryErr
+		return snapshot(deliveryErr)
 	}
 	req = deliveryReq
 	if deliveryCommit.appendedNotifications {
 		if _, err := rebuildForAppendedSkillTurns(); err != nil {
-			return profile, sys, history, req, fullHistory, reasoningEffort, err
+			return snapshot(err)
 		}
 	}
 	// Compacted-skill reloads: consume the pending compaction handoff
@@ -661,14 +665,14 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// restored bodies and the reminder join this dispatch.
 	reloadBatch, reloadOutcomes, reloadStagedTokens, reloadErr := s.prepareCompactedSkillReloads(ctx)
 	if reloadErr != nil {
-		return profile, sys, history, req, fullHistory, reasoningEffort, reloadErr
+		return snapshot(reloadErr)
 	}
 	if reloadBatch != nil {
 		if admitErr := s.admitCompactedSkillReloads(ctx, profile, &budget, reloadStagedTokens, reloadBatch, reloadOutcomes); admitErr != nil {
-			return profile, sys, history, req, fullHistory, reasoningEffort, admitErr
+			return snapshot(admitErr)
 		}
 		if _, err := rebuildForAppendedSkillTurns(); err != nil {
-			return profile, sys, history, req, fullHistory, reasoningEffort, err
+			return snapshot(err)
 		}
 	}
 	if ovReq, ovBudget, ok := s.tryOverlayPendingToolPreviews(profile, route, baseReq, presentedTurns, unfoldedPreviews); ok {
@@ -682,7 +686,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	s.stagePresentedAttentionCoverage(ctx, presentedTurns, deltaTurns)
 	s.stageConversationInputsWithCoverage(presentedTurns, historyCoverage)
 	t.RequestBuild = s.since(tPhaseStart)
-	return profile, sys, history, req, fullHistory, reasoningEffort, nil
+	return snapshot(nil)
 }
 
 // foldHistoryBeforeRequest applies context management ahead of a model request
@@ -1291,8 +1295,13 @@ func (s *Session) toolResultMediaReplayScope(res registry.Resolved, dropImages b
 			if tr == nil || !llm.IsImageMediaType(tr.ImageMediaType) {
 				return ""
 			}
-			if tr.ToolCallID != "" && s.isToolResultImageDescribed(tr.ToolCallID) {
-				return ""
+			if tr.ToolCallID != "" {
+				s.mu.Lock()
+				described := s.mediaReplay.isToolResultImageDescribed(tr.ToolCallID)
+				s.mu.Unlock()
+				if described {
+					return ""
+				}
 			}
 			return visionUnavailableSteering("")
 		}
@@ -1348,7 +1357,7 @@ func (s *Session) projectUserImagesForTarget(profile *provider.Profile, messages
 		return messages
 	}
 	s.mu.Lock()
-	rejected := s.rejectedUserImages[nativeImageUnsupportedKey{Provider: profile.ID(), Model: profile.Model()}]
+	rejected := s.mediaReplay.userImagesRejected(nativeImageUnsupportedKey{Provider: profile.ID(), Model: profile.Model()})
 	carries := s.turnInputCarriesImages
 	s.mu.Unlock()
 	if !rejected && !llm.RowRulesOutImages(profile.Resolved()) {
@@ -1414,10 +1423,7 @@ func (s *Session) recoverUserImageHistory(err error, req *llm.Request, target re
 	}
 	key := nativeImageUnsupportedKey{Provider: target.Instance, Model: target.ModelID}
 	s.mu.Lock()
-	if s.rejectedUserImages == nil {
-		s.rejectedUserImages = make(map[nativeImageUnsupportedKey]bool)
-	}
-	s.rejectedUserImages[key] = true
+	s.mediaReplay.rejectUserImages(key)
 	carries := s.turnInputCarriesImages
 	s.mu.Unlock()
 	// The opening prompt and steering admitted since it started belong to
@@ -1543,7 +1549,9 @@ func responsesContinuationRegistryHasEnabledSupport(registry map[llm.ResponsesEn
 func (s *Session) handleModelError(ctx context.Context, err error, req llm.Request, contentFilterRetried, documentRejectRetried *bool, contextWarningEmitted bool) (retry bool, ferr error) {
 	// A document-stripped retry that still fails did not resolve the error, so
 	// its speculative suppression must not outlive it (#4465).
-	s.rollbackSpeculativeToolResultDocuments()
+	s.mu.Lock()
+	s.mediaReplay.rollbackSpeculatedDocuments()
+	s.mu.Unlock()
 	// A provider that rejects a tool-result document fails the whole request.
 	// Omit those bytes and retry the round once (#4465); the transcript keeps
 	// them, and the warning says what happened. Only a rejection that names a
@@ -1558,11 +1566,15 @@ func (s *Session) handleModelError(ctx context.Context, err error, req llm.Reque
 				subject = pluralizedUnit(len(ids), "tool-result document")
 			}
 			if documentRejectionEvidence(err) {
-				s.suppressRejectedToolResultDocuments(ids)
+				s.mu.Lock()
+				s.mediaReplay.suppressDocuments(ids)
+				s.mu.Unlock()
 				s.emit(bareWarningDataFromError(
 					"Provider rejected "+subject+" — retrying without the document payload", err))
 			} else {
-				s.speculateRejectedToolResultDocuments(ids)
+				s.mu.Lock()
+				s.mediaReplay.speculateDocuments(ids)
+				s.mu.Unlock()
 				s.emit(bareWarningDataFromError(
 					"Provider rejected the request — retrying without the tool-result document payload", err))
 			}
@@ -1667,107 +1679,18 @@ func isProviderTerminalError(err error) bool {
 	return strings.HasPrefix(err.Error(), "provider error: ") && ok
 }
 
-// roundFallbackSource is the round's unprojected request input: the system
-// prompt and expanded history before the primary's projection, kept unbuilt so
-// a round that never falls back pays for no slice (#6442). Its turns and scope
-// re-expand under the fallback's own policy.
+// roundFallbackSource captures the turns the round actually presents, before
+// the primary's replay and media projections. Each fallback expands those
+// turns under its own policy.
 //
 // It carries the round's priced route as well, so the round has one handoff
 // rather than two: route is the resolved row admission decides against with the
 // byte count of the tool list it emits, measured once during preparation.
 type roundFallbackSource struct {
-	system   string
-	history  []llm.Message
 	turns    []schema.Turn
 	scope    replayScope
 	route    roundRoute
 	previews map[string]string
-}
-
-// setRoundFallbackSource records the source the fallback chain lays its own
-// messages out from. The history is this round's own unprojected expansion;
-// the primary's projections replace the slice they return rather than the
-// messages it holds, so this remains the unprojected input either way.
-func (s *Session) setRoundFallbackSource(system string, history []llm.Message, turns []schema.Turn, scope replayScope, route roundRoute) {
-	s.setRoundFallbackSourceWithPreviews(system, history, turns, scope, route, nil)
-}
-
-func (s *Session) setRoundFallbackSourceWithPreviews(system string, history []llm.Message, turns []schema.Turn, scope replayScope, route roundRoute, previews map[string]string) {
-	s.mu.Lock()
-	s.roundFallbackSource = roundFallbackSource{system: system, history: history, turns: turns, scope: scope, route: route, previews: previews}
-	s.roundFallbackSourceSet = true
-	s.mu.Unlock()
-}
-
-// takeRoundFallbackSource returns and clears the round's unprojected request
-// source. Clearing keeps a later round from inheriting it, so a round that
-// leaves no source reports false rather than the previous round's input.
-func (s *Session) takeRoundFallbackSource() (roundFallbackSource, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	source := s.roundFallbackSource
-	set := s.roundFallbackSourceSet
-	s.roundFallbackSource, s.roundFallbackSourceSet = roundFallbackSource{}, false
-	return source, set
-}
-
-// suppressRejectedToolResultDocuments records tool-call IDs whose document
-// payload the provider rejected, so request assembly omits those bytes from
-// every later request this session makes (#4465). The transcript keeps them.
-func (s *Session) suppressRejectedToolResultDocuments(ids []string) {
-	if len(ids) == 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.rejectedToolResultDocuments == nil {
-		s.rejectedToolResultDocuments = map[string]struct{}{}
-	}
-	for _, id := range ids {
-		s.rejectedToolResultDocuments[id] = struct{}{}
-	}
-}
-
-// speculateRejectedToolResultDocuments records IDs whose document bytes a
-// speculative retry omits. The strip becomes permanent only if the retry
-// resolves the error (#4465).
-func (s *Session) speculateRejectedToolResultDocuments(ids []string) {
-	if len(ids) == 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.pendingToolResultDocuments == nil {
-		s.pendingToolResultDocuments = map[string]struct{}{}
-	}
-	for _, id := range ids {
-		s.pendingToolResultDocuments[id] = struct{}{}
-	}
-}
-
-// rollbackSpeculativeToolResultDocuments drops a speculative strip that did
-// not resolve the error, so later requests carry the payload again (#4465).
-func (s *Session) rollbackSpeculativeToolResultDocuments() {
-	s.mu.Lock()
-	s.pendingToolResultDocuments = nil
-	s.mu.Unlock()
-}
-
-// commitSpeculativeToolResultDocuments promotes a speculative strip whose
-// retry succeeded: the rejection was in fact about the documents (#4465).
-func (s *Session) commitSpeculativeToolResultDocuments() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if len(s.pendingToolResultDocuments) == 0 {
-		return
-	}
-	if s.rejectedToolResultDocuments == nil {
-		s.rejectedToolResultDocuments = map[string]struct{}{}
-	}
-	for id := range s.pendingToolResultDocuments {
-		s.rejectedToolResultDocuments[id] = struct{}{}
-	}
-	s.pendingToolResultDocuments = nil
 }
 
 // documentRejectionEvidence reports whether a provider rejection names the
@@ -1824,23 +1747,6 @@ func isUnsupportedImageRejection(err error) bool {
 		"not a vision", "no vision", "without vision", "text-only", "text only",
 		"not allowed", "not permitted", "not enabled", "not available", "not accepted", "not compatible",
 	})
-}
-
-// evictToolResultImages records tool-call IDs whose image bytes Evener evicted
-// to fit a provider's per-request image cap (#8569). Request assembly omits
-// those bytes silently while keeping the result text and transcript intact.
-func (s *Session) evictToolResultImages(ids []string) {
-	if len(ids) == 0 {
-		return
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.evictedToolResultImages == nil {
-		s.evictedToolResultImages = map[string]struct{}{}
-	}
-	for _, id := range ids {
-		s.evictedToolResultImages[id] = struct{}{}
-	}
 }
 
 // imageCountLimitPattern matches a stated per-request image cap, either
@@ -1952,7 +1858,10 @@ func (s *Session) recoverNativeImageRejection(ctx context.Context, prov, model s
 	s.emit(bareWarningDataFromError(
 		"Provider rejected native image input for "+prov+"/"+model+" — retrying without raw image bytes", err))
 	for _, img := range images {
-		if s.isToolResultImageDescribed(img.res.CallID) {
+		s.mu.Lock()
+		described := s.mediaReplay.isToolResultImageDescribed(img.res.CallID)
+		s.mu.Unlock()
+		if described {
 			continue
 		}
 		if sideErr := s.runVisionSideChannelForResult(ctx, img.path, img.res, true); sideErr != nil {
@@ -2058,7 +1967,9 @@ func (s *Session) recoverToolResultImageCap(err error, req llm.Request) bool {
 		// one so a provider counting differently still makes progress.
 		drop = max(1, total-maxImages)
 	}
-	s.evictToolResultImages(toolIDs[:min(drop, len(toolIDs))])
+	s.mu.Lock()
+	s.mediaReplay.evictImages(toolIDs[:min(drop, len(toolIDs))])
+	s.mu.Unlock()
 	s.emit(bareWarningDataFromError("Request exceeded the provider's per-request image limit — retrying without the oldest tool-result images", err))
 	return true
 }
@@ -2231,7 +2142,7 @@ func (s *Session) settleRequestMeasurementLocked() (length int, anchor string, o
 	if !s.measurementHoldsLocked(m) {
 		return 0, "", false
 	}
-	if s.cachedSystemPrompt != m.systemPrompt || s.toolDefsGen != m.toolDefsGen {
+	if s.cachedSystemPrompt != m.systemPrompt || s.toolAdvert.generation != m.toolDefsGen {
 		return 0, "", false
 	}
 	return m.length, m.anchor, true
@@ -2514,7 +2425,11 @@ func resolveRequestEffort(configured string, supportsReasoning bool, levels []st
 // fallback-eligible permanent error, retries each configured fallback model in
 // order. It returns the (possibly fallback-updated) request actually used so
 // downstream logging reflects the model that answered.
-func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.Profile, req llm.Request, fullHistory []llm.Message, requestedEffort string, _ int) (sessionModelResponse, llm.Request, ModelAttemptMetadata, *provider.Profile, error) {
+func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedModelCall) (sessionModelResponse, llm.Request, ModelAttemptMetadata, *provider.Profile, error) {
+	profile := prepared.profile
+	req := prepared.request
+	fullHistory := prepared.fullHistory
+	requestedEffort := prepared.reasoningEffort
 	previewCalls := map[string]struct{}{}
 	defer func() {
 		if recovered := recover(); recovered != nil {
@@ -2535,24 +2450,9 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 	if s.cfg.LLMRetryPolicy != nil {
 		policy = *s.cfg.LLMRetryPolicy
 	}
-	// The primary request was projected for its target. Fallbacks apply their
-	// own thinking and media policy to the round's unprojected messages instead
-	// of inheriting the primary's (#4563, #4217). A direct caller with no
-	// prepared round keeps the
-	// request's own full-history shadows.
-	fallbackHistory := fullHistory
-	// Taking the source clears it whether or not a fallback runs, so a later
-	// round cannot inherit this one's input. Its layout waits for the chain
-	// below: a round with no fallback target pays nothing for it (#6442).
-	fallbackSource, hasFallbackSource := s.takeRoundFallbackSource()
-	// The round's route rode that same handoff: it was priced once during
-	// preparation, and its tool-byte count is the one every admission in this
-	// call reuses. A direct caller that prepared no round prices the primary
-	// request here instead.
+	fallbackSource := prepared.fallbackSource
+	// Every admission for the primary uses the tool list priced at preparation.
 	primaryRoute := fallbackSource.route
-	if !hasFallbackSource {
-		primaryRoute = s.priceRoundRoute(profile, req)
-	}
 	// The round's fallback chain is fixed here, at the round's model-call
 	// boundary, from a copy taken under s.mu. SetModel revalidates and may
 	// rewrite s.cfg.ModelFallbacks while this round's primary call is
@@ -2665,9 +2565,6 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 		return withPreviews(modelResp), req, attempt, usedProfile, err
 	}
 	if err != nil && len(fallbacks) > 0 && modelFallbackEligible(err, policy) {
-		if hasFallbackSource {
-			fallbackHistory = s.requestMessages(fallbackSource.system, fallbackSource.history)
-		}
 		// requestedEffort is the snapshot taken under lock in prepareModelRequestWithError,
 		// before it was clamped to the primary model. Using the snapshot (rather
 		// than re-reading live session config) keeps a concurrent runtime effort
@@ -2687,15 +2584,16 @@ func (s *Session) callModelWithFallback(ctx context.Context, profile *provider.P
 					fmt.Sprintf("model_fallbacks entry %q could not be resolved; skipping it", fbModel), resolveErr))
 				continue
 			}
-			// Re-lay it out: the primary's expansion dropped this row's reasoning. A
-			// test that seeds no turns keeps the round's history.
+			// The primary's expansion may have dropped this target's reasoning.
+			// Without captured turns, use the full-history shadow or full request.
 			fbBaseReq := req
+			fallbackHistory := fullHistory
 			if len(fallbackSource.turns) > 0 {
 				scope := fallbackSource.scope
 				scope.Instance, scope.Model, scope.WireID, scope.Protocol = fbProfile.ID(), fbProfile.Model(), fbProfile.Resolved().WireID, fbProfile.Protocol()
 				scope.canonicalModel = func(model string) string { return s.canonicalModelID(fbProfile.ID(), model) }
 				fallbackTurns := expandHistory(fallbackSource.turns, scope)
-				fallbackHistory = s.requestMessages(fallbackSource.system,
+				fallbackHistory = s.requestMessages(prepared.systemPrompt,
 					s.projectUserImagesForTarget(fbProfile, fallbackTurns, fallbackSource.turns, scope))
 				fbBaseReq.UncachedTailMessages = 0
 			}

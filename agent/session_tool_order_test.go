@@ -10,7 +10,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// The registry's map order used to leak into cachedToolDefs, which is both the
+// The registry's map order used to leak into the advertised list, which is both the
 // provider's tool list and the system prompt's "Currently callable tools", so a
 // session rebuilt from the same configuration advertised the registry-only
 // tools in a different order. Rebuilding the cache re-ranges the registry map,
@@ -33,12 +33,12 @@ func TestSessionToolDefinitionsStayOrderedAcrossRebuilds(t *testing.T) {
 		}
 	}
 	s.rebuildToolDefsCache()
-	first := toolNamesFromDefinitions(s.cachedToolDefs)
+	first := toolNamesFromDefinitions(s.ToolDefinitions())
 	// Each rebuild re-ranges the registry map, so five comparisons make an
 	// accidental match between two random orders negligible.
 	for i := range 5 {
 		s.rebuildToolDefsCache()
-		if got := toolNamesFromDefinitions(s.cachedToolDefs); !slices.Equal(got, first) {
+		if got := toolNamesFromDefinitions(s.ToolDefinitions()); !slices.Equal(got, first) {
 			t.Fatalf("rebuild %d advertised a different tool order:\nfirst = %v\n  got = %v", i, first, got)
 		}
 	}

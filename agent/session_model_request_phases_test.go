@@ -14,7 +14,7 @@ import (
 func prepareRound(t *testing.T, s *Session, round int) {
 	t.Helper()
 	var rt events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), round, &rt); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), round, &rt); err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
 }

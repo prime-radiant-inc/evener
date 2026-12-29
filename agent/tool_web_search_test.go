@@ -45,7 +45,7 @@ func TestWebSearch_GoogleSessionRegistersNoFunctionToolAndDispatchesNoSideGround
 	if sess.reg.Get("web_search") != nil {
 		t.Fatal("ProtocolGoogle session registered legacy web_search function tool")
 	}
-	for _, td := range sess.allToolDefinitions(0) {
+	for _, td := range sess.ToolDefinitions() {
 		if td.Name == "web_search" {
 			t.Fatal("ProtocolGoogle session advertised legacy web_search function tool")
 		}

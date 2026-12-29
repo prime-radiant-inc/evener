@@ -224,7 +224,8 @@ func TestFoldedSchemaRedisclosureRidesTheFirstPostFoldRequest(t *testing.T) {
 	forceRealRoundSummaryFold(t, s, 0.5, 0.85)
 
 	var rt events.RoundTimings
-	_, _, _, req, _, _, err := s.prepareModelRequestWithError(tripwireCtx(t), 1, &rt)
+	prepared, err := s.prepareModelRequestWithError(tripwireCtx(t), 1, &rt)
+	req := prepared.request
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError (fold round): %v", err)
 	}

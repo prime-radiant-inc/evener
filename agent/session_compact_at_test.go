@@ -49,7 +49,7 @@ func requestRound(t *testing.T, s *Session, usage float64) (before, after []sche
 	forcePressureAbove(t, s, usage)
 	before = currentHistory(t, s)
 	var rt events.RoundTimings
-	if _, _, _, _, _, _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt); err != nil {
+	if _, err := s.prepareModelRequestWithError(context.Background(), 1, &rt); err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
 	return before, currentHistory(t, s)

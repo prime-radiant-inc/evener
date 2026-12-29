@@ -13,20 +13,12 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// allToolDefinitions returns cached tool definitions.
-// The cache is built once at session init via rebuildToolDefsCache.
-func (s *Session) allToolDefinitions(_ int) []llm.ToolDefinition {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.cachedToolDefs
-}
-
 // ToolDefinitions returns the model-facing tool definitions currently
 // advertised by this session.
 func (s *Session) ToolDefinitions() []llm.ToolDefinition {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return append([]llm.ToolDefinition(nil), s.cachedToolDefs...)
+	return s.toolAdvert.definitions()
 }
 
 // canonicalToolsForAgent returns the canonical tool names a role's delegate
@@ -499,7 +491,7 @@ func (s *Session) hasDeferredToolsLocked() bool {
 	if s == nil {
 		return false
 	}
-	return len(s.cachedDeferredFullDefs) > 0
+	return s.toolAdvert.hasDeferredTools()
 }
 
 // deferredToolStub returns the minimal static open-object stub for a deferred tool.
@@ -516,18 +508,28 @@ func deferredToolStub(canonicalName string, nameMap map[string]string) llm.ToolD
 }
 
 // rebuildToolDefsCache builds the cached tool definition lists from the
-// current profile, MCP tools, and registry state. Called once at session init
-// and again if tools are added at runtime (e.g. MCP or custom tools).
+// current profile, MCP tools, and registry state, and installs the result as
+// the session's tool advertisement. Called once at session init and again if
+// tools are added at runtime (e.g. MCP or custom tools). Caller holds s.mu:
+// the whole version is composed first and installed in one assignment, so a
+// reader holding the lock never sees a list, a size, and deferred schemas
+// from different rebuilds.
 func (s *Session) rebuildToolDefsCache() {
-	if s == nil || s.reg == nil {
-		if s != nil {
-			s.cachedToolDefs = nil
-			s.cachedDeferredFullDefs = nil
-			s.cachedToolDefsJSONBytes = 0
-			s.toolDefsGen++
-		}
+	if s == nil {
 		return
 	}
+	if s.reg == nil {
+		s.toolAdvert = s.toolAdvert.cleared()
+		return
+	}
+	advertised, deferredFull := s.composeToolAdvertisementLocked()
+	s.toolAdvert = s.toolAdvert.rebuilt(advertised, deferredFull)
+}
+
+// composeToolAdvertisementLocked composes the next tool advertisement from the
+// current profile, MCP tools, and registry state without installing it.
+// Caller holds s.mu.
+func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[string]llm.ToolDefinition) {
 	s.composeHubRegistry()
 	registered := s.reg.RegisteredNames()
 
@@ -732,10 +734,7 @@ func (s *Session) rebuildToolDefsCache() {
 		}
 	}
 
-	s.cachedToolDefs = defs
-	s.cachedDeferredFullDefs = deferredFull
-	s.cachedToolDefsJSONBytes = llm.ToolsJSONBytes(defs)
-	s.toolDefsGen++
+	return defs, deferredFull
 }
 
 // partitionsMCPIntoRunCodeForDefs reports whether hybrid mode partitions

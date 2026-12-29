@@ -868,7 +868,7 @@ func TestNewerPickReconcilesToolsAgainstTheProfileItActuallyReplaces(t *testing.
 			testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
 		}))
 	hasWireTool := func(name string) bool {
-		for _, td := range s.allToolDefinitions(0) {
+		for _, td := range s.ToolDefinitions() {
 			if td.Name == name {
 				return true
 			}

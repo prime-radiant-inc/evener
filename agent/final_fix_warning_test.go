@@ -93,7 +93,8 @@ func TestSessionTokenBudgetOutputReductionEmitsOneWarning(t *testing.T) {
 	sess.strategy = nil
 	sess.history = []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("task"))}
 	sess.contextMgr.RecordInputTokens(500_000, len(sess.history), "")
-	_, _, _, req, _, _, err := sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	prepared, err := sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	req := prepared.request
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -206,7 +207,8 @@ func TestSessionContinuationOutputReductionsEmitOneFinalWarning(t *testing.T) {
 		schema.NewTurn(schema.TurnUserInput, llm.User("current user marker")),
 	)
 	sess.contextMgr.RecordInputTokens(400_000, len(sess.history), "")
-	_, _, _, req, _, _, err := sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	prepared, err := sess.prepareModelRequestWithError(context.Background(), 0, new(events.RoundTimings))
+	req := prepared.request
 	if err != nil {
 		t.Fatalf("prepareModelRequestWithError: %v", err)
 	}
@@ -263,7 +265,7 @@ func TestSessionFallbackTokenBudgetReductionEmitsOneWarning(t *testing.T) {
 		t.Fatalf("history token estimate = %d, want fixture-pinned 3000", got)
 	}
 	req := llm.Request{Provider: primary.ID(), Model: primary.Model(), Messages: []llm.Message{llm.User("task")}, MaxTokens: new(1_000)}
-	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), primary, req, history, "", 0); err != nil {
+	if _, _, _, _, err := sess.callModelWithFallback(context.Background(), directPreparedModelCall(sess, primary, req, history, "")); err != nil {
 		t.Fatalf("callModelWithFallback: %v", err)
 	}
 	sess.Close()

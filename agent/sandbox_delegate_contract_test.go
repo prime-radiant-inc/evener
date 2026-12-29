@@ -289,7 +289,7 @@ func delegateDefinitionProperties(t *testing.T, s *Session) map[string]any {
 func delegateDefinitionParameters(t *testing.T, s *Session) map[string]any {
 	t.Helper()
 	s.rebuildToolDefsCache()
-	for _, def := range s.cachedToolDefs {
+	for _, def := range s.ToolDefinitions() {
 		if def.Name != "delegate" {
 			continue
 		}
