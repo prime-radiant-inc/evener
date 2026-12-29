@@ -896,6 +896,40 @@ func TestHostManageRuntimeSourceMatchesStartupNilOnlineSignal(t *testing.T) {
 	}
 }
 
+// retainedFactsHostManager builds a manager whose single host "h" reads its
+// live row through handshake and facts while online reports whether the host's
+// client is attached, and returns the manager and a status closure reading
+// host "h"'s row.
+func retainedFactsHostManager(t *testing.T, online *bool, live *appwire.Client, handshake func(string, *appwire.Client) (appwire.InitializeResponse, bool), facts func(context.Context, string, *appwire.Client) (appsource.HostFacts, error)) (*hubHostManager, func() appwire.HostRow) {
+	t.Helper()
+	sources := appsource.NewRegistry()
+	cfg := hubcore.WebConfig{
+		RemoteHostOnline: func(string) bool { return *online },
+		RemoteHostClientIfAttached: func(host string) (*appwire.Client, bool) {
+			if host == "h" && *online {
+				return live, true
+			}
+			return nil, false
+		},
+		RemoteHostHandshake: handshake,
+		RemoteHostFacts:     facts,
+	}
+	hosts, err := hostreg.New([]hostreg.Host{{Name: "h", SSH: "h.example"}})
+	if err != nil {
+		t.Fatalf("hostreg.New: %v", err)
+	}
+	m := newHubHostManager(sources, nil, cfg, "", hosts, nil)
+	status := func() appwire.HostRow {
+		t.Helper()
+		resp, err := m.Status(context.Background(), appwire.HostStatusParams{Name: "h"})
+		if err != nil {
+			t.Fatalf("Status = %v", err)
+		}
+		return resp.Host
+	}
+	return m, status
+}
+
 // TestHostManageRowsRetainAttachState pins the wire contract's retained
 // metadata: an in-progress attach renders midAttach, a terminal failure
 // renders lastAttachError, a successful attach clears both and records the
