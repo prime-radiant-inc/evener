@@ -1679,7 +1679,7 @@ function ComposerWithSubmission({
                         })}
                       >
                         <IconButton
-                          variant="primary"
+                          variant="quiet"
                           size="xs"
                           type="button"
                           data-testid="composer-steer"
@@ -1725,7 +1725,7 @@ function ComposerWithSubmission({
                         <IconButton
                           ref={attachSubmitButton}
                           type="submit"
-                          variant={showSteer ? "quiet" : "primary"}
+                          variant="primary"
                           size="xs"
                           data-testid="composer-submit"
                           data-verb={availability.canQueue ? "queue" : "send"}

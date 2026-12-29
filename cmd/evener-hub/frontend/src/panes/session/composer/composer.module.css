@@ -426,7 +426,7 @@
   --quiet-ink: var(--danger-ink);
 }
 
-.composer [data-verb="queue"] {
+.composer [data-verb="steer"] {
   --quiet-ink: var(--accent-ink);
 }
 

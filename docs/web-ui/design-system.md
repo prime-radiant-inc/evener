@@ -249,7 +249,7 @@ losing the conversation that made the evidence relevant.
   arrives, Attach and the primary action keep their slots while Steer enters to the
   primary action's left (shifting the menu left only when inline Steer appears). Steer
   draws as a steering wheel at the attach clip's and Send plane's own size, so the row
-  reads as one set of glyphs; its word follows them at the same rung.
+  reads as one set of glyphs. Send retains the primary fill when queueing.
   On desktop, tablet, and Duo inner layouts, focus, including session-opening
   autofocus, never grows the empty card; typing or another content contribution expands
   it immediately. Clearing while focused keeps that expanded shape stable,

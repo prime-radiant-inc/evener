@@ -1313,18 +1313,15 @@ test("the attach control draws an SVG glyph, not a literal text character", asyn
 
 // --- the verb cluster's emphasis --------------------------------------------
 
-// Jesse's own correction, honored exactly: both verbs stay, with distinct jobs.
-// While a turn runs Steer is the primary (interrupt and redirect NOW) and Send
-// sits beside it quiet, queueing until the agent stops. Idle, Send is the
-// primary and sends immediately. A label never changes meaning under the user.
-test("while a turn runs, Steer is primary and Send is quiet", async () => {
+test("during a turn, the default Send action stays primary to the right of Steer", async () => {
   await mountComposer("ref_a", {
     status: { type: "active" },
     evener: { ref: "ref_a", capabilities: FULL_CAPABILITIES, queue: { revision: 0 }, activeTurnId: "turn_1" },
   });
   act(() => replaceEditorText(textarea(), "draft"));
-  expect(steerButton().className.split(" ")).toContain(buttonStyles.primary);
-  expect(submitButton().className.split(" ")).toContain(buttonStyles.quiet);
+  expect(steerButton().className.split(" ")).toContain(buttonStyles.quiet);
+  expect(submitButton().className.split(" ")).toContain(buttonStyles.primary);
+  expect(steerButton().compareDocumentPosition(submitButton()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 test("with nothing running, Send is the primary, sends now, and there is no Steer to outrank it", async () => {
