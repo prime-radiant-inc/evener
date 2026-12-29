@@ -79,7 +79,11 @@ function escapeHtml(value: string): string {
 }
 
 function escapeMarkdownText(value: string): string {
-  return value.replace(/([\\`*_{}[\]<>#~])/g, "\\$1").replace(/&(?=#?\w+;)/g, "\\&");
+  return value
+    .replace(/([\\`*_{}[\]<>#~])/g, "\\$1")
+    .replace(/&(?=#?\w+;)/g, "\\&")
+    .replace(/^(\s*\d+)([.)])(?=\s|$)/, "$1\\$2")
+    .replace(/^(\s*)([-+])(?=\s|$)/, "$1\\$2");
 }
 
 function normalizeInlineText(value: string): string {
@@ -261,6 +265,71 @@ function tableCells(row: Element): Element[] {
   });
 }
 
+function tableRows(table: Element): Element[] {
+  const rows: Element[] = [];
+  for (const child of Array.from(table.children)) {
+    const tag = tagOf(child);
+    if (tag === "TR") {
+      rows.push(child);
+    } else if (tag === "THEAD" || tag === "TBODY" || tag === "TFOOT") {
+      for (const row of Array.from(child.children)) {
+        if (tagOf(row) === "TR") rows.push(row);
+      }
+    }
+  }
+  return rows;
+}
+
+function tableHeaderRow(table: Element): Element | null {
+  const rows = tableRows(table);
+  return (
+    rows.find((row) => row.parentElement && tagOf(row.parentElement) === "THEAD") ??
+    rows.find((row) => tableCells(row).some((cell) => tagOf(cell) === "TH")) ??
+    null
+  );
+}
+
+function emptyTableCellLike(cell: Element): Element {
+  const empty = cell.ownerDocument.createElement(tagOf(cell).toLowerCase());
+  const align = cell.getAttribute("align");
+  if (align) empty.setAttribute("align", align);
+  return empty;
+}
+
+function alignSelectedTableColumns(container: Element, range: Range, messageRoot: Element | null): void {
+  if (!messageRoot) return;
+  const originalTables = Array.from(messageRoot.querySelectorAll("table")).filter((table) =>
+    range.intersectsNode(table),
+  );
+  const clonedTables = Array.from(container.querySelectorAll("table"));
+  if (originalTables.length !== clonedTables.length) return;
+  originalTables.forEach((originalTable, tableIndex) => {
+    const clonedTable = clonedTables[tableIndex];
+    if (!clonedTable || !tableHeaderRow(clonedTable)) return;
+    const selectedRows = tableRows(originalTable).filter((row) => range.intersectsNode(row));
+    const clonedRows = tableRows(clonedTable);
+    if (selectedRows.length !== clonedRows.length) return;
+    selectedRows.forEach((originalRow, rowIndex) => {
+      const clonedRow = clonedRows[rowIndex];
+      const originalCells = tableCells(originalRow);
+      const clonedCells = clonedRow ? tableCells(clonedRow) : [];
+      if (!clonedRow || originalCells.length === 0 || clonedCells.length === 0) return;
+      const startIndex = originalCells.findIndex((cell) => cell.contains(range.startContainer));
+      const firstIndex = Math.max(0, startIndex);
+      const anchor = clonedCells[0];
+      for (let i = 0; i < firstIndex; i++) {
+        const source = originalCells[i];
+        if (source) clonedRow.insertBefore(emptyTableCellLike(source), anchor ?? null);
+      }
+      const lastIndex = firstIndex + clonedCells.length;
+      for (let i = lastIndex; i < originalCells.length; i++) {
+        const source = originalCells[i];
+        if (source) clonedRow.appendChild(emptyTableCellLike(source));
+      }
+    });
+  });
+}
+
 function tableCellMarkdown(cell: Element): string {
   return Array.from(cell.childNodes).map(markdownFromNode).join("").replace(/\n+/g, " ").replace(/\|/g, "\\|").trim();
 }
@@ -276,8 +345,7 @@ function tableAlignment(element: Element): string {
 function markdownTable(table: Element): string {
   const rows = Array.from(table.querySelectorAll("tr")).filter((row) => !shouldSkip(row));
   if (rows.length === 0) return "";
-  const header =
-    table.querySelector("thead tr") ?? rows.find((row) => tableCells(row).some((cell) => tagOf(cell) === "TH")) ?? null;
+  const header = tableHeaderRow(table);
   if (!header) {
     return `${rows.map((row) => tableCells(row).map(tableCellMarkdown).join(" | ")).join("\n")}\n\n`;
   }
@@ -366,7 +434,7 @@ function markdownFromNode(node: Node): string {
     case "BR":
       return "  \n";
     case "HR":
-      return "\n---\n\n";
+      return "---\n\n";
     case "PRE":
       return markdownCodeBlock(node);
     case "CODE":
@@ -412,34 +480,7 @@ function markdownFromNode(node: Node): string {
 }
 
 function tidyMarkdown(value: string): string {
-  const lines = value.split("\n");
-  const kept: string[] = [];
-  let fence: string | null = null;
-  let blankLines = 0;
-  for (const line of lines) {
-    if (fence !== null) {
-      kept.push(line);
-      const closing = line.trim().match(/^(`{3,})\s*$/);
-      if (closing?.[1] && closing[1].length >= fence.length) fence = null;
-      continue;
-    }
-    const opening = line.match(/^\s*(`{3,})/);
-    if (opening?.[1]) {
-      fence = opening[1];
-      blankLines = 0;
-      kept.push(line);
-      continue;
-    }
-    if (line === "") {
-      blankLines += 1;
-      if (blankLines > 1) continue;
-      kept.push(line);
-      continue;
-    }
-    blankLines = 0;
-    kept.push(line);
-  }
-  return kept.join("\n").trim();
+  return value.trim();
 }
 
 /** Reads a live selection range into plain, rich HTML, and Markdown forms.
@@ -459,6 +500,7 @@ export function selectionFormats(
     const container = doc.createElement("div");
     container.appendChild(wrapSelection(fragment, range, messageRoot));
     applySelectedListStarts(container, range, messageRoot);
+    alignSelectedTableColumns(container, range, messageRoot);
     const html = htmlFromNode(container) || escapeHtml(text);
     const markdown = tidyMarkdown(markdownFromNode(container)) || text;
     return { text, html, markdown };

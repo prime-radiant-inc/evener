@@ -233,3 +233,68 @@ test("does not invent a table header when only body cells are selected", () => {
     },
   );
 });
+
+test("keeps table columns aligned when the selection starts inside a later header cell", () => {
+  withFixture(
+    "<table><thead><tr><th>Name</th><th>Status</th></tr></thead>" +
+      "<tbody><tr><td>Alpha</td><td>Active</td></tr></tbody></table>",
+    (root, messageRoot) => {
+      const statusHeader = root.querySelectorAll("th")[1]?.firstChild;
+      const active = root.querySelectorAll("td")[1]?.firstChild;
+      if (!statusHeader || !active) throw new Error("fixture has no selected status cells");
+      const formats = selectionFormats(selectRange(statusHeader, 0, active, 6), messageRoot);
+      expect(formats.markdown).toBe("|  | Status |\n| --- | --- |\n| Alpha | Active |");
+      expect(formats.html).toContain("<th></th><th>Status</th>");
+      expect(formats.html).toContain("<td>Alpha</td><td>Active</td>");
+      expect(formats.markdown).not.toContain("Name");
+      expect(formats.html).not.toContain("Name");
+    },
+  );
+});
+
+test("preserves blank lines in a selected code fence nested in a list", () => {
+  withFixture(
+    '<ul><li><div data-code-block=""><pre data-code-language="js"><code>a\n\n\nb</code></pre></div></li></ul>',
+    (root, messageRoot) => {
+      const item = root.querySelector("li");
+      if (!item) throw new Error("fixture has no list item");
+      const formats = selectionFormats(selectRange(item, 0, item, item.childNodes.length), messageRoot);
+      expect(formats.markdown).toBe("- ```js\n  a\n\n\n  b\n  ```");
+    },
+  );
+});
+
+test("escapes a literal ordered-list marker at the start of copied prose", () => {
+  withFixture("<p>Steps: 2. Verify the result</p>", (root, messageRoot) => {
+    const paragraph = root.querySelector("p")?.firstChild;
+    if (!paragraph) throw new Error("fixture has no paragraph text");
+    const text = paragraph.textContent ?? "";
+    const start = text.indexOf("2.");
+    const formats = selectionFormats(selectRange(paragraph, start, paragraph, text.length), messageRoot);
+    expect(formats.markdown).toBe("2\\. Verify the result");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelector("ol")).toBeNull();
+    expect(container.querySelector("p")?.textContent).toBe("2. Verify the result");
+  });
+});
+
+test("escapes a literal unordered-list marker at the start of copied prose", () => {
+  withFixture("<p>Note: - still prose</p>", (root, messageRoot) => {
+    const paragraph = root.querySelector("p")?.firstChild;
+    if (!paragraph) throw new Error("fixture has no paragraph text");
+    const text = paragraph.textContent ?? "";
+    const start = text.indexOf("-");
+    const formats = selectionFormats(selectRange(paragraph, start, paragraph, text.length), messageRoot);
+    expect(formats.markdown).toBe("\\- still prose");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelector("ul")).toBeNull();
+    expect(container.querySelector("p")?.textContent).toBe("- still prose");
+  });
+});
+
+test("keeps block separators to one blank line around a horizontal rule", () => {
+  withFixture("<p>before</p><hr><p>after</p>", (root, messageRoot) => {
+    const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("before\n\n---\n\nafter");
+  });
+});
