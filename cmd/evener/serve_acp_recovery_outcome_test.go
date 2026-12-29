@@ -130,6 +130,134 @@ func TestACPWorkerRecoveryReplaysOutcomeWithoutDuplicatingRecordedUserRow(t *tes
 	}
 }
 
+// A Manager's queued prompt keeps its original actor and text when recovery
+// restores the missing user row; a row recorded before acknowledgement is not
+// duplicated.
+func TestACPWorkerRecoveryRestoresManagerQueuedPrompt(t *testing.T) {
+	manager := schema.SessionActor{Kind: "manager", ManagerRef: "local:manager"}
+	for name, tc := range map[string]struct {
+		recordRowBeforeAck bool
+		wantUserRows       int
+	}{
+		"missing user row":                         {wantUserRows: 1},
+		"user row recorded before acknowledgement": {recordRowBeforeAck: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stateDir, sessionID, cwd := t.TempDir(), "s-recovery-manager-queue", t.TempDir()
+			store, err := acpbridge.Open(stateDir, sessionID, "fixture", cwd)
+			if err != nil {
+				t.Fatalf("open archive: %v", err)
+			}
+			defer func() { _ = store.Close() }()
+			input, err := agent.NewHeadlessClientMutationStore(stateDir, sessionID, agent.HeadlessClientMutationConfig{UpdateMeta: store.UpdateMeta})
+			if err != nil {
+				t.Fatalf("open input journal: %v", err)
+			}
+			const queueID = "queue-manager"
+			if _, err := input.AcceptTurnQueue(appwire.TurnQueueParams{
+				ClientMutationID:   queueID,
+				ExpectedInstanceID: sessionID,
+				Input:              []appwire.InputItem{{Type: "text", Text: "manager queued text"}},
+			}, manager); err != nil {
+				t.Fatalf("accept queue: %v", err)
+			}
+			claim, ok, err := input.ClaimNextTurn(false)
+			if err != nil || !ok || claim.Kind != agent.HeadlessInputQueue {
+				t.Fatalf("claim queue = %+v ok=%t err=%v", claim, ok, err)
+			}
+			if err := input.IncorporateClaim(claim); err != nil {
+				t.Fatalf("IncorporateClaim: %v", err)
+			}
+			died := make(chan struct{})
+			go func() {
+				defer close(died)
+				_, err := input.InterruptTurn(appwire.TurnInterruptParams{
+					ClientMutationID: "stop-manager-queue", ExpectedInstanceID: sessionID,
+				}, agent.HeadlessInterruptSample{Running: true, CancelAndWait: runtime.Goexit})
+				t.Errorf("the owner outlived its Stop: %v", err)
+			}()
+			<-died
+			reopenedInput, err := agent.NewHeadlessClientMutationStore(stateDir, sessionID, agent.HeadlessClientMutationConfig{UpdateMeta: store.UpdateMeta})
+			if err != nil {
+				t.Fatalf("reopen input journal: %v", err)
+			}
+			prior, err := reopenedInput.RecoverTranscribed(agent.HeadlessTranscriptIndex{
+				Turns:       map[string]agent.HeadlessTranscriptTurn{},
+				Completions: map[string]agent.HeadlessCompletion{},
+			})
+			if err != nil || len(prior.Outcomes) != 1 {
+				t.Fatalf("prior recovery = %+v err=%v, want one outcome", prior, err)
+			}
+			workerStore := store
+			if tc.recordRowBeforeAck {
+				if err := store.BeginPromptTurn(claim.TurnID); err != nil {
+					t.Fatalf("begin prompt turn: %v", err)
+				}
+				row := agent.HeadlessUserInputTurn(queueID, claim.TurnID, "manager queued text", manager)
+				if err := store.RecordPromptTurn(row); err != nil {
+					t.Fatalf("record user row: %v", err)
+				}
+				if err := store.Close(); err != nil {
+					t.Fatalf("close archive before recovery: %v", err)
+				}
+				reopenedStore, err := acpbridge.Open(stateDir, sessionID, "fixture", cwd)
+				if err != nil {
+					t.Fatalf("reopen archive: %v", err)
+				}
+				defer func() { _ = reopenedStore.Close() }()
+				workerStore = reopenedStore
+				reopenedInput, err = agent.NewHeadlessClientMutationStore(stateDir, sessionID, agent.HeadlessClientMutationConfig{UpdateMeta: reopenedStore.UpdateMeta})
+				if err != nil {
+					t.Fatalf("reopen input journal after archive: %v", err)
+				}
+			}
+			var records []transcript.Record
+			workerStore.SetHistoryHooks(func(r transcript.Record) {
+				records = append(records, r)
+			}, func(int64, *appwire.ConversationProvenanceState) {})
+			w := &acpWorker{ctx: context.Background(), id: sessionID, stateDir: stateDir, store: workerStore, input: reopenedInput, profile: "fixture"}
+			if err := w.recoverInputs(); err != nil {
+				t.Fatalf("recoverInputs: %v", err)
+			}
+			userRows, completions := 0, 0
+			var userRow schema.Turn
+			for _, record := range records {
+				switch record.Turn.Kind {
+				case schema.TurnUserInput:
+					userRows++
+					userRow = record.Turn
+				case schema.TurnCompletion:
+					completions++
+				}
+			}
+			if userRows != tc.wantUserRows || completions != 1 {
+				t.Fatalf("recovery records = %d user, %d completion; want %d user and 1 completion", userRows, completions, tc.wantUserRows)
+			}
+			if tc.wantUserRows == 1 {
+				if userRow.Actor == nil || *userRow.Actor != manager {
+					t.Fatalf("recovered user row actor = %+v, want %+v", userRow.Actor, manager)
+				}
+				if got := userRow.Message.Text(); got != "manager queued text" {
+					t.Fatalf("recovered user row text = %q, want %q", got, "manager queued text")
+				}
+			}
+			if err := w.recoverInputs(); err != nil {
+				t.Fatalf("second recoverInputs: %v", err)
+			}
+			if len(records) != userRows+completions {
+				t.Fatalf("second recovery wrote %d records, want none", len(records)-(userRows+completions))
+			}
+			again, err := reopenedInput.RecoverTranscribed(agent.HeadlessTranscriptIndex{
+				Turns:       map[string]agent.HeadlessTranscriptTurn{},
+				Completions: map[string]agent.HeadlessCompletion{},
+			})
+			if err != nil || len(again.Outcomes) != 0 {
+				t.Fatalf("recovery after acknowledgment = %+v err=%v, want none", again, err)
+			}
+		})
+	}
+}
+
 // A message that waited behind the turn its owner died in is no part of that
 // turn. It runs once the thread is resumed, and the lost turn does not run again.
 func TestACPResumeRunsTheMessageThatWaitedBehindTheLostTurn(t *testing.T) {
