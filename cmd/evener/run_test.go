@@ -490,41 +490,90 @@ func TestRunResumeWithNonLockReservationFailureRemovesChild(t *testing.T) {
 		return plugins.LaunchPluginResolution{}, nil
 	}
 	runRestoreSession = func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, schema.SessionMeta, agent.RestoreSessionConfig) (*agent.Session, error) {
-		t.Fatal("restore called after reservation failure")
+		t.Fatal("restore called after resume-with failure")
 		return nil, nil
 	}
-
-	stateDir := t.TempDir()
-	reservationErr := errors.New("quarantine API log target")
-	var childID string
-	runAttachAPILogger = func(*llm.Client, string, io.Writer, bool) (func(string) error, func() error, error) {
-		return func(id string) error {
-			childID = id
-			return reservationErr
-		}, func() error { return nil }, nil
-	}
-
-	const sourceID = "02wMz5Txv1C3Hut0M8GCeD"
-	seedResumableSession(t, stateDir, sourceID, sourceID)
-
-	err := run(context.Background(), runConfig{
-		resumeWith: sourceID, prompt: "new prompt", workDir: stateDir, stateDir: stateDir,
-		noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
-	})
-	if !errors.Is(err, reservationErr) {
-		t.Fatalf("run error = %v, want %v", err, reservationErr)
-	}
-	if childID == "" {
-		t.Fatal("resume-with child was never reserved")
-	}
-	for _, suffix := range []string{".meta.json", ".transcript.jsonl", ".api.jsonl", ".log.jsonl"} {
-		if _, err := os.Stat(filepath.Join(stateDir, "sessions", childID+suffix)); !os.IsNotExist(err) {
-			t.Fatalf("failed resume-with child artifact %q remains: %v", suffix, err)
+	assertRemoved := func(t *testing.T, stateDir, childID string) {
+		t.Helper()
+		for _, suffix := range []string{".meta.json", ".transcript.jsonl", ".api.jsonl", ".log.jsonl"} {
+			if _, err := os.Stat(filepath.Join(stateDir, "sessions", childID+suffix)); !os.IsNotExist(err) {
+				t.Fatalf("failed resume-with child artifact %q remains: %v", suffix, err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(stateDir, "sessions", childID)); !os.IsNotExist(err) {
+			t.Fatalf("failed resume-with child jobs directory remains: %v", err)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(stateDir, "sessions", childID)); !os.IsNotExist(err) {
-		t.Fatalf("failed resume-with child jobs directory remains: %v", err)
-	}
+
+	t.Run("injected reservation failure", func(t *testing.T) {
+		stateDir := t.TempDir()
+		reservationErr := errors.New("quarantine API log target")
+		var childID string
+		runAttachAPILogger = func(*llm.Client, string, io.Writer, bool) (func(string) error, func() error, error) {
+			return func(id string) error {
+				childID = id
+				return reservationErr
+			}, func() error { return nil }, nil
+		}
+		const sourceID = "02wMz5Txv1C3Hut0M8GCeD"
+		seedResumableSession(t, stateDir, sourceID, sourceID)
+		err := run(context.Background(), runConfig{
+			resumeWith: sourceID, prompt: "new prompt", workDir: stateDir, stateDir: stateDir,
+			noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
+		})
+		if !errors.Is(err, reservationErr) {
+			t.Fatalf("run error = %v, want %v", err, reservationErr)
+		}
+		if childID == "" {
+			t.Fatal("resume-with child was never reserved")
+		}
+		assertRemoved(t, stateDir, childID)
+	})
+
+	t.Run("aside creation failure after reservation", func(t *testing.T) {
+		stateDir := t.TempDir()
+		var childID string
+		runAttachAPILogger = func(client *llm.Client, gotStateDir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
+			reserveCreator, closeCreator, err := oldAttach(client, gotStateDir, warnings, recordAttempts)
+			if err != nil {
+				return nil, nil, err
+			}
+			return func(id string) error {
+				childID = id
+				if err := reserveCreator(id); err != nil {
+					return err
+				}
+				if _, err := os.Stat(schema.SessionAPILogPath(gotStateDir, id)); err != nil {
+					return fmt.Errorf("reservation did not create child API log: %w", err)
+				}
+				return nil
+			}, closeCreator, nil
+		}
+		const sourceID = "02wMz5Txv1C3Hut0M8GCeF"
+		if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: sourceID, ProfileID: "openai", Model: "gpt-test"}); err != nil {
+			t.Fatalf("SaveSessionMeta: %v", err)
+		}
+		sourceMetaPath := schema.SessionMetaPath(stateDir, sourceID)
+		sourceMeta, err := os.ReadFile(sourceMetaPath)
+		if err != nil {
+			t.Fatalf("read source metadata: %v", err)
+		}
+		err = run(context.Background(), runConfig{
+			resumeWith: sourceID, prompt: "new prompt", workDir: stateDir, stateDir: stateDir,
+			noDefaultMarketplaces: true, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{},
+		})
+		if err == nil {
+			t.Fatal("run error = nil, want aside creation failure")
+		}
+		if childID == "" {
+			t.Fatal("resume-with child was never reserved")
+		}
+		assertRemoved(t, stateDir, childID)
+		gotSource, err := os.ReadFile(sourceMetaPath)
+		if err != nil || !bytes.Equal(gotSource, sourceMeta) {
+			t.Fatalf("source metadata changed: %v", err)
+		}
+	})
 }
 
 // TestRunEmitsToolEvents verifies that tool call events are written to stderr
