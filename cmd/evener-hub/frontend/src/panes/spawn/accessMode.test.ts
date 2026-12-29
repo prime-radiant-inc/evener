@@ -10,7 +10,7 @@ import {
 } from "./accessMode";
 
 describe("ACCESS_MODE_OPTIONS", () => {
-  test("is exactly four fixed rows in order full/read-only/workspace-write/restricted (floor §1.8)", () => {
+  test("is exactly four fixed rows in order full/read-only/workspace-write/restricted", () => {
     expect(ACCESS_MODE_OPTIONS.map((o) => o.value)).toEqual(["full", "read-only", "workspace-write", "restricted"]);
   });
 
@@ -109,7 +109,7 @@ describe("mergeAccessModeSandbox", () => {
     });
   });
 
-  test("never clobbers a sandbox the advanced schema already set (floor §1.8: schema wins)", () => {
+  test("never clobbers a sandbox the advanced schema already set (schema wins)", () => {
     const overrides = { sandbox: "workspace-write", maxRounds: 3 };
     expect(mergeAccessModeSandbox(overrides, "full")).toBe(overrides);
   });
