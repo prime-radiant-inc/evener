@@ -697,8 +697,7 @@ publish:
 			// made stale, observed nothing: what the session knows stands.
 			continue
 		}
-		sections = append(sections, s.memoryIndexSection(baseline, p))
-		sections = append(sections, s.memoryPageChangesSection(scope, pages))
+		sections = append(sections, s.memoryIndexSection(baseline, p), s.memoryPageChangesSection(scope, pages))
 	}
 	s.appendMemoryContext(sections)
 }
