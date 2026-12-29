@@ -1100,7 +1100,6 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 	t.Run("round_0_unrelated_user_input_delivers_reply", func(t *testing.T) {
 		t.Parallel()
 		env := newHeldJobEnvironment(t.TempDir())
-		t.Cleanup(env.releaseJob)
 		adapter := newFakeAdapter("openai",
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(llm.ToolCallData{
@@ -1117,6 +1116,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			},
 		)
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
+		t.Cleanup(func() { releaseHeldJobs(t, env, s) })
 		evs, evMu, evDone := collectEvents(s)
 		ctx := tripwireCtx(t)
 
@@ -1128,6 +1128,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			t.Fatalf("turn 2 got=%q communicated=%t quiet=%t reqs=%d err=%v, want \"4\" / true / false / 3 / nil",
 				got, s.communicated(), s.quietlyYielded(), len(adapter.Requests()), err)
 		}
+		releaseHeldJobs(t, env, s)
 		s.Close()
 		<-evDone
 		evMu.Lock()
@@ -1155,7 +1156,6 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 	t.Run("round_1_after_starting_job_delivers_reply", func(t *testing.T) {
 		t.Parallel()
 		env := newHeldJobEnvironment(t.TempDir())
-		t.Cleanup(env.releaseJob)
 		adapter := newFakeAdapter("openai",
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(llm.ToolCallData{
@@ -1169,6 +1169,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			},
 		)
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
+		t.Cleanup(func() { releaseHeldJobs(t, env, s) })
 		evs, evMu, evDone := collectEvents(s)
 		ctx := tripwireCtx(t)
 
@@ -1177,6 +1178,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			t.Fatalf("got=%q communicated=%t quiet=%t reqs=%d err=%v, want \"Started job_123\" / true / false / 2 / nil",
 				got, s.communicated(), s.quietlyYielded(), len(adapter.Requests()), err)
 		}
+		releaseHeldJobs(t, env, s)
 		s.Close()
 		<-evDone
 		evMu.Lock()
@@ -1205,7 +1207,6 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			t.Fatal(err)
 		}
 		env := newHeldJobEnvironment(dir)
-		t.Cleanup(env.releaseJob)
 		adapter := newFakeAdapter("openai",
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(llm.ToolCallData{
@@ -1229,6 +1230,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			},
 		)
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
+		t.Cleanup(func() { releaseHeldJobs(t, env, s) })
 		evs, evMu, evDone := collectEvents(s)
 		ctx := tripwireCtx(t)
 
@@ -1240,6 +1242,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			t.Fatalf("turn 2 got=%q communicated=%t quiet=%t reqs=%d err=%v, want \"Port 9180.\" / true / false / 4 / nil",
 				got, s.communicated(), s.quietlyYielded(), len(adapter.Requests()), err)
 		}
+		releaseHeldJobs(t, env, s)
 		s.Close()
 		<-evDone
 		evMu.Lock()
@@ -1272,7 +1275,6 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			t.Fatal(err)
 		}
 		env := newHeldJobEnvironment(dir)
-		t.Cleanup(env.releaseJob)
 		adapter := newFakeAdapter("openai",
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(llm.ToolCallData{
@@ -1299,6 +1301,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			},
 		)
 		s := newSession(t, withProfile(structured), withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
+		t.Cleanup(func() { releaseHeldJobs(t, env, s) })
 		ctx := tripwireCtx(t)
 
 		if out, err := s.ProcessInput(ctx, "Start long build", nil); err != nil || out != "" || !s.quietlyYielded() {
@@ -1326,10 +1329,6 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 	t.Run("round_1_starts_second_job_while_first_runs_delivers_reply", func(t *testing.T) {
 		t.Parallel()
 		env := newTwoShellDrainEnvironment(t.TempDir())
-		t.Cleanup(func() {
-			env.finishFirst()
-			env.finishSecond()
-		})
 		adapter := newFakeAdapter("openai",
 			func(llm.Request) llm.Response {
 				return agenttest.ToolCallResponse(llm.ToolCallData{
@@ -1353,6 +1352,12 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			},
 		)
 		s := newSession(t, withEnv(env), withAdapter(adapter), withStateDir(t.TempDir()))
+		releaseJobs := func() {
+			env.finishFirst()
+			env.finishSecond()
+			waitForAllJobsSettled(t, s.jobManager)
+		}
+		t.Cleanup(releaseJobs)
 		evs, evMu, evDone := collectEvents(s)
 		ctx := tripwireCtx(t)
 
@@ -1364,6 +1369,7 @@ func TestRootBareTextFallbackUserInputRound0WithEarlierBackgroundJob(t *testing.
 			t.Fatalf("turn 2 got=%q quiet=%t communicated=%t reqs=%d err=%v, want \"Started second job.\" / false / true / 4 / nil",
 				got, s.quietlyYielded(), s.communicated(), len(adapter.Requests()), err)
 		}
+		releaseJobs()
 		s.Close()
 		<-evDone
 		evMu.Lock()
