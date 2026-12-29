@@ -54,6 +54,27 @@ func writeFakeEvener(t *testing.T, path, script string) {
 	}
 }
 
+// fakeEvenerLaunchContract is the launch-check branch body that answers with
+// the standard launch contract for appwire.ProtocolVersion.
+const fakeEvenerLaunchContract = `  printf '{"protocol":"` + appwire.ProtocolVersion + `","launch_flags":["api-log","peer-messaging"]}\n'
+  exit 0
+`
+
+// fakeEvenerScript builds a fake evener executable. launchCheck is the body
+// of its launch-check branch and serve is the body of its serve branch; an
+// empty launchCheck answers with fakeEvenerLaunchContract and an empty serve
+// body leaves out the serve branch.
+func fakeEvenerScript(launchCheck, serve string) string {
+	if launchCheck == "" {
+		launchCheck = fakeEvenerLaunchContract
+	}
+	script := "#!/bin/sh\nif [ \"$1\" = \"launch-check\" ]; then\n" + launchCheck + "fi\n"
+	if serve != "" {
+		script += "if [ \"$1\" = \"serve\" ]; then\n" + serve + "fi\n"
+	}
+	return script + "exit 2\n"
+}
+
 func TestBuildSpawnArgsPassesRequestedFlags(t *testing.T) {
 	appReplaySize := 4096
 	for _, tc := range []struct {
@@ -330,22 +351,14 @@ func TestHubSpawnerResumeLaunchCheckOmitsAmbientModel(t *testing.T) {
 	argsOut := filepath.Join(dir, "launch-check-args.txt")
 	t.Setenv("ARGS_OUT", argsOut)
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-  printf '%s\n' "$@" > "$ARGS_OUT"
-	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-  mkdir -p "$EVENER_RUN_DIR"
+	script := fakeEvenerScript(`  printf '%s\n' "$@" > "$ARGS_OUT"
+`+fakeEvenerLaunchContract, `  mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<EOF
 {"pid":$$,"address":"127.0.0.1:1","started_at":"2999-01-01T00:00:00Z"}
 EOF
   sleep 1
   exit 0
-fi
-exit 2
-`
+`)
 	writeFakeEvener(t, bin, script)
 
 	cfg := DefaultConfig()
@@ -378,26 +391,18 @@ exit 2
 	serveMarker := filepath.Join(dir, "serve-ran")
 	t.Setenv("SERVE_MARKER", serveMarker)
 	refusingBin := filepath.Join(dir, "fake-evener-refusing")
-	refusingScript := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-  if printf '%s' "$@" | grep -q "openai/not-listed"; then
+	refusingScript := fakeEvenerScript(`  if printf '%s' "$@" | grep -q "openai/not-listed"; then
     printf 'model openai/not-listed is not available from provider openai\n' >&2
     exit 1
   fi
-  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-  : > "$SERVE_MARKER"
+`+fakeEvenerLaunchContract, `  : > "$SERVE_MARKER"
   mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<EOF
 {"pid":$$,"address":"127.0.0.1:1","started_at":"2999-01-01T00:00:00Z"}
 EOF
   sleep 1
   exit 0
-fi
-exit 2
-`
+`)
 	writeFakeEvener(t, refusingBin, refusingScript)
 	refusingSpawner := HubSpawner{Cfg: cfg, EvenerBinary: refusingBin, RunDir: filepath.Join(dir, "run-refused")}
 	if _, err := refusingSpawner.Resume(context.Background(), hubcore.ResumeRequest{
@@ -420,16 +425,7 @@ exit 2
 // which must end with a newline.
 func writeResumeFakeEvener(t *testing.T, path, serveScript string) {
 	t.Helper()
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-` + serveScript + `fi
-exit 2
-`
-	writeFakeEvener(t, path, script)
+	writeFakeEvener(t, path, fakeEvenerScript(fakeEvenerLaunchContract, serveScript))
 }
 
 // An automatic resume's rendezvous wait is bounded by the resume budget, not
@@ -439,14 +435,14 @@ func TestHubSpawnerAutomaticResumeWaitsForSlowRestore(t *testing.T) {
 	dir := t.TempDir()
 	runDir := filepath.Join(dir, "run")
 	bin := filepath.Join(dir, "fake-evener")
-	writeResumeFakeEvener(t, bin, `  sleep 1
+	writeFakeEvener(t, bin, fakeEvenerScript("", `  sleep 1
   mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<EOF
 {"pid":$$,"address":"127.0.0.1:1","started_at":"2999-01-01T00:00:00Z"}
 EOF
   sleep 1
   exit 0
-`)
+`))
 
 	cfg := DefaultConfig()
 	cfg.SpawnTimeout = 100 * time.Millisecond
@@ -472,9 +468,9 @@ func TestHubSpawnerAutomaticResumeBoundByResumeBudget(t *testing.T) {
 	dir := t.TempDir()
 	runDir := filepath.Join(dir, "run")
 	bin := filepath.Join(dir, "fake-evener")
-	writeResumeFakeEvener(t, bin, `  sleep 30
+	writeFakeEvener(t, bin, fakeEvenerScript("", `  sleep 30
   exit 0
-`)
+`))
 
 	originalBudget := resumeRendezvousTimeout
 	defer func() { resumeRendezvousTimeout = originalBudget }()
@@ -1008,22 +1004,14 @@ func TestHubSpawnerSpawnAdoptsTheTokenTheDaemonPublishes(t *testing.T) {
 	t.Setenv("TOKEN_OUT", tokenOut)
 	t.Setenv("EVENER_HUB_TOKEN", "hub-environment-token")
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-  printf 'token=%s' "$EVENER_HUB_TOKEN" > "$TOKEN_OUT"
+	script := fakeEvenerScript("", `  printf 'token=%s' "$EVENER_HUB_TOKEN" > "$TOKEN_OUT"
   mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<EOF
 {"pid":$$,"address":"127.0.0.1:1","hub_token":"daemon-minted-token","started_at":"2999-01-01T00:00:00Z"}
 EOF
   sleep 1
   exit 0
-fi
-exit 2
-`
+`)
 	writeFakeEvener(t, bin, script)
 
 	cfg := DefaultConfig()
@@ -1082,22 +1070,14 @@ func TestSpawnPinsMCPOAuthStoreRootOverOverlay(t *testing.T) {
 	}
 
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-  env > "$ENV_OUT"
+	script := fakeEvenerScript("", `  env > "$ENV_OUT"
   mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<EOF
 {"pid":$$,"address":"127.0.0.1:1","started_at":"2999-01-01T00:00:00Z"}
 EOF
   sleep 1
   exit 0
-fi
-exit 2
-`
+`)
 	writeFakeEvener(t, bin, script)
 
 	pinned := filepath.Join(dir, "host-state", "mcp-oauth")
@@ -1165,13 +1145,7 @@ func TestHubSpawnerSpawnUsesConfiguredXDGStateHomeForStateDir(t *testing.T) {
 	t.Setenv("ARGS_OUT", argsOut)
 	t.Setenv("ENV_OUT", envOut)
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-  printf '%s\n' "$@" > "$ARGS_OUT"
+	script := fakeEvenerScript("", `  printf '%s\n' "$@" > "$ARGS_OUT"
   env > "$ENV_OUT"
   mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<EOF
@@ -1179,9 +1153,7 @@ if [ "$1" = "serve" ]; then
 EOF
   sleep 1
   exit 0
-fi
-exit 2
-`
+`)
 	writeFakeEvener(t, bin, script)
 
 	cfg := DefaultConfig()
@@ -1240,13 +1212,9 @@ func TestHubSpawnerListsModelsFromEvenerLaunchContract(t *testing.T) {
 	dir := t.TempDir()
 	runDir := filepath.Join(dir, "run")
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","models":[{"provider":"openai","model":"gpt-5.5"}]}\n'
+	script := fakeEvenerScript(`  printf '{"protocol":"`+appwire.ProtocolVersion+`","models":[{"provider":"openai","model":"gpt-5.5"}]}\n'
   exit 0
-fi
-exit 2
-`
+`, "")
 	writeFakeEvener(t, bin, script)
 
 	spawner := HubSpawner{Cfg: DefaultConfig(), EvenerBinary: bin, RunDir: runDir}
@@ -1268,13 +1236,9 @@ func TestListEvenerLaunchModelContractCarriesWarnings(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","models":[{"provider":"vertex","model":"gemini-3.5-flash","warnings":["regional Vertex location \\"us-central1\\" does not serve Gemini 3 or later; use global, us, or eu for gemini-3.5-flash"]}]}\n'
+	script := fakeEvenerScript(`  printf '{"protocol":"`+appwire.ProtocolVersion+`","models":[{"provider":"vertex","model":"gemini-3.5-flash","warnings":["regional Vertex location \\"us-central1\\" does not serve Gemini 3 or later; use global, us, or eu for gemini-3.5-flash"]}]}\n'
   exit 0
-fi
-exit 2
-`
+`, "")
 	writeFakeEvener(t, bin, script)
 
 	resp, err := listEvenerLaunchModelContract(context.Background(), bin, nil)
@@ -1303,13 +1267,9 @@ func TestListEvenerLaunchModelContractCarriesInstanceDefault(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","models":[{"provider":"team","model":"chosen","instanceDefault":true},{"provider":"team","model":"first"}]}\n'
+	script := fakeEvenerScript(`  printf '{"protocol":"`+appwire.ProtocolVersion+`","models":[{"provider":"team","model":"chosen","instanceDefault":true},{"provider":"team","model":"first"}]}\n'
   exit 0
-fi
-exit 2
-`
+`, "")
 	writeFakeEvener(t, bin, script)
 
 	resp, err := listEvenerLaunchModelContract(context.Background(), bin, nil)
@@ -1337,13 +1297,9 @@ func TestListEvenerLaunchModelContractCarriesEveryDescriptorCapability(t *testin
 	t.Parallel()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","models":[{"provider":"team","model":"glm-5.3","contextWindow":200000,"maxInputTokens":190000,"maxOutputTokens":32000,"supportsTools":true,"supportsVision":true,"inputCostPerMillion":3,"outputCostPerMillion":15}]}\n'
-	  exit 0
-fi
-exit 2
-`
+	script := fakeEvenerScript(`  printf '{"protocol":"`+appwire.ProtocolVersion+`","models":[{"provider":"team","model":"glm-5.3","contextWindow":200000,"maxInputTokens":190000,"maxOutputTokens":32000,"supportsTools":true,"supportsVision":true,"inputCostPerMillion":3,"outputCostPerMillion":15}]}\n'
+  exit 0
+`, "")
 	writeFakeEvener(t, bin, script)
 
 	resp, err := listEvenerLaunchModelContract(context.Background(), bin, nil)
@@ -1387,13 +1343,9 @@ func TestListEvenerLaunchModelContractCarriesEffortLevels(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","models":[{"provider":"lunaroute","model":"glm-5.3","reasoningEffortLevels":["low","high","max"],"supportsReasoning":true},{"provider":"lunaroute","model":"plain"}]}\n'
+	script := fakeEvenerScript(`  printf '{"protocol":"`+appwire.ProtocolVersion+`","models":[{"provider":"lunaroute","model":"glm-5.3","reasoningEffortLevels":["low","high","max"],"supportsReasoning":true},{"provider":"lunaroute","model":"plain"}]}\n'
   exit 0
-fi
-exit 2
-`
+`, "")
 	writeFakeEvener(t, bin, script)
 
 	resp, err := listEvenerLaunchModelContract(context.Background(), bin, nil)
@@ -1957,21 +1909,13 @@ func TestHubSpawnerResumeAcceptsCredentiallessOllamaConfig(t *testing.T) {
 	dir := t.TempDir()
 	runDir := filepath.Join(dir, "run")
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-	  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-  mkdir -p "$EVENER_RUN_DIR"
+	script := fakeEvenerScript("", `  mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<RENDEZVOUS
 {"pid":$$,"address":"127.0.0.1:1","started_at":"2999-01-01T00:00:00Z"}
 RENDEZVOUS
   sleep 1
   exit 0
-fi
-exit 2
-`
+`)
 	writeFakeEvener(t, bin, script)
 
 	reg := newSpawnGateRegistry(t, t.TempDir(), nil, map[string]registry.Provider{
@@ -2004,21 +1948,13 @@ func TestHubSpawnerResumeJudgesThePersistedModel(t *testing.T) {
 	dir := t.TempDir()
 	runDir := filepath.Join(dir, "run")
 	bin := filepath.Join(dir, "fake-evener")
-	script := `#!/bin/sh
-if [ "$1" = "launch-check" ]; then
-  printf '{"protocol":"evener-appwire-v7","launch_flags":["api-log","peer-messaging"]}\n'
-  exit 0
-fi
-if [ "$1" = "serve" ]; then
-  mkdir -p "$EVENER_RUN_DIR"
+	script := fakeEvenerScript("", `  mkdir -p "$EVENER_RUN_DIR"
   cat > "$EVENER_RUN_DIR/$$.json" <<RENDEZVOUS
 {"pid":$$,"address":"127.0.0.1:1","started_at":"2999-01-01T00:00:00Z"}
 RENDEZVOUS
   sleep 1
   exit 0
-fi
-exit 2
-`
+`)
 	writeFakeEvener(t, bin, script)
 
 	// The default row carries the credential (the instance view resolves
