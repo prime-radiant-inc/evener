@@ -3565,7 +3565,7 @@ describe("band row counts", () => {
     expect(rowInfo.toggle).toHaveBeenCalledTimes(1);
   });
 
-  test("a Live row keeps the host beside the age and the project beside the question", () => {
+  test("a Live row keeps the host before the age and the project beside the question", () => {
     const rowInfo = info();
     const node = sessionRailNode(
       apiNode({
@@ -3588,7 +3588,7 @@ describe("band row counts", () => {
     expect(within(screen.getByTestId("rail-row-status")).getByText("prime-radiant")).toBeTruthy();
     const signalLabel = within(signal).getByRole("img").getAttribute("aria-label");
     expect(accessibleName(title).replace(/\s*·\s*/, " · ")).toBe(
-      `Fix flaky test, prime-radiant · ${why.textContent}, ${signalLabel}, ${age.textContent}, Build box`,
+      `Fix flaky test, prime-radiant · ${why.textContent}, ${signalLabel}, Build box, ${age.textContent}`,
     );
     fireEvent.click(row?.firstElementChild as HTMLElement);
     expect(rowInfo.activate).toHaveBeenCalledTimes(1);

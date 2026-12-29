@@ -515,20 +515,14 @@ function useHostLaunchable(hostId: string | undefined): boolean {
 // railNow.tsx owns why the label comes from `updated_at` rather than a field
 // the model precomputed. Sitting BELOW the memoized SessionRow is what keeps a
 // tick from re-rendering every row that carries a stamp.
-function RailAge({ updatedAt, project }: { updatedAt?: string; project?: string }): ReactNode {
+function RailAge({ updatedAt }: { updatedAt?: string }): ReactNode {
   const now = useRailNow();
   const label = relativeAge(updatedAt, now);
-  return (
-    <>
-      {label && (
-        <span data-testid="rail-row-time" data-recent={label === "now" || undefined} className={CLASS.time}>
-          {label}
-        </span>
-      )}
-      {label && project && " · "}
-      {project && <span>{project}</span>}
-    </>
-  );
+  return label ? (
+    <span data-testid="rail-row-time" data-recent={label === "now" || undefined} className={CLASS.time}>
+      {label}
+    </span>
+  ) : null;
 }
 
 // RailQuotaWait is the row's second line while the session waits out a
@@ -1074,8 +1068,8 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
   const project = session.project?.trim();
   const hasAge = !notStarted && relativeAge(session.updated_at, Date.now()) !== undefined;
   const compactLive = node.live !== undefined && !flat;
-  const hasPrimaryMetadata = hasAge || (!compactLive && Boolean(project));
-  const hasMetadata = hasPrimaryMetadata || host !== undefined;
+  const metaProject = compactLive ? undefined : project;
+  const hasMetadata = hasAge || Boolean(metaProject) || host !== undefined;
   const showSpinner = node.live !== undefined && signalState === "working";
   const signalInMeta = threeLine && hasSignal && !showSpinner;
   const metadata =
@@ -1084,16 +1078,11 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
         <MetadataSeparator />
         {signalInMeta && <Signal state={signalState} />}
         {signalInMeta && hasMetadata && <MetadataSeparator />}
-        {hasMetadata && (
-          <span className={CLASS.metaText}>
-            <RailAge
-              updatedAt={notStarted ? undefined : session.updated_at}
-              project={compactLive ? undefined : project}
-            />
-          </span>
-        )}
-        {host && hasPrimaryMetadata && <MetadataSeparator />}
+        {metaProject && <span className={CLASS.metaText}>{metaProject}</span>}
+        {metaProject && host && <MetadataSeparator />}
         {host && <RailHostCue {...host} />}
+        {(host || metaProject) && hasAge && <MetadataSeparator />}
+        {hasAge && <RailAge updatedAt={session.updated_at} />}
       </span>
     ) : null;
   return (

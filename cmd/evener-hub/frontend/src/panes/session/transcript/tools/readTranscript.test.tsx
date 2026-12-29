@@ -1,4 +1,4 @@
-import { screen } from "@testing-library/react";
+import { fireEvent, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { toolRendererFor } from "../toolRenderers";
 import "./readTranscript";
@@ -174,12 +174,29 @@ test("body renders nothing when there is no output at all", () => {
 });
 
 test("body head-clips the transcript content at the shared 8,000-char budget", () => {
-  const overBudget = "y".repeat(8_001);
-  renderToolBody(
-    "read_transcript",
-    call({ transcript_ref: "local:01KABC" }, { ...MARKDOWN_ENVELOPE, content: overBudget }),
-  );
-  expect(screen.getAllByText(`${"y".repeat(8_000)}…`).length).toBeGreaterThan(0);
+  const start = `# Session start\n\n${"x".repeat(600)}\n\nLater paragraph\n\n`;
+  const content = `${start.padEnd(8_000, "y")}outside budget`;
+  renderToolBody("read_transcript", call({ transcript_ref: "local:01KABC" }, { ...MARKDOWN_ENVELOPE, content }));
+  expect(screen.getByRole("heading", { name: "Session start" })).toBeTruthy();
+  expect(screen.queryByText("Later paragraph", { selector: "p" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Show more" }));
+  expect(screen.getByText("Later paragraph", { selector: "p" }).tagName).toBe("P");
+  expect(screen.getByText(`${"y".repeat(8_000 - start.length)}…`, { selector: "p" }).tagName).toBe("P");
+  fireEvent.click(screen.getByText("Transcript source"));
+  expect(screen.getByText("Transcript source").closest("details")?.textContent).toContain("# Session start");
+  expect(document.body.textContent).not.toContain("outside budget");
+});
+
+test("Find indexes visible Markdown and keeps later matches eligible for excerpts", () => {
+  const content = `Check **this** first.\n\n${"x".repeat(1100)}\n\nVerify **this** later.`;
+  const item = call({}, { ...MARKDOWN_ENVELOPE, content });
+  const descriptor = toolRendererFor("read_transcript");
+  const body = descriptor.bodyTexts?.(item)?.join(" ");
+  expect(body).toContain("Verify this later.");
+  expect(body).toContain("Verify **this** later.");
+  const preview = descriptor.bodyPreviewTexts?.(item)?.join(" ");
+  expect(preview).toContain("Check this first.");
+  expect(preview).not.toContain("Verify this later.");
 });
 
 // --- body: the request arguments, so "what range/scope was asked for" is answerable ---

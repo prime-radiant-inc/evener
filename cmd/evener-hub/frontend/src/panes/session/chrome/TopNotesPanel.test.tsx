@@ -826,6 +826,26 @@ test("Escape inside the expanded panel collapses it and returns focus to the tri
   expect(document.activeElement).toBe(panelSummary());
 });
 
+test("Escape returns to the transcript when the collapsed notes trigger cannot take focus", async () => {
+  const model = makeModel({ humanNote: "" });
+  render(
+    <div>
+      <TopNotesPanel sessionRef={model.ref} model={model} />
+      <div data-reading-scroll-host="" tabIndex={-1}>
+        Transcript
+      </div>
+    </div>,
+  );
+  const user = userEvent.setup();
+  await user.click(panelSummary());
+  await user.click(screen.getByRole("textbox", { name: "Human note" }));
+  // jsdom has no layout. Simulate focus on the display:none summary.
+  vi.spyOn(panelSummary(), "focus").mockImplementation(() => {});
+  await user.keyboard("{Escape}");
+  await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+  expect(document.activeElement).toBe(screen.getByText("Transcript"));
+});
+
 test("a collapsed panel leaves Escape for an enclosing overlay", async () => {
   const model = makeModel({ humanNote: "Saved note" });
   render(<TopNotesPanel sessionRef={model.ref} model={model} />);

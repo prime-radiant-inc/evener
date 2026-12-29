@@ -191,9 +191,11 @@ export function TopNotesPanel({ sessionRef, model, sourcePaneId }: TopNotesPanel
     // moves focus away without a blur, and the frame below then puts it on the
     // disclosure instead of leaving it on the document body.
     requestAnimationFrame(() => {
-      // Mobile removes the whole notes panel, including its trigger.
+      // A collapsed blank panel can remain mounted but hidden on desktop.
+      const trigger = rootRef.current?.querySelector("summary");
+      trigger?.focus({ preventScroll: true });
+      if (trigger && trigger.ownerDocument.activeElement === trigger) return;
       const target =
-        rootRef.current?.querySelector("summary") ??
         conversation?.querySelector<HTMLElement>("[data-reading-scroll-host]") ??
         conversation
           ?.closest("[data-agent-pane], [data-pane-scaffold-root]")
