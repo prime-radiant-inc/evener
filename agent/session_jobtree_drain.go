@@ -1088,9 +1088,10 @@ func (p *delegateDrainPolicy) recordAbandoned(childSessionID, delegateID string,
 		p.abandoned = make(map[string]drainAbandonedChild)
 	}
 	previous, already := p.abandoned[childSessionID]
-	p.abandoned[childSessionID] = drainAbandonedChild{delegateID: delegateID, generation: generation}
+	stamp := drainAbandonedChild{delegateID: delegateID, generation: generation}
+	p.abandoned[childSessionID] = stamp
 	p.mu.Unlock()
-	return !(already && previous.delegateID == delegateID && previous.generation == generation)
+	return !already || previous != stamp
 }
 
 // recordDrainAbandonedChildOnLaneRefusal marks the child whose lane failed
