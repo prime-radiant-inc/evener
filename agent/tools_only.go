@@ -284,7 +284,7 @@ func (s *Session) SyncExternalNotes(humanNote, agentNote string, urls []schema.S
 	s.notes.agent = agentNote
 	s.notes.urls = append([]schema.SessionURL(nil), urls...)
 	s.mu.Unlock()
-	s.publishNotesLocked(&humanNote)
+	s.commitNotesLocked(&humanNote)
 }
 
 // SyncExternalSkills restores persisted skill activation inventory onto a
@@ -310,7 +310,7 @@ func (s *Session) SyncExternalHumanNote(humanNote string) {
 	}
 	s.notesUpdateMu.Lock()
 	defer s.notesUpdateMu.Unlock()
-	s.publishNotesLocked(&humanNote)
+	s.commitNotesLocked(&humanNote)
 }
 
 // RunExternalURLRemove serializes an external AppWire URL removal against

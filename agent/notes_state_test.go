@@ -1,144 +1,116 @@
 package agent
 
 import (
-	"reflect"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
 )
 
-// notesStateOwner builds a Session whose notes owner is seeded from the
-// staged store the way NewSession seeds it, before any publisher runs.
-func notesStateOwner(t *testing.T) *Session {
-	t.Helper()
-	s := &Session{}
-	s.notes.agent = "committed agent note"
-	s.notes.urls = []schema.SessionURL{{ID: "u1", URL: "https://committed.test/a", Label: "a"}}
-	s.seedCommittedNotes()
-	return s
+// newNotesState seeds an owner the way a restored session does: a staged store
+// and the first published cut built from it.
+func newNotesState() *notesState {
+	humanNote := "committed human note"
+	n := &notesState{agent: "committed agent note", urls: []schema.SessionURL{{ID: "u1", URL: "https://committed.test/a"}}}
+	n.commit(n.staged(), &humanNote)
+	return n
 }
 
 // TestNotesStateReadersSeeThePriorCommittedCutWhileAChangeIsStaged pins the
-// owner's two halves: a mutator stages a value in the live store, and until
-// that mutator's save returns nil and it publishes, every reader still gets
-// the prior committed cut. A rollback restores the staged store without
-// touching what readers saw; a publish advances the whole cut at once.
+// owner's two halves: a mutator stages a value in the live store, and until it
+// commits after its save, every reader still gets the prior cut. A rollback
+// restores the staged store without touching what readers saw; a commit
+// advances the whole cut at once.
 func TestNotesStateReadersSeeThePriorCommittedCutWhileAChangeIsStaged(t *testing.T) {
-	s := notesStateOwner(t)
-	prior := readNotesProjectionCut(s)
-	if prior.agent != "committed agent note" {
-		t.Fatalf("seeded projection agent note = %q", prior.agent)
+	n := newNotesState()
+	prior := mustPublished(n, t)
+
+	n.agent = "tentative agent note"
+	n.urls = append(n.urls, schema.SessionURL{ID: "u2", URL: "https://tentative.test/b"})
+
+	if got := mustPublished(n, t); got.agent != prior.agent || len(got.urls) != 1 {
+		t.Errorf("snapshot while staged = %+v, want the prior cut %+v", got, prior)
 	}
 
-	// Stage a new agent note and link the way mutators do under mu, with the
-	// save still outstanding.
-	s.mu.Lock()
-	s.notes.agent = "tentative agent note"
-	s.notes.urls = append(s.notes.urls, schema.SessionURL{ID: "u2", URL: "https://tentative.test/b"})
-	s.mu.Unlock()
-
-	staged := readNotesProjectionCut(s)
-	if staged.agent != "committed agent note" || len(staged.urls) != 1 {
-		t.Errorf("projection while staged = %s, want the prior committed cut", staged)
-	}
-	if live := s.notes.committed.Load(); live.agent != "committed agent note" || len(live.urls) != 1 {
-		t.Errorf("committed cut while staged = %+v, want untouched", live)
+	n.agent = prior.agent
+	n.urls = n.urls[:len(n.urls)-1]
+	if got := mustPublished(n, t); got.agent != prior.agent || len(got.urls) != 1 {
+		t.Errorf("snapshot after rollback = %+v, want the prior cut %+v", got, prior)
 	}
 
-	// The save failed: roll the staged store back. Readers never moved.
-	s.mu.Lock()
-	s.notes.agent = prior.agent
-	s.notes.urls = s.notes.urls[:len(s.notes.urls)-1]
-	s.mu.Unlock()
-	if after := readNotesProjectionCut(s); !reflect.DeepEqual(after, prior) {
-		t.Errorf("projection after rollback = %s, want the prior cut %s", after, prior)
-	}
-
-	// A later mutation commits and publishes: the whole cut advances.
-	s.mu.Lock()
-	s.notes.agent = "next agent note"
-	s.mu.Unlock()
-	s.publishCommittedNotesLocked()
-	next := readNotesProjectionCut(s)
-	if next.agent != "next agent note" || next.human != prior.human || len(next.urls) != 1 || next.everProjected != prior.everProjected {
-		t.Errorf("projection after publish = %s, want the staged agent note published and the rest carried forward from %s", next, prior)
+	n.agent = "next agent note"
+	n.commit(n.staged(), nil)
+	got := mustPublished(n, t)
+	if got.agent != "next agent note" || got.human != prior.human || len(got.urls) != 1 || got.everProjected {
+		t.Errorf("snapshot after commit = %+v, want the staged agent note and the rest carried forward from %+v", got, prior)
 	}
 }
 
 // TestNotesStateLinksSnapshotIndependentlyOfNotes pins that the URL list is its
-// own ledger: a link change commits without touching either note, and each
-// published cut hands out its own copy of the list.
+// own ledger: a published copy is independent of the owner's list, and a link
+// change commits without touching either note.
 func TestNotesStateLinksSnapshotIndependentlyOfNotes(t *testing.T) {
-	s := notesStateOwner(t)
-
-	first := readNotesProjectionCut(s)
+	n := newNotesState()
+	first := mustPublished(n, t)
 	first.urls[0].URL = "https://mutated.test/x"
-	if stored := s.notes.committed.Load(); stored.urls[0].URL != "https://committed.test/a" {
-		t.Errorf("committed cut's URL list moved through a published copy: %s", formatNotesCutURLs(stored.urls))
+	if stored := mustPublished(n, t); stored.urls[0].URL != "https://committed.test/a" {
+		t.Errorf("committed URL list moved through a published copy: %s", formatNotesCutURLs(stored.urls))
 	}
 
-	s.mu.Lock()
-	s.notes.urls = nil
-	s.mu.Unlock()
-	s.publishCommittedNotesLocked()
-	after := readNotesProjectionCut(s)
+	n.urls = nil
+	n.commit(n.staged(), nil)
+	after := mustPublished(n, t)
 	if len(after.urls) != 0 {
-		t.Errorf("URL list after the removal published = %s, want empty", formatNotesCutURLs(after.urls))
+		t.Errorf("URL list after the removal committed = %s, want empty", formatNotesCutURLs(after.urls))
 	}
 	if after.agent != first.agent || after.everProjected != first.everProjected {
-		t.Errorf("projection after the link removal = %s, want the notes carried forward from %s", after, first)
+		t.Errorf("cut after the link removal = %+v, want the notes carried forward from %+v", after, first)
 	}
 }
 
 // TestNotesStatePublishesTheEverProjectedTransitionWithoutStagedValues stages
 // a note the way a mutator does before its save, then records the projection.
 // The ever-projected flag must reach readers while the staged note must not:
-// the transition publishes from the already committed cut, never from staging.
+// the transition advances only the flag on the committed cut.
 func TestNotesStatePublishesTheEverProjectedTransitionWithoutStagedValues(t *testing.T) {
-	s := notesStateOwner(t)
-	if s.notes.committed.Load().everProjected {
+	n := newNotesState()
+	if mustPublished(n, t).everProjected {
 		t.Fatal("seeded cut is already ever-projected")
 	}
 
-	s.mu.Lock()
-	s.notes.agent = "tentative agent note"
-	s.mu.Unlock()
-	s.maybeAppendNotesContext()
+	n.agent = "tentative agent note"
+	if !n.recordProjection("<shared-notes>\npopulated\n</shared-notes>") {
+		t.Error("first projection was not recorded")
+	}
+	n.publishProjected()
 
-	published := s.notes.committed.Load()
+	published := mustPublished(n, t)
 	if !published.everProjected {
-		t.Errorf("committed cut after the projection = %+v, want the ever-projected transition published", published)
+		t.Errorf("cut after the projection = %+v, want the ever-projected transition published", published)
 	}
 	if published.agent != "committed agent note" {
-		t.Errorf("committed cut carried the staged agent note %q, want the committed %q", published.agent, "committed agent note")
+		t.Errorf("cut carried the staged agent note %q, want the committed %q", published.agent, "committed agent note")
 	}
 }
 
 // TestNotesStateTransitionToEmptyStillProjects covers the cleared-marker rule at
 // the owner's boundary: once a populated store empties, the projection record
-// advances so the next projection re-emits instead of staying silent, and the
-// published cut reports the empty values with the flag still set.
+// advances so the next projection re-emits instead of staying silent.
 func TestNotesStateTransitionToEmptyStillProjects(t *testing.T) {
-	s := notesStateOwner(t)
-	s.maybeAppendNotesContext()
-	s.mu.Lock()
-	lastPopulated := s.notes.lastProjected
-	s.mu.Unlock()
-
-	s.mu.Lock()
-	s.notes.agent = ""
-	s.notes.urls = nil
-	s.mu.Unlock()
-	s.publishCommittedNotesLocked()
-	s.maybeAppendNotesContext()
-	s.mu.Lock()
-	lastEmpty := s.notes.lastProjected
-	s.mu.Unlock()
-	if lastEmpty == "" || lastEmpty == lastPopulated {
-		t.Errorf("projection record after the store emptied = %q, want the cleared marker recorded", lastEmpty)
+	n := newNotesState()
+	if !n.recordProjection("<shared-notes>\npopulated\n</shared-notes>") {
+		t.Fatal("populated projection was not recorded")
 	}
-	if cut := s.notes.committed.Load(); cut.agent != "" || len(cut.urls) != 0 || !cut.everProjected {
-		t.Errorf("committed cut after the store emptied = %+v, want empty values with the flag still set", cut)
+	n.publishProjected()
+	n.agent = ""
+	n.urls = nil
+	n.commit(n.staged(), nil)
+
+	if !n.recordProjection(notesClearedBlock) {
+		t.Error("projection after the store emptied stayed silent; want the cleared marker recorded")
+	}
+	cut := mustPublished(n, t)
+	if cut.agent != "" || len(cut.urls) != 0 || !cut.everProjected {
+		t.Errorf("cut after the store emptied = %+v, want empty values with the flag still set", cut)
 	}
 }
 
@@ -146,37 +118,57 @@ func TestNotesStateTransitionToEmptyStillProjects(t *testing.T) {
 // way a checkpoint does; the next projection appends again instead of staying
 // silent on state the model can no longer see.
 func TestNotesStateCompactionResetForcesTheNextProjection(t *testing.T) {
-	s := notesStateOwner(t)
-	s.maybeAppendNotesContext()
-	s.resetNotesProjectionAfterCompaction()
-	s.mu.Lock()
-	cleared := s.notes.lastProjected
-	s.mu.Unlock()
-	if cleared != "" {
-		t.Fatalf("projection record after compaction = %q, want cleared", cleared)
+	n := newNotesState()
+	block := "<shared-notes>\npopulated\n</shared-notes>"
+	if !n.recordProjection(block) {
+		t.Fatal("first projection was not recorded")
 	}
-	s.maybeAppendNotesContext()
-	s.mu.Lock()
-	reprojected := s.notes.lastProjected
-	s.mu.Unlock()
-	if reprojected == "" {
-		t.Error("projection after the compaction reset appended nothing")
+	if n.recordProjection(block) {
+		t.Fatal("unchanged projection appended again")
+	}
+
+	n.resetAfterCompaction()
+	if !n.recordProjection(block) {
+		t.Error("projection after the compaction reset stayed silent")
 	}
 }
 
-// TestNotesStatePublishCarriesTheHumanNoteForward pins that an agent-note or
-// link publish never disturbs the human note: it is carried from the
+// TestNotesStateCommitCarriesTheHumanNoteForward pins that an agent-note or
+// link commit never disturbs the human note: it is carried from the
 // previously published cut, because the mutation store alone writes it.
 func TestNotesStatePublishCarriesTheHumanNoteForward(t *testing.T) {
-	s := notesStateOwner(t)
-	human := "committed human note"
-	s.publishNotesLocked(&human)
-
-	s.mu.Lock()
-	s.notes.agent = "next agent note"
-	s.mu.Unlock()
-	s.publishCommittedNotesLocked()
-	if cut := s.notes.committed.Load(); cut.human != human {
-		t.Errorf("human note after an agent-note publish = %q, want %q carried forward", cut.human, human)
+	n := newNotesState()
+	n.agent = "next agent note"
+	n.commit(n.staged(), nil)
+	if got := mustPublished(n, t); got.human != "committed human note" {
+		t.Errorf("human note after an agent-note commit = %q, want carried forward", got.human)
 	}
+
+	n.commit(n.staged(), nil)
+	if got := mustPublished(n, t); got.human != "committed human note" {
+		t.Errorf("human note after an agent-note commit with no override = %q, want carried forward", got.human)
+	}
+}
+
+// TestNotesStateUnpublishedOwnerFallsBackToTheStagedStore pins the zero value:
+// a session that never published a cut reads its staged store and the caller's
+// human note, as every reader did before the cut existed.
+func TestNotesStateUnpublishedOwnerFallsBackToTheStagedStore(t *testing.T) {
+	n := &notesState{agent: "live agent note", urls: []schema.SessionURL{{ID: "u1", URL: "https://live.test/a"}}, everProjected: true, lastProjected: "x"}
+	if cut, ok := n.snapshot(); ok {
+		t.Errorf("unpublished snapshot = %+v, want no committed cut", cut)
+	}
+	if staged := n.staged(); staged.agent != "live agent note" || !staged.everProjected {
+		t.Errorf("staged store = %+v, want the seeded values", staged)
+	}
+}
+
+// mustPublished reads the owner's committed cut, failing when none exists.
+func mustPublished(n *notesState, t *testing.T) committedNotesState {
+	t.Helper()
+	cut, ok := n.snapshot()
+	if !ok {
+		t.Fatal("no committed cut published")
+	}
+	return cut
 }
