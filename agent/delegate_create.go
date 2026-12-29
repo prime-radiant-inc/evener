@@ -383,11 +383,7 @@ func (s *Session) delegateActor(ctx context.Context) (delegateActor, error) {
 // wait past Stop cancelling the turn. An expired probe answers "unknown", which
 // keeps the names eligible and lets the spawn proceed.
 func (s *Session) delegateEffectiveToolNameCeiling(ctx context.Context, selection subagentModelSelection, args delegateArgs, isolationName string) (ceiling, reachabilityExcluded []string) {
-	ceiling, reachabilityExcluded = s.subagentToolNameCeilingAndExcluded(ctx, selection.agent, args.grantsDelegation(), isolationName)
-	if len(args.Tools) > 0 {
-		ceiling = s.narrowSubagentToolCeiling(ceiling, args.Tools)
-	}
-	return ceiling, reachabilityExcluded
+	return s.subagentToolNameCeilingAndExcluded(ctx, selection.agent, args.grantsDelegation(), isolationName, args.Tools)
 }
 
 func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, brief, isolationName string, requestedSandbox *sandbox.SandboxPolicy, selection subagentModelSelection, toolNameCeiling []string) (delegatestore.Descriptor, identifier.Project, error) {

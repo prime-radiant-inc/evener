@@ -531,7 +531,7 @@ func (s *Session) subagentToolNameCeilingFromRegistered(registered map[string]bo
 // workspace the session has since left, can only fail to exclude a name in the
 // ceiling IT records. It cannot erase a newer verdict, because there is no
 // shared verdict to erase.
-func (s *Session) subagentToolNameCeilingAndExcluded(ctx context.Context, agent *plugin.Agent, canDelegate bool, isolationName string) (ceiling, excluded []string) {
+func (s *Session) subagentToolNameCeilingAndExcluded(ctx context.Context, agent *plugin.Agent, canDelegate bool, isolationName string, requested []string) (ceiling, excluded []string) {
 	excludeCLIMCP := s.probeExclusionForSpawn(ctx, isolationName)
 	var registered map[string]bool
 	if s.reg != nil {
@@ -539,6 +539,8 @@ func (s *Session) subagentToolNameCeilingAndExcluded(ctx context.Context, agent 
 	}
 	allTools, allowedTools, deniedTools := baseSubagentToolPolicy(agent, canDelegate)
 	ceiling = delegateToolNameCeilingFromRegistered(s.registeredWithOneShotOmitted(registered), s.reg, s.resultToolName(), allTools, allowedTools, deniedTools, canDelegate, isolationName)
+	// Only granted names may be recorded for recovery on a later resume.
+	ceiling = s.narrowSubagentToolCeiling(ceiling, requested)
 	kept := s.removeChildUnreachableTools(ceiling, isolationName, excludeCLIMCP)
 	if s.cfg.TurnEndsProcess {
 		kept = removeStrings(kept, oneShotCeremonyToolNames)
