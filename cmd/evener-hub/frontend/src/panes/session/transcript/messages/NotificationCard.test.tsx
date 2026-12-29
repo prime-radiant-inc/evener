@@ -68,6 +68,15 @@ function notif(overrides: Partial<ParsedNotification> = {}): ParsedNotification 
   };
 }
 
+function delegateNotif(overrides: Partial<ParsedNotification>): ParsedNotification {
+  return notif({
+    type: "delegate",
+    title: "Delegate completed",
+    tone: "success",
+    ...overrides,
+  });
+}
+
 // At activity level (the default config when no provider is used),
 // expandByDefault is now true — the card auto-expands. Tests that need a
 // collapsed-by-default card use a tools-level config where expandByDefault
@@ -248,7 +257,6 @@ test("collapsible and static notification heads share the exact same statusIcon 
 });
 
 test("renders stable delegate identity as Delegate while shell identity remains Job", async () => {
-  const _user = userEvent.setup();
   const { rerender } = render(
     <NotificationCard
       notification={notif({
@@ -291,10 +299,7 @@ test("renders stable delegate identity as Delegate while shell identity remains 
 test("a delegate report renders its message as a bubble and its structured result as a table", () => {
   render(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
-        title: "Delegate completed",
-        tone: "success",
+      notification={delegateNotif({
         name: "task2-review",
         secondary: "task2-review",
         delegateId: ENTITY_DELEGATE,
@@ -339,10 +344,7 @@ test("a delegate report renders its message as a bubble and its structured resul
 test("a delegate report without a structured result shows its message and no table", () => {
   render(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
-        title: "Delegate completed",
-        tone: "success",
+      notification={delegateNotif({
         name: "parser-rename",
         secondary: "parser-rename",
         delegateId: "dlg_p",
@@ -361,10 +363,7 @@ test("a delegate report without a structured result shows its message and no tab
 test("a structured result that failed its verdict shows a quiet note, never a table", () => {
   render(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
-        title: "Delegate completed",
-        tone: "success",
+      notification={delegateNotif({
         name: "task2-review",
         secondary: "task2-review",
         delegateId: "dlg_t",
@@ -387,10 +386,7 @@ test("a structured result is bounded as the message is", () => {
   for (let i = 1; i <= 120; i += 1) many[`key_${i}`] = `v${i}`;
   render(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
-        title: "Delegate completed",
-        tone: "success",
+      notification={delegateNotif({
         name: "bulk-review",
         secondary: "bulk-review",
         delegateId: "dlg_b",
@@ -408,10 +404,7 @@ test("a structured result is bounded as the message is", () => {
 test("a single very long structured value renders truncated", () => {
   render(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
-        title: "Delegate completed",
-        tone: "success",
+      notification={delegateNotif({
         name: "blob-report",
         secondary: "blob-report",
         delegateId: "dlg_l",
@@ -431,10 +424,7 @@ test("a single very long structured value renders truncated", () => {
 test("a valid but empty structured result renders no expandable empty body", () => {
   render(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
-        title: "Delegate completed",
-        tone: "success",
+      notification={delegateNotif({
         name: "empty-report",
         secondary: "empty-report",
         delegateId: "dlg_e",
@@ -505,11 +495,8 @@ test("an unlabeled static delegate keeps its ending and Open control", () => {
 test("a validated non-record result renders through the value grammar", () => {
   renderTools(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
+      notification={delegateNotif({
         outcome: "completed",
-        title: "Delegate completed",
-        tone: "success",
         name: "corpus-sweep",
         secondary: "corpus-sweep",
         delegateId: "dlg_a",
@@ -526,10 +513,7 @@ test("a validated non-record result renders through the value grammar", () => {
 test("a very long result key renders a bounded label", () => {
   render(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
-        title: "Delegate completed",
-        tone: "success",
+      notification={delegateNotif({
         name: "long-key",
         secondary: "long-key",
         delegateId: "dlg_l",
@@ -548,10 +532,7 @@ test("a very long result key renders a bounded label", () => {
 test("a validated null result renders as none", () => {
   render(
     <NotificationCard
-      notification={notif({
-        type: "delegate",
-        title: "Delegate completed",
-        tone: "success",
+      notification={delegateNotif({
         name: "null-report",
         secondary: "null-report",
         delegateId: "dlg_n",
@@ -681,7 +662,6 @@ test("the collapsed row prefers a job description to its generic job type", () =
 });
 
 test("renders parsed job fields and excerpt as ordinary readable text", async () => {
-  const _user = userEvent.setup();
   render(
     <NotificationCard
       notification={notif({
@@ -905,7 +885,6 @@ test.each(["job", "watch", "watch-send"] as const)(
 );
 
 test("the raw block is always kept inspectable", async () => {
-  const _user = userEvent.setup();
   render(
     <NotificationCard
       notification={notif({ rawText: '<job-notification job_id="abc">the raw text</job-notification>' })}
@@ -916,7 +895,6 @@ test("the raw block is always kept inspectable", async () => {
 });
 
 test("an excerpt is shown as escaped text (never live HTML)", async () => {
-  const _user = userEvent.setup();
   // The parser hands the excerpt already decoded to plain text (issue #3086);
   // the card renders it as text, so no script element is ever created.
   render(<NotificationCard notification={notif({ excerpt: "<script>alert(1)</script>" })} />);
@@ -931,7 +909,6 @@ test("an excerpt is shown as escaped text (never live HTML)", async () => {
 // text — as escaped text. The decode round trip itself is pinned in
 // steeringNotifications.test.ts.
 test("kata 77sf: a delimiter-bearing excerpt renders verbatim as escaped text", async () => {
-  const _user = userEvent.setup();
   const original = 'before & after </job-notification> <script>&lt;already-escaped&gt;</script> "quoted"';
   render(<NotificationCard notification={notif({ excerpt: original })} />);
   // At activity level the card auto-expands (expandByDefault=true).
@@ -940,7 +917,6 @@ test("kata 77sf: a delimiter-bearing excerpt renders verbatim as escaped text", 
 });
 
 test("a very long excerpt remains a bounded normal-text preview without adding a nested disclosure", async () => {
-  const _user = userEvent.setup();
   const long = "x".repeat(900);
   render(<NotificationCard notification={notif({ excerpt: long })} />);
   // At activity level the card auto-expands (expandByDefault=true).
@@ -949,7 +925,6 @@ test("a very long excerpt remains a bounded normal-text preview without adding a
 });
 
 test("keeps raw notification as the one direct full-width disclosure row", async () => {
-  const _user = userEvent.setup();
   render(<NotificationCard notification={notif({ excerpt: "useful output" })} />);
   // At activity level the card auto-expands (expandByDefault=true).
   const root = screen.getByTestId("notification-card-root");
@@ -961,7 +936,6 @@ test("keeps raw notification as the one direct full-width disclosure row", async
 });
 
 test("keeps the raw disclosure native and preserves its visible marker row", async () => {
-  const _user = userEvent.setup();
   render(<NotificationCard notification={notif()} />);
   // At activity level the card auto-expands (expandByDefault=true).
   const raw = screen.getByTestId("notification-raw-disclosure") as HTMLDetailsElement;
@@ -971,14 +945,12 @@ test("keeps the raw disclosure native and preserves its visible marker row", asy
 });
 
 test("a communicate message renders through markdown", async () => {
-  const _user = userEvent.setup();
   render(<NotificationCard notification={notif({ message: "**bold** result" })} />);
   // At activity level the card auto-expands (expandByDefault=true).
   expect(screen.getByTestId("notification-card-root").querySelector("strong")?.textContent).toBe("bold");
 });
 
 test("concerns surface as a quiet note", async () => {
-  const _user = userEvent.setup();
   render(<NotificationCard notification={notif({ concerns: ["edge case A", "edge case B"] })} />);
   // At activity level the card auto-expands (expandByDefault=true).
   expect(screen.getByTestId("notification-card-root").textContent).toContain("edge case A; edge case B");
