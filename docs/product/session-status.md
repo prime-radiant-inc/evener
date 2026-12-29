@@ -163,9 +163,9 @@ still interrupt that wait. Changing preferences never replays
 the last event.
 
 The [leader tab](../../cmd/evener-hub/frontend/src/notifications/leader.ts)
-holds the `evener-hub-os-leader` Web Lock for its lifetime. Followers
-try once. Reload a remaining tab after closing the leader. If the
-API is missing or the request throws or rejects, each affected tab
+holds the `evener-hub-os-leader` Web Lock for its lifetime. Other tabs queue for the lock.
+When the leader closes, the next waiting tab takes over automatically.
+If the API is missing or the request throws or rejects, each affected tab
 can alert. The leader skips sound and desktop alerts while focused.
 A desktop alert also requires browser permission.
 

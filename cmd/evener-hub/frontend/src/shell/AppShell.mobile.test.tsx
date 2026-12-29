@@ -26,6 +26,7 @@ import { initTranscriptDisplay } from "../stores/transcriptDisplay";
 import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import { AppShell } from "./AppShell";
 import { activitySidebarStore } from "./activitybar/activitySidebarStore";
+import { openActivityJob } from "./activitybar/openActivityJob";
 import {
   findShellLandmark,
   installLocation,
@@ -628,6 +629,26 @@ test("Opening the conversation retains focused child on desktop until explicit n
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:next" }));
   expect(workspaceStore.getState().focusedPaneId).toBe(workspaceStore.getState().mainPane()?.id);
   expect(paneFor("local:child")).toBeUndefined();
+});
+
+test("Forward returns to the job opened in Overview after Back visits the owner", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  installMobileViewport();
+  window.history.pushState({}, "", "/s/local:owner");
+  installLocationForRoute("local:owner");
+  render(<AppShell client={navClient()} />);
+  await screen.findByText(/loading transcript/i);
+  const owner = paneFor("local:owner");
+  act(() => activitySidebarStore.getState().openFor("local:owner", "jobs"));
+  await screen.findByRole("button", { name: "Hide Overview" });
+  act(() => openActivityJob("job:run", "local:owner"));
+  const log = paneFor("job:run");
+  expect(log).toBeDefined();
+  expect(workspaceStore.getState().focusedPaneId).toBe(log?.id);
+  window.history.back();
+  await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(owner?.id));
+  window.history.forward();
+  await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(log?.id));
 });
 
 test("Back to an owner-backed job entry does not route straight through it to the session", async () => {

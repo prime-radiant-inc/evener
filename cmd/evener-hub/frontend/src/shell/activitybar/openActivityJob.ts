@@ -17,8 +17,12 @@ export function openActivityJob(ref: string, owner: string) {
   openTranscript(ref, owner);
   const log = workspaceStore.getState().focusedPaneId;
   if (!previous || !log || log === origin || window.history.state?.[OVERVIEW_HISTORY_KEY] !== previous) return;
-  const marker = `job:${previous}`;
+  const marker = `job:${log}`;
   window.history.replaceState({ ...window.history.state, [OVERVIEW_HISTORY_KEY]: marker }, "");
+  watchJobReturn(log, origin, marker);
+}
+
+export function watchJobReturn(log: string, origin: string | null, marker: string) {
   // Native Back already consumed the entry. Toolbar Back moves focus first,
   // so consume it here only when returning directly to the invoking session.
   const unsubscribe = workspaceStore.subscribe(({ focusedPaneId }) => {

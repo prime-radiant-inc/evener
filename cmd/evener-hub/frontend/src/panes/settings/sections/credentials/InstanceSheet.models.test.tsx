@@ -490,9 +490,10 @@ describe("per-model summary rows and drill-in editor", () => {
     await user.click(screen.getByRole("button", { name: "high" }));
     expect(save.disabled).toBe(false);
     await user.selectOptions(screen.getByLabelText("Reasoning"), "false");
-    expect(save.disabled).toBe(true);
+    expect(save.disabled).toBe(false);
     await user.selectOptions(screen.getByLabelText("Reasoning"), "true");
     expect(save.disabled).toBe(false);
+    expect((screen.getByLabelText("Default effort") as HTMLSelectElement).value).toBe("high");
     await user.type(alias, "missing");
     await user.click(save);
     await waitFor(() => expect(document.querySelector('[data-reason="save-failed"]')).toBeTruthy());

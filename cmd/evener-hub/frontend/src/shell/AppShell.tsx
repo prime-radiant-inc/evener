@@ -44,6 +44,7 @@ import { acquireSessionActivity, sessionActivitySnapshot } from "../stores/sessi
 import { syncSettingsHostToRoute } from "../stores/settingsHost";
 import { initTranscriptDisplay, transcriptDisplayStore, useTranscriptDisplayStore } from "../stores/transcriptDisplay";
 import { ActivitySidebar } from "./activitybar/ActivitySidebar";
+import { watchJobReturn } from "./activitybar/openActivityJob";
 import {
   currentAttentionEntryToken,
   restoreCurrentAttentionEntry,
@@ -212,6 +213,14 @@ function usePathname(interactiveNavigation: MutableRefObject<string | null>): re
       const marker = window.history.state?.[OVERVIEW_HISTORY_KEY];
       if (typeof marker === "string" && marker.startsWith("job:")) {
         const { panes, focusedPaneId } = workspaceStore.getState();
+        const target = presentedPanes(panes).find((pane) => pane.id === marker.slice("job:".length));
+        if (target && jobLogOwnerRef(target)) {
+          if (target.id !== focusedPaneId) {
+            workspaceStore.getState().focusPane(target.id);
+            watchJobReturn(target.id, focusedPaneId, marker);
+          }
+          return;
+        }
         if (jobLogOwnerRef(panes.find((pane) => pane.id === focusedPaneId))) return;
       }
       // Every route reached through history - an app navigation, the rail, a
