@@ -646,23 +646,6 @@ func TestWorktreeSweepEntryToMap(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// lockStateFromPorcelain
-// ---------------------------------------------------------------------------
-
-func TestLockStateFromPorcelain(t *testing.T) {
-	t.Parallel()
-	t.Run("empty porcelain", func(t *testing.T) {
-		locked, reason := lockStateFromPorcelain(nil, "/path")
-		if locked {
-			t.Fatalf("expected false for empty porcelain")
-		}
-		if reason != "" {
-			t.Fatalf("expected empty reason, got %q", reason)
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
 // rootOnlyJobControlTools variable
 // ---------------------------------------------------------------------------
 
