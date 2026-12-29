@@ -310,6 +310,26 @@ func (v *View) MarkStale(scope string) {
 	}
 }
 
+// ReusableFlight returns the read to keep at this boundary and whether its
+// result is ready. Even a stale read occupies its slot until the worker stops.
+// A fresh late result stays available until Settle consumes it.
+func (v *View) ReusableFlight(scope string) (flight *IndexFlight, ready bool) {
+	flight, ok := v.Flight(scope)
+	if !ok {
+		return nil, false
+	}
+	select {
+	case <-flight.Done:
+		if flight.Stale {
+			v.DropFlight(scope)
+			return nil, false
+		}
+		return flight, true
+	default:
+		return flight, false
+	}
+}
+
 // Settle takes what a boundary may publish from the scope's flight: a
 // completed fresh read's projection and page records, which leaves the slot
 // and reports observed; a completed stale read is discarded. A read still
@@ -317,20 +337,11 @@ func (v *View) MarkStale(scope string) {
 // unavailable projection and no records, never a degraded result presented
 // as freshly read.
 func (v *View) Settle(scope string) (p Projection, pages map[string]PageRecord, observed bool) {
-	unavailable := Projection{Scope: scope, Status: "unavailable"}
-	flight := v.flights[scope]
-	if flight == nil {
-		return unavailable, nil, false
+	flight, ready := v.ReusableFlight(scope)
+	if !ready {
+		return Projection{Scope: scope, Status: "unavailable"}, nil, false
 	}
-	select {
-	case <-flight.Done:
-	default:
-		return unavailable, nil, false
-	}
-	delete(v.flights, scope)
-	if flight.Stale {
-		return unavailable, nil, false
-	}
+	v.DropFlight(scope)
 	return flight.Projection, flight.Pages, true
 }
 

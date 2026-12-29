@@ -73,6 +73,9 @@ func TestStaleReadsNeverSupersedeTheOwnWriteOrCompaction(t *testing.T) {
 	if !flight.Stale {
 		t.Fatal("own write left the earlier read fresh")
 	}
+	if got, ready := v.ReusableFlight(scope); got != flight || ready {
+		t.Fatal("stale read must hold its slot while running")
+	}
 	flight.Projection = current(scope, index(line("a.md", "stale")))
 	close(flight.Done)
 	if p, pages, observed := v.Settle(scope); observed || p.Status != "unavailable" || pages != nil {
@@ -126,6 +129,16 @@ func TestStaleReadsNeverSupersedeTheOwnWriteOrCompaction(t *testing.T) {
 	if _, _, observed := v.Settle("project"); observed {
 		t.Fatalf("a revoked scope's read published %+v", p)
 	}
+
+	// A stale result arriving between boundaries must allow a new read.
+	completedFlight(v, scope, current(scope, index(a)), nil)
+	v.ResetAfterCompaction()
+	if got, ready := v.ReusableFlight(scope); got != nil || ready {
+		t.Fatal("completed stale read prevented a fresh read")
+	}
+	if _, ok := v.Flight(scope); ok {
+		t.Fatal("completed stale read still occupies the slot")
+	}
 }
 
 // A running flight keeps its slot and projects nothing; the next boundary
@@ -145,6 +158,9 @@ func TestRunningFlightKeepsItsSlotUntilDone(t *testing.T) {
 	pages := map[string]PageRecord{"x.md": {Sum: sha256.Sum256([]byte("x"))}}
 	flight.Projection, flight.Pages = p, pages
 	close(flight.Done)
+	if got, ready := v.ReusableFlight(scope); got != flight || !ready {
+		t.Fatal("late fresh result was unavailable at the next boundary")
+	}
 	got, gotPages, observed := v.Settle(scope)
 	if !observed || got != p || !maps.Equal(gotPages, pages) {
 		t.Fatalf("completed flight published %+v %v", got, gotPages)

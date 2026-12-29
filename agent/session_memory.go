@@ -454,12 +454,11 @@ func (s *Session) recordOwnMemoryWrite(env *execenv.LocalExecutionEnvironment, s
 	adopt := s.memoryView.OwnWriteAdoptsBaseline(scope) && memorypages.IsPagePath(listed)
 	tracked := s.memoryView.Tracks(scope, file)
 	if !adopt && !tracked {
-		s.memoryView.RecordOwnIndex(scope, false, listed, "", nil)
-	}
-	s.memoryMu.Unlock()
-	if !adopt && !tracked {
+		s.memoryView.MarkStale(scope)
+		s.memoryMu.Unlock()
 		return
 	}
+	s.memoryMu.Unlock()
 	// ioErr is the pre-I/O hook refusing the read, which forgets what the
 	// session knew; a failed read itself is judged like any page read.
 	var raw []byte
@@ -509,19 +508,9 @@ func (s *Session) memoryFlight(scope string, pages []string) *memoryview.IndexFl
 		s.memoryMu.Unlock()
 		return nil
 	}
-	if flight, ok := s.memoryView.Flight(scope); ok {
-		select {
-		case <-flight.Done:
-			if !flight.Stale {
-				// A late read that has since completed is published now.
-				s.memoryMu.Unlock()
-				return flight
-			}
-			s.memoryView.DropFlight(scope)
-		default:
-			s.memoryMu.Unlock()
-			return flight
-		}
+	if flight, _ := s.memoryView.ReusableFlight(scope); flight != nil {
+		s.memoryMu.Unlock()
+		return flight
 	}
 	flight := s.memoryView.StartFlight(scope)
 	s.memoryMu.Unlock()
@@ -597,7 +586,6 @@ func (s *Session) restoreMemoryProjection(history []schema.Turn) {
 		return
 	}
 	var observed []string
-	seen := make(map[string]bool)
 	for _, turn := range history {
 		if len(observed) == len(memoryScopes) {
 			break
@@ -607,8 +595,7 @@ func (s *Session) restoreMemoryProjection(history []schema.Turn) {
 		}
 		sections, _ := apptranscript.ParseMemoryContext(turn.Message.Text())
 		for _, section := range sections {
-			if section.Index != nil && slices.Contains(memoryScopes, section.Scope) && !seen[section.Scope] {
-				seen[section.Scope] = true
+			if section.Index != nil && slices.Contains(memoryScopes, section.Scope) && !slices.Contains(observed, section.Scope) {
 				observed = append(observed, section.Scope)
 			}
 		}

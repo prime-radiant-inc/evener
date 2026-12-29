@@ -92,12 +92,9 @@ func (n *notesState) publishProjected() {
 // It takes no lock: readers load the published cut alone.
 func (n *notesState) snapshot() (committedNotesState, bool) {
 	if published := n.committed.Load(); published != nil {
-		return committedNotesState{
-			human:         published.human,
-			agent:         published.agent,
-			urls:          append([]schema.SessionURL(nil), published.urls...),
-			everProjected: published.everProjected,
-		}, true
+		cut := *published
+		cut.urls = append([]schema.SessionURL(nil), published.urls...)
+		return cut, true
 	}
 	return committedNotesState{}, false
 }
