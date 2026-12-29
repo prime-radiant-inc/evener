@@ -64,7 +64,6 @@ func TestHubIntegrationRunMatchesBudget(t *testing.T) {
 		"TestValidateDeployBinaryAcceptsAGenuineEvenerArtifact":              30,
 		"TestDaemonRetirementProcessAdmittedWorkResetsInterval":              30,
 		"TestDaemonRetirementProcessDirectPositiveExits":                     30,
-		"TestDaemonRetirementProcessDirectZeroStaysResident":                 30,
 		"TestDaemonRetirementProcessHelperExitsWithItsFixture":               30,
 		"TestDaemonRetirementProcessHubZeroStaysResident":                    30,
 		"TestDaemonRetirementProcessReadsDoNotResetInterval":                 30,
