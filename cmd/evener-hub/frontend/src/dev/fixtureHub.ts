@@ -13,11 +13,12 @@ import type {
   Source,
   TaskListResponse,
   Thread,
+  ThreadItem,
   ThreadReadResponse,
   Turn,
   TurnStartParams,
 } from "@evener/appwire-client";
-import { APPWIRE_PROTOCOL_VERSION, METHOD_NAMES } from "@evener/appwire-client";
+import { APPWIRE_PROTOCOL_VERSION, METHOD_NAMES, sameJsonValue } from "@evener/appwire-client";
 import { FakeClient, failing } from "@evener/appwire-client/testing/fakeClient";
 import { wireSnapshot } from "@evener/appwire-client/testing/navigation";
 import { navigationInvalidatedNotification } from "@evener/appwire-client/testing/notifications";
@@ -99,6 +100,12 @@ export class FixtureClient extends FakeClient {
   }
 }
 
+function sameItemBody(held: ThreadItem, incoming: ThreadItem): boolean {
+  const { version: _heldVersion, ...heldBody } = held;
+  const { version: _incomingVersion, ...incomingBody } = incoming;
+  return sameJsonValue(heldBody, incomingBody);
+}
+
 export function createFixtureHub(world: FixtureWorld): FixtureHub {
   const client = new FixtureClient("ready");
   const { threads, summaries, parentRefs, project, unsupported } = world;
@@ -116,6 +123,11 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
   const applied = new Map<string, { turn: Turn; receipt: MutationReceipt }>();
   let serial = 0;
   let historyLength = 1;
+  // Reads and live frames share one history identity, so versioned updates
+  // merge instead of tripping the client's replacement recovery.
+  const bootGeneration = "1";
+  const epoch = 1;
+  const incarnation = "inc-1";
   // Recorded history is versioned, and a later turn sorts after an earlier one
   // only when both are.
   for (const { thread } of threads.values()) {
@@ -130,7 +142,12 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
     if (!result) throw new Error(`Unknown fixture thread: ${ref}`);
     return result;
   };
-  const read = (ref?: string) => structuredClone(held(ref));
+  const read = (ref?: string): ThreadReadResponse => ({
+    ...structuredClone(held(ref)),
+    bootGeneration,
+    epoch,
+    snapshot: { incarnation, length: historyLength },
+  });
   client.scriptHandshake({
     serverInfo: { name: world.serverName, version: world.version },
     protocolVersion: APPWIRE_PROTOCOL_VERSION,
@@ -337,25 +354,34 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
       summary.updated_at = new Date(updatedAt).toISOString();
       // Every frame outranks the one before it, as recorded history does.
       const version = ++historyLength;
+      const turns = thread.turns ?? [];
+      const heldTurn = turns.find((existing) => existing.id === turn.id);
+      const heldItems = new Map((heldTurn?.items ?? []).map((item) => [item.id, item]));
+      // Unchanged items keep their held versions; only changed rows are reissued.
+      const changedItems: ThreadItem[] = [];
+      const versionedItems = turn.items?.map((item) => {
+        const previous = heldItems.get(item.id);
+        if (previous && sameItemBody(previous, item)) return previous;
+        const next = { ...item, version };
+        changedItems.push(next);
+        return next;
+      });
       const versioned: Turn = {
         ...turn,
         version,
-        items: turn.items?.map((item) => ({ ...item, version })),
+        items: versionedItems,
       };
-      const turns = thread.turns ?? [];
-      thread.turns = turns.some((held) => held.id === turn.id)
-        ? turns.map((held) => (held.id === turn.id ? versioned : held))
-        : [...turns, versioned];
+      thread.turns = heldTurn ? turns.map((held) => (held.id === turn.id ? versioned : held)) : [...turns, versioned];
       client.emitNotification({
         method: "history/updated",
         params: {
           ref,
           threadId: thread.id,
-          bootGeneration: "1",
-          epoch: 1,
-          snapshot: { incarnation: "inc-1", length: version },
+          bootGeneration,
+          epoch,
+          snapshot: { incarnation, length: version },
           turns: [{ ...versioned, items: [] }],
-          items: versioned.items ?? [],
+          items: changedItems,
         },
       });
       if (change) {
@@ -364,7 +390,7 @@ export function createFixtureHub(world: FixtureWorld): FixtureHub {
         thread.status = { type: summary.state === "active" ? "active" : "idle" };
         client.emitNotification({
           method: "thread/status/changed",
-          params: { ref, threadId: thread.id, status: thread.status },
+          params: { ref, threadId: thread.id, status: thread.status, askPending: thread.evener.askPending },
         });
       }
       publishNavigation();
