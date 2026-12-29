@@ -14,7 +14,9 @@ The owner stores a bare `html-apps.git` alongside the project's sessions directo
 
 When a human Aside inherits an eligible parent’s prompt, its first-message skill picker includes the `building-html-apps` guide. CLI `--resume-with` forks, unattended sessions and delegates remain ineligible.
 
-A human fork, including an Aside, pins the displays in its transcript and seeds editable files under their recorded names, including leading spaces, before publishing the child metadata. The newest compatible draft wins when paths collide on the child filesystem, including names that differ only in case on a case-insensitive volume. Every retained display stays pinned. One-shot CLI `--resume-with` forks keep read-only pins for recorded displays and create no drafts. A relative `--state-dir` selects the same store for `--resume-with` and for cleanup if launch fails. Normal resume does not reseed a directory.
+A human fork, including an Aside, pins the displays in its transcript and seeds editable files under their recorded names, including leading spaces, before publishing the child metadata. The newest compatible draft wins when paths collide on the child filesystem, including names that differ only in case on a case-insensitive volume. Every retained display stays pinned. Normal resume does not reseed a directory.
+
+The one-shot CLI reserves a fresh `--resume-with` child before publishing its transcript and read-only display pins. It creates no drafts. If launch fails, the CLI can remove only its own child and pins while it still holds the reservation. A relative `--state-dir` selects the same store for creation and cleanup.
 
 A delegate that inherits a display through `fork_context` gets its own read-only pin. It can show that version and pass it to an Aside even after the parent is deleted. Inheriting the display gives the delegate neither editable files nor authoring tools.
 
