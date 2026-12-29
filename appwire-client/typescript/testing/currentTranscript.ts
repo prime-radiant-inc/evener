@@ -7,7 +7,6 @@ export function currentRead(ref: string): ThreadReadResponse {
     bootGeneration: "1",
     epoch: 1,
     snapshot: { incarnation: "inc-1", length: 40 },
-    requestGeneration: 1,
     olderCursor: "older-40",
     overlay: [
       {
