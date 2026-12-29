@@ -186,6 +186,69 @@ func TestCompactAt_ModelCompactionThresholdGovernsNudgeElicitationAndPrecedence(
 	}
 }
 
+// TestCompactAt_OverrideWarningNamesEffectiveSource pins issue #9362: when
+func TestCompactAt_OverrideWarningNamesEffectiveSource(t *testing.T) {
+	t.Parallel()
+	rowProf := withModelCompactionThreshold(NewOpenAIProfile("gpt-5.2"), 1_000_000, 900_000)
+	noRowProf := withModelCompactionThreshold(NewOpenAIProfile("gpt-5.2"), 1_000_000, 0)
+	for _, tc := range []struct {
+		name       string
+		prof       *provider.Profile
+		percent    int
+		wantSource string
+		wantText   []string
+	}{
+		{name: "session overrides row", prof: rowProf, percent: 70, wantSource: "session",
+			wantText: []string{"700000", "compact_at_percent", "900000", "model row"}},
+		{name: "row overrides session", prof: rowProf, percent: 95, wantSource: "model row",
+			wantText: []string{"900000", "compact_at_percent", "950000", "model row"}},
+		{name: "settings agree", prof: rowProf, percent: 90, wantSource: "model row"},
+		{name: "only the row", prof: rowProf, percent: 0, wantSource: "model row"},
+		{name: "only the session percent", prof: noRowProf, percent: 70},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newSession(t,
+				withProfile(tc.prof),
+				withConfig(SessionConfig{MaxSubagentDepth: 1, StateDir: t.TempDir(), CompactAtPercent: tc.percent}),
+			)
+			defer s.Close()
+			metrics, _ := s.ContextStatus()
+			if metrics.CompactionThresholdSource != tc.wantSource {
+				t.Fatalf("ContextStatus.CompactionThresholdSource = %q, want %q", metrics.CompactionThresholdSource, tc.wantSource)
+			}
+			var warnings []string
+			for {
+				select {
+				case ev := <-s.Events():
+					if w, ok := ev.Data.(events.WarningData); ok && strings.Contains(w.Message, "compaction threshold") {
+						warnings = append(warnings, w.Message)
+					}
+				default:
+					goto drained
+				}
+			}
+		drained:
+			if len(tc.wantText) == 0 {
+				if len(warnings) != 0 {
+					t.Fatalf("startup emitted %d compaction-threshold warnings, want none: %q", len(warnings), warnings)
+				}
+				return
+			}
+			if len(warnings) != 1 {
+				t.Fatalf("startup emitted %d compaction-threshold warnings, want exactly one: %q", len(warnings), warnings)
+			}
+			for _, text := range tc.wantText {
+				if !strings.Contains(warnings[0], text) {
+					t.Errorf("warning %q lacks %q", warnings[0], text)
+				}
+			}
+			if !strings.Contains(warnings[0], "overrides") {
+				t.Errorf("warning %q does not name the overridden setting", warnings[0])
+			}
+		})
+	}
+}
+
 func TestCompactAt_UnknownWindowWithCompactionThresholdParity(t *testing.T) {
 	unknownWithThreshold := withModelCompactionThreshold(newOpenAICompatProfile("gw", "deepseek-4.1-flash", 0), 0, 250_000)
 	resolver := func(ref string) (*provider.Profile, error) {

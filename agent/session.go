@@ -1068,6 +1068,12 @@ type Session struct {
 	// pendingInstructionWarnings holds the construction-time diagnostic that
 	// instruction docs overflowed their budget, until SESSION_START releases it.
 	pendingInstructionWarnings []events.WarningData
+	// pendingCompactionWarnings holds the construction-time diagnostic that
+	// the session's compact_at_percent and the model row's
+	// compaction_threshold disagree, naming the effective one, until
+	// SESSION_START releases it. A config diagnostic, so it does not run the
+	// Notification hook.
+	pendingCompactionWarnings []events.WarningData
 	// pendingTranscriptWarnings holds construction-time warnings that are
 	// genuine and model-facing (transcript creation failing open in NewSession,
 	// a held SessionStart-hook turn failing to flush in attachTranscript, and

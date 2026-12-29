@@ -234,6 +234,10 @@ type inspectView struct {
 	ContextWindowVerified bool           `json:"context_window_verified"`
 	PrunedFields          []string       `json:"pruned_fields"`
 	Request               inspectRequest `json:"request"`
+	// CompactionThresholdNote is set when the row declares
+	// compaction_threshold: a session-level compact_at_percent below it
+	// takes precedence, so the row is not always the effective trigger.
+	CompactionThresholdNote string `json:"compaction_threshold_note,omitempty"`
 }
 
 // maskedHeaders are the plain `headers` entries inspect masks: a literal
@@ -310,6 +314,9 @@ func runModelsInspect(args []string, stdout, stderr io.Writer) error {
 			Auth:    res.Transport.Auth,
 			Headers: reqHeaders,
 		},
+	}
+	if res.Caps.CompactionThreshold != nil && *res.Caps.CompactionThreshold > 0 {
+		view.CompactionThresholdNote = "a session-level compact_at_percent below this threshold overrides it"
 	}
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")

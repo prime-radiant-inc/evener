@@ -1078,6 +1078,12 @@ export interface EvenerThread {
   contextRemaining?: number;
   contextAssumed?: boolean;
   compactionThreshold?: number;
+  /**
+   * CompactionThresholdSource says which setting compactionThreshold came
+   * from: "session" (compact_at_percent) or "model row"
+   * (compaction_threshold), or empty when no threshold is reported.
+   */
+  compactionThresholdSource?: string;
   capabilities: ThreadCapabilities;
   diagnostics?: EvenerDiagnostics;
   /**
@@ -6559,6 +6565,10 @@ export interface ThreadMeters {
   contextWindow?: number;
   contextAssumed?: boolean;
   compactionThreshold?: number;
+  /**
+   * CompactionThresholdSource mirrors the EvenerThread field of that name.
+   */
+  compactionThresholdSource?: string;
   usage?: EvenerUsage;
   cost?: string;
   workMillis?: number;

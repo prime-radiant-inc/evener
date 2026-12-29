@@ -115,19 +115,23 @@ type EvenerThread struct {
 	// AcceptedInputTurns counts accepted user inputs, including one whose turn
 	// has not produced a model response. Together with TurnCount it distinguishes
 	// a used session from one that has never run.
-	AcceptedInputTurns  int                `json:"acceptedInputTurns,omitempty"`
-	ActiveTurnID        string             `json:"activeTurnId,omitempty"`
-	QuietForMS          *int64             `json:"quietForMs,omitempty"`
-	ProbeState          ThreadProbeState   `json:"probeState,omitempty"`
-	Crashed             bool               `json:"crashed,omitempty"`
-	ContextPressure     float64            `json:"contextPressure,omitempty"`
-	ContextUsed         int                `json:"contextUsed,omitempty"`
-	ContextWindow       int                `json:"contextWindow,omitempty"`
-	ContextRemaining    int                `json:"contextRemaining,omitempty"`
-	ContextAssumed      bool               `json:"contextAssumed,omitempty"`
-	CompactionThreshold int                `json:"compactionThreshold,omitempty"`
-	Capabilities        ThreadCapabilities `json:"capabilities"`
-	Diagnostics         *EvenerDiagnostics `json:"diagnostics,omitempty"`
+	AcceptedInputTurns  int              `json:"acceptedInputTurns,omitempty"`
+	ActiveTurnID        string           `json:"activeTurnId,omitempty"`
+	QuietForMS          *int64           `json:"quietForMs,omitempty"`
+	ProbeState          ThreadProbeState `json:"probeState,omitempty"`
+	Crashed             bool             `json:"crashed,omitempty"`
+	ContextPressure     float64          `json:"contextPressure,omitempty"`
+	ContextUsed         int              `json:"contextUsed,omitempty"`
+	ContextWindow       int              `json:"contextWindow,omitempty"`
+	ContextRemaining    int              `json:"contextRemaining,omitempty"`
+	ContextAssumed      bool             `json:"contextAssumed,omitempty"`
+	CompactionThreshold int              `json:"compactionThreshold,omitempty"`
+	// CompactionThresholdSource says which setting compactionThreshold came
+	// from: "session" (compact_at_percent) or "model row"
+	// (compaction_threshold), or empty when no threshold is reported.
+	CompactionThresholdSource string             `json:"compactionThresholdSource,omitempty"`
+	Capabilities              ThreadCapabilities `json:"capabilities"`
+	Diagnostics               *EvenerDiagnostics `json:"diagnostics,omitempty"`
 
 	// ContextWindowSource says where contextWindow came from: "live",
 	// "overlay", "config", "snapshot" or "assumed".

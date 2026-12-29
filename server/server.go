@@ -203,6 +203,9 @@ type ContextMetrics struct {
 	Remaining           int
 	Assumed             bool
 	CompactionThreshold int
+	// CompactionThresholdSource says which setting CompactionThreshold came
+	// from (see schema.ContextMetrics).
+	CompactionThresholdSource string
 	// WindowSource says where Window came from (see schema.ContextMetrics).
 	WindowSource string
 }

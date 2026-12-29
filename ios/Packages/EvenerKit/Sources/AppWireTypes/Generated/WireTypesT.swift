@@ -2291,6 +2291,8 @@ public struct ThreadMeters: Codable, Hashable, Sendable {
     public var contextWindow: Int
     public var contextAssumed: Bool
     public var compactionThreshold: Int
+    /// CompactionThresholdSource mirrors the EvenerThread field of that name.
+    public var compactionThresholdSource: String
     public var usage: EvenerUsage?
     public var cost: String
     public var workMillis: Int
@@ -2302,6 +2304,7 @@ public struct ThreadMeters: Codable, Hashable, Sendable {
         contextWindow: Int = 0,
         contextAssumed: Bool = false,
         compactionThreshold: Int = 0,
+        compactionThresholdSource: String = "",
         usage: EvenerUsage? = nil,
         cost: String = "",
         workMillis: Int = 0,
@@ -2312,6 +2315,7 @@ public struct ThreadMeters: Codable, Hashable, Sendable {
         self.contextWindow = contextWindow
         self.contextAssumed = contextAssumed
         self.compactionThreshold = compactionThreshold
+        self.compactionThresholdSource = compactionThresholdSource
         self.usage = usage
         self.cost = cost
         self.workMillis = workMillis
@@ -2324,6 +2328,7 @@ public struct ThreadMeters: Codable, Hashable, Sendable {
         case contextWindow
         case contextAssumed
         case compactionThreshold
+        case compactionThresholdSource
         case usage
         case cost
         case workMillis
@@ -2341,6 +2346,7 @@ public struct ThreadMeters: Codable, Hashable, Sendable {
         self.contextWindow = try container.decodeIfPresent(Int.self, forKey: .contextWindow) ?? 0
         self.contextAssumed = try container.decodeIfPresent(Bool.self, forKey: .contextAssumed) ?? false
         self.compactionThreshold = try container.decodeIfPresent(Int.self, forKey: .compactionThreshold) ?? 0
+        self.compactionThresholdSource = try container.decodeIfPresent(String.self, forKey: .compactionThresholdSource) ?? ""
         self.usage = try container.decodeIfPresent(EvenerUsage.self, forKey: .usage)
         self.cost = try container.decodeIfPresent(String.self, forKey: .cost) ?? ""
         self.workMillis = try container.decodeIfPresent(Int.self, forKey: .workMillis) ?? 0
@@ -2363,6 +2369,9 @@ public struct ThreadMeters: Codable, Hashable, Sendable {
         }
         if self.compactionThreshold != 0 {
             try container.encode(self.compactionThreshold, forKey: .compactionThreshold)
+        }
+        if !self.compactionThresholdSource.isEmpty {
+            try container.encode(self.compactionThresholdSource, forKey: .compactionThresholdSource)
         }
         try container.encodeIfPresent(self.usage, forKey: .usage)
         if !self.cost.isEmpty {

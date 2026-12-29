@@ -162,12 +162,13 @@ type liveThreadEnvelopeSource struct {
 func (l liveThreadEnvelopeSource) ContextStatus() (server.ContextMetrics, float64) {
 	metrics, pressure := l.session().ContextStatus()
 	return server.ContextMetrics{
-		Used:                metrics.Used,
-		Window:              metrics.Window,
-		Remaining:           metrics.Remaining,
-		Assumed:             metrics.Assumed,
-		CompactionThreshold: metrics.CompactionThreshold,
-		WindowSource:        metrics.WindowSource,
+		Used:                      metrics.Used,
+		Window:                    metrics.Window,
+		Remaining:                 metrics.Remaining,
+		Assumed:                   metrics.Assumed,
+		CompactionThreshold:       metrics.CompactionThreshold,
+		CompactionThresholdSource: metrics.CompactionThresholdSource,
+		WindowSource:              metrics.WindowSource,
 	}, pressure
 }
 

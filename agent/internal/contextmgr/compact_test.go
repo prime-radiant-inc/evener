@@ -594,6 +594,87 @@ func TestMaybeCompact_CompactionThresholdLayersAndStrategies(t *testing.T) {
 	}
 }
 
+// TestCompactionThresholdSource_SessionVsModelRow pins issue #9362: the lower
+// of the session's compact_at_percent and the model row's compaction_threshold
+// wins, the threshold math is unchanged, and the manager names the winner.
+func TestCompactionThresholdSource_SessionVsModelRow(t *testing.T) {
+	t.Parallel()
+	rowProf := withCompactionThreshold(testProfile("openai", "test", 1_000_000), 900_000)
+
+	// Only the row: 0.90, from the model row, and nothing is overridden.
+	rowOnly := NewManager(rowProf, nil, newAuxCaller(nil))
+	if got := rowOnly.CheckpointThresholdFor(rowProf); got != 0.90 {
+		t.Fatalf("row only: CheckpointThresholdFor = %v, want 0.90", got)
+	}
+	if got := rowOnly.CompactionThresholdSourceFor(rowProf); got != CompactionSourceModelRow {
+		t.Fatalf("row only: CompactionThresholdSourceFor = %q, want %q", got, CompactionSourceModelRow)
+	}
+	if _, ok := rowOnly.CompactionOverrideFor(rowProf); ok {
+		t.Fatal("row only: CompactionOverrideFor reported an override with no session percent")
+	}
+
+	// Session compact_at_percent = 70 beats the 900k row.
+	sessionWins := NewManager(rowProf, nil, newAuxCaller(nil))
+	sessionWins.SetExplicitCompactAt(0.70)
+	if th := sessionWins.thresholdsFor(rowProf); th.checkpoint != 0.70 {
+		t.Fatalf("session 70 vs row 900k: checkpoint = %v, want 0.70", th.checkpoint)
+	}
+	if got := sessionWins.CompactionThresholdSourceFor(rowProf); got != CompactionSourceSession {
+		t.Fatalf("session 70 vs row 900k: CompactionThresholdSourceFor = %q, want %q", got, CompactionSourceSession)
+	}
+	ov, ok := sessionWins.CompactionOverrideFor(rowProf)
+	if !ok || ov.Source != CompactionSourceSession || ov.Effective != 0.70 || ov.Overridden != 0.90 {
+		t.Fatalf("session 70 vs row 900k: CompactionOverrideFor = %+v (ok=%v), want source=session effective=0.70 overridden=0.90", ov, ok)
+	}
+	metrics, _, _ := sessionWins.EstimateStatusFor(nil, 0)
+	if metrics.CompactionThreshold != 700_000 || metrics.CompactionThresholdSource != CompactionSourceSession {
+		t.Fatalf("session 70 vs row 900k: EstimateStatusFor = threshold %d source %q, want 700000 session", metrics.CompactionThreshold, metrics.CompactionThresholdSource)
+	}
+
+	// The 900k row beats session compact_at_percent = 95.
+	rowWins := NewManager(rowProf, nil, newAuxCaller(nil))
+	rowWins.SetExplicitCompactAt(0.95)
+	if th := rowWins.thresholdsFor(rowProf); th.checkpoint != 0.90 {
+		t.Fatalf("session 95 vs row 900k: checkpoint = %v, want 0.90", th.checkpoint)
+	}
+	if got := rowWins.CompactionThresholdSourceFor(rowProf); got != CompactionSourceModelRow {
+		t.Fatalf("session 95 vs row 900k: CompactionThresholdSourceFor = %q, want %q", got, CompactionSourceModelRow)
+	}
+	ov, ok = rowWins.CompactionOverrideFor(rowProf)
+	if !ok || ov.Source != CompactionSourceModelRow || ov.Effective != 0.90 || ov.Overridden != 0.95 {
+		t.Fatalf("session 95 vs row 900k: CompactionOverrideFor = %+v (ok=%v), want source=model row effective=0.90 overridden=0.95", ov, ok)
+	}
+	metrics, _, _ = rowWins.EstimateStatusFor(nil, 0)
+	if metrics.CompactionThreshold != 900_000 || metrics.CompactionThresholdSource != CompactionSourceModelRow {
+		t.Fatalf("session 95 vs row 900k: EstimateStatusFor = threshold %d source %q, want 900000 model row", metrics.CompactionThreshold, metrics.CompactionThresholdSource)
+	}
+
+	// When the two agree nothing is overridden, and the row is the source.
+	agree := NewManager(rowProf, nil, newAuxCaller(nil))
+	agree.SetExplicitCompactAt(0.90)
+	if _, ok := agree.CompactionOverrideFor(rowProf); ok {
+		t.Fatal("session 90 vs row 900k: CompactionOverrideFor reported an override when the settings agree")
+	}
+	if got := agree.CompactionThresholdSourceFor(rowProf); got != CompactionSourceModelRow {
+		t.Fatalf("session 90 vs row 900k: CompactionThresholdSourceFor = %q, want %q", got, CompactionSourceModelRow)
+	}
+
+	// Only the session percent: no row, so no compaction threshold and no
+	// source are reported next to it.
+	noRowProf := withCompactionThreshold(testProfile("openai", "test", 1_000_000), 0)
+	noRow := NewManager(noRowProf, nil, newAuxCaller(nil))
+	noRow.SetExplicitCompactAt(0.70)
+	if got := noRow.CompactionThresholdSourceFor(noRowProf); got != "" {
+		t.Fatalf("session 70 without a row: CompactionThresholdSourceFor = %q, want empty", got)
+	}
+	if _, ok := noRow.CompactionOverrideFor(noRowProf); ok {
+		t.Fatal("session 70 without a row: CompactionOverrideFor reported an override with no model row")
+	}
+	if metrics, _, _ := noRow.EstimateStatusFor(nil, 0); metrics.CompactionThreshold != 0 || metrics.CompactionThresholdSource != "" {
+		t.Fatalf("session 70 without a row: EstimateStatusFor = threshold %d source %q, want 0 and empty", metrics.CompactionThreshold, metrics.CompactionThresholdSource)
+	}
+}
+
 func TestMaybeCompact_CompactionThresholdSmallAndAboveDefault(t *testing.T) {
 	t.Parallel()
 	// Small threshold edge case: 4096 on 1,048,576.

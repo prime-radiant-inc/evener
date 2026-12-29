@@ -1422,6 +1422,7 @@ Underlying Go kind: `string` (no struct fields).
 | `contextRemaining` | int | yes |  |
 | `contextAssumed` | bool | yes |  |
 | `compactionThreshold` | int | yes |  |
+| `compactionThresholdSource` | string | yes |  |
 | `capabilities` | [appwire.ThreadCapabilities](#threadcapabilities) |  |  |
 | `diagnostics` | \*[appwire.EvenerDiagnostics](#evenerdiagnostics) | yes |  |
 | `contextWindowSource` | string | yes |  |
@@ -6180,6 +6181,7 @@ Underlying Go kind: `string` (no struct fields).
 | `contextWindow` | int | yes |  |
 | `contextAssumed` | bool | yes |  |
 | `compactionThreshold` | int | yes |  |
+| `compactionThresholdSource` | string | yes |  |
 | `usage` | \*[appwire.EvenerUsage](#evenerusage) | yes |  |
 | `cost` | string | yes |  |
 | `workMillis` | int64 | yes |  |

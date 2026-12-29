@@ -122,7 +122,7 @@ var sessionFieldOwners = map[string]string{
 	"jobStatusPolls": "jobs", "notifyWakeHolds": "jobs",
 	"notifyWakeDeferred": "jobs", "notifyFunc": "jobs", "notifyWakeRefused": "jobs",
 	"jobNotifyCallbacks": "jobs", "jobManager": "jobs", "detachedProcesses": "jobs", "contextMgr": "context",
-	"strategy": "context", "strategyDegraded": "context", "skills": "skills", "skillCollisions": "skills",
+	"strategy": "context", "strategyDegraded": "context", "pendingCompactionWarnings": "context", "skills": "skills", "skillCollisions": "skills",
 	"skillCollisionWarned": "skills", "skillLifecycle": "skills", "pendingSkillAdmissions": "skills", "mcpMgr": "mcp",
 	"mcpTools": "mcp", "startupMCPProjectEvidence": "mcp", "plugins": "plugins", "pendingPluginEvents": "plugins",
 	"pendingHookWarnings": "hooks", "pendingMCPWarnings": "mcp", "pendingInstructionWarnings": "prompts", "pendingTranscriptWarnings": "transcript",

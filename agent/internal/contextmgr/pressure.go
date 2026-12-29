@@ -1,9 +1,11 @@
 package contextmgr
 
 import (
+	"fmt"
 	"math"
 	"slices"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -276,10 +278,7 @@ func (cm *Manager) thresholdsFor(prof *provider.Profile) layerThresholds {
 			summarize:  cm.SummarizeThreshold,
 		}
 	}
-	fraction := float64(ct) / float64(cw)
-	if cm.explicitCompactAt > 0 && cm.explicitCompactAt < fraction {
-		fraction = cm.explicitCompactAt
-	}
+	fraction, _ := cm.compactFraction(prof, cw)
 	lead := min(nudgeLead, fraction*0.20)
 	warn := min(selfCompactNudgeAt, max(0, fraction-lead))
 	checkpoint := fraction
@@ -294,6 +293,108 @@ func (cm *Manager) thresholdsFor(prof *provider.Profile) layerThresholds {
 		checkpoint: checkpoint,
 		summarize:  summarize,
 	}
+}
+
+// The settings that can supply the effective compaction threshold (issue #9362).
+const (
+	// CompactionSourceSession is the session's compact_at_percent.
+	CompactionSourceSession = "session"
+	// CompactionSourceModelRow is the model row's compaction_threshold.
+	CompactionSourceModelRow = "model row"
+)
+
+// compactFraction selects the checkpoint fraction before scaling when the
+// model row declares compaction_threshold, and names the setting that
+// supplied it. The row is the baseline; the session's explicit compact_at
+// percent replaces it only when it is lower. thresholdsFor and the source
+// reporters below share this one selection, so they can never disagree.
+func (cm *Manager) compactFraction(prof *provider.Profile, cw int) (fraction float64, source string) {
+	fraction = float64(prof.CompactionThreshold()) / float64(cw)
+	source = CompactionSourceModelRow
+	if cm.explicitCompactAt > 0 && cm.explicitCompactAt < fraction {
+		fraction, source = cm.explicitCompactAt, CompactionSourceSession
+	}
+	return fraction, source
+}
+
+// rowFraction is the model row's compaction_threshold as a fraction of the
+// window it is measured against, and ok=false when the row declares none that
+// thresholdsFor would use: no threshold, or no window to measure it against.
+func rowFraction(prof *provider.Profile) (fraction float64, cw int, ok bool) {
+	ct := prof.CompactionThreshold()
+	if ct <= 0 {
+		return 0, 0, false
+	}
+	cw, _ = EffectiveWindow(prof)
+	if cw <= 0 || ct >= cw {
+		return 0, 0, false
+	}
+	return float64(ct) / float64(cw), cw, true
+}
+
+// CompactionThresholdSourceFor names the setting that produced the effective
+// compaction threshold for prof: CompactionSourceSession or
+// CompactionSourceModelRow when the row declares one (the only case in which
+// a threshold is reported at all), and "" otherwise.
+func (cm *Manager) CompactionThresholdSourceFor(prof *provider.Profile) string {
+	_, cw, ok := rowFraction(prof)
+	if !ok {
+		return ""
+	}
+	_, source := cm.compactFraction(prof, cw)
+	return source
+}
+
+// CompactionOverride describes a session whose compact_at_percent and model
+// row compaction_threshold are both set and differ. Either way the lower one
+// is the effective threshold (compactFraction); this reports which, so the
+// loser is not silently discarded (issue #9362).
+type CompactionOverride struct {
+	Source     string  // CompactionSourceSession or CompactionSourceModelRow
+	Effective  float64 // the winning setting, as a fraction of the window
+	Overridden float64 // the losing setting, as a fraction of the window
+	Window     int     // the window both fractions are measured against
+}
+
+// CompactionOverrideFor reports the override for prof. ok=false when the
+// two settings do not both apply or agree, in which case nothing is hidden.
+func (cm *Manager) CompactionOverrideFor(prof *provider.Profile) (CompactionOverride, bool) {
+	row, cw, ok := rowFraction(prof)
+	// "Agree" means the two fractions are equal: the row is a token count on
+	// the real window, so a percent that matches its rounded figure on a
+	// non-power-of-ten window still differs here and is reported.
+	if !ok || cm.explicitCompactAt <= 0 || cm.explicitCompactAt == row {
+		return CompactionOverride{}, false
+	}
+	fraction, source := cm.compactFraction(prof, cw)
+	overridden := cm.explicitCompactAt
+	if source == CompactionSourceSession {
+		overridden = row
+	}
+	return CompactionOverride{Source: source, Effective: fraction, Overridden: overridden, Window: cw}, true
+}
+
+// Warning is the startup diagnostic naming the effective threshold, where it
+// came from, and the setting it replaced.
+func (o CompactionOverride) Warning() events.WarningData {
+	name := func(source string) string {
+		if source == CompactionSourceSession {
+			return "the session's compact_at_percent"
+		}
+		return "the model row's compaction_threshold"
+	}
+	tokens := func(fraction float64) int { return int(math.Round(fraction * float64(o.Window))) }
+	pct := func(fraction float64) float64 { return fraction * 100 }
+	return events.WarningData{Message: fmt.Sprintf(
+		"compaction threshold %d tokens (%.0f%% of the %d-token window) comes from %s and overrides %s (%d tokens, %.0f%%)",
+		tokens(o.Effective), pct(o.Effective), o.Window, name(o.Source), name(otherSource(o.Source)), tokens(o.Overridden), pct(o.Overridden))}
+}
+
+func otherSource(source string) string {
+	if source == CompactionSourceSession {
+		return CompactionSourceModelRow
+	}
+	return CompactionSourceSession
 }
 
 // WarnThresholdFor returns the active self-compact nudge threshold fraction for prof.

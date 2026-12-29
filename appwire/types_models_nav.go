@@ -545,15 +545,17 @@ type ThreadStatusChangedParams struct {
 // ThreadMeters is the figures of a thread that its turns move. Each field is
 // the EvenerThread field of the same name.
 type ThreadMeters struct {
-	ContextPressure     float64      `json:"contextPressure,omitempty"`
-	ContextUsed         int          `json:"contextUsed,omitempty"`
-	ContextWindow       int          `json:"contextWindow,omitempty"`
-	ContextAssumed      bool         `json:"contextAssumed,omitempty"`
-	CompactionThreshold int          `json:"compactionThreshold,omitempty"`
-	Usage               *EvenerUsage `json:"usage,omitempty"`
-	Cost                string       `json:"cost,omitempty"`
-	WorkMillis          int64        `json:"workMillis,omitempty"`
-	ActiveTurnStartedAt int64        `json:"activeTurnStartedAt,omitempty"`
+	ContextPressure     float64 `json:"contextPressure,omitempty"`
+	ContextUsed         int     `json:"contextUsed,omitempty"`
+	ContextWindow       int     `json:"contextWindow,omitempty"`
+	ContextAssumed      bool    `json:"contextAssumed,omitempty"`
+	CompactionThreshold int     `json:"compactionThreshold,omitempty"`
+	// CompactionThresholdSource mirrors the EvenerThread field of that name.
+	CompactionThresholdSource string       `json:"compactionThresholdSource,omitempty"`
+	Usage                     *EvenerUsage `json:"usage,omitempty"`
+	Cost                      string       `json:"cost,omitempty"`
+	WorkMillis                int64        `json:"workMillis,omitempty"`
+	ActiveTurnStartedAt       int64        `json:"activeTurnStartedAt,omitempty"`
 }
 
 // ThreadModelRetryParams is the params shape for the evener/thread/modelRetry

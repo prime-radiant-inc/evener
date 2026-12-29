@@ -14,7 +14,13 @@ type ContextMetrics struct {
 	// supplied it ("live", "overlay", "config", or "snapshot", which also
 	// covers the refreshed catalog cache) or "assumed".
 	WindowSource string
-	// CompactionThreshold is the active per-model compaction trigger in tokens,
-	// or 0 when the model has no custom compaction threshold.
+	// CompactionThreshold is the effective compaction trigger in tokens: the
+	// model row's compaction_threshold, or the session's compact_at_percent
+	// when that is lower (contextmgr.CompactionSourceSession). It is 0 when
+	// the row declares no threshold, even if compact_at_percent is set.
 	CompactionThreshold int
+	// CompactionThresholdSource says which setting CompactionThreshold came
+	// from: "session" or "model row" (contextmgr.CompactionSourceSession and
+	// CompactionSourceModelRow), or "" when no threshold is reported.
+	CompactionThresholdSource string
 }
