@@ -519,9 +519,6 @@ func TestDelegateResourceCreate_UsesFrozenDescriptorAfterCommit(t *testing.T) {
 	var request llm.Request
 	select {
 	case request = <-adapter.entered:
-	// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-	// request normally arrives in well under a second. 30s only fires on
-	// a genuine hang, not scheduler contention under a loaded suite.
 	case <-time.After(30 * time.Second):
 		t.Fatal("provider did not receive the frozen delegate request")
 	}
@@ -681,9 +678,6 @@ func TestDelegateResourceCreate_PreservesCompleteNamedAgentWorkflowAfterCommit(t
 	}
 	select {
 	case <-adapter.entered:
-	// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-	// request normally arrives in well under a second. 30s only fires on
-	// a genuine hang, not scheduler contention under a loaded suite.
 	case <-time.After(30 * time.Second):
 		t.Fatal("provider did not receive the named-agent workflow request")
 	}
@@ -742,9 +736,6 @@ func TestDelegateResourceCreate_ToolCapabilityCeiling(t *testing.T) {
 		var request llm.Request
 		select {
 		case request = <-adapter.entered:
-		// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-		// request normally arrives in well under a second. 30s only fires on
-		// a genuine hang, not scheduler contention under a loaded suite.
 		case <-time.After(30 * time.Second):
 			t.Fatal("provider did not receive the capability-ceiling request")
 		}
@@ -800,9 +791,6 @@ func TestDelegateResourceCreate_ToolCapabilityCeiling(t *testing.T) {
 		var request llm.Request
 		select {
 		case request = <-adapter.entered:
-		// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-		// request normally arrives in well under a second. 30s only fires on
-		// a genuine hang, not scheduler contention under a loaded suite.
 		case <-time.After(30 * time.Second):
 			t.Fatal("provider did not receive the frozen named-policy request")
 		}
@@ -839,9 +827,6 @@ func TestDelegateResourceCreate_ToolCapabilityCeiling(t *testing.T) {
 		var request llm.Request
 		select {
 		case request = <-adapter.entered:
-		// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-		// request normally arrives in well under a second. 30s only fires on
-		// a genuine hang, not scheduler contention under a loaded suite.
 		case <-time.After(30 * time.Second):
 			t.Fatal("provider did not receive the parent-restricted request")
 		}
@@ -941,11 +926,6 @@ func TestDelegateResourceCreate_RestoredRootStartsNewChildWithStartupHooks(t *te
 	var request llm.Request
 	select {
 	case request = <-adapter.entered:
-	// TRIPWIRE: ForceRealIO is set and the session runs a real hooks.json
-	// SessionStart `echo` hook subprocess before the provider request lands
-	// on this channel; the request normally arrives in well under a second.
-	// 30s only fires on a genuine hang, not scheduler contention under a
-	// loaded suite.
 	case <-time.After(30 * time.Second):
 		t.Fatal("provider did not receive the new child's request")
 	}
@@ -1464,9 +1444,6 @@ func TestDelegateResourceCreate_DescendantEventCallbackSurvivesSpawnConfig(t *te
 		if got.Kind != want.Kind || got.SessionID != want.SessionID {
 			t.Fatalf("descendant callback event = %#v, want %#v", got, want)
 		}
-	// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-	// request normally arrives in well under a second. 30s only fires on
-	// a genuine hang, not scheduler contention under a loaded suite.
 	case <-time.After(30 * time.Second):
 		t.Fatal("descendant callback did not receive child event")
 	}
@@ -1506,9 +1483,6 @@ func TestDelegateResourceCreate_ChildTranscriptIsPreseededBeforeRun(t *testing.T
 	var childID string
 	select {
 	case childID = <-adapter.entered:
-	// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-	// request normally arrives in well under a second. 30s only fires on
-	// a genuine hang, not scheduler contention under a loaded suite.
 	case <-time.After(30 * time.Second):
 		t.Fatal("provider was not reached")
 	}
@@ -1550,9 +1524,6 @@ func TestDelegateResourceCreate_InputTranscriptAppendRunsAfterControllerUnlock(t
 	var providerChildID string
 	select {
 	case providerChildID = <-adapter.entered:
-	// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-	// request normally arrives in well under a second. 30s only fires on
-	// a genuine hang, not scheduler contention under a loaded suite.
 	case <-time.After(30 * time.Second):
 		t.Fatal("provider was not reached after registered stable create")
 	}
@@ -1686,11 +1657,6 @@ func TestDelegateResourceCreate_RegisteredRejectsCreationMaxWait(t *testing.T) {
 		select {
 		case childID := <-provider.entered:
 			t.Errorf("registered delegate reached provider for child %q", childID)
-		// TRIPWIRE: this branch only runs once the call.IsError assertion
-		// above has already failed the test, so it's a diagnostic for that
-		// already-failing case, not proof of absence on the passing path.
-		// The 5s bound is a deliberate wait window, not a hang guard tuned
-		// to a known-fast completion.
 		case <-time.After(5 * time.Second):
 			t.Error("registered delegate admitted creation max_wait_ms but did not reach the provider sentinel")
 		}
@@ -1761,9 +1727,6 @@ func TestDelegateResourceCreate_RegisteredNestedCreateUsesCurrentLease(t *testin
 	// lease sampled from it is stale by construction.
 	select {
 	case <-adapter.entered:
-	// TRIPWIRE: scripted in-process adapter, no real I/O; the provider
-	// request normally arrives in well under a second. 30s only fires on
-	// a genuine hang, not scheduler contention under a loaded suite.
 	case <-time.After(30 * time.Second):
 		t.Fatal("registered parent run did not reach the provider boundary")
 	}
@@ -1797,8 +1760,6 @@ func TestDelegateResourceCreate_RegisteredNestedCreateUsesCurrentLease(t *testin
 	adapter.releaseRun()
 	select {
 	case <-parentDone:
-	// TRIPWIRE: the released scripted run settles without further I/O; 30s
-	// only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("registered parent run did not settle after release")
 	}

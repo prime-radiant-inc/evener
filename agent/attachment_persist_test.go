@@ -585,8 +585,6 @@ func TestEnsureUploadsDirSweepDoesNotDeleteActiveStaging(t *testing.T) {
 		_, _, err := sess.ensureUploadsDir()
 		initDone <- err
 	}()
-	// TRIPWIRE: ensureUploadsDir reaches the one-time sweep immediately on an
-	// empty test directory; the wait bounds only a wedged goroutine.
 	testwait.Receive(t, "the first ensureUploadsDir to reach the one-time sweep", sweepStarted)
 
 	stagedPath := make(chan string, 1)
@@ -614,8 +612,6 @@ func TestEnsureUploadsDirSweepDoesNotDeleteActiveStaging(t *testing.T) {
 		close(allowSweep)
 		<-initDone
 		t.Fatalf("racing caller: %v", err)
-	// TRIPWIRE: the racing caller must stay blocked behind uploadsInitMu while
-	// allowSweep is held; 250ms is a negative wait proving serialization.
 	case <-time.After(250 * time.Millisecond):
 		// Expected: the racing caller is blocked until the sweep completes.
 	}
@@ -628,8 +624,6 @@ func TestEnsureUploadsDirSweepDoesNotDeleteActiveStaging(t *testing.T) {
 		case path = <-stagedPath:
 		case err := <-stageErr:
 			t.Fatalf("racing caller: %v", err)
-		// TRIPWIRE: after allowSweep closes, staging completes in microseconds;
-		// 5s bounds only a deadlocked caller.
 		case <-time.After(5 * time.Second):
 			t.Fatal("the racing ensureUploadsDir never returned after the sweep")
 		}

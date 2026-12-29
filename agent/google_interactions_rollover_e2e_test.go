@@ -292,7 +292,7 @@ func TestSessionGoogleInteractions_DeepMultiTurnNotificationRolloverRegression(t
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: in-process httptest server with a scripted reply, no real network I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	got, err := sess.ProcessInput(ctx, "new user prompt", nil)
 	if err != nil {
@@ -483,7 +483,7 @@ func TestSessionGoogleInteractions_PreCutoverSignedToolCallRestoreAndFallback(t 
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: in-process httptest server with scripted replies, no real network I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	// Phase A: a post-upgrade turn replays the restored pre-cutover history.

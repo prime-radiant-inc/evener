@@ -646,14 +646,14 @@ func TestDelegateResourceRuntime_ParentCloseWaitsForColdRestoreSideEffects(t *te
 			<-closeDone
 			t.Fatal("parent Close reached its in-flight-restore join before the cold restore's side effects ran")
 		}
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background close; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		<-sendDone
 		<-closeDone
 		t.Fatal("parent Close never reached its in-flight-restore join")
 	}
 	select {
 	case <-closeDone:
-	case <-time.After(30 * time.Second): // TRIPWIRE: real signal from a background close; 30s only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("parent Close did not return after cold-restore side effects drained")
 	}
 	<-sendDone

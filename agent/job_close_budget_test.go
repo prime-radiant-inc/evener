@@ -57,7 +57,7 @@ func TestCloseRuntimeStateSettlesOnInheritedCloseBudget(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "timed out waiting for running jobs") {
 			t.Fatalf("closeRuntimeState = %v, want inherited-budget abandon", err)
 		}
-	case <-time.After(10 * time.Second): // TRIPWIRE: cancel propagates in microseconds; only a genuine hang reaches this
+	case <-time.After(10 * time.Second):
 		releaseHeld()
 		t.Fatal("closeRuntimeState did not settle on the inherited close budget")
 	}

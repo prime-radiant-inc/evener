@@ -299,7 +299,6 @@ func saveAfter(t *testing.T, steps []func(llm.Request) llm.Response, run func(co
 	if err != nil {
 		t.Fatal(err)
 	}
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	run(ctx, sess)

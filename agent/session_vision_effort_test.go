@@ -141,7 +141,6 @@ func TestPersistToolResults_VisionSteeringIncludesLatencyAndUsage(t *testing.T) 
 	if err := os.WriteFile(imagePath, validPNGFixture(t), 0o600); err != nil {
 		t.Fatalf("write image fixture: %v", err)
 	}
-	// TRIPWIRE: scripted in-process provider and local fixture; only fires on a genuine turn-loop hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "inspect the image", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -202,7 +201,6 @@ func TestPersistToolResults_VisionSteeringOmitsAbsentUsage(t *testing.T) {
 	if err := os.WriteFile(imagePath, validPNGFixture(t), 0o600); err != nil {
 		t.Fatalf("write image fixture: %v", err)
 	}
-	// TRIPWIRE: scripted in-process provider and local fixture; only fires on a genuine turn-loop hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "inspect the image", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -388,22 +386,16 @@ func TestDescribeImage_CancelsTheSideChannelOnTimeout(t *testing.T) {
 	}()
 	select {
 	case <-started:
-	// TRIPWIRE: one second is far above the 20ms test timeout and only reports
-	// a broken provider-start signal.
 	case <-time.After(time.Second):
 		t.Fatal("vision call did not start")
 	}
 	select {
 	case <-canceled:
-	// TRIPWIRE: one second is far above the 20ms test timeout and only reports
-	// a missing context cancellation signal.
 	case <-time.After(time.Second):
 		t.Fatal("vision context was not canceled")
 	}
 	select {
 	case <-done:
-	// TRIPWIRE: one second is far above the 20ms test timeout and only reports
-	// cleanup failing to return after cancellation.
 	case <-time.After(time.Second):
 		t.Fatal("describeImage did not clean up after cancellation")
 	}
@@ -435,7 +427,6 @@ func TestDescribeImage_ParentCancellationDoesNotSteerUnavailable(t *testing.T) {
 	}()
 	select {
 	case <-started:
-	// TRIPWIRE: one second is far above the expected scripted adapter start signal.
 	case <-time.After(time.Second):
 		t.Fatal("vision call did not start")
 	}
@@ -445,7 +436,6 @@ func TestDescribeImage_ParentCancellationDoesNotSteerUnavailable(t *testing.T) {
 	}
 	select {
 	case <-canceled:
-	// TRIPWIRE: one second is far above the expected scripted parent cancellation signal.
 	case <-time.After(time.Second):
 		t.Fatal("vision call did not observe parent cancellation")
 	}
@@ -474,8 +464,6 @@ func TestPersistToolResults_ParentCancellationRemovesEarlierVisionFailure(t *tes
 	}()
 	select {
 	case <-started:
-	// TRIPWIRE: the scripted second provider call closes started before waiting;
-	// this only fires if persistToolResults never reaches that call.
 	case <-time.After(time.Second):
 		t.Fatal("second vision call did not start")
 	}

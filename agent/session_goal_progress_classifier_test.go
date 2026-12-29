@@ -722,7 +722,7 @@ func TestGoalProgressClassifier_ReadOnlyResearchCompletesWithoutBlocking(t *test
 	sess, evalAdapter := newGoalClassifierSession(t, mainSteps, evalSteps, withDir(workDir))
 	sess.getOrCreateGoalStore().Set("research all modules", time.Now())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapters.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
 		t.Fatalf("ProcessInputKind: %v", err)
@@ -772,7 +772,7 @@ func TestGoalProgressClassifier_TwoStepInterventionRecoveryAndBlock(t *testing.T
 		sess, evalAdapter := newGoalClassifierSession(t, mainSteps, evalSteps, withStateDir(stateDir))
 		sess.getOrCreateGoalStore().Set("fix the defect", time.Now())
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapters.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
 			t.Fatalf("ProcessInputKind: %v", err)
@@ -830,7 +830,7 @@ func TestGoalProgressClassifier_TwoStepInterventionRecoveryAndBlock(t *testing.T
 		collect := drainEvents(sess)
 		sess.getOrCreateGoalStore().Set("deploy staging", time.Now())
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapters.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
 			t.Fatalf("ProcessInputKind: %v", err)
@@ -887,7 +887,7 @@ func TestGoalProgressClassifier_PeriodicMutatingCheckAndFailOpen(t *testing.T) {
 		sess, evalAdapter := newGoalClassifierSession(t, mainSteps, evalSteps)
 		sess.getOrCreateGoalStore().Set("make tests pass", time.Now())
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapters.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
 			t.Fatalf("ProcessInputKind: %v", err)
@@ -922,7 +922,7 @@ func TestGoalProgressClassifier_PeriodicMutatingCheckAndFailOpen(t *testing.T) {
 		sess := newSession(t, withClient(client), withProfile(profile), withDir(t.TempDir()))
 		sess.getOrCreateGoalStore().Set("continue despite eval outage", time.Now())
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapters.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := sess.ProcessInputKind(ctx, "continue", nil, EntryContinuation); err != nil {
 			t.Fatalf("ProcessInputKind: %v", err)

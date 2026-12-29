@@ -148,8 +148,6 @@ func TestDelegateSendWaitAnswersWhileAnEarlierResultIsDeferred(t *testing.T) {
 		release()
 		select {
 		case <-firstDeferred:
-		// TRIPWIRE: a hang guard only; the released child finishes within
-		// milliseconds.
 		case <-time.After(30 * time.Second):
 		}
 	}
@@ -163,8 +161,6 @@ func TestDelegateSendWaitAnswersWhileAnEarlierResultIsDeferred(t *testing.T) {
 	adapter.rootSessionID = sess.ID()
 	adapter.mu.Unlock()
 
-	// TRIPWIRE: half the send's max_wait_ms. Every step is a scripted in-process
-	// answer, so the turn ends within a second unless the send sits out its wait.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "start", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)

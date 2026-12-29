@@ -344,7 +344,7 @@ func TestPluginMCPServer_ServesToolsOverStdio(t *testing.T) {
 	}
 
 	// Connect to the MCP server via stdio transport.
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second) // TRIPWIRE: real stdio subprocess handshake; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	mgr, outcomes := mcp.NewManager(ctx, lp.MCPConfigs, nil)
@@ -592,7 +592,7 @@ func TestSession_PluginAgentsReachTheSystemPrompt(t *testing.T) {
 
 	drainSessionEvents(sess)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second) // TRIPWIRE: scripted session turn; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
 	result, err := sess.ProcessInput(ctx, "hello", nil)

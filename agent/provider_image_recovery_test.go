@@ -137,7 +137,7 @@ func TestProviderImageRecovery(t *testing.T) {
 				return map[string]any{"result": "effect-sentinel"}, nil
 			})
 			collect := drainEvents(sess)
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: bounded loopback script, only a hang reaches this deadline.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if _, err := sess.ProcessInput(ctx, "user-sentinel", []ImageAttachment{input}); err != nil {
 				t.Fatal(err)

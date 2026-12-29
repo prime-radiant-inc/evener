@@ -57,9 +57,6 @@ func TestIntegration_SimpleFileCreation(t *testing.T) {
 	sess := integrationSession(t)
 	collectEvents := drainEvents(sess)
 
-	// TRIPWIRE: bounds a live OpenAI ProcessInput call (EVENER_LIVE_TESTS=1);
-	// only fires on a genuine hang or provider outage, never ordinary model
-	// latency.
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -105,9 +102,6 @@ func TestIntegration_FileReadAndEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// TRIPWIRE: bounds a live OpenAI ProcessInput call (EVENER_LIVE_TESTS=1)
-	// that also does a file read+edit; only fires on a genuine hang or
-	// provider outage.
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
@@ -137,9 +131,6 @@ func TestIntegration_ShellCommand(t *testing.T) {
 	sess := integrationSession(t)
 	collectEvents := drainEvents(sess)
 
-	// TRIPWIRE: bounds a live OpenAI ProcessInput call (EVENER_LIVE_TESTS=1);
-	// only fires on a genuine hang or provider outage, never ordinary model
-	// latency.
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
@@ -196,8 +187,6 @@ func TestIntegration_LargeFileReadDoesNotCrash(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// TRIPWIRE: bounds a live OpenAI ProcessInput call (EVENER_LIVE_TESTS=1)
-	// reading a large file; only fires on a genuine hang or provider outage.
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
@@ -218,9 +207,6 @@ func TestIntegration_Steering(t *testing.T) {
 	sess := integrationSession(t)
 	collectEvents := drainEvents(sess)
 
-	// TRIPWIRE: bounds a live OpenAI ProcessInput call (EVENER_LIVE_TESTS=1)
-	// plus steering injection; only fires on a genuine hang or provider
-	// outage.
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 
@@ -277,9 +263,6 @@ func TestIntegration_Delegate(t *testing.T) {
 	}
 	collectEvents := drainEvents(sess)
 
-	// TRIPWIRE: bounds a live OpenAI ProcessInput call (EVENER_LIVE_TESTS=1)
-	// that also drives a delegated subagent through several rounds; only
-	// fires on a genuine hang or provider outage.
 	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 	defer cancel()
 

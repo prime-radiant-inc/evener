@@ -19,7 +19,6 @@ import (
 
 func nextGoalUpdated(t *testing.T, sess *Session) events.GoalUpdatedData {
 	t.Helper()
-	// TRIPWIRE: mutations emit synchronously; one second only bounds a wedged regression.
 	timer := time.NewTimer(time.Second)
 	defer timer.Stop()
 	for {

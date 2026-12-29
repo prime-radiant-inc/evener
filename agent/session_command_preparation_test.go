@@ -338,7 +338,6 @@ func TestClientMutationCommandPreparationCanceledShell(t *testing.T) {
 	if err := watcher.Add(root); err != nil {
 		t.Fatal(err)
 	}
-	// TRIPWIRE: a local printf normally completes in milliseconds, five seconds only bounds a broken signal.
 	ctx, cancel := context.WithTimeout(withQueuedClientMutation(context.Background(), queued), 5*time.Second)
 	defer cancel()
 	observed := make(chan bool, 1)

@@ -95,7 +95,7 @@ func TestDelegateLaneHandoffFencesNestedRestore(t *testing.T) {
 	case <-seamArrived:
 	case err := <-disposeDone:
 		t.Fatalf("dispose returned before its lane evaluation: %v", err)
-	case <-time.After(testwait.Budget(t)): // TRIPWIRE: the dispose reaches the seam in milliseconds.
+	case <-time.After(testwait.Budget(t)):
 		t.Fatal("dispose neither reached its lane evaluation nor returned")
 	}
 
@@ -110,7 +110,7 @@ func TestDelegateLaneHandoffFencesNestedRestore(t *testing.T) {
 	var disposeErr error
 	select {
 	case disposeErr = <-disposeDone:
-	case <-time.After(30 * time.Second): // TRIPWIRE: fixture rendezvous normally takes milliseconds; this only bounds a deadlock.
+	case <-time.After(30 * time.Second):
 		t.Fatal("dispose did not return after the lane-evaluation seam released")
 	}
 

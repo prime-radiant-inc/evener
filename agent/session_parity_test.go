@@ -193,7 +193,6 @@ func TestParity_ShellCommandExecution(t *testing.T) {
 			sess, f := newParitySession(t, pc, steps)
 			defer sess.Close()
 
-			// TRIPWIRE: the adapter is scripted in-process, but the shell tool call spawns a real `echo` subprocess; only fires on a genuine hang.
 			ctx := tripwireCtx(t)
 			if _, err := sess.ProcessInput(ctx, "run echo", nil); err != nil {
 				t.Fatal(err)
@@ -245,7 +244,6 @@ func TestParity_ShellBackgroundLaunch(t *testing.T) {
 			sess, f := newParitySession(t, pc, steps)
 			defer sess.Close()
 
-			// TRIPWIRE: the adapter is scripted in-process, but the shell tool call launches a real background `sleep 30` subprocess; only fires on a genuine hang, not the background sleep completing.
 			ctx := tripwireCtx(t)
 			if _, err := sess.ProcessInput(ctx, "run slow", nil); err != nil {
 				t.Fatal(err)

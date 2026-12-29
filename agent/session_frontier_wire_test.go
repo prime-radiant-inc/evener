@@ -111,7 +111,7 @@ func awaitFrontierWireBarrier(t *testing.T, entered <-chan struct{}) {
 	t.Helper()
 	select {
 	case <-entered:
-	case <-time.After(30 * time.Second): // TRIPWIRE: the scripted producer's local barrier normally signals immediately; 30s guards a hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("frontier producer did not reach its barrier")
 	}
 }
@@ -214,7 +214,7 @@ func TestExecutionFrontierFirstPersistWireBeforeAndAfterSignal(t *testing.T) {
 					} else {
 						server.BridgeEvent(srv, ev, nil)
 					}
-				case <-time.After(30 * time.Second): // TRIPWIRE: only queued delivery remains while the provider is held; 30s guards a lost signal.
+				case <-time.After(30 * time.Second):
 					t.Fatalf("recorded history = %q, metadata = %q, first-record signal absent", current, read(false).LatestExecutionTurnID)
 				}
 			}

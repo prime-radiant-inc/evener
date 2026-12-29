@@ -18,8 +18,6 @@ import (
 // send loop.
 func waitDrainBackoffKicks(t *testing.T, done <-chan struct{}, kicks *atomic.Int32, want int32, what string) {
 	t.Helper()
-	// TRIPWIRE: awaits the kick count, the test's real completion signal;
-	// 30s only fires on a genuine hang.
 	deadline := time.Now().Add(30 * time.Second)
 	for kicks.Load() < want {
 		if time.Now().After(deadline) {
@@ -28,8 +26,6 @@ func waitDrainBackoffKicks(t *testing.T, done <-chan struct{}, kicks *atomic.Int
 		select {
 		case <-done:
 			t.Fatalf("%s: drain returned early with kicks = %d, want at least %d", what, kicks.Load(), want)
-		// TRIPWIRE: not a completion-signal wait — the kick count above is the
-		// signal; 10ms only yields instead of busy-spinning.
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
@@ -100,8 +96,6 @@ func TestDrainIdleBackoffKickCadence(t *testing.T) {
 	cancel()
 	select {
 	case <-done:
-	// TRIPWIRE: awaits done, drainJobTreeWith's own return signal; cancel()
-	// above guarantees it. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("drain did not return after context cancel")
 	}
@@ -170,17 +164,12 @@ func TestDrainIdleBackoffWakeResetsToFullRate(t *testing.T) {
 		case recheck <- time.Now():
 		case <-done:
 			t.Fatal("drain returned after wake; want another pass")
-		// TRIPWIRE: not a completion-signal wait — kicks reaching before+1 is
-		// the signal (checked above); 10ms only yields while a pass runs with
-		// the recheck send unconsumed instead of busy-spinning.
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
 	cancel()
 	select {
 	case <-done:
-	// TRIPWIRE: awaits done, drainJobTreeWith's own return signal; cancel()
-	// above guarantees it. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("drain did not return after context cancel")
 	}
@@ -329,19 +318,12 @@ func testDrainBackoffFinalKickDeliversUnreachableChildPending(t *testing.T) {
 			if turns.Load() != 1 {
 				t.Fatalf("drain returned quiescent with notification turns = %d, want 1: a throttled pass stranded the unreachable child's pending", turns.Load())
 			}
-		// TRIPWIRE: not a completion-signal wait -- this is the poll tick inside
-		// a loop whose real completion signal is turns==1 (the 30s deadline
-		// above is the hang guard). 10ms only yields while the recheck send
-		// is unconsumed instead of busy-spinning; it is not a budget for
-		// work to finish.
 		case <-time.After(10 * time.Millisecond):
 		}
 	}
 	cancel()
 	select {
 	case <-done:
-		// TRIPWIRE: awaits done, drainJobTreeWith's own return signal; cancel()
-		// above guarantees it. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("drain did not return after context cancel")
 	}

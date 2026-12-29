@@ -93,7 +93,6 @@ func TestPostToolUse_ContinueFalseEndsTheTurnAfterPersisting(t *testing.T) {
 	})
 	warnings := collectWarnings(sess)
 
-	// TRIPWIRE: a scripted in-process adapter, so only a genuine hang reaches 30s.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "run a tool", nil); err != nil {
@@ -141,7 +140,6 @@ func TestPostToolUseFailure_ContinueFalseEndsTheTurn(t *testing.T) {
 	})
 	warnings := collectWarnings(sess)
 
-	// TRIPWIRE: a scripted in-process adapter and local shell hooks, so only a genuine hang reaches 30s.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "run a failing tool", nil); err != nil {
@@ -169,7 +167,6 @@ func TestStop_ContinueFalseEndsTheTurnWithItsReason(t *testing.T) {
 	})
 	warnings := collectWarnings(sess)
 
-	// TRIPWIRE: a scripted in-process adapter and local shell hooks, so only a genuine hang reaches 30s.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	text, err := sess.ProcessInput(ctx, "answer me", nil)
@@ -253,7 +250,6 @@ func TestPostToolUse_ContinueFalseWithNoReasonStillEndsTheTurn(t *testing.T) {
 	})
 	warnings := collectWarnings(sess)
 
-	// TRIPWIRE: a scripted in-process adapter and local shell hooks, so only a genuine hang reaches 30s.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "run a tool", nil); err != nil {
@@ -263,8 +259,6 @@ func TestPostToolUse_ContinueFalseWithNoReasonStillEndsTheTurn(t *testing.T) {
 	// evener's, so this waits for any warning rather than naming one.
 	select {
 	case <-warnings:
-	// TRIPWIRE: the warning is emitted synchronously while the turn runs, so a
-	// healthy run reaches the receive first.
 	case <-time.After(30 * time.Second):
 		t.Fatal("a reasonless continue:false must still warn the user that a tool hook stopped the round")
 	}
@@ -297,7 +291,6 @@ func TestSessionStart_ContinueFalseDoesNotLeakPastAFailedAdmission(t *testing.T)
 	}
 	warnings := collectWarnings(sess)
 
-	// TRIPWIRE: a scripted in-process adapter and local shell hooks, so only a genuine hang reaches 30s.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, err := sess.ProcessInput(ctx, "first prompt", nil)
@@ -363,7 +356,6 @@ func TestUserPromptSubmit_ContinueFalseSkipsTheModelCall(t *testing.T) {
 	})
 	warnings := collectWarnings(sess)
 
-	// TRIPWIRE: a scripted in-process adapter and local shell hooks, so only a genuine hang reaches 30s.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "a prompt the hook refuses", nil); err != nil {
@@ -389,7 +381,6 @@ func TestSessionStart_ContinueFalseSkipsTheFirstTurn(t *testing.T) {
 	})
 	warnings := collectWarnings(sess)
 
-	// TRIPWIRE: a scripted in-process adapter and local shell hooks, so only a genuine hang reaches 30s.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "first prompt", nil); err != nil {
@@ -414,7 +405,6 @@ func TestSessionStart_ContinueFalseSurvivesANotificationTurn(t *testing.T) {
 	})
 	warnings := collectWarnings(sess)
 
-	// TRIPWIRE: a scripted in-process adapter and local shell hooks, so only a genuine hang reaches 30s.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	// The startup stop was recorded at init; its reason is already delivered.
@@ -463,7 +453,6 @@ func TestStop_ContinueFalseKeepsTerminalCommunicateBookkeeping(t *testing.T) {
 	sess.cfg.TurnEndsProcess = true
 	warnings := collectWarnings(sess)
 
-	// TRIPWIRE: a scripted in-process adapter, so only a genuine hang reaches 30s.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "answer me", nil); err != nil {
@@ -493,7 +482,6 @@ func TestUserPromptSubmit_ContinueFalseEndsTheInputUnderAnActiveGoal(t *testing.
 	})
 	sess.getOrCreateGoalStore().Set("ship the goal", sess.sclock().Now())
 
-	// TRIPWIRE: a scripted in-process adapter, so only a genuine hang reaches 30s.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "the stopped prompt", nil); err != nil {

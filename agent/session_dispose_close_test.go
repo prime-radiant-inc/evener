@@ -250,8 +250,6 @@ func TestSession_Close_ConcurrentCallsSafe(t *testing.T) {
 	go func() { wg.Wait(); close(done) }()
 	select {
 	case <-done:
-		// TRIPWIRE: 8 concurrent Close() calls against closeOnce settle
-		// in-process with no real I/O; only fires on a genuine hang.
 	case <-time.After(closeJoinHangGuard):
 		t.Fatal("concurrent Close() calls deadlocked")
 	}

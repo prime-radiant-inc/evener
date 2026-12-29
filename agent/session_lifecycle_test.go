@@ -262,8 +262,6 @@ func TestSession_GenuineTurnFailureEmitsSessionEndWithFailedStatus(t *testing.T)
 	}
 	eventsPtr, mu, doneCh := collectEvents(sess)
 
-	// TRIPWIRE: streamingAdapter returns its scripted error in-process, no
-	// real I/O; only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected genuine provider failure")
@@ -322,8 +320,6 @@ func TestSession_GenuineTurnFailureNotifiesLiveSubscriberOfFailedStatus(t *testi
 	}
 	eventsPtr, mu, doneCh := collectEvents(sess)
 
-	// TRIPWIRE: streamingAdapter returns its scripted error in-process, no
-	// real I/O; only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hi", nil); err == nil {
 		t.Fatal("expected genuine provider failure")
@@ -391,11 +387,6 @@ func TestSession_InterruptedTurnStillEmitsExactlyOneSessionEnd(t *testing.T) {
 	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test-model")), withDir(dir), withConfig(SessionConfig{}))
 	eventsPtr, mu, doneCh := collectEvents(sess)
 
-	// Per-turn cancel modeled on cmd/evener/serve.go: outer ctx stays alive,
-	// only the turn ctx is cancelled (same pattern as
-	// TestSession_AbortSignal_KeepsSessionAliveAndEmitsInterruptedSessionEnd).
-	// TRIPWIRE: blockingAdapter is an in-process fake, no real I/O; only fires
-	// on a genuine hang.
 	outerCtx, outerCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer outerCancel()
 	turnCtx, cancelTurn := context.WithCancel(outerCtx)
@@ -411,9 +402,6 @@ func TestSession_InterruptedTurnStillEmitsExactlyOneSessionEnd(t *testing.T) {
 
 	select {
 	case <-done:
-	// TRIPWIRE: awaits done, ProcessInput's own return signal, after
-	// cancelTurn(); it should observe the cancel and return immediately. 30s
-	// only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("ProcessInput did not return after per-turn cancel")
 	}
@@ -520,10 +508,6 @@ func TestSession_Close_CancelsInFlightLLMCall(t *testing.T) {
 
 	select {
 	case <-done:
-		// ProcessInput returned -- Close() successfully cancelled it.
-	// TRIPWIRE: awaits done, ProcessInput's own return signal, after Close();
-	// blockingAdapter is in-process, so it should return immediately. 30s
-	// only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("ProcessInput did not return after Close() -- in-flight LLM call not cancelled")
 	}
@@ -552,9 +536,6 @@ func TestSession_CloseCannotBeReopenedByLateTurnCompletion(t *testing.T) {
 	var processErr error
 	select {
 	case processErr = <-processDone:
-	// TRIPWIRE: awaits processDone, ProcessInput's own return signal, after
-	// close(release) frees the closeRaceAdapter; the adapter is in-process,
-	// so it should return immediately. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("ProcessInput did not return after releasing adapter")
 	}
@@ -642,8 +623,6 @@ func TestSession_ExecToolEmitsEndWhenCloseBeginsAfterStart(t *testing.T) {
 
 	select {
 	case <-toolStarted:
-	// TRIPWIRE: awaits toolStarted, closed synchronously at the top of the
-	// registered tool func above. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("tool did not start")
 	}
@@ -654,9 +633,6 @@ func TestSession_ExecToolEmitsEndWhenCloseBeginsAfterStart(t *testing.T) {
 	}()
 	select {
 	case <-env.started:
-	// TRIPWIRE: awaits env.started, blockingCleanupEnv's own signal that
-	// Close() reached cleanup; all in-process. 30s only fires on a genuine
-	// hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("Close did not reach cleanup")
 	}
@@ -665,9 +641,6 @@ func TestSession_ExecToolEmitsEndWhenCloseBeginsAfterStart(t *testing.T) {
 	var res tool.ExecResult
 	select {
 	case res = <-resultDone:
-	// TRIPWIRE: awaits resultDone, execTool's own return signal, after
-	// releaseTool is closed; the tool func returns immediately. 30s only
-	// fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("execTool did not return after close began")
 	}
@@ -678,17 +651,12 @@ func TestSession_ExecToolEmitsEndWhenCloseBeginsAfterStart(t *testing.T) {
 	close(env.release)
 	select {
 	case <-closeDone:
-	// TRIPWIRE: awaits closeDone, Close()'s own return signal, after
-	// env.release is closed; all in-process. 30s only fires on a genuine
-	// hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("Close did not finish")
 	}
 	var evs []events.SessionEvent
 	select {
 	case evs = <-eventsDone:
-	// TRIPWIRE: awaits eventsDone, closed once the events channel drains and
-	// closes; all in-process. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("events channel did not close")
 	}
@@ -838,9 +806,6 @@ func TestSession_CloseCancelsInFlightWithoutInterruptMarker(t *testing.T) {
 
 	select {
 	case <-processDone:
-	// TRIPWIRE: awaits processDone, ProcessInput's own return signal, after
-	// Close(); blockingAdapter is in-process. 30s only fires on a genuine
-	// hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("ProcessInput did not return after Close()")
 	}
@@ -848,8 +813,6 @@ func TestSession_CloseCancelsInFlightWithoutInterruptMarker(t *testing.T) {
 	var evs []events.SessionEvent
 	select {
 	case evs = <-eventsDone:
-	// TRIPWIRE: awaits eventsDone, closed once the events channel drains and
-	// closes; all in-process. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("events channel did not close")
 	}
@@ -1361,8 +1324,6 @@ func TestSession_QueueMutationWaitsForQueuePublicationSlot(t *testing.T) {
 		if err != nil {
 			t.Fatalf("Enqueue: %v", err)
 		}
-	// TRIPWIRE: awaits done, Enqueue's own return signal, after the mutex is
-	// released above; all in-process. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("Enqueue did not complete after queue publication slot was released")
 	}

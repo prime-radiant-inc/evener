@@ -324,9 +324,6 @@ func TestDrainAbandonsStopRequestedDelegateGoneUnresponsive(t *testing.T) {
 		t.Fatalf("a delegate whose stop was just requested must still be live, got stalled=%v err=%v", stalled, err)
 	}
 
-	// TRIPWIRE: the driver single-steps a frozen fake clock with hand-
-	// synchronized channels; nothing here waits on real I/O or a real clock.
-	// 30s only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	d := newStallDriver(ctx, f.root)
 	d.releaseKick(t)
@@ -364,8 +361,6 @@ func TestDrainAbandonsStopRequestedDelegateGoneUnresponsive(t *testing.T) {
 
 	select {
 	case <-d.done:
-	// TRIPWIRE: awaits d.done, the drain goroutine's own completion signal.
-	// 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("drain never gave up on a stop-requested, unresponsive delegate")
 	}
@@ -405,7 +400,7 @@ func TestDrainAbandonsStopRequestedDelegateGoneUnresponsive(t *testing.T) {
 // only after the second complete continuous window.
 func TestDrainNeverStoppedDelegateNeedsTwoContinuousWindows(t *testing.T) {
 	f := newWedgedDelegateFixture(t, "dlg_never_stopped")
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: fake-clock single-step driver; only a broken drain can consume wall time.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	d := newStallDriver(ctx, f.root)
 	d.releaseKick(t)
@@ -454,7 +449,7 @@ func TestDrainOldStopRequestStillGetsAFullSecondWindow(t *testing.T) {
 	// drain pass observes the eligible still-open generation.
 	f.clk.Advance(DrainStallTimeout * 10)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: fake-clock single-step driver; only a broken drain can consume wall time.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	d := newStallDriver(ctx, f.root)
 	d.releaseKick(t)
@@ -638,8 +633,6 @@ func TestDrainKeepsWaitingOnADelegateWhoseStopCompletes(t *testing.T) {
 	cancel()
 	select {
 	case <-d.done:
-	// TRIPWIRE: awaits d.done after cancel(); the goroutine should observe
-	// ctx.Done() and return immediately. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("drain did not exit after context cancellation")
 	}

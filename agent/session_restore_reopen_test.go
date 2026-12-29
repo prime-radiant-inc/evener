@@ -63,7 +63,6 @@ func TestRestoreRerunAfterStopBlockRestsIdle(t *testing.T) {
 	if err != nil {
 		t.Fatalf("AcceptClientMutationStart: %v", err)
 	}
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	go func() { _, _, _ = crashed.ProcessClientMutationStart(ctx, nil) }()
@@ -85,7 +84,6 @@ func TestRestoreRerunAfterStopBlockRestsIdle(t *testing.T) {
 		return llm.Response{}, errors.New("provider unavailable")
 	}
 	rerun := restoreReopenSession(t, crashDir, crashed.ID(), failing)
-	// TRIPWIRE: the rerun fails at its first model call; only a genuine hang waits this long.
 	runCtx, runCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer runCancel()
 	if _, ran, _ := rerun.ProcessClientMutationStart(runCtx, nil); !ran {
@@ -149,7 +147,6 @@ func TestACallCutOffByACrashStaysInterruptedAfterItsTurnRunsAgain(t *testing.T) 
 	}); err != nil {
 		t.Fatal(err)
 	}
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	go func() { _, _, _ = crashed.ProcessClientMutationStart(ctx, nil) }()

@@ -194,7 +194,6 @@ func TestGrepFilesExecToolPassesCancellationContext(t *testing.T) {
 	select {
 	case <-env.started:
 		cancel()
-	// TRIPWIRE: this generous bound must fail a Background-context mutation without leaking the blocked tool goroutine.
 	case <-time.After(2 * time.Second):
 		t.Fatal("grep_files did not reach ExecutionEnvironment.Grep")
 	}
@@ -204,7 +203,6 @@ func TestGrepFilesExecToolPassesCancellationContext(t *testing.T) {
 		if !result.IsError || !strings.Contains(result.FullOutput, context.Canceled.Error()) {
 			t.Fatalf("grep_files cancellation result = %+v, want context.Canceled error", result)
 		}
-	// TRIPWIRE: this generous bound must fail a Background-context mutation without hanging the test indefinitely.
 	case <-time.After(2 * time.Second):
 		t.Fatal("registered grep_files did not stop after context cancellation")
 	}
@@ -348,9 +346,6 @@ func TestShellToolIntentLandsOnJobRecord(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 
-	// TRIPWIRE: starting a background shell job returns as soon as the job
-	// is recorded (see TestShellToolBackgroundReturnsJobID); this normally
-	// returns in well under a second, so 30s only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 
 	res := s.reg.ExecuteCall(ctx, s.env, llm.ToolCallData{
@@ -386,10 +381,6 @@ func TestShellToolBackgroundReturnsJobID(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 
-	// TRIPWIRE: starting a background shell job returns as soon as the job is
-	// recorded, without waiting for the "sleep 30" command itself; this
-	// normally returns in well under a second, so 30s only fires on a
-	// genuine hang.
 	ctx := tripwireCtx(t)
 
 	res := s.reg.ExecuteCall(ctx, s.env, llm.ToolCallData{
@@ -441,8 +432,6 @@ func TestShellToolBackgroundModelOutputRetainsJobIDUnderRegistryLimits(t *testin
 		},
 	})
 
-	// TRIPWIRE: background launch normally returns in well under a second;
-	// 30s only fires if the registered shell path genuinely hangs.
 	ctx := tripwireCtx(t)
 	res := s.reg.ExecuteCall(ctx, s.env, llm.ToolCallData{
 		ID:        "c1",
@@ -500,9 +489,6 @@ func TestShellBackgroundCompletionRetainsUnterminatedOutput(t *testing.T) {
 	var notification jobNotification
 	select {
 	case notification = <-notifications:
-	// TRIPWIRE: "printf done" is a near-instant background command; the
-	// completion notification normally arrives in well under a second, so
-	// 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("background shell completion notification did not arrive")
 	}
@@ -676,10 +662,6 @@ func TestShellToolStreamingPathHonorsSessionTimeouts(t *testing.T) {
 
 			select {
 			case res = <-resCh:
-			// TRIPWIRE: the fake clock is advanced deterministically right
-			// before this select, so the foreground-timeout promotion
-			// normally returns in well under a second; 30s only fires on a
-			// genuine hang.
 			case <-time.After(30 * time.Second):
 				t.Fatal("shell tool did not return after foreground timeout")
 			}
@@ -1004,9 +986,6 @@ func TestParentCloseRejectsSubagentShellStartedDuringClose(t *testing.T) {
 	}()
 	select {
 	case <-modelEntered:
-	// TRIPWIRE: the child's fakeAdapter step closes modelEntered as soon as
-	// it is invoked, with no real I/O; this normally fires in well under a
-	// second, so 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("child model call did not start")
 	}
@@ -1031,9 +1010,6 @@ func TestParentCloseRejectsSubagentShellStartedDuringClose(t *testing.T) {
 	}()
 	select {
 	case <-childClosed:
-	// TRIPWIRE: the child's events channel is closed as the last act of
-	// close(), an in-process operation with no real I/O; this normally
-	// completes in well under a second, so 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("child session did not close within timeout")
 	}
@@ -1041,16 +1017,11 @@ func TestParentCloseRejectsSubagentShellStartedDuringClose(t *testing.T) {
 
 	select {
 	case <-parentCloseDone:
-	// TRIPWIRE: parent.Close() here is an in-process operation over scripted
-	// state with no real I/O; 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("parent close did not finish")
 	}
 	select {
 	case <-childDone:
-	// TRIPWIRE: the child's ProcessInput call resumes once releaseModel is
-	// closed above and is otherwise scripted in-process work; 30s only fires
-	// on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("child turn did not finish")
 	}
@@ -1868,9 +1839,6 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 		var promoRes tool.ExecResult
 		select {
 		case promoRes = <-promoResCh:
-		// TRIPWIRE: the fake clock fired foreground promotion right before this
-		// select, so ExecuteCall normally returns in milliseconds; 30s guards
-		// only against a genuine hang.
 		case <-time.After(30 * time.Second):
 			t.Fatal("streaming shell did not return after foreground timeout promotion")
 		}
@@ -1935,9 +1903,6 @@ func TestShellStructuredValue_UnwindowedAndCapped(t *testing.T) {
 		var gotExec execOut
 		select {
 		case gotExec = <-streamResCh:
-		// TRIPWIRE: the fake clock fired max_runtime_ms right before this select,
-		// so the signalled shell normally returns in milliseconds; 30s guards only
-		// against a genuine hang.
 		case <-time.After(30 * time.Second):
 			t.Fatal("streaming shell did not return after max_runtime_ms")
 		}
@@ -2754,7 +2719,6 @@ func TestShellModeDetachedFollowsEnvironment(t *testing.T) {
 		}
 		select {
 		case <-receipts[0].done:
-		// TRIPWIRE: `exec true` reports completion in milliseconds; this bound only keeps a broken completion receipt from hanging the suite.
 		case <-time.After(10 * time.Second):
 			if p, err := os.FindProcess(receipts[0].pid); err == nil {
 				_ = p.Kill()

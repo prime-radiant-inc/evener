@@ -69,7 +69,7 @@ func TestDelegateAttentionDriveStaleSelectionPreservesNextOwnerRun(t *testing.T)
 	}()
 	select {
 	case <-selected:
-	case <-time.After(30 * time.Second): // TRIPWIRE: await the selection boundary.
+	case <-time.After(30 * time.Second):
 		t.Fatal("attention drive did not select the pending ID")
 	}
 	if !root.driveDelegateAttention(sub) {
@@ -84,7 +84,7 @@ func TestDelegateAttentionDriveStaleSelectionPreservesNextOwnerRun(t *testing.T)
 	release()
 	select {
 	case <-delayedDone:
-	case <-time.After(30 * time.Second): // TRIPWIRE: await the delayed drive's return.
+	case <-time.After(30 * time.Second):
 		t.Fatal("delayed attention drive did not return")
 	}
 	if got := len(root.delegateController.reservations); got != 0 {

@@ -170,9 +170,6 @@ func TestCloseBudgetWarningNamesSingleAbandonedPhase(t *testing.T) {
 	sess.frontierEmitterWG.Add(1)
 	t.Cleanup(sess.frontierEmitterWG.Done)
 
-	// TRIPWIRE: this deadline is the close budget under test; teardown is
-	// in-process and fast, and the second only lets the held final join reach
-	// the budget rather than bounding scheduler speed.
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	sess.close(ctx, closeOptions{})

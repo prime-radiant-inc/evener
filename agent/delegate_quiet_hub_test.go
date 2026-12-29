@@ -292,7 +292,7 @@ func TestDelegateQuietHub_BlockedLeaseDelaysNeitherOthersNorShutdown(t *testing.
 	}()
 	select {
 	case <-shutdown:
-	case <-time.After(quietHubTripwire): // TRIPWIRE: cancels join no tick work; sync detach is the mechanism.
+	case <-time.After(quietHubTripwire):
 		t.Fatal("hub shutdown blocked on wedged lease tick")
 	}
 }

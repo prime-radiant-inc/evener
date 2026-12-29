@@ -28,7 +28,6 @@ func TestCommunicatePointsToDelegateSendOnlyWhereOffered(t *testing.T) {
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("root done") },
 	)
 	root := newMessagingRoot(t, adapter, nil)
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx := tripwireCtx(t)
 	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)

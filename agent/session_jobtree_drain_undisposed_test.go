@@ -80,10 +80,6 @@ func TestOneShotDrainEscalatesAndExitsOnAnUndisposedBackgroundJob(t *testing.T) 
 	}))
 	jobID := startUndisposedBackgroundShell(t, sess)
 
-	// TRIPWIRE: the escalation is turn-paced (each pass either runs a scripted
-	// model turn, parks for a fed recheck, or returns), so the drain finishes
-	// in milliseconds; 30s only fires on a genuine hang — which is the #297
-	// regression this suite exists to catch.
 	ctx := tripwireCtx(t)
 	done := make(chan drainResult, 1)
 	go func() {
@@ -587,7 +583,6 @@ func TestOneShotDrainKeepsAnswerWhenCompletionRidesAnnouncement(t *testing.T) {
 	}))
 	jobID, releaseShell := startControlledBackgroundShell(t, sess, "controlled build")
 
-	// TRIPWIRE: every step is scripted or fed; 30s only fires on a hang.
 	ctx := tripwireCtx(t)
 	var completedOnAnnounce sync.Once
 	process := func(ctx context.Context, input string, images []ImageAttachment, kind EntryKind) (string, error) {
@@ -643,7 +638,6 @@ func TestOneShotDrainDeliversInsteadOfAnnouncingAFinalizingJob(t *testing.T) {
 	}))
 	jobID, releaseShell := startControlledBackgroundShell(t, sess, "controlled build")
 
-	// TRIPWIRE: every step is scripted or fed; 30s only fires on a hang.
 	ctx := tripwireCtx(t)
 	recheck := make(chan time.Time)
 	sess.jobManager.testOnlyAfterNotifyPendingAppend = func(string) {

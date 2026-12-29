@@ -56,7 +56,7 @@ func TestBoundedPublicationIsReleasedByTheCallersCancellationUnderACloseBudget(t
 
 	select {
 	case <-entered:
-	case <-time.After(30 * time.Second): // TRIPWIRE: in-process, the send parks immediately
+	case <-time.After(30 * time.Second):
 		t.Fatal("the bounded send never reached its parked select")
 	}
 	// Canceling the CALLER must release it, even though the close budget is
@@ -68,7 +68,7 @@ func TestBoundedPublicationIsReleasedByTheCallersCancellationUnderACloseBudget(t
 		if delivered {
 			t.Fatal("a send released before the buffer freed a slot reported delivery")
 		}
-	case <-time.After(30 * time.Second): // TRIPWIRE: the release is a channel close, not work
+	case <-time.After(30 * time.Second):
 		t.Fatal("the caller's cancellation did not release the parked send: " +
 			"the close budget had replaced it as the only bound, so the publication can only " +
 			"be released by the end of the whole cascade")
@@ -87,8 +87,6 @@ func TestBoundedPublicationIsReleasedByTheCallersCancellationUnderACloseBudget(t
 // send observes a live cascade exactly as it would during Close.
 func publishCloseBudgetForTest(t *testing.T, s *Session, budget time.Duration) context.Context {
 	t.Helper()
-	// TRIPWIRE: the budget only has to outlive this in-process test, whose whole
-	// point is that a much shorter caller deadline releases the send first.
 	ctx, cancel := context.WithTimeout(context.Background(), budget)
 	t.Cleanup(cancel)
 	s.shutdown.budgetMu.Lock()

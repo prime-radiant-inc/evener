@@ -112,8 +112,6 @@ func TestDelegateManagerRoleNotInheritedOnCreateOrResume(t *testing.T) {
 		sub.mu.Lock()
 		done := sub.done
 		sub.mu.Unlock()
-		// TRIPWIRE: one scripted provider response completes in milliseconds;
-		// this unchanged bound catches a stuck child, not successful completion.
 		testwait.Receive(t, "the scripted child to complete", done)
 		assertOrdinaryManagerChild(t, sub.sess)
 		descriptor := delegateAggregateSnapshot(t, root.delegateController, result.DelegateID).Descriptor

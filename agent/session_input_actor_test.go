@@ -241,7 +241,6 @@ func TestManagerApprovalStaleDecision(t *testing.T) {
 	s := recordingEscalationSession(t)
 	defer s.Close()
 	observed := s.Events() // Attach the real subscription before requesting approval.
-	// TRIPWIRE: subscription and scripted approval complete promptly; guard a blocked request.
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	denial, _ := deniedResult("/etc/hosts")

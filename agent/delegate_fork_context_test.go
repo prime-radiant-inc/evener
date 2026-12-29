@@ -59,7 +59,6 @@ func TestDelegateForkContext_OptInHistory(t *testing.T) {
 			if result.Err != nil {
 				t.Fatal(result.Err)
 			}
-			// TRIPWIRE: the scripted provider signals the first request.
 			request := testwait.Receive(t, "the child's first request", adapter.entered)
 			wantHistory := option == true
 			for _, marker := range []string{"parent-context-sentinel", "current-input-sentinel"} {
@@ -148,7 +147,6 @@ func TestDelegateForkContext_DescendantsStartClean(t *testing.T) {
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	// TRIPWIRE: real delegate dispatch must reach the scripted grandchild provider.
 	req := testwait.Receive(t, "the grandchild's first request", grandchild.entered)
 	if requestContainsText(req, "ancestor-context-sentinel") || requestContainsText(req, "middle-assignment-sentinel") || !requestContainsText(req, "grandchild-unit-sentinel") {
 		t.Fatal("grandchild inherited context without opting in")
@@ -192,7 +190,6 @@ func TestDelegateForkContext_ColdResumePreservesSnapshot(t *testing.T) {
 	sub.mu.Lock()
 	done := sub.done
 	sub.mu.Unlock()
-	// TRIPWIRE: scripted completion; synchronization is the closed run channel.
 	testwait.Receive(t, "the child to complete", done)
 	root.delegateController.mu.Lock()
 	root.delegateController.maxRetainedTerminal = 1
@@ -211,7 +208,6 @@ func TestDelegateForkContext_ColdResumePreservesSnapshot(t *testing.T) {
 	if outcome.result.Err != nil {
 		t.Fatal(outcome.result.Err)
 	}
-	// TRIPWIRE: the restored runtime must reach the scripted provider.
 	req := testwait.Receive(t, "the resumed child's first request", resumedAdapter.entered)
 	for _, marker := range []string{"parent-summary-sentinel", "recent-parent-sentinel", "child-unit-sentinel", "followup-sentinel"} {
 		if !requestContainsText(req, marker) {

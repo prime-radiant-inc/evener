@@ -32,9 +32,6 @@ func recvNotification(t *testing.T, got chan jobNotification) jobNotification {
 	select {
 	case n := <-got:
 		return n
-	// TRIPWIRE: the notification is the real completion signal and arrives as
-	// soon as the tick the test just advanced onto is served, normally in
-	// microseconds. 5s only fires on a genuine hang.
 	case <-time.After(5 * time.Second):
 		t.Fatal("no notification delivered")
 		return jobNotification{}
@@ -90,9 +87,6 @@ func TestOneShotTimer_FiresOnceAndEndsWithReasonFired(t *testing.T) {
 	select {
 	case extra := <-got:
 		t.Fatalf("one-shot fired twice: %+v", extra)
-	// TRIPWIRE: Advance fires the tick synchronously, so a still-armed timer
-	// would deliver in microseconds. 200ms is the quiescence window that gives
-	// a wrong implementation room to show itself, not a tuned expectation.
 	case <-time.After(200 * time.Millisecond):
 	}
 	recent := jm.recentWatchSummaries()
@@ -122,9 +116,6 @@ func TestOneShotTimer_ClearBeforeDeadlineLeavesNoTimer(t *testing.T) {
 	select {
 	case n := <-got:
 		t.Fatalf("cleared one-shot fired: %+v", n)
-	// TRIPWIRE: Advance fires the tick synchronously, so a timer that survived
-	// the clear would deliver in microseconds. 200ms is the quiescence window
-	// that gives a wrong implementation room to show itself.
 	case <-time.After(200 * time.Millisecond):
 	}
 }

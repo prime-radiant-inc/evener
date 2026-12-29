@@ -1063,8 +1063,6 @@ func TestRetirementAutonomousSweep(t *testing.T) {
 			} else {
 				go func() { defer close(done); root.fireOpenLaneResidueSweep() }()
 				defer func() { close(resume); <-done }()
-				// TRIPWIRE: hang guard only; the real signal is <-entered from
-				// the actual Git boundary, which is reached in milliseconds.
 				testwait.Receive(t, "the sweep to reach the real Git boundary", entered)
 				assertRetirementEvidenceBlocked(t, c, "environment")
 				// Let the real sweep and control-environment disposal settle before
@@ -1328,8 +1326,6 @@ func TestRetirementAutonomousReLock(t *testing.T) {
 			case "resume-first":
 				go func() { defer close(done); root.resumeReLockOwnLanes() }()
 				defer func() { close(resume); <-done }()
-				// TRIPWIRE: hang guard only; the real signal is <-entered from
-				// the actual Git boundary, which is reached in milliseconds.
 				testwait.Receive(t, "the resume to reach the real Git boundary", entered)
 				assertRetirementEvidenceBlocked(t, c, "environment")
 				resume <- struct{}{}
@@ -1356,8 +1352,6 @@ func TestRetirementAutonomousReLock(t *testing.T) {
 					pause.Store(true)
 					go func() { defer close(done); root.fireLaneReLockRetry() }()
 					defer func() { close(resume); <-done }()
-					// TRIPWIRE: hang guard only; the real signal is <-entered
-					// from the actual Git boundary.
 					testwait.Receive(t, "the retry to reach the real Git boundary", entered)
 					root.mu.Lock()
 					drained := len(root.pendingReLock) == 0
@@ -1473,8 +1467,6 @@ func TestRetirementSafetyEscalation(t *testing.T) {
 						if ev.Kind == events.EventSandboxEscalationRequested {
 							card = ev.Data.(events.SandboxEscalationRequestedData)
 						}
-					// TRIPWIRE: hang guard only; the real signal is the actual
-					// EventSandboxEscalationRequested event on root.Events().
 					case <-time.After(5 * time.Second):
 						t.Fatal("actual escalation card not published")
 					}
@@ -1521,8 +1513,6 @@ func TestRetirementSafetyEscalation(t *testing.T) {
 					t.Fatal(err)
 				}
 				if order != "pending" {
-					// TRIPWIRE: hang guard only; the real signal is
-					// <-rerunEntered once the approved rerun starts.
 					testwait.Receive(t, "the approved rerun to enter", rerunEntered)
 					if root.hasPendingEscalations() {
 						t.Fatal("rerun barrier precedes actual resolution")
@@ -2944,7 +2934,6 @@ func TestRetirementSafetyColdGoal(t *testing.T) {
 	if outcome.result.Err != nil {
 		t.Fatal(outcome.result.Err)
 	}
-	// TRIPWIRE: bounds a broken real restore/provider rendezvous.
 	testwait.Receive(t, "the restored delegate to reach the provider", entered)
 	restored := tree.residentDelegateRuntime(d.DelegateID)
 	if restored == nil || restored == child || !reflect.DeepEqual(restored.Meta().Goal, original.Goal) {
@@ -3539,7 +3528,6 @@ func TestRetirementEnvironmentWorktreeCreate(t *testing.T) {
 			default:
 			}
 		}()
-		// TRIPWIRE: the scripted boundary rendezvous normally takes milliseconds; this only bounds a deadlock.
 		testwait.Receive(t, "the create to reach the git boundary", entered)
 		assertRetirementEvidenceBlocked(t, c, "environment")
 		close(resume)
@@ -3589,7 +3577,6 @@ func TestRetirementEnvironmentWorktreeCreate(t *testing.T) {
 			default:
 			}
 		}()
-		// TRIPWIRE: the scripted boundary rendezvous normally takes milliseconds; this only bounds a deadlock.
 		testwait.Receive(t, "the rollback to run its lane unlock", entered)
 		assertRetirementEvidenceBlocked(t, c, "environment")
 		if labels := r.s.outstandingEnvWork(); !slices.Contains(labels, "create rollback for "+path) {

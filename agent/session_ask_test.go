@@ -571,9 +571,6 @@ func TestAskUser_StopHookCannotBlockAskBoundary(t *testing.T) {
 	})
 	sess.hookRunner = runner
 
-	// TRIPWIRE: the adapter is scripted in-process, but the Stop hook is a
-	// real `touch`/`printf` subprocess run through exec.CommandContext that
-	// writes a real file the test os.Stat's below; only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	_, err := sess.ProcessInput(ctx, "which db should we use?", nil)
 	if err != nil {
@@ -600,7 +597,6 @@ func TestAskUser_StopHookCannotBlockAskBoundary(t *testing.T) {
 // cancellation is deterministic rather than racing a background timer.
 func TestAskUser_InterruptedTurnEndsIdle(t *testing.T) {
 	t.Parallel()
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 	ctx, cancel := context.WithCancel(parentCtx)
@@ -696,9 +692,6 @@ func TestAskUser_PreToolUseDenyPostsNothing(t *testing.T) {
 	})
 	sess.hookRunner = runner
 
-	// TRIPWIRE: the adapter is scripted in-process, but the PreToolUse hook
-	// is a real `printf` subprocess run through exec.CommandContext; only
-	// fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	out, err := sess.ProcessInput(ctx, "which db should we use?", nil)
 	if err != nil {
@@ -1587,7 +1580,6 @@ func TestAskUser_RestoreResolvesAcrossInterrupt(t *testing.T) {
 	})
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}), withStateDir(dir))
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	if _, err := sess.ProcessInput(context.Background(), "which db should we use?", nil); err != nil {
 		t.Fatalf("first ProcessInput: %v", err)
 	}
@@ -1628,7 +1620,6 @@ func TestAskUser_RestoreResolvesAcrossInterrupt(t *testing.T) {
 func TestAskUser_RestoreResolvesAcrossInterruptSameRound(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 	ctx, cancel := context.WithCancel(parentCtx)
@@ -1677,8 +1668,6 @@ func TestAskUser_RestoreResolvesAcrossInterruptSameRound(t *testing.T) {
 func TestAskUser_InterruptMarkerWriteFailurePreservesBoundary(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// TRIPWIRE: scripted provider and local temporary transcript files use real
-	// I/O; 30s is a generous hang guard, and this test makes no network requests.
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 
@@ -1832,8 +1821,6 @@ func TestAskUser_FailedInterruptMarkerAfterAnsweredToolRoundMatchesRestore(t *te
 		return "triggered", nil
 	})
 
-	// TRIPWIRE: scripted provider and local temporary transcript files use real
-	// I/O; 30s is a generous hang guard, and this test makes no network requests.
 	initialCtx, initialCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer initialCancel()
 	if _, err := sess.ProcessInput(initialCtx, "which db should we use?", nil); err != nil {
@@ -1849,7 +1836,6 @@ func TestAskUser_FailedInterruptMarkerAfterAnsweredToolRoundMatchesRestore(t *te
 
 	markerFailure := errors.New("answered-round interrupt marker sync failure")
 	markerFaultHit := false
-	// TRIPWIRE: the local scripted reply cancels at the post-tool hook; 30s only guards a hang.
 	replyCtx, cancelReply := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelReply()
 	replyCtx = context.WithValue(replyCtx, sessionToolRoundHooksKey{}, sessionToolRoundHooks{
@@ -1940,8 +1926,6 @@ func TestAskUser_FailedInterruptMarkerAfterAnsweredToolRoundMatchesRestore(t *te
 func TestAskUser_StreamedSalvageBeforeFailedInterruptMarkerPreservesBoundary(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// TRIPWIRE: scripted provider and local temporary transcript files use real
-	// I/O; 30s is a generous hang guard, and this test makes no network requests.
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 	turnCtx, cancel := context.WithCancel(parentCtx)
@@ -2058,8 +2042,6 @@ func TestAskUser_StreamedSalvageBeforeFailedInterruptMarkerPreservesBoundary(t *
 func TestAskUser_InterruptMarkerRetainedWriteIsAdopted(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	// TRIPWIRE: scripted provider and local temporary transcript files use real
-	// I/O; 30s is a generous hang guard, and this test makes no network requests.
 	parentCtx, parentCancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer parentCancel()
 	ctx, cancel := context.WithCancel(parentCtx)
@@ -2850,7 +2832,6 @@ func buildAnsweredAskHistoryForFork(t *testing.T, clientMutationID string) []sch
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	)
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
@@ -4045,7 +4026,6 @@ func TestAskUser_LiveStateAfterPoisonedTranscriptRefusalMatchesRestore(t *testin
 		return "ok", nil
 	})
 
-	// TRIPWIRE: scripted model and deterministic local transcript harness; this only trips on a genuine lifecycle deadlock.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -4220,7 +4200,6 @@ func TestAskUser_LiveStateAfterNotificationYieldMatchesRestore(t *testing.T) {
 	c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(taskList) }))
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}), withStateDir(dir))
 
-	// TRIPWIRE: scripted adapter and queued notification are deterministic; this only trips on a genuine lifecycle deadlock.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -4275,8 +4254,6 @@ func TestAskUser_LiveStateAfterCommunicateWithPendingNotificationMatchesRestore(
 	c.Register(adapter)
 	sess = newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}), withStateDir(dir))
 
-	// TRIPWIRE: scripted provider and in-memory notification are deterministic;
-	// this only fires on a genuine lifecycle deadlock.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -4366,7 +4343,6 @@ func TestAskUser_LiveStateAfterObserverYieldMatchesRestore(t *testing.T) {
 		return "ok", nil
 	})
 
-	// TRIPWIRE: scripted model and deterministic local observer harness; this only trips on a genuine lifecycle deadlock.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)

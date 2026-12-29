@@ -412,7 +412,7 @@ func TestSteeringArrivingDuringToolResultAppendWaitsForTheRoundToFinish(t *testi
 	case <-fs.syncEntered:
 	case err := <-done:
 		t.Fatalf("tool-result append returned before fsync barrier: %v", err)
-	case <-time.After(30 * time.Second): // TRIPWIRE: scripted in-process fsync barrier; only fires on a genuine hang.
+	case <-time.After(30 * time.Second):
 		t.Fatal("tool-result append never reached the fsync barrier")
 	}
 

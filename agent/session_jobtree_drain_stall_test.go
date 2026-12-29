@@ -168,9 +168,6 @@ func TestDrainStallWatchdogFiresOnGenuineStall(t *testing.T) {
 				t.Fatalf("precondition: expected a genuine stall, got stalled=%v err=%v", stalled, err)
 			}
 
-			// TRIPWIRE: the driver single-steps a frozen fake clock with
-			// hand-synchronized channels; nothing here waits on real I/O or a
-			// real clock. 30s only fires on a genuine hang.
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			d := newStallDriver(ctx, sess)
@@ -183,9 +180,6 @@ func TestDrainStallWatchdogFiresOnGenuineStall(t *testing.T) {
 
 			select {
 			case <-d.done:
-			// TRIPWIRE: awaits d.done, the drain goroutine's own completion
-			// signal; the fake-clock driver above should return immediately
-			// once its stall check trips. 30s only fires on a genuine hang.
 			case <-time.After(30 * time.Second):
 				t.Fatal("drain did not return after the stall timeout; watchdog failed to fire")
 			}
@@ -470,9 +464,6 @@ func assertDrainNotCut(t *testing.T, sess *Session, clk *agenttest.FakeClock) {
 	cancel()
 	select {
 	case <-d.done:
-	// TRIPWIRE: awaits d.done, the drain goroutine's own exit signal, after
-	// cancel(); the goroutine should observe ctx.Done() and return
-	// immediately. 30s only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("drain did not exit after context cancellation")
 	}

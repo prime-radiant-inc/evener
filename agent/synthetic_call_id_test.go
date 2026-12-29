@@ -46,8 +46,6 @@ func TestSynthesizedCallID_IsUniqueAcrossTurnsAndSurvivesRecording(t *testing.T)
 		withSteps(steps...),
 		withConfig(SessionConfig{MaxSubagentDepth: 1, StateDir: t.TempDir()}),
 	)
-	// TRIPWIRE: every answer is scripted in process with no real I/O; only a
-	// genuine hang reaches this ceiling.
 	ctx := tripwireCtx(t)
 	if _, err := s.ProcessInput(ctx, "go", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)

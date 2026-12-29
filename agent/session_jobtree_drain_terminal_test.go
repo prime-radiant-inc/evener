@@ -75,9 +75,6 @@ func TestTerminalDrainExitsDespiteWatchSendResidue(t *testing.T) {
 		TurnEndsProcess: true,
 	}))
 
-	// TRIPWIRE: scripted adapter, in-memory residue, no real I/O. The fixed
-	// drain returns on its first pass; testwait.Budget is the shared hang
-	// ceiling and only fires on the #329 livelock.
 	ctx, cancel := context.WithTimeout(context.Background(), testwait.Budget(t))
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "do the task", nil); err != nil {
@@ -140,8 +137,6 @@ func TestPostTerminalNotificationTurnEmptyResponseFinishesIdle(t *testing.T) {
 		TurnEndsProcess: true,
 	}))
 
-	// TRIPWIRE: scripted in-process adapter, no real I/O; 30s only fires on a
-	// genuine hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "do the task", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -244,8 +239,6 @@ func finalizeShell(t *testing.T, jm *jobManager, jobID string, release func()) b
 	select {
 	case <-done:
 		return true
-	// TRIPWIRE: hang guard only; finalization is one goroutine hop and a few
-	// store appends past the release.
 	case <-time.After(30 * time.Second):
 		t.Errorf("job %s never finalized", jobID)
 		return false
@@ -302,8 +295,6 @@ func TestOneShotDrainDeliversCompletionThatLandsDuringTheFinalAnswer(t *testing.
 	}))
 	jobID, releaseShell = startControlledBackgroundShell(t, sess, "controlled build")
 
-	// TRIPWIRE: scripted adapter and a controlled in-process shell; 30s only
-	// fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	res, err := sess.ProcessInput(ctx, "build it and report", nil)
 	if err != nil {
@@ -378,8 +369,6 @@ func TestOneShotDrainKeepsDrainingWhenTheDeliveredCompletionStartsMoreWork(t *te
 	}))
 	firstJobID, releaseShell = startControlledBackgroundShell(t, sess, "controlled build")
 
-	// TRIPWIRE: scripted adapter and two controlled shells; 30s only fires on
-	// a genuine hang.
 	ctx := tripwireCtx(t)
 	res, err := sess.ProcessInput(ctx, "build it and report", nil)
 	if err != nil {
@@ -440,8 +429,6 @@ func TestOneShotDrainReturnsAfterAFinalAnswerThatSawEveryCompletion(t *testing.T
 		t.FailNow()
 	}
 
-	// TRIPWIRE: scripted adapter and a controlled in-process shell; 30s only
-	// fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	res, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification)
 	if err != nil {
@@ -507,8 +494,6 @@ func TestOneShotDrainDiscardsWatchFramesQueuedBeforeTheFinalAnswer(t *testing.T)
 		t.Fatalf("job_watch create: %s", watchRes.Output)
 	}
 
-	// TRIPWIRE: scripted adapter and a controlled in-process shell; 30s only
-	// fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	res, err := sess.ProcessInput(ctx, "build it and report", nil)
 	if err != nil {

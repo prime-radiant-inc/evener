@@ -228,7 +228,6 @@ func TestDelegateFinalizationRetryYieldsToAStop(t *testing.T) {
 	}
 	select {
 	case <-stop.done:
-	// TRIPWIRE: a hang guard only; nothing the stop waits for is still running.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the stop never completed")
 	}

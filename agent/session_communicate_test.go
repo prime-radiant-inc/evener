@@ -60,7 +60,7 @@ func TestCommunicate_ToolChoiceNotForced_OnEveryRequest(t *testing.T) {
 	c.Register(f)
 
 	sess := newSession(t, withClient(c), withDir(dir), withConfig(SessionConfig{}))
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
@@ -100,7 +100,7 @@ func TestCommunicate_ResultExitsLoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
@@ -138,7 +138,7 @@ func TestCommunicate_StatusMessageContinuesTurn(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
@@ -235,7 +235,7 @@ func TestCommunicate_StructuredOutputExitsLoop(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
@@ -287,7 +287,7 @@ func TestCommunicate_FirstTerminalResultWins(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
@@ -416,10 +416,6 @@ func TestCommunicate_StatusBatchedWithDelegateDoesNotEndTurn(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	f.setRootSessionID(sess.ID())
-	// TRIPWIRE: every step here is a scripted single/two-round adapter call
-	// answered in-process with no I/O; the parent turn normally completes in
-	// well under a second. 30s only fires on a genuine hang, not scheduler
-	// contention under a loaded suite.
 	ctx := tripwireCtx(t)
 	out, err := sess.ProcessInput(ctx, "start the observer flow", nil)
 	if err != nil {
@@ -653,7 +649,7 @@ func TestCommunicate_BareTextFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "hi", nil)
 	if err == nil {
@@ -761,7 +757,7 @@ func TestCommunicate_ClientSteeringBeforeResultProjectsValidNextRequest(t *testi
 	}
 	t.Cleanup(sess.Close)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	firstTurn := make(chan error, 1)
 	go func() {
@@ -871,11 +867,6 @@ func TestCommunicate_TerminalClientSteeringRunsAfterTheTerminalResult(t *testing
 		t.Fatalf("provider requests = %d, want initial terminal turn plus carrier turn", got)
 	}
 
-	// The acceptance-time wake still fires; it finds nothing left to carry.
-	// The scripted in-process adapter and channel wake should complete well
-	// within this bound; it only fires on a genuine synchronization hang.
-	// TRIPWIRE: deterministic in-process wake, not synchronization; this
-	// bound is far above the expected completion time and catches hangs.
 	testwait.Receive(t, "the pending steering wake", wake)
 	if _, ran, err := sess.ProcessPendingUserInput(context.Background(), nil); err != nil {
 		t.Fatalf("ProcessPendingUserInput: %v", err)
@@ -1153,7 +1144,7 @@ func TestCommunicate_EmitsEvent(t *testing.T) {
 		}
 	}()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	_, err := sess.ProcessInput(ctx, "hi", nil)
 	if err != nil {
@@ -1201,7 +1192,7 @@ func TestCommunicate_AvailableImmediately(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	out, err := sess.ProcessInput(ctx, "quick task", nil)
 	if err != nil {

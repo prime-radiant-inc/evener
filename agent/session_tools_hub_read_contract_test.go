@@ -39,8 +39,6 @@ func (*managerReadContractPeer) Watch(context.Context, appwire.SessionWatchReque
 
 func managerReadContractTransport(t *testing.T, root *Session) <-chan appwire.SessionOperationRequest {
 	t.Helper()
-	// TRIPWIRE: all requests are local and synchronous, not paced by this bound.
-	// It bounds only the setup handshake; the connection lives for the test.
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	t.Cleanup(cancel)
 	server := appserver.NewServer(appserver.ServerConfig{})

@@ -56,7 +56,7 @@ func TestFreshGitRootDoesNotBlockOnAFIFOPointer(t *testing.T) {
 	select {
 	case <-resolved:
 		release()
-	case <-time.After(gitPointerStallTripwire): // TRIPWIRE: the pointer read blocked
+	case <-time.After(gitPointerStallTripwire):
 		release()
 		t.Fatal("the fresh git-root lookup blocked on a FIFO .git entry, which would hold child construction open past Stop")
 	}

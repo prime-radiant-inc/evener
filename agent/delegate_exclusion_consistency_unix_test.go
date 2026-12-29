@@ -72,7 +72,7 @@ func TestCLIClassificationEvidenceTreatsAnUnreadableLayerAsUnknown(t *testing.T)
 		if current {
 			t.Errorf("an unreadable project layer verified its evidence; unknown must mean eligible")
 		}
-	case <-time.After(10 * time.Second): // TRIPWIRE: a FIFO read that ignores the cap, not a slow filesystem
+	case <-time.After(10 * time.Second):
 		t.Fatal("the evidence check blocked on a named pipe: the project layer is read without execenv.ReadFileCapped")
 	}
 }

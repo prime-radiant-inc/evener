@@ -469,7 +469,6 @@ func TestSession_ToolLoop_ExecutesToolsAndContinues(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewSession: %v", err)
 	}
-	// TRIPWIRE: the adapter is scripted in-process, but write_file performs a real file write to disk (verified below via os.ReadFile); only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	out, err := sess.ProcessInput(ctx, "write a file", nil)
 	if err != nil {
@@ -553,10 +552,6 @@ func TestSession_PreCompactHookOnlyRunsWhenCompactionEmits(t *testing.T) {
 	})
 	sess.hookRunner = runner
 
-	// TRIPWIRE: the adapter is scripted in-process, but the PreCompact hook
-	// is wired through a real (non-mocked) hooks.Runner; this case asserts
-	// the hook must NOT fire without a compaction boundary, so no hook
-	// subprocess actually runs here. Only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -595,10 +590,6 @@ func TestSession_PreCompactHookRunsAtCompactionBoundary(t *testing.T) {
 	})
 	sess.hookRunner = runner
 
-	// TRIPWIRE: the adapter is scripted in-process, but the PreCompact hook
-	// is a real `echo` subprocess that actually fires at the compaction
-	// boundary (asserted via countHookStarts below); only fires on a
-	// genuine hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)

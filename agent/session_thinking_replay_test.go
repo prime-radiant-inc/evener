@@ -81,7 +81,6 @@ func TestSession_ChatTargetRequestCarriesNoReplayedThinking(t *testing.T) {
 		{Kind: llm.ContentText, Text: "old answer"},
 	}})
 
-	// TRIPWIRE: scripted in-process adapter; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
@@ -216,7 +215,6 @@ func TestFallbackContinuationKeepsThinkingForTheFallbackPolicy(t *testing.T) {
 			testOnly: testConfig{skipGitSnapshot: true},
 		}),
 	)
-	// TRIPWIRE: scripted in-process adapters; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "go", nil); err != nil {
@@ -385,7 +383,6 @@ func TestFallbackThinkingProjectionRepricesTheBudget(t *testing.T) {
 		{Kind: llm.ContentText, Text: "prior answer"},
 	}})
 
-	// TRIPWIRE: scripted in-process adapters; 30s only catches a genuine hang.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, "continue", nil); err != nil {
@@ -422,7 +419,7 @@ func TestFallbackKeepsItsOwnEarlierReasoning(t *testing.T) {
 			ResolveProfile: func(string) (*provider.Profile, error) { return fallback, nil },
 			testOnly:       testConfig{skipGitSnapshot: true},
 		}))
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: only a genuine hang.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		var driveErr error
 		for range 2 {

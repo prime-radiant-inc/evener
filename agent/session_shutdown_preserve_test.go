@@ -101,7 +101,6 @@ func (f *signalPreserveFixture) startTurn(turnCtx context.Context, t *testing.T)
 		}
 		f.processErr <- err
 	}()
-	// TRIPWIRE: model request reaches provider well under 1s; hang guard
 	testwait.Receive(t, "the model request to reach the provider", f.adapter.entered)
 }
 
@@ -115,7 +114,6 @@ func TestSignalShutdownPreservesInterruptedClientTurnForRestore(t *testing.T) {
 	f := newSignalPreserveFixture(t)
 	f.startTurn(f.runCtx, t)
 	f.cancelSig()
-	// TRIPWIRE: cancellation round-trip well under 1s; hang guard
 	err := testwait.Receive(t, "the cancelled turn to return", f.processErr)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("cancelled turn error = %v, want context.Canceled", err)
@@ -236,7 +234,6 @@ func TestExplicitStopStillFinalizesUnderSignalMarkedContext(t *testing.T) {
 	if stopErr != nil {
 		t.Fatalf("InterruptClientMutation: %v", stopErr)
 	}
-	// TRIPWIRE: explicit Stop round-trip well under 1s; hang guard
 	err := testwait.Receive(t, "the stopped turn to return", f.processErr)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("stopped turn returned %v, want context.Canceled", err)

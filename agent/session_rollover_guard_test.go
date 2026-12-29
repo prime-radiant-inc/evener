@@ -101,7 +101,7 @@ func TestSessionLiveRolloverStrip_DropsForgedSuffixToolCallsAndAnchor(t *testing
 
 	sess, closed := newLiveRolloverSession(t, dir, srv.URL)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: in-process httptest server with scripted replies, no real network I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	got, err := sess.ProcessInput(ctx, "start the unit", nil)
 	if err != nil {
@@ -170,7 +170,7 @@ func TestSessionLiveRollover_KeepsLegalInteractionsStepOrder(t *testing.T) {
 			t.Cleanup(srv.Close)
 
 			sess, closed := newLiveRolloverSession(t, dir, srv.URL)
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: in-process httptest server with scripted replies, no real network I/O; only fires on a genuine hang.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if got, err := sess.ProcessInput(ctx, "start the unit", nil); err != nil || got != "legal settled" {
 				t.Fatalf("ProcessInput = (%q, %v), want the communicate message", got, err)

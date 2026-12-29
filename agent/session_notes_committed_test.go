@@ -99,7 +99,7 @@ func parkNotesSave(t *testing.T, s *Session, mutate func(*Session) error) func(e
 	go func() { done <- mutate(s) }()
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second): // TRIPWIRE: the entry signal is the awaitable completion
+	case <-time.After(5 * time.Second):
 		// Unblock the fault so the mutation goroutine cannot be stranded, then fail.
 		s.cfg.testOnly.notesAutoSaveFault = nil
 		close(releaseCh)
@@ -382,7 +382,7 @@ func parkHumanNoteSave(t *testing.T, s *Session, mutate func(*Session) error) fu
 	go func() { done <- mutate(s) }()
 	select {
 	case <-entered:
-	case <-time.After(5 * time.Second): // TRIPWIRE: the entry signal is the awaitable completion
+	case <-time.After(5 * time.Second):
 		s.clientMutations.Faults.BeforeEffectSnapshotRename = nil
 		close(releaseCh)
 		<-done

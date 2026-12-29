@@ -208,9 +208,9 @@ func task7RunningOutput(t *testing.T, s *Session, jobID string) *jobstore.Output
 // docs/developing-evener/testing.md's condition-watching fallback.
 func task7AwaitOutputBytes(t *testing.T, output *jobstore.OutputStore, want int64) {
 	t.Helper()
-	deadline := time.NewTimer(30 * time.Second) // TRIPWIRE: real subprocess writes retained output asynchronously; only fires on a genuine hang.
+	deadline := time.NewTimer(30 * time.Second)
 	defer deadline.Stop()
-	tick := time.NewTicker(time.Millisecond) // TRIPWIRE: poll interval, not a hang bound; the 30s timer above is what stops a genuine hang.
+	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	for {
 		if got := output.Len(); got >= want {

@@ -554,12 +554,11 @@ func TestRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 			close(inWindow)
 			select {
 			case <-releaseFold:
-			// TRIPWIRE: the park is released by the request goroutine, and a
+			// The park is released by the request goroutine, and a
 			// snapshot that waits on the transcript door is exactly what this
 			// bound exists to break: no completion signal can arrive while the
 			// fold holds the door, so a hang here is the finding, not a slow
-			// machine. Generous only to keep a real deadlock from consuming
-			// the whole test binary timeout.
+			// machine.
 			case <-time.After(2 * time.Second):
 				// A snapshot that holds the door cannot pass this park while
 				// the fold holds it, so the timeout ends the park for both.
@@ -698,11 +697,10 @@ func TestLeasedRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 			close(inWindow)
 			select {
 			case <-releaseFold:
-			// TRIPWIRE: the request's completion releases this park in
-			// milliseconds once its leased read passes the window; when that
-			// read instead waits on the door this park holds, a lock waiter
-			// exposes no signal to await, so this far-above ceiling is what
-			// ends the park for it.
+			// The request's completion releases this park in milliseconds once
+			// its leased read passes the window; when that read instead waits on
+			// the door this park holds, a lock waiter exposes no signal to await,
+			// so this far-above ceiling is what ends the park for it.
 			case <-time.After(2 * time.Second):
 			}
 		}

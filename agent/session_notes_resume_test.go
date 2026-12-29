@@ -173,7 +173,6 @@ func TestForkedDelegateNeverInheritsRawNotesText(t *testing.T) {
 	if result.Err != nil {
 		t.Fatal(result.Err)
 	}
-	// TRIPWIRE: the scripted provider signals the first request.
 	request := testwait.Receive(t, "the child's first provider request", adapter.entered)
 	for _, message := range request.Messages {
 		if strings.Contains(message.Text(), breakout) {

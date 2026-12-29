@@ -129,7 +129,6 @@ func drainMidHeldLeg(ctx context.Context, t *testing.T, s *Session, adapter *hel
 		_, err := s.ProcessInput(ctx, "open a long turn for the queue", nil)
 		result <- err
 	}()
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only a genuine hang gets here.
 	testwait.Receive(t, "the first model call to arrive", adapter.entered)
 	queueOneMutation(t, s, "cm-queued-second-pass", "second pass")
 	revision := s.clientMutations.Snapshot().QueueRevision
@@ -151,7 +150,6 @@ func awaitInput(t *testing.T, done <-chan error) error {
 	select {
 	case err := <-done:
 		return err
-	// TRIPWIRE: scripted adapter, no real I/O; only a genuine hang gets here.
 	case <-time.After(10 * time.Second):
 		t.Fatal("ProcessInput never returned")
 		return nil

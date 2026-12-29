@@ -977,7 +977,6 @@ func memoryEvalTrackAmbientReads(t *testing.T, paths []string) func() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// TRIPWIRE: readiness and shutdown use the watcher pipe and process exit, two minutes only bounds a wedged watcher.
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	cmd := exec.CommandContext(ctx, self, paths...)
 	cmd.Env = []string{memoryEvalAmbientWatcherEnv + "=1"}
@@ -1188,7 +1187,6 @@ func TestMemoryEvalTerminalFailure(t *testing.T) {
 		_, _ = failure(context.Background(), llm.Request{})
 		select {
 		case <-settled:
-		// TRIPWIRE: cancellation wakes the admitted sibling directly, five seconds detects a missing wakeup rather than pacing it.
 		case <-time.After(5 * time.Second):
 			t.Fatal("terminal failure did not cancel admitted sibling")
 		}

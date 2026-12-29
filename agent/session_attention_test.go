@@ -451,8 +451,6 @@ func TestDelegateAttention_ArmWaitsForStartReservationWithoutDeadlock(t *testing
 		_, err := c.CommitStart(reservation)
 		consumeDone <- err
 	}()
-	// TRIPWIRE: this two-second ceiling only detects a deadlock; normal arm
-	// and commit completion is awaited on channels, never paced by the timer.
 	timeout := time.NewTimer(2 * time.Second)
 	defer timeout.Stop()
 	select {
@@ -2412,8 +2410,6 @@ func TestDelegateAttention_FailedTerminalDeliveryRetriesFromRootPump(t *testing.
 	clock.Advance(jobNotificationRetryInitialDelay)
 	select {
 	case <-wakes:
-	// TRIPWIRE: in-process notify channel with a fake clock already advanced
-	// past the retry delay; only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("second transient failure did not re-arm a paced wake")
 	}
@@ -3246,8 +3242,6 @@ func TestRootDelegateAttention_EmptySnapshotCoverageFailureWarnsAndRetries(t *te
 	clock.Advance(jobNotificationRetryInitialDelay)
 	select {
 	case <-wakes:
-	// TRIPWIRE: in-process notify channel with a fake clock already advanced
-	// past the retry delay; only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("declined wake arranged no paced retry")
 	}
@@ -3507,8 +3501,6 @@ func TestRootDelegateAttention_FailedConsumptionRemainsPendingAndRearms(t *testi
 	clock.Advance(jobNotificationRetryInitialDelay)
 	select {
 	case <-wakes:
-	// TRIPWIRE: in-process notify channel with a fake clock already advanced
-	// past the retry delay; only fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("failed root attention consumption did not re-arm a paced wake")
 	}
@@ -3986,14 +3978,14 @@ func (f *strandedStopFixture) drainUntilParked(t *testing.T) error {
 	case <-parked:
 	case err := <-done:
 		t.Fatalf("drain returned before parking: %v", err)
-	case <-time.After(2 * time.Second): // TRIPWIRE: the drain signals parked synchronously before blocking; 2s only fires on a genuine hang.
+	case <-time.After(2 * time.Second):
 		t.Fatal("drain did not park")
 	}
 	cancel()
 	select {
 	case err := <-done:
 		return err
-	case <-time.After(2 * time.Second): // TRIPWIRE: cancel wakes the parked drain; 2s only fires on a genuine hang.
+	case <-time.After(2 * time.Second):
 		t.Fatal("drain did not return after cancel")
 		return nil
 	}
@@ -4461,8 +4453,6 @@ func TestDelegateAttention_PrelaunchStopRetriesAfterTransientAckFailure(t *testi
 	savedWait := observeDelegateStopWait.Load()
 	observeDelegateStopWait.Store(&waitHook)
 	defer observeDelegateStopWait.Store(savedWait)
-	// TRIPWIRE: the drain normally parks and retries within ~100ms; 5s only
-	// fires on a genuine hang, not scheduler contention under a loaded suite.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
@@ -4471,7 +4461,7 @@ func TestDelegateAttention_PrelaunchStopRetriesAfterTransientAckFailure(t *testi
 	case <-parked:
 	case err := <-done:
 		t.Fatalf("drain exited on the transient acknowledgment failure: %v", err)
-	case <-time.After(2 * time.Second): // TRIPWIRE: the failed attempt signals the wait it then parks on; 2s only fires on a genuine hang.
+	case <-time.After(2 * time.Second):
 		t.Fatal("drain did not park after the transient acknowledgment failure")
 	}
 	c.mu.Lock()
@@ -4492,7 +4482,6 @@ func TestDelegateAttention_PrelaunchStopRetriesAfterTransientAckFailure(t *testi
 		t.Fatal("fixture did not register the replay waiter")
 	}
 	var resolution delegateInlineResolution
-	// TRIPWIRE: dropping the failed batch's claims resolves its waiter synchronously; 2s only fires on a genuine hang.
 	awaitWithin(t, 2*time.Second, "dropped replay waiter resolution", func() {
 		resolution = <-f.otherWaiter.resolution
 	})
@@ -4503,7 +4492,6 @@ func TestDelegateAttention_PrelaunchStopRetriesAfterTransientAckFailure(t *testi
 	c.appendFault = nil
 	c.mu.Unlock()
 	var drainErr error
-	// TRIPWIRE: the armed retry fires after 50ms; 5s only fires on a genuine hang.
 	awaitWithin(t, 5*time.Second, "prelaunch stop finishing after the append recovered", func() {
 		drainErr = <-done
 	})
@@ -4841,8 +4829,6 @@ func TestDelegateAttention_StartDeliveryReplayFailureDoesNotFailCommittedStart(t
 		t.Fatalf("StopSubtree after the committed start: %v", err)
 	}
 	executeDelegateCancelPlan(cancelPlan)
-	// TRIPWIRE: the stopped launch normally settles in milliseconds; 10s only
-	// fires on a genuine hang, not scheduler contention under a loaded suite.
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := c.drainStop(ctx, c.stopForResult(stop), root); err != nil {

@@ -1374,7 +1374,6 @@ func TestExecNestedTool_EscalationPausesCellTimerSerializesCardsAndCarriesOuterI
 		if cellCancelOut.OK || cellCancelOut.ErrorCode != codeErrSandboxDenied || paused3.Load() != 0 {
 			t.Fatalf("cell cancel outcome = ok:%v code:%q paused:%d, want sandbox_denied and paused=0", cellCancelOut.OK, cellCancelOut.ErrorCode, paused3.Load())
 		}
-	// TRIPWIRE: cancelling cellCtx unblocks the in-process approval waiter immediately; 2s only fires on hang.
 	case <-time.After(2 * time.Second):
 		t.Fatal("nested escalation wait hung after cellCtx cancellation while outerTurnCtx remained live")
 	}

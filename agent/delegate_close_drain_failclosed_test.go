@@ -66,9 +66,6 @@ func TestFailClosedAnnouncementTakesThePublicationBound(t *testing.T) {
 
 	select {
 	case <-returned:
-	// TRIPWIRE: an in-process recording, and the bound below is a cancellation
-	// this test owns rather than a duration; this ceiling only fires if the
-	// announcement parked on the full buffer.
 	case <-time.After(10 * time.Second):
 		t.Fatal("the bounded fail-closed announcement never returned: it parked on the full " +
 			"authoritative buffer instead of taking the publication bound, so a poisoned writer's " +

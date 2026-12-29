@@ -36,7 +36,6 @@ func TestInterruptedSessionEndCarriesTheWireState(t *testing.T) {
 		},
 	})
 	evs, mu, done := collectEvents(sess)
-	// TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
 	outer, cancelOuter := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelOuter()
 	turnCtx, cancelTurn := context.WithCancel(outer)

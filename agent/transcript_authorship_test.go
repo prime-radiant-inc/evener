@@ -234,13 +234,11 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	var joinOnce sync.Once
 	joinNamers := func() {
 		joinOnce.Do(func() {
-			// TRIPWIRE: a wait group cannot report a namer that exits without calling
-			// Done, and there is no channel to select on, so this ceiling is the only
-			// way a missing Done fails this test by name instead of stalling the shard
-			// until the binary's timeout with the fixture never cleaned up. With the
-			// gates released both namers answer from a scripted adapter with no real
-			// I/O, so this normally returns in well under a second; 30s only fires on
-			// a missing Done.
+			// A wait group cannot report a namer that exits without calling
+			// Done, and there is no channel to select on, so this ceiling is
+			// the only way a missing Done fails this test by name instead of
+			// stalling the shard until the binary's timeout with the fixture
+			// never cleaned up.
 			awaitWithin(t, 30*time.Second, "the middle and leaf children's namers to finish", func() {
 				joinRetirementTreeEmitters(middle)
 				joinRetirementTreeEmitters(leaf)
@@ -319,13 +317,6 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	// namer gate stays shut until the post-close assertion below, so the parked
 	// namer this test exists to join is still parked when the close begins.
 	releaseMiddleRun()
-	// A finished generation closes its done channel and the next admitted run
-	// replaces it, and the middle is woken again when its leaf reports, so
-	// settling it means waiting out every generation that starts while this
-	// waits. Each wait is on a channel; nothing here polls or sleeps.
-	// TRIPWIRE: every generation runs against the released scripted adapter with
-	// no real I/O, so this normally returns in well under a second. 10s only
-	// fires on a wedged run.
 	awaitWithin(t, 10*time.Second, "the middle delegate's run to settle", func() {
 		for {
 			middleSub.mu.Lock()
@@ -361,8 +352,6 @@ func TestTranscriptAuthorshipNestedParent(t *testing.T) {
 	// gives up on its first select.
 	expired, cancelExpired := context.WithCancel(context.Background())
 	cancelExpired()
-	// TRIPWIRE: with the budget already spent this close returns in milliseconds
-	// over in-memory state. 30s only fires if a join stopped honoring the budget.
 	awaitWithin(t, 30*time.Second, "the expired-budget close to return", func() {
 		root.close(expired, closeOptions{cleanupEnv: true})
 	})

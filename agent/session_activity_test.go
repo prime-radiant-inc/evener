@@ -495,7 +495,6 @@ func newRealDelegateTree(t *testing.T, descendantEvents func(events.SessionEvent
 	sub.mu.Lock()
 	done := sub.done
 	sub.mu.Unlock()
-	// TRIPWIRE: scripted local delegates finish in milliseconds; ten seconds only detects a stuck completion signal.
 	testwait.Receive(t, "the scripted parent to finish", done)
 	c := s.delegateController
 	c.mu.Lock()
@@ -516,7 +515,6 @@ func newRealDelegateTree(t *testing.T, descendantEvents func(events.SessionEvent
 	childSub.mu.Lock()
 	childDone := childSub.done
 	childSub.mu.Unlock()
-	// TRIPWIRE: scripted local delegates finish in milliseconds; ten seconds only detects a stuck completion signal.
 	testwait.Receive(t, "the scripted grandchild to finish", childDone)
 	return realDelegateTree{s: s, c: c, parent: parent, parentRuntime: parentRuntime, grandchildID: grandchildID, grandchildSessionID: grandchildSessionID, grandchildRuntime: grandchildRuntime}
 }

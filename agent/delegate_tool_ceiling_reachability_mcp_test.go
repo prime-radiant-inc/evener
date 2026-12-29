@@ -242,11 +242,6 @@ func TestShadowedCLIMCPEntryIsNeverContacted(t *testing.T) {
 		t.Fatalf("root did not register the effective CLI entry's tool, so the shadow never existed")
 	}
 
-	// The marker must be able to appear, or "no marker" proves nothing. Run the
-	// fallback script directly and require it to leave the marker this time: the
-	// assertion above is only meaningful once the mechanism is shown live.
-	// TRIPWIRE: this bounds a fixture script that writes one file, so 30s sits far
-	// above the expected time and only fires if the process is wedged.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	control := exec.CommandContext(ctx, script)

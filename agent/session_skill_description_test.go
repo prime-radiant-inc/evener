@@ -68,7 +68,7 @@ func TestSkillDescriptionSessionJourney(t *testing.T) {
 		t.Fatalf("diagnostic categories=%v want=%v", categories, want)
 	}
 	input := "REQUEST_752: continue ordinary work"
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: in-process scripted provider, only detects a hung session.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInput(ctx, input, nil); err != nil {
 		t.Fatal(err)

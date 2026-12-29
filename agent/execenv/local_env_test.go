@@ -592,8 +592,6 @@ func TestUnsandboxedScratchDirGitProbeDoesNotSelfDeadlock(t *testing.T) {
 		go func() { results <- envToMap(env.commandEnvironment(nil))["EVENER_SCRATCH_DIR"] }()
 	}
 
-	// TRIPWIRE: minting a scratch dir is a handful of stat/mkdir calls, well
-	// under a millisecond; this ceiling only fires when the mint wedges.
 	deadline := time.NewTimer(30 * time.Second)
 	defer deadline.Stop()
 	got := make([]string, 0, callers)

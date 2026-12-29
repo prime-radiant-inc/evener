@@ -606,7 +606,7 @@ func TestGoalHoldContinuationWaitsOnRunningDelegate(t *testing.T) {
 	kicks := wireKickAndNotify(sess)
 	sess.getOrCreateGoalStore().Set("triage the fleet", time.Now())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
 		t.Fatalf("ProcessInputKind: %v", err)
@@ -640,7 +640,7 @@ func TestGoalHoldNotificationTurnRearmsGoal(t *testing.T) {
 	kicks := wireKickAndNotify(sess)
 	sess.getOrCreateGoalStore().Set("triage the fleet", time.Now())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
 		t.Fatalf("continuation: %v", err)
@@ -689,7 +689,7 @@ func TestGoalBreakerSystemTurnAppendedOnce(t *testing.T) {
 	wireKickAndNotify(sess)
 	sess.getOrCreateGoalStore().Set("doomed polling loop", time.Now())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
 		t.Fatalf("ProcessInputKind: %v", err)
@@ -797,7 +797,7 @@ func TestGoalHoldQuietYieldParksActiveGoal(t *testing.T) {
 				sess.enqueueJobNotification(watchNotification("job_prev", "output_match: done"))
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if _, err := sess.ProcessInputKind(ctx, tc.input, nil, tc.kind); err != nil {
 				t.Fatalf("ProcessInputKind: %v", err)
@@ -857,7 +857,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 		seedRunningBackgroundJob(t, sess, "job_verify")
 		sess.getOrCreateGoalStore().Set("ship and verify", time.Now())
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
 			t.Fatalf("ProcessInputKind: %v", err)
@@ -909,7 +909,7 @@ func TestGoalHoldInterleavedNotificationQuietYieldDropsDeferredContinuation(t *t
 		seedRunningBackgroundJob(t, sess, "job_verify")
 		sess.getOrCreateGoalStore().Set("ship and verify", time.Now())
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
 			t.Fatalf("ProcessInputKind: %v", err)
@@ -955,7 +955,7 @@ func TestGoalHoldQuietYieldOneShotContinuesInline(t *testing.T) {
 	seedRunningBackgroundJob(t, sess, "job_verify")
 	sess.getOrCreateGoalStore().Set("one-shot verify", time.Now())
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
 		t.Fatalf("ProcessInputKind: %v", err)
@@ -991,7 +991,7 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 		seedRunningBackgroundJob(t, sess, "job_verify")
 		sess.getOrCreateGoalStore().Set("verify and continue", time.Now())
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
 			t.Fatalf("ProcessInputKind: %v", err)
@@ -1021,7 +1021,7 @@ func TestGoalHoldInterleavedNotificationNormalReplyRearmsAfterQuietYield(t *test
 		seedRunningBackgroundJob(t, sess, "job_verify")
 		sess.getOrCreateGoalStore().Set("verify and wait", time.Now())
 
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
 			t.Fatalf("ProcessInputKind: %v", err)
@@ -1103,7 +1103,7 @@ func TestGoalExternalProgressResetsNoProgressStreak(t *testing.T) {
 				sess.enqueueJobNotification(watchNotification("job_prev", "output_match: done"))
 			}
 
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O.
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 			if _, err := sess.ProcessInputKind(ctx, tc.input, nil, tc.kind); err != nil {
 				t.Fatalf("ProcessInputKind: %v", err)

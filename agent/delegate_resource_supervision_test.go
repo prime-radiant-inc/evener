@@ -1585,7 +1585,6 @@ func TestDelegateResourceSupervision_PostAcknowledgementAttentionBeforeRelease(t
 			var warmLease delegateLease
 			select {
 			case warmLease = <-entered:
-			// TRIPWIRE: the in-process warm announcement normally reaches this signal in milliseconds, this only bounds a hung finalizer.
 			case <-time.After(30 * time.Second):
 				t.Fatal("warm announcement never reached the pre-release barrier")
 			}
@@ -2146,8 +2145,6 @@ func (c *closeGraceArmClock) awaitCloseSettled(closeResult <-chan error) error {
 		return <-closeResult
 	case err := <-closeResult:
 		return err
-	// TRIPWIRE: the deadline is armed synchronously once the running-job wait
-	// begins, so 30s only fires on a genuine stall, not on host load.
 	case <-time.After(30 * time.Second):
 		return errCloseGraceNeverArmed
 	}
@@ -3188,7 +3185,6 @@ func TestDelegateResourceSupervision_QuietWatchdogArmsStaleDurableAttention(t *t
 	if !armed {
 		t.Fatalf("stale durable attention %q was not armed", claim.attentionID)
 	}
-	// TRIPWIRE: arming is synchronous notify, not a poll.
 	testwait.Receive(t, "the wake for the armed stale attention", wake)
 }
 
@@ -4383,7 +4379,7 @@ func pauseStableTailBeforeRelease(t *testing.T, root *Session, sub *subagent, fi
 	}
 	select {
 	case <-paused:
-	case <-time.After(30 * time.Second): // TRIPWIRE: the scripted run finishes in milliseconds.
+	case <-time.After(30 * time.Second):
 		t.Fatal("the second generation's finalize tail never reached its announcement")
 	}
 	return tailDone, resumeTail
@@ -4528,7 +4524,7 @@ func TestDelegateResourceSupervision_AttentionRefusedOnANotificationTurnIsRedriv
 	}
 	select {
 	case <-inTurn:
-	case <-time.After(30 * time.Second): // TRIPWIRE: the turn reaches the scripted provider in milliseconds.
+	case <-time.After(30 * time.Second):
 		t.Fatal("the child's notification turn never reached the provider")
 	}
 	armStableSupervisionAttention(t, sub, "attention:notification-turn", "inspect after the notification turn")

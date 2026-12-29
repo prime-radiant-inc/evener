@@ -77,8 +77,6 @@ func TestDelegateToolRoundAckAppendFailureLeavesReceiptRetryable(t *testing.T) {
 			releaseOnce.Do(func() { close(releaseChild) })
 			select {
 			case <-deferred:
-			// TRIPWIRE: the released child answers in process; only a hang
-			// reaches it.
 			case <-time.After(ackRetryDeferredWait):
 				t.Error("the delegate's first result was never deferred behind the root's turn")
 			}

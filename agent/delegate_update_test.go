@@ -231,7 +231,6 @@ func TestDelegateUpdateWakesAnIdleRoot(t *testing.T) {
 		t.Fatalf("delegate transcript updates = %#v, want the update recorded", checkpoints)
 	}
 
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx := tripwireCtx(t)
 	if _, err := root.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
 		t.Fatalf("root notification turn: %v", err)
@@ -348,7 +347,6 @@ func TestDelegateUpdateReachesARunningRootAtItsNextModelBoundary(t *testing.T) {
 			}
 		}
 	})
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx := tripwireCtx(t)
 	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -419,7 +417,6 @@ func TestDelegateSendWaitCarriesAnUpdateAheadOfTheReport(t *testing.T) {
 			}
 		}
 	})
-	// TRIPWIRE: half the send's wait; a send that sits out its wait fails here.
 	ctx := tripwireCtx(t)
 	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -478,7 +475,6 @@ func TestDelegateUpdateWaitsForTheAnswerToAPendingQuestion(t *testing.T) {
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("ASK_REPORT") },
 	)
 	root := newMessagingRoot(t, adapter, nil)
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx := tripwireCtx(t)
 	if _, err := root.ProcessInput(ctx, "pick a database", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -552,7 +548,6 @@ func TestDelegateUpdatesArriveInOrderBeforeTheReportInOneTurn(t *testing.T) {
 		t.Fatal("the last attention item is not the report")
 	}
 	before := len(fixture.adapter.Requests())
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx := tripwireCtx(t)
 	if _, err := root.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
 		t.Fatalf("root notification turn: %v", err)
@@ -611,7 +606,6 @@ func TestDelegateUpdateWakesAnIdleParentDelegate(t *testing.T) {
 		)
 		root := newMessagingRoot(t, adapter, nil)
 		serveSupervisionRootWakes(t, root)
-		// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 		ctx := tripwireCtx(t)
 		if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
 			t.Fatalf("ProcessInput: %v", err)
@@ -629,7 +623,6 @@ func TestDelegateUpdateWakesAnIdleParentDelegate(t *testing.T) {
 			if strings.Contains(text, `kind="report"`) {
 				t.Fatalf("the coordinator's turn presents the worker's report, so the update did not wake it alone:\n%s", text)
 			}
-		// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 		case <-time.After(30 * time.Second):
 			t.Fatal("the idle coordinator was never woken by its worker's update")
 		}
@@ -693,7 +686,6 @@ func TestDelegateUpdateFromADrainTurnReachesTheRootBeforeTheReport(t *testing.T)
 		)
 		root := newMessagingRoot(t, adapter, nil)
 		serveSupervisionRootWakes(t, root)
-		// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 		ctx := tripwireCtx(t)
 		if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
 			t.Fatalf("ProcessInput: %v", err)
@@ -706,7 +698,6 @@ func TestDelegateUpdateFromADrainTurnReachesTheRootBeforeTheReport(t *testing.T)
 			if !strings.Contains(result, `"delivery":"delivered"`) && !strings.Contains(result, `"delivery":"queued"`) {
 				t.Fatalf("the coordinator's relay result = %s, want delivered or queued", result)
 			}
-		// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 		case <-time.After(30 * time.Second):
 			t.Fatal("the coordinator's drain turn never relayed")
 		}
@@ -801,7 +792,6 @@ func drainingCoordinatorWaitsForAnUpdate(t *testing.T, failedMarkerWrites int) {
 	)
 	root := newMessagingRoot(t, adapter, nil)
 	serveSupervisionRootWakes(t, root)
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
@@ -857,7 +847,6 @@ func drainingCoordinatorWaitsForAnUpdate(t *testing.T, failedMarkerWrites int) {
 		if !strings.Contains(text, "SIBLING_REPORT") {
 			t.Fatalf("the update's turn does not carry the sibling's report:\n%s", text)
 		}
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the draining coordinator was never woken by the update")
 	}
@@ -933,7 +922,6 @@ func TestDelegateUpdateArrivingMidTurnIsNotRerunWhenTheMarkerCannotBeWritten(t *
 		)
 		root := newMessagingRoot(t, adapter, nil)
 		serveSupervisionRootWakes(t, root)
-		// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 		ctx := tripwireCtx(t)
 		if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
 			t.Fatalf("ProcessInput: %v", err)
@@ -1015,7 +1003,6 @@ func TestDelegateUpdateReachesARunningParentDelegate(t *testing.T) {
 		}
 	})
 	serveSupervisionRootWakes(t, root)
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx := tripwireCtx(t)
 	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -1025,7 +1012,6 @@ func TestDelegateUpdateReachesARunningParentDelegate(t *testing.T) {
 		if !strings.Contains(text, `kind="update"`) || !strings.Contains(text, "RUNNING_PARENT_UPDATE") {
 			t.Fatalf("the coordinator's next request does not present the update:\n%s", text)
 		}
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the running coordinator never saw its worker's update")
 	}
@@ -1195,7 +1181,6 @@ func TestDelegateUpdateSurvivesRestart(t *testing.T) {
 		if !root.hasPendingRootDelegateAttention() {
 			t.Fatal("restore did not arm the root's wake")
 		}
-		// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := root.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
@@ -1231,7 +1216,6 @@ func TestDelegateUpdateSurvivesRestart(t *testing.T) {
 		if !restored.hasPendingRootDelegateAttention() {
 			t.Fatal("restore did not re-arm the unread update's wake")
 		}
-		// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		if _, err := restored.ProcessInputKind(ctx, "", nil, EntryNotification); err != nil {
@@ -1406,7 +1390,6 @@ func drainingCoordinatorReport(t *testing.T, undisposedJob bool, drainTurns ...f
 	})
 	t.Cleanup(env.releaseJob)
 	serveSupervisionRootWakes(t, root)
-	// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	if _, err := root.ProcessInput(ctx, "start", nil); err != nil {

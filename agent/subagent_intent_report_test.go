@@ -139,8 +139,6 @@ func waitSubagentRun(t *testing.T, child *subagent) {
 	child.mu.Unlock()
 	select {
 	case <-done:
-		// TRIPWIRE: a scripted run settles in milliseconds; 30s only fires on
-		// a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the scripted delegate run did not finish")
 	}
@@ -240,8 +238,6 @@ func TestChildReportsStatedIntentToTheController(t *testing.T) {
 
 	select {
 	case <-entered:
-		// TRIPWIRE: the scripted rounds answer in milliseconds; 30s only
-		// fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the child never reached its second round")
 	}
@@ -418,15 +414,11 @@ func TestGrandchildIntentNeverLandsOnItsParentRow(t *testing.T) {
 
 	select {
 	case <-childEntered:
-		// TRIPWIRE: the detached spawn continues in milliseconds; 30s only
-		// fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the child never reached its continuation round")
 	}
 	select {
 	case <-entered:
-		// TRIPWIRE: the grandchild's rounds answer in milliseconds; 30s only
-		// fires on a genuine hang.
 	case <-time.After(30 * time.Second):
 		t.Fatal("the grandchild never reached its second round")
 	}

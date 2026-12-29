@@ -25,8 +25,6 @@ func TestLastTurnEndedAt_StampedWhenATurnEnds(t *testing.T) {
 	if got := sess.Meta().LastTurnEndedAt; !got.IsZero() {
 		t.Fatalf("a session that has not run a turn reports %v", got)
 	}
-	// TRIPWIRE: scripted in-process adapter with a fake clock, no real I/O;
-	// only fires on a genuine hang.
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)

@@ -91,9 +91,6 @@ func (w *jobNotifyWatcher) await(t *testing.T, what string, cond func() bool) {
 	if cond() {
 		return
 	}
-	// TRIPWIRE: the driving job is a scripted local shell run (a short
-	// process or a temp-file gate) with no real network I/O; this only fires
-	// on a genuine hang, not scheduling delay.
 	deadline := time.After(30 * time.Second)
 	for {
 		select {
@@ -378,7 +375,7 @@ func TestTerminalJobStatusReadContinuesCurrentTurn(t *testing.T) {
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("continued") },
 	})
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second) // TRIPWIRE: scripted in-process adapter, no real I/O; only fires on a genuine hang.
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	output, err := s.ProcessInput(ctx, "finish after checking the job", nil)
 	if err != nil {

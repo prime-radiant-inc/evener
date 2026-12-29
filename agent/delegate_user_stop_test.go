@@ -247,7 +247,6 @@ func TestStoppedDelegateStillReceivesWhatItsSubagentSends(t *testing.T) {
 			}
 		})
 		serveSupervisionRootWakes(t, root)
-		// TRIPWIRE: every answer is scripted in process; only a hang reaches it.
 		if _, err := root.ProcessInput(tripwireCtx(t), "start", nil); err != nil {
 			t.Fatalf("ProcessInput: %v", err)
 		}

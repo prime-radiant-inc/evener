@@ -164,8 +164,6 @@ func TestVoicePresentationLiveReference(t *testing.T) {
 				capture.check = func(req llm.Request) error {
 					return voiceReferenceLiveCheckProjection(req, model, voiceMutation, voiceInput, tc.correction, presentation)
 				}
-				// TRIPWIRE: a single opt-in public OpenAI round trip, not a
-				// polling deadline or time-based ordering fixture.
 				ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 				defer cancel()
 				_, runErr := sess.ProcessInput(withQueuedClientMutation(ctx, claimed), claimed.Text, claimed.Images)

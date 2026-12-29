@@ -87,7 +87,7 @@ func TestExecutionFrontierAttentionFirstPersistDuringHeldProvider(t *testing.T) 
 						continue
 					}
 					break waitForSignal
-				case <-time.After(30 * time.Second): // TRIPWIRE: only queued delivery remains while the provider is held; 30s guards a lost signal.
+				case <-time.After(30 * time.Second):
 					t.Fatal("attention first persist emitted no signal while provider held")
 				}
 			}
@@ -181,7 +181,7 @@ func TestExecutionFrontierAutomaticCompactionFirstPersist(t *testing.T) {
 				}
 			}
 			return
-		case <-time.After(30 * time.Second): // TRIPWIRE: the checkpoint is recorded; 30s guards queued delivery before the held provider finishes.
+		case <-time.After(30 * time.Second):
 			t.Fatal("automatic checkpoint emitted no first-record signal")
 		}
 	}

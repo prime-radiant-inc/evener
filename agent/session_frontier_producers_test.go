@@ -131,7 +131,7 @@ func awaitFrontierGate(t *testing.T, gate *frontierFileGate) {
 	t.Helper()
 	select {
 	case <-gate.entered:
-	case <-time.After(30 * time.Second): // TRIPWIRE: the local file barrier normally signals immediately; 30s guards a missing signal.
+	case <-time.After(30 * time.Second):
 		t.Fatal("file operation did not reach its barrier")
 	}
 }
@@ -215,7 +215,7 @@ func TestExecutionFirstRecordSignalPrecedesRecoverySync(t *testing.T) {
 				t.Fatalf("settled synced record left diagnostics = %v", warnings)
 			}
 			return
-		case <-time.After(30 * time.Second): // TRIPWIRE: only queued signal delivery remains while Sync is held; 30s guards a delivery deadlock.
+		case <-time.After(30 * time.Second):
 			t.Fatal("first-record signal waited for recovery Sync")
 		}
 	}
@@ -337,7 +337,7 @@ func TestExecutionFrontierListenerDoesNotAcquireSessionLock(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-	case <-time.After(30 * time.Second): // TRIPWIRE: this local record needs no held Session.mu; 30s guards a lock inversion.
+	case <-time.After(30 * time.Second):
 		s.mu.Unlock()
 		<-done
 		t.Fatal("recorded listener waited for Session.mu")
