@@ -135,7 +135,7 @@ func TestNotificationQuietYieldAndBareTextRetry(t *testing.T) {
 	}
 
 	// Case 2: Notification wake executes a tool on round 0, then gets cut off with FinishReasonLength
-	// on bare text -> must NOT quiet-park; must steer via handleNoToolCalls and complete on communicate.
+	// on bare text -> must NOT quiet-park; must steer and complete on communicate.
 	var case2Step atomic.Int32
 	markerPath := filepath.Join(dir, "step1.txt")
 	adapter2 := newFakeAdapter("openai", func(req llm.Request) llm.Response {

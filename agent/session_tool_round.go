@@ -18,13 +18,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// handleNoToolCalls asks the turn's owner to decide what a response without
-// tool calls means and applies that decision.
-func (s *Session) handleNoToolCalls(noContent bool, run *turnRun) (retry bool, ferr error) {
-	dec := run.rounds.DecideNoToolCalls(noContent, s.resultToolName())
-	return s.applyNoToolCallsDecision(dec)
-}
-
 // applyNoToolCallsDecision carries out a no-tool-calls decision: a retry
 // warns and injects the steering text; an exhausted budget ends the turn with
 // the matching error.

@@ -2186,7 +2186,7 @@ func (s *Session) buildModelRequest(profile *provider.Profile, sys string, histo
 		// model that cannot honor it with no legal way to stop, and evener targets
 		// arbitrary gateways and models where that capability is unknowable in
 		// advance. The result-tool contract is enforced in software instead —
-		// decideNoToolCalls steers bare text back, and a delegate that ends
+		// Rounds.DecideNoToolCalls redirects bare text, and a delegate that ends
 		// without communicating gets communicateNudge.
 		ToolChoice:         &llm.ToolChoice{Mode: "auto"},
 		WebSearch:          s.providerNativeWebSearchEnabled(profile),

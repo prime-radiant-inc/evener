@@ -214,7 +214,7 @@ flowchart TD
     PR -->|preparedModelCall| MC["callModelWithFallback → consumeModelStream<br/>session_model_call.go · session_stream.go"]
     MC --> RU["recordResponseUsage + emitAssistantResponse"]
     RU --> TC{"tool calls?"}
-    TC -->|no| HN["handleNoToolCalls<br/>nudge/retry, else finish"]
+    TC -->|no| HN["Rounds.DecideNoToolCalls<br/>nudge/retry, else finish"]
     HN --> R
     TC -->|yes| EX["execToolBatch → persistToolResults<br/>session_tool_round.go · session_tools_*.go"]
     EX --> AA["notifyStrategyAfterAction (strategy.AfterAction)<br/>+ injectPostToolSteering"]

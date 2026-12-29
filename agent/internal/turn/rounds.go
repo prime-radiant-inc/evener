@@ -130,15 +130,6 @@ func (r *Rounds) NoteToolCalls() {
 	r.retries.consecutiveBareText = 0
 }
 
-// DecideNoToolCalls reacts to a model response that produced no tool calls,
-// advancing the retry budgets and deciding whether the round retries or the
-// turn ends.
-func (r *Rounds) DecideNoToolCalls(noContent bool, resultToolName string) NoToolCallsDecision {
-	dec := decideNoToolCalls(noContent, r.retries, resultToolName)
-	r.retries = dec.tracker
-	return dec
-}
-
 // NoToolCallsTerminal names the terminal outcome when a no-tool-calls retry
 // budget is exhausted (NoToolCallsNone when the round should retry instead).
 type NoToolCallsTerminal int
@@ -149,7 +140,7 @@ const (
 	NoToolCallsBareTextExhausted
 )
 
-// NoToolCallsDecision is the outcome of decideNoToolCalls: retry with the
+// NoToolCallsDecision is the outcome of DecideNoToolCalls: retry with the
 // warning and steering text, or end the turn with the terminal kind. The
 // caller performs every side effect.
 type NoToolCallsDecision struct {
@@ -157,15 +148,12 @@ type NoToolCallsDecision struct {
 	WarningMsg   string
 	SteeringText string
 	Terminal     NoToolCallsTerminal
-	tracker      retryTracker
 }
 
-// decideNoToolCalls is the pure decision core. noContent distinguishes a truly
-// empty response (a model glitch, retried with escalating "you went silent"
-// steering) from bare text that bypassed the result tool (which violates the
-// all-user-facing-messages-go-through-the-result-tool contract and is retried
-// with "use the result tool" steering).
-func decideNoToolCalls(noContent bool, t retryTracker, resultToolName string) NoToolCallsDecision {
+// DecideNoToolCalls advances the retry budget for an empty response or for
+// bare text that bypassed the result tool. The two use different steering.
+func (r *Rounds) DecideNoToolCalls(noContent bool, resultToolName string) NoToolCallsDecision {
+	t := &r.retries
 	if noContent {
 		t.consecutiveEmpty++
 		t.totalEmpty++
@@ -183,13 +171,12 @@ func decideNoToolCalls(noContent bool, t retryTracker, resultToolName string) No
 					"got this. Try a completely different approach."
 			}
 			return NoToolCallsDecision{
-				tracker:      t,
 				Retry:        true,
 				WarningMsg:   fmt.Sprintf("empty response from model (retry %d/%d)", t.consecutiveEmpty, MaxEmptyRetries),
 				SteeringText: sysmsg.ReminderBlock(steering),
 			}
 		}
-		return NoToolCallsDecision{tracker: t, Terminal: NoToolCallsEmptyExhausted}
+		return NoToolCallsDecision{Terminal: NoToolCallsEmptyExhausted}
 	}
 
 	t.consecutiveEmpty = 0
@@ -202,13 +189,12 @@ func decideNoToolCalls(noContent bool, t retryTracker, resultToolName string) No
 			"If you are waiting on running work or a notification/watch frame needs nothing from you, call " + resultToolName + ` with next="log_quietly_and_end_turn" and a brief wait note in content. ` +
 			"Otherwise call your next tool and keep working."
 		return NoToolCallsDecision{
-			tracker:      t,
 			Retry:        true,
 			WarningMsg:   fmt.Sprintf("bare text response without tool call (retry %d/%d)", t.consecutiveBareText, MaxBareTextRetries),
 			SteeringText: sysmsg.ReminderBlock(steering),
 		}
 	}
-	return NoToolCallsDecision{tracker: t, Terminal: NoToolCallsBareTextExhausted}
+	return NoToolCallsDecision{Terminal: NoToolCallsBareTextExhausted}
 }
 
 // ContentClass classifies a model round's assistant content. NoContent marks

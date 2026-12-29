@@ -269,7 +269,8 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 			s.finishProcessingAtBoundary(ctx, SessionIdle)
 			return "", true, false, false, nil
 		}
-		retry, ferr := s.handleNoToolCalls(content.NoContent, run)
+		decision := run.rounds.DecideNoToolCalls(content.NoContent, s.resultToolName())
+		retry, ferr := s.applyNoToolCallsDecision(decision)
 		if !retry {
 			return "", true, false, false, ferr
 		}

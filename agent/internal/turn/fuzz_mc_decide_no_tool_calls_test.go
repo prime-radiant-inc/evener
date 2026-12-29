@@ -18,10 +18,9 @@ func clampNonNeg(v int) int {
 	return v % (1 << 20)
 }
 
-// FuzzMcDecideNoToolCalls drives decideNoToolCalls — the pure decision core lifted
-// out of handleNoToolCalls — over adversarial counter snapshots, asserting the
-// invariants the effectful wrapper relies on. Oracles (beyond never-panic):
-//   - determinism: the same inputs yield the same decision;
+// FuzzMcDecideNoToolCalls exercises Rounds.DecideNoToolCalls from arbitrary
+// counter snapshots. Oracles (beyond never-panic):
+//   - determinism: the same inputs yield the same decision and next counters;
 //   - Retry XOR TerminalKind!=none;
 //   - SteeringText!="" iff Retry;
 //   - counters never decrease except the documented consecutiveEmpty=0 reset on the
@@ -48,9 +47,12 @@ func FuzzMcDecideNoToolCalls(f *testing.F) {
 			totalBareText:       clampNonNeg(totalBareText),
 		}
 
-		dec := decideNoToolCalls(noContent, in, resultToolName)
-		if dec2 := decideNoToolCalls(noContent, in, resultToolName); dec != dec2 {
-			t.Fatalf("non-deterministic: %+v vs %+v", dec, dec2)
+		rounds := Rounds{retries: in}
+		replay := rounds
+		dec := rounds.DecideNoToolCalls(noContent, resultToolName)
+		out := rounds.retries
+		if dec2 := replay.DecideNoToolCalls(noContent, resultToolName); dec != dec2 || out != replay.retries {
+			t.Fatalf("non-deterministic: %+v %+v vs %+v %+v", dec, out, dec2, replay.retries)
 		}
 
 		// Retry XOR terminal.
@@ -64,20 +66,20 @@ func FuzzMcDecideNoToolCalls(f *testing.F) {
 
 		// Counter accounting.
 		if noContent {
-			if dec.tracker.consecutiveEmpty != in.consecutiveEmpty+1 {
-				t.Fatalf("consecutiveEmpty not incremented: %d -> %d", in.consecutiveEmpty, dec.tracker.consecutiveEmpty)
+			if out.consecutiveEmpty != in.consecutiveEmpty+1 {
+				t.Fatalf("consecutiveEmpty not incremented: %d -> %d", in.consecutiveEmpty, out.consecutiveEmpty)
 			}
-			if dec.tracker.totalEmpty != in.totalEmpty+1 {
-				t.Fatalf("totalEmpty not incremented: %d -> %d", in.totalEmpty, dec.tracker.totalEmpty)
+			if out.totalEmpty != in.totalEmpty+1 {
+				t.Fatalf("totalEmpty not incremented: %d -> %d", in.totalEmpty, out.totalEmpty)
 			}
-			if dec.tracker.consecutiveBareText != in.consecutiveBareText {
-				t.Fatalf("consecutiveBareText changed on empty path: %d -> %d", in.consecutiveBareText, dec.tracker.consecutiveBareText)
+			if out.consecutiveBareText != in.consecutiveBareText {
+				t.Fatalf("consecutiveBareText changed on empty path: %d -> %d", in.consecutiveBareText, out.consecutiveBareText)
 			}
-			if dec.tracker.totalBareText != in.totalBareText {
-				t.Fatalf("totalBareText changed on empty path: %d -> %d", in.totalBareText, dec.tracker.totalBareText)
+			if out.totalBareText != in.totalBareText {
+				t.Fatalf("totalBareText changed on empty path: %d -> %d", in.totalBareText, out.totalBareText)
 			}
 			// Empty-budget exhaustion.
-			exhausted := dec.tracker.consecutiveEmpty > MaxEmptyRetries || dec.tracker.totalEmpty > maxTotalEmptyResponses
+			exhausted := out.consecutiveEmpty > MaxEmptyRetries || out.totalEmpty > maxTotalEmptyResponses
 			if exhausted {
 				if dec.Terminal != NoToolCallsEmptyExhausted {
 					t.Fatalf("expected emptyExhausted, got %v", dec.Terminal)
@@ -99,27 +101,27 @@ func FuzzMcDecideNoToolCalls(f *testing.F) {
 					t.Fatalf("empty steering does not escalate across retries: %q", observed)
 				}
 				want := observed[2]
-				if dec.tracker.consecutiveEmpty < 3 {
-					want = observed[dec.tracker.consecutiveEmpty-1]
+				if out.consecutiveEmpty < 3 {
+					want = observed[out.consecutiveEmpty-1]
 				}
 				if dec.SteeringText != want {
-					t.Fatalf("steering for consecutive empty %d is not the one retry %d produced", dec.tracker.consecutiveEmpty, min(dec.tracker.consecutiveEmpty, 3))
+					t.Fatalf("steering for consecutive empty %d is not the one retry %d produced", out.consecutiveEmpty, min(out.consecutiveEmpty, 3))
 				}
 			}
 		} else {
-			if dec.tracker.consecutiveEmpty != 0 {
-				t.Fatalf("consecutiveEmpty not reset on bare-text branch: %d", dec.tracker.consecutiveEmpty)
+			if out.consecutiveEmpty != 0 {
+				t.Fatalf("consecutiveEmpty not reset on bare-text branch: %d", out.consecutiveEmpty)
 			}
-			if dec.tracker.consecutiveBareText != in.consecutiveBareText+1 {
-				t.Fatalf("consecutiveBareText not incremented: %d -> %d", in.consecutiveBareText, dec.tracker.consecutiveBareText)
+			if out.consecutiveBareText != in.consecutiveBareText+1 {
+				t.Fatalf("consecutiveBareText not incremented: %d -> %d", in.consecutiveBareText, out.consecutiveBareText)
 			}
-			if dec.tracker.totalBareText != in.totalBareText+1 {
-				t.Fatalf("totalBareText not incremented: %d -> %d", in.totalBareText, dec.tracker.totalBareText)
+			if out.totalBareText != in.totalBareText+1 {
+				t.Fatalf("totalBareText not incremented: %d -> %d", in.totalBareText, out.totalBareText)
 			}
-			if dec.tracker.totalEmpty != in.totalEmpty {
-				t.Fatalf("totalEmpty changed on bare-text path: %d -> %d", in.totalEmpty, dec.tracker.totalEmpty)
+			if out.totalEmpty != in.totalEmpty {
+				t.Fatalf("totalEmpty changed on bare-text path: %d -> %d", in.totalEmpty, out.totalEmpty)
 			}
-			if dec.tracker.consecutiveBareText > MaxBareTextRetries || dec.tracker.totalBareText > maxTotalBareTextResponses {
+			if out.consecutiveBareText > MaxBareTextRetries || out.totalBareText > maxTotalBareTextResponses {
 				if dec.Terminal != NoToolCallsBareTextExhausted {
 					t.Fatalf("expected bareTextExhausted, got %v", dec.Terminal)
 				}
