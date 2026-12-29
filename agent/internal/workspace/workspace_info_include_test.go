@@ -1,4 +1,4 @@
-package agent
+package workspace
 
 import (
 	"os"
@@ -137,7 +137,7 @@ func TestScanWorkspaceDoesNotReadMakefileIncludesOutsideWorkspace(t *testing.T) 
 				t.Fatal(err)
 			}
 
-			buildInfo := ScanWorkspace(root).BuildInfo
+			buildInfo := Scan(root).BuildInfo
 			if !strings.Contains(buildInfo, "inside-target") {
 				t.Fatalf("workspace target missing from build info: %q", buildInfo)
 			}

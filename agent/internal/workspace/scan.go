@@ -1,4 +1,4 @@
-package agent
+package workspace
 
 import (
 	"bufio"
@@ -49,9 +49,9 @@ var excludedDirs = map[string]bool{
 
 var workspaceReadDir = os.ReadDir
 
-// ScanWorkspace walks the working directory and returns structured context
+// Scan walks the working directory and returns structured context
 // about its contents: a directory tree and build system information.
-func ScanWorkspace(root string) schema.WorkspaceInfo {
+func Scan(root string) schema.WorkspaceInfo {
 	var ws schema.WorkspaceInfo
 
 	entries, truncated := walkTree(root, maxEntries)

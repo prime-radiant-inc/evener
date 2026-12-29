@@ -144,6 +144,8 @@ lower layer imports a higher one.
   `memorypages` (memory page parsing, generated index rendering, legacy index migration).
 - **Engine internals** (`agent/internal/…`, off the public surface) — `contextmgr`
   (context-pressure management: compaction + the pluggable strategies + recall),
+  [`workspace`](../../agent/internal/workspace) (directory tree and build hints
+  for the environment snapshot, readable without a live session),
   `sessionlog` (the shared session-action-log substrate), `hooks` (the plugin/hook
   runner — see [`hooks.md`](../hooks.md) for authoring), `mcp` (MCP
   client manager), `atif` (trajectory export).

@@ -1,4 +1,4 @@
-package agent
+package workspace
 
 import (
 	"os"
@@ -25,7 +25,7 @@ func touchFile(t *testing.T, path string, content ...string) {
 func TestScanWorkspace_EmptyDir(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	ws := ScanWorkspace(dir)
+	ws := Scan(dir)
 
 	if ws.Tree != "" {
 		t.Errorf("expected empty tree for empty dir, got %q", ws.Tree)
@@ -42,7 +42,7 @@ func TestScanWorkspace_BasicTree(t *testing.T) {
 	touchFile(t, filepath.Join(dir, "utils.py"), "def foo(): pass\n")
 	touchFile(t, filepath.Join(dir, "src", "lib.py"), "class Lib: pass\n")
 
-	ws := ScanWorkspace(dir)
+	ws := Scan(dir)
 
 	// Tree should be rooted at the directory and use indented basenames.
 	if !strings.Contains(ws.Tree, dir+"/") {
@@ -70,7 +70,7 @@ func TestScanWorkspace_DepthLimit(t *testing.T) {
 	touchFile(t, filepath.Join(dir, "level1", "level2", "level3", "deep.txt"), "deep")          // walk depth 3 — NOT visible (>maxFileDepth)
 	touchFile(t, filepath.Join(dir, "level1", "level2", "level3", "level4", "vdeep.txt"), "vd") // walk depth 4 — NOT visible
 
-	ws := ScanWorkspace(dir)
+	ws := Scan(dir)
 
 	// Walk-depth-2 file should be visible (within maxFileDepth=2).
 	if !strings.Contains(ws.Tree, "shallow.txt") {
@@ -130,7 +130,7 @@ install: all
 `
 	touchFile(t, filepath.Join(dir, "Makefile"), makefile)
 
-	ws := ScanWorkspace(dir)
+	ws := Scan(dir)
 
 	if !strings.Contains(ws.BuildInfo, "Makefile") {
 		t.Errorf("build info should mention Makefile: %s", ws.BuildInfo)
@@ -157,7 +157,7 @@ func TestScanWorkspace_PackageJsonScripts(t *testing.T) {
 }`
 	touchFile(t, filepath.Join(dir, "package.json"), pkg)
 
-	ws := ScanWorkspace(dir)
+	ws := Scan(dir)
 
 	if !strings.Contains(ws.BuildInfo, "package.json") {
 		t.Errorf("build info should mention package.json: %s", ws.BuildInfo)
@@ -178,7 +178,7 @@ func TestScanWorkspace_HiddenDirsExcluded(t *testing.T) {
 	touchFile(t, filepath.Join(dir, "node_modules", "pkg", "index.js"), "module")
 	touchFile(t, filepath.Join(dir, "__pycache__", "main.cpython-39.pyc"), "cache")
 
-	ws := ScanWorkspace(dir)
+	ws := Scan(dir)
 
 	if strings.Contains(ws.Tree, ".git") {
 		t.Errorf("tree should exclude .git: %s", ws.Tree)
@@ -199,7 +199,7 @@ func TestScanWorkspace_HiddenDirsExcluded(t *testing.T) {
 
 func TestScanWorkspace_NonexistentDir(t *testing.T) {
 	t.Parallel()
-	ws := ScanWorkspace("/nonexistent/path/12345")
+	ws := Scan("/nonexistent/path/12345")
 
 	if ws.Tree != "" {
 		t.Errorf("expected empty tree for nonexistent dir, got %q", ws.Tree)
@@ -249,7 +249,7 @@ func TestScanWorkspace_BuildInfoDetection(t *testing.T) {
 				touchFile(t, filepath.Join(dir, f.name), f.content)
 			}
 
-			ws := ScanWorkspace(dir)
+			ws := Scan(dir)
 
 			if !strings.Contains(ws.BuildInfo, c.want) {
 				t.Errorf("build info should mention %s: %s", c.want, ws.BuildInfo)
@@ -263,7 +263,7 @@ func TestScanWorkspace_CargoTomlDetection(t *testing.T) {
 	dir := t.TempDir()
 	touchFile(t, filepath.Join(dir, "Cargo.toml"), "[package]\nname = \"myapp\"\nversion = \"0.1.0\"\n")
 
-	ws := ScanWorkspace(dir)
+	ws := Scan(dir)
 
 	if !strings.Contains(ws.BuildInfo, "Cargo.toml") {
 		t.Errorf("build info should mention Cargo.toml: %s", ws.BuildInfo)
@@ -277,7 +277,7 @@ func TestScanWorkspace_TreeFormat_Indented(t *testing.T) {
 	touchFile(t, filepath.Join(dir, "src", "main.py"), "print('hello')\n")
 	touchFile(t, filepath.Join(dir, "src", "utils.py"), "def foo(): pass\n")
 
-	ws := ScanWorkspace(dir)
+	ws := Scan(dir)
 
 	// First line should be the root with trailing slash.
 	lines := strings.Split(ws.Tree, "\n")
@@ -302,7 +302,7 @@ func TestScanWorkspace_CMakeDetection(t *testing.T) {
 	dir := t.TempDir()
 	touchFile(t, filepath.Join(dir, "CMakeLists.txt"), "cmake_minimum_required(VERSION 3.10)\nproject(myapp)\n")
 
-	ws := ScanWorkspace(dir)
+	ws := Scan(dir)
 
 	if !strings.Contains(ws.BuildInfo, "CMake") {
 		t.Errorf("build info should mention CMake: %s", ws.BuildInfo)

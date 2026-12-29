@@ -1,4 +1,4 @@
-package agent
+package workspace
 
 import (
 	"fmt"
@@ -29,7 +29,7 @@ func TestScanWorkspace_BreadthFirstRoundRobin(t *testing.T) {
 	touchFile(t, filepath.Join(dir, "Makefile"), "all:\n\t@echo ok\n")
 	touchFile(t, filepath.Join(dir, "zz-top.go"), "package root\n")
 
-	ws := ScanWorkspace(dir)
+	ws := Scan(dir)
 
 	// Every top-level directory, its early round-robin children, and root files survive.
 	for _, want := range []string{
@@ -73,7 +73,7 @@ func TestScanWorkspace_BreadthFirstRoundRobin(t *testing.T) {
 		touchFile(t, filepath.Join(nested, "server", "srv.go"), "package server\n")
 		touchFile(t, filepath.Join(nested, "Makefile"), "all:\n")
 
-		got := ScanWorkspace(nested)
+		got := Scan(nested)
 		for _, want := range []string{"  agent/", "  cmd/", "  llm/", "  server/", "  Makefile", "    main.go", "    client.go", "    srv.go"} {
 			if !strings.Contains(got.Tree, want) {
 				t.Errorf("tree missing %q:\n%s", want, got.Tree)
@@ -96,7 +96,7 @@ func TestScanWorkspace_TreeOrderEmission(t *testing.T) {
 	touchFile(t, filepath.Join(dir, "b", "b2.go"), "package b\n")
 	touchFile(t, filepath.Join(dir, "root.go"), "package root\n")
 
-	ws := ScanWorkspace(dir)
+	ws := Scan(dir)
 	want := strings.Join([]string{
 		dir + "/",
 		"  a/",
@@ -139,7 +139,7 @@ func TestScanWorkspace_TopLevelOverflow(t *testing.T) {
 		t.Fatalf("expected only root %q to be read on top-level overflow, got %v", dir, readDirs)
 	}
 
-	ws := ScanWorkspace(dir)
+	ws := Scan(dir)
 	if !strings.Contains(ws.Tree, "d000/") || !strings.Contains(ws.Tree, fmt.Sprintf("d%03d/", maxEntries-1)) {
 		t.Errorf("missing expected top-level dirs within cap:\n%s", ws.Tree)
 	}
@@ -221,7 +221,7 @@ func TestScanWorkspace_UnreadableSubdir(t *testing.T) {
 		return origReadDir(p)
 	}
 
-	ws := ScanWorkspace(dir)
+	ws := Scan(dir)
 	for _, want := range []string{"alpha/", "a.go", "blocked/", "omega/", "z.go"} {
 		if !strings.Contains(ws.Tree, want) {
 			t.Errorf("tree missing %q:\n%s", want, ws.Tree)
@@ -246,9 +246,9 @@ func TestScanWorkspace_Deterministic(t *testing.T) {
 	touchFile(t, filepath.Join(dir, "server", "main.go"), "package main\n")
 	touchFile(t, filepath.Join(dir, "go.mod"), "module example.com/det\n")
 
-	first := ScanWorkspace(dir)
+	first := Scan(dir)
 	for i := range 10 {
-		got := ScanWorkspace(dir)
+		got := Scan(dir)
 		if got != first {
 			t.Fatalf("iteration %d differed from first scan:\ngot:\n%s\n\nwant:\n%s", i, got.Tree, first.Tree)
 		}
