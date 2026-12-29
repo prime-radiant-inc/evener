@@ -68,6 +68,15 @@ function renderTurnTools(node: ReactElement) {
 // own config rather than rely on the ambient default context's stance.
 const fullConfig = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
 
+const thinkingOpenConfig = makeTranscriptDisplayConfig({
+  kind: "custom",
+  toolIntent: true,
+  toolCalls: true,
+  reasoning: false,
+  expandByDefault: false,
+  thinkingOpenByDefault: true,
+});
+
 function renderFull(node: ReactElement) {
   return render(
     <TranscriptRenderProvider config={fullConfig} surface="readOnly" disclosureScope="tb:full">
@@ -228,14 +237,6 @@ test("a settled compact thought shares the live row's railed icon and summary te
 });
 
 test("the compact disclosure opens by default when thinking-open-by-default is on", () => {
-  const thinkingOpenConfig = makeTranscriptDisplayConfig({
-    kind: "custom",
-    toolIntent: true,
-    toolCalls: true,
-    reasoning: false,
-    expandByDefault: false,
-    thinkingOpenByDefault: true,
-  });
   render(
     <TranscriptRenderProvider config={thinkingOpenConfig} surface="readOnly" disclosureScope="tb:open">
       <ThinkBlock
@@ -252,14 +253,6 @@ test("the compact disclosure opens by default when thinking-open-by-default is o
 });
 
 test("an explicit reader choice on a compact row beats the config default and survives a re-render", () => {
-  const thinkingOpenConfig = makeTranscriptDisplayConfig({
-    kind: "custom",
-    toolIntent: true,
-    toolCalls: true,
-    reasoning: false,
-    expandByDefault: false,
-    thinkingOpenByDefault: true,
-  });
   const thought = item({ id: "compact_choice", status: "completed", reasoningSummaries: [["deliberately hidden"]] });
   const view = render(
     <TranscriptRenderProvider config={thinkingOpenConfig} surface="readOnly" disclosureScope="tb:choice">
@@ -359,14 +352,6 @@ test("redacted keeps a disclosure for an outlined thought whose body is omitted"
 });
 
 test("redacted rows open with the thinking switch like every other thinking disclosure", () => {
-  const thinkingOpenConfig = makeTranscriptDisplayConfig({
-    kind: "custom",
-    toolIntent: true,
-    toolCalls: true,
-    reasoning: false,
-    expandByDefault: false,
-    thinkingOpenByDefault: true,
-  });
   render(
     <TranscriptRenderProvider config={thinkingOpenConfig} surface="readOnly" disclosureScope="tb:redacted">
       <ThinkBlock
@@ -820,66 +805,35 @@ test("no fabricated duration: without real item.startedAt/completedAt, the label
   expect(summary?.textContent).not.toMatch(/\d/);
 });
 
-test("a replay item's real startedAt/completedAt pair produces a duration label", () => {
-  renderTools(
-    <ThinkBlock
-      item={item({
-        reasoningSummaries: [["content"]],
-        startedAt: "2026-01-01T00:00:00.000Z",
-        completedAt: "2026-01-01T00:00:04.000Z",
-      })}
-      turn={turn}
-      live={false}
-    />,
-  );
-  expect(thoughtSummaryParts()).toEqual({ durationMs: "4000", preview: "content" });
-});
-
-test("a live-observed timing pair (no wire pair) produces a real duration label once settled", () => {
-  renderTools(
-    <ThinkBlock
-      item={item({
-        reasoningSummaries: [["content"]],
-        observedStartedAt: "2026-01-01T00:00:00.000Z",
-        observedCompletedAt: "2026-01-01T00:00:03.000Z",
-      })}
-      turn={turn}
-      live={false}
-    />,
-  );
-  expect(thoughtSummaryParts()).toEqual({ durationMs: "3000", preview: "content" });
-});
-
-test("the wire pair wins over the observed pair when both are present", () => {
-  renderTools(
-    <ThinkBlock
-      item={item({
-        reasoningSummaries: [["content"]],
-        startedAt: "2026-01-01T00:00:00.000Z",
-        completedAt: "2026-01-01T00:00:04.000Z",
-        observedStartedAt: "2026-01-01T00:00:00.000Z",
-        observedCompletedAt: "2026-01-01T00:00:09.000Z",
-      })}
-      turn={turn}
-      live={false}
-    />,
-  );
-  expect(thoughtSummaryParts()).toEqual({ durationMs: "4000", preview: "content" });
-});
-
-test("a completed sub-second thought reports milliseconds, not a rounded second", () => {
-  renderTools(
-    <ThinkBlock
-      item={item({
-        reasoningSummaries: [["content"]],
-        startedAt: "2026-01-01T00:00:00.000Z",
-        completedAt: "2026-01-01T00:00:00.250Z",
-      })}
-      turn={turn}
-      live={false}
-    />,
-  );
-  expect(thoughtSummaryParts()).toEqual({ durationMs: "250", preview: "content" });
+test.each([
+  [
+    "a replay item's real startedAt/completedAt pair produces a duration label",
+    { startedAt: "2026-01-01T00:00:00.000Z", completedAt: "2026-01-01T00:00:04.000Z" },
+    "4000",
+  ],
+  [
+    "a live-observed timing pair (no wire pair) produces a real duration label once settled",
+    { observedStartedAt: "2026-01-01T00:00:00.000Z", observedCompletedAt: "2026-01-01T00:00:03.000Z" },
+    "3000",
+  ],
+  [
+    "the wire pair wins over the observed pair when both are present",
+    {
+      startedAt: "2026-01-01T00:00:00.000Z",
+      completedAt: "2026-01-01T00:00:04.000Z",
+      observedStartedAt: "2026-01-01T00:00:00.000Z",
+      observedCompletedAt: "2026-01-01T00:00:09.000Z",
+    },
+    "4000",
+  ],
+  [
+    "a completed sub-second thought reports milliseconds, not a rounded second",
+    { startedAt: "2026-01-01T00:00:00.000Z", completedAt: "2026-01-01T00:00:00.250Z" },
+    "250",
+  ],
+])("%s", (_name, timing, durationMs) => {
+  renderTools(<ThinkBlock item={item({ reasoningSummaries: [["content"]], ...timing })} turn={turn} live={false} />);
+  expect(thoughtSummaryParts()).toEqual({ durationMs, preview: "content" });
 });
 
 test("an in-progress streaming thought never shows a duration summary", () => {
