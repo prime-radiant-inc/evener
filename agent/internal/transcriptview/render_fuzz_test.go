@@ -629,7 +629,7 @@ func trenderAssertPagedExpansion(t *testing.T, header transcript.Header, entries
 	if !ok || first.Expansion == nil {
 		t.Fatalf("first expansion page = %#v", firstAny)
 	}
-	firstBytes, err := decodeTranscriptExpansion(first.Expansion)
+	firstBytes, err := first.Expansion.DecodedBytes()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -657,7 +657,7 @@ func trenderAssertPagedExpansion(t *testing.T, header transcript.Header, entries
 	if !ok || second.Expansion == nil {
 		t.Fatalf("second expansion page = %#v", secondAny)
 	}
-	secondBytes, err := decodeTranscriptExpansion(second.Expansion)
+	secondBytes, err := second.Expansion.DecodedBytes()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -306,7 +306,7 @@ func TestTranscriptRangeRecoversNamedUser(t *testing.T) {
 		if page.Expansion.OffsetBytes != offset || page.Expansion.BytesReturned <= 0 {
 			t.Fatalf("non-progressing expansion: %+v", page.Expansion)
 		}
-		chunk, err := decodeTranscriptExpansion(page.Expansion)
+		chunk, err := page.Expansion.DecodedBytes()
 		if err != nil {
 			t.Fatal(err)
 		}

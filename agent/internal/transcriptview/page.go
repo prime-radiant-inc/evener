@@ -192,7 +192,7 @@ func boundReadMarkdownEnvelopeWithHint(envelope MarkdownEnvelope, exactReadHint 
 		return boundReadMarkdownContentWithHintSized(envelope, HardCapChars, exactReadHint, encoded, evidence...)
 	}
 
-	raw, err := decodeTranscriptExpansion(envelope.Expansion)
+	raw, err := envelope.Expansion.DecodedBytes()
 	if err != nil {
 		return MarkdownEnvelope{}, err
 	}
@@ -349,7 +349,8 @@ func largestFittingTranscriptPrefix(envelope MarkdownEnvelope, raw []byte, candi
 	return best, nil
 }
 
-func decodeTranscriptExpansion(expansion *TurnExpansion) ([]byte, error) {
+// DecodedBytes returns the original page bytes, even when a page splits a UTF-8 sequence.
+func (expansion *TurnExpansion) DecodedBytes() ([]byte, error) {
 	if expansion.Encoding == "base64" {
 		decoded, err := base64.StdEncoding.DecodeString(expansion.Data)
 		if err != nil {
@@ -422,7 +423,7 @@ func ReadOutline(ctx context.Context, path, root, ref string, opts OutlineOption
 		Content:       content,
 		Truncated:     truncated,
 		ElidedTurns:   elidedTurns,
-		Hint:          OutlineHint,
+		Hint:          outlineHint,
 	}, nil
 }
 

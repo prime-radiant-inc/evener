@@ -27,10 +27,10 @@ type OutlineEnvelope struct {
 	Hint          string `json:"hint"`
 }
 
-// OutlineHint is the single top-level next-call hint on an outline response.
+// outlineHint is the single top-level next-call hint on an outline response.
 // Turn numbers shown in the outline are the same numbers range and expand_turn
 // accept — no translation step.
-const OutlineHint = "turn numbers here are what range and expand_turn accept: range=\"7-20\" or range=\"last:40\" to zoom in; expand_turn=N (markdown only) to expand a single turn's results"
+const outlineHint = "turn numbers here are what range and expand_turn accept: range=\"7-20\" or range=\"last:40\" to zoom in; expand_turn=N (markdown only) to expand a single turn's results"
 
 // renderOutline builds the per-session outline content and its honest elision
 // counts. start and end are inclusive bounds over the entry-list index

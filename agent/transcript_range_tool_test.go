@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,12 +18,12 @@ const rangeUserSessionID = "02wMz5Txv1C3Hut0M8GCeB"
 
 func TestTranscriptRangeConfiguredLimitFailsCompletely(t *testing.T) {
 	t.Parallel()
-	path, root := writeRangeUserFixture(t, []schema.Turn{
+	root := newBucket(t)
+	writeFindTranscript(t, root, rangeUserSessionID, time.Time{},
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("a", 7000))),
 		schema.NewTurn(schema.TurnUserInput, llm.User("u4362-registry-12ed")),
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("b", 7000))),
-	})
-	_ = path
+	)
 	for _, limit := range []schema.ToolOutputLimit{{MaxChars: 2000}, {MaxChars: transcriptToolMaxChars, MaxLines: 5}} {
 		t.Run(fmt.Sprintf("chars%d-lines%d", limit.MaxChars, limit.MaxLines), func(t *testing.T) {
 			r := tool.NewRegistry()
@@ -39,12 +38,4 @@ func TestTranscriptRangeConfiguredLimitFailsCompletely(t *testing.T) {
 			}
 		})
 	}
-}
-
-func writeRangeUserFixture(t *testing.T, turns []schema.Turn) (string, string) {
-	t.Helper()
-	root := newBucket(t)
-	path := transcriptPath(root, rangeUserSessionID)
-	writeFindTranscript(t, root, rangeUserSessionID, time.Time{}, turns...)
-	return filepath.Clean(path), root
 }

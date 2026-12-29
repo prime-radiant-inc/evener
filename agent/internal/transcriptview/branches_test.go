@@ -3,6 +3,7 @@ package transcriptview
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -166,7 +167,7 @@ func TestDecodeTranscriptExpansion(t *testing.T) {
 	t.Parallel()
 	t.Run("utf8", func(t *testing.T) {
 		exp := &TurnExpansion{Encoding: "utf8", Data: "hello world"}
-		raw, err := decodeTranscriptExpansion(exp)
+		raw, err := exp.DecodedBytes()
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -177,7 +178,7 @@ func TestDecodeTranscriptExpansion(t *testing.T) {
 	t.Run("base64 valid", func(t *testing.T) {
 		encoded := base64.StdEncoding.EncodeToString([]byte("base64 content"))
 		exp := &TurnExpansion{Encoding: "base64", Data: encoded}
-		raw, err := decodeTranscriptExpansion(exp)
+		raw, err := exp.DecodedBytes()
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -187,8 +188,9 @@ func TestDecodeTranscriptExpansion(t *testing.T) {
 	})
 	t.Run("base64 invalid", func(t *testing.T) {
 		exp := &TurnExpansion{Encoding: "base64", Data: "!!!not-base64!!!"}
-		_, err := decodeTranscriptExpansion(exp)
-		if err == nil || !strings.Contains(err.Error(), "decode transcript expansion") {
+		_, err := exp.DecodedBytes()
+		var corrupt base64.CorruptInputError
+		if !errors.As(err, &corrupt) {
 			t.Fatalf("expected decode error, got %v", err)
 		}
 	})
@@ -712,7 +714,7 @@ func TestReadOutlineEnvelopeStructure(t *testing.T) {
 		Content:       "outline content",
 		Truncated:     true,
 		ElidedTurns:   2,
-		Hint:          OutlineHint,
+		Hint:          outlineHint,
 	}
 	data, err := json.Marshal(env)
 	if err != nil {

@@ -558,7 +558,7 @@ func TestExpansionPagesAreThePersistedRecords(t *testing.T) {
 			if !ok || envelope.Expansion == nil {
 				t.Fatalf("pin %d: page = %#v", pin, page)
 			}
-			chunk, err := decodeTranscriptExpansion(envelope.Expansion)
+			chunk, err := envelope.Expansion.DecodedBytes()
 			if err != nil {
 				t.Fatal(err)
 			}

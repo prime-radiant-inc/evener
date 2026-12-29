@@ -1219,10 +1219,7 @@ func TestReadSessionTranscriptExpansionLosslesslyReturnsEverySemanticTurn(t *tes
 					t.Fatalf("expand semantic turn: %s", result.Output)
 				}
 				var envelope struct {
-					Expansion struct {
-						transcriptview.TurnExpansion
-						Representation string `json:"representation"`
-					} `json:"expansion"`
+					Expansion    transcriptview.TurnExpansion     `json:"expansion"`
 					Continuation *transcriptview.TurnContinuation `json:"continuation"`
 				}
 				if err := json.Unmarshal([]byte(result.Output), &envelope); err != nil {
@@ -1231,7 +1228,7 @@ func TestReadSessionTranscriptExpansionLosslesslyReturnsEverySemanticTurn(t *tes
 				if envelope.Expansion.Representation != "transcript_v2_jsonl" {
 					t.Fatalf("expansion representation = %q", envelope.Expansion.Representation)
 				}
-				chunk, err := decodeEnvelopeExpansion(&envelope.Expansion.TurnExpansion)
+				chunk, err := envelope.Expansion.DecodedBytes()
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -410,7 +410,7 @@ func TestBoundedRetainedSearchResult(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// decodeTranscriptExpansion
+// bucketAndSessionFromPath
 // ---------------------------------------------------------------------------
 
 func TestBucketAndSessionFromPath(t *testing.T) {

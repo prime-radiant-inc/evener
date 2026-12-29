@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -15,17 +14,6 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
-
-func decodeEnvelopeExpansion(expansion *transcriptview.TurnExpansion) ([]byte, error) {
-	if expansion.Encoding == "base64" {
-		decoded, err := base64.StdEncoding.DecodeString(expansion.Data)
-		if err != nil {
-			return nil, fmt.Errorf("decode transcript expansion: %w", err)
-		}
-		return decoded, nil
-	}
-	return []byte(expansion.Data), nil
-}
 
 func makeEntry(turn schema.Turn) transcript.Entry {
 	return transcript.Entry{Kind: "entry", Turn: turn}
@@ -55,25 +43,6 @@ func call(id, name, args string) *llm.ToolCallData {
 
 func result(callID, name string, content any, isErr bool) *llm.ToolResultData {
 	return &llm.ToolResultData{ToolCallID: callID, Name: name, Content: content, IsError: isErr}
-}
-
-func textTurns(n int, body func(i int) string) []transcript.Entry {
-	entries := make([]transcript.Entry, n)
-	for i := range n {
-		entries[i] = makeEntry(schema.Turn{
-			Kind:    schema.TurnAssistant,
-			Message: llm.Assistant(body(i)),
-		})
-	}
-	return entries
-}
-
-func makeNumberedLines(n int) string {
-	var b strings.Builder
-	for i := 1; i <= n; i++ {
-		fmt.Fprintf(&b, "line%03d\n", i)
-	}
-	return b.String()
 }
 
 func writeEntriesTranscript(t *testing.T, entries []transcript.Entry) (path, root, ref string, meta schema.SessionMeta) {
@@ -136,7 +105,7 @@ func renderedToolCardLine(t *testing.T, name, argsJSON string) string {
 		toolCallEntry(call("c_card", name, argsJSON)),
 	}, transcriptview.MarkdownOptions{})
 	marker := "`" + name + "`"
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		if strings.Contains(line, marker) && strings.Contains(line, "- [") {
 			return line
 		}

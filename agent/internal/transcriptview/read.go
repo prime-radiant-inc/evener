@@ -1,3 +1,4 @@
+// Package transcriptview reads and renders stored transcripts without a live session.
 package transcriptview
 
 import (
@@ -77,7 +78,7 @@ func ReadTranscriptEntryAt(ctx context.Context, path, root string, offset, lengt
 // final line is skipped; corrupt complete lines and unsupported record kinds
 // reject the whole file.
 func ReadTranscript(ctx context.Context, path, root string) (transcript.Header, []transcript.Entry, int, error) {
-	data, err := readSemanticTranscript(ctx, path, root, transcript.DefaultMaxLineBytes, true, false, nil)
+	data, err := ReadTranscriptFull(ctx, path, root)
 	return data.Header, data.Entries, data.Skipped, err
 }
 
