@@ -177,9 +177,9 @@ func TestPastThreadRead_MissingTranscriptLeavesTheFailureCountAbsent(t *testing.
 	}
 }
 
-// THE POINT of doing this server-side. Only ~47% of a long session's document
-// hydrates at load, so a count over the loaded window undercounts. The derived
-// count must not move with the window thread/read returns.
+// A windowed thread/read can omit older items, so the derived failure count
+// must come from the full transcript and must not move with the window the
+// response returns.
 func TestPastThreadRead_FailureCountIsIndependentOfTheTurnWindow(t *testing.T) {
 	cfg, entry := seedPastSessionWithShellExits(t, 0, []shellRound{{exitCode: 1}, {isError: true}, {exitCode: 1}, {isError: true}, {exitCode: 1}})
 

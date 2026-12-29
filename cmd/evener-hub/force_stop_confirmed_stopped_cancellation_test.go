@@ -312,13 +312,14 @@ func TestForceStopConfirmedStoppedValidatesDeletionUnderReservationBeforeCanceli
 // TestForceStopConfirmedStoppedRefusalKeepsResumeCompletionValid pins the
 // refusal window in
 // TestForceStopConfirmedStoppedRechecksIdentityBeforeCancelingResume: the
-// shortcut's BeginForceStop advances the recovery admission epochs before the
-// under-fence identity recheck, so a request refused there by a replacement
-// claim must leave them unadvanced. The in-flight Resume the refusal preserves
-// was admitted under the pre-fence epoch, so its ExplicitResumeCompleted must
-// still clear the durable resume requirement after the Resume succeeds against
-// the replacement daemon. A refusal that canceled nothing must be
-// epoch-neutral.
+// shortcut's BeginForceStop installs a fence before the under-fence identity
+// recheck, writing each alias's LastRecoverySequence while publishing no
+// admission epoch. A request refused there by a replacement claim must call
+// Reject, which restores the prior LastRecoverySequence and leaves Epoch
+// unchanged. The in-flight Resume the refusal preserves was admitted under that
+// epoch, so its ExplicitResumeCompleted must still clear the durable resume
+// requirement after the Resume succeeds against the replacement daemon. A
+// refusal that canceled nothing must be epoch-neutral and sequence-neutral.
 func TestForceStopConfirmedStoppedRefusalKeepsResumeCompletionValid(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		stateRoot := t.TempDir()
@@ -353,7 +354,8 @@ func TestForceStopConfirmedStoppedRefusalKeepsResumeCompletionValid(t *testing.T
 		}
 		// The caller's identity validation sees the resident it was rendered
 		// from; the replacement claim appears on the shortcut's first deletion
-		// check, after the admission fence already advanced the epochs.
+		// check, after the admission fence has written each alias's
+		// LastRecoverySequence without publishing an admission epoch.
 		original := deletionTargetState
 		calls := 0
 		deletionTargetState = func(s *hubcore.DeletionStore, ref, threadID string) (hubcore.DeletionState, bool) {
@@ -431,16 +433,17 @@ func TestForceStopConfirmedStoppedRefusalKeepsResumeCompletionValid(t *testing.T
 
 // TestConfirmedStoppedHandoffRefusedAfterUncanceledDrainRollsBackFence pins
 // the confirmed-stopped shortcut's post-drain returns:
-// checkConfirmedStoppedWithoutClaim installs its own admission fence, but after
-// cancelActiveResumes it must honor the drain's canceled result and call
-// Reject — so any refusal, and the {stopped:false} claim handoff whose caller
-// installs its own fence next, advances no alias's Epoch or
-// LastRecoverySequence when the drain canceled nothing. Reachability:
-// confirmed-stopped durable authority plus a resident claim hands the request
-// to the verified-process path, a deletion published in the handoff window
-// refuses it under the main path's reservations, and the refused request must
-// not persist the shortcut's advance, which would stale connections admitted
-// before it.
+// checkConfirmedStoppedWithoutClaim installs its own admission fence, whose
+// BeginForceStop writes each alias's LastRecoverySequence without publishing an
+// admission epoch. After cancelActiveResumes it must honor the drain's canceled
+// result and call Reject — restoring the prior LastRecoverySequence — so any
+// refusal, and the {stopped:false} claim handoff whose caller installs its own
+// fence next, leaves every alias's Epoch and LastRecoverySequence unchanged
+// when the drain canceled nothing. Reachability: confirmed-stopped durable
+// authority plus a resident claim hands the request to the verified-process
+// path, a deletion published in the handoff window refuses it under the main
+// path's reservations, and the refused request must not persist the shortcut's
+// sequence write, which would stale connections admitted before it.
 func TestConfirmedStoppedHandoffRefusedAfterUncanceledDrainRollsBackFence(t *testing.T) {
 	locks := hubcore.NewResumeLocks()
 	sessionID := hubtest.SessionID(t)
