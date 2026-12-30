@@ -106,7 +106,7 @@ import {
 import { FileCompletionMenu } from "../session/composer/FileCompletionMenu";
 import { SkillEditor, type SkillEditorHandle, type SkillEditorValue } from "../session/composer/SkillEditor";
 import { SlashCompletionMenu } from "../session/composer/SlashCompletionMenu";
-import { maskSkillAtoms } from "../session/composer/skillDocument";
+import { maskSkillAtoms, stagedImageRangesAddedBy } from "../session/composer/skillDocument";
 import { UnbackedAttachmentNotice } from "../session/composer/UnbackedAttachmentNotice";
 import { resolveCompletionTokens, useFileCompletion } from "../session/composer/useFileCompletion";
 import { useSlashCompletion } from "../session/composer/useSlashCompletion";
@@ -149,7 +149,6 @@ import {
 import { completeLaunch, holdsUnkeptSettings } from "./spawnDraftStorage";
 import {
   applySpawnURL,
-  carryPendingShare,
   controllerDefaultDirectory,
   holdDraftSaving,
   markModelChoice,
@@ -165,6 +164,7 @@ import {
   settleStartedForm,
   shareIsPlaced,
   spawnDraftsStore,
+  spawnMessageKey,
   startFormKey,
   updateSpawnPrompt,
   useDraftField,
@@ -969,14 +969,10 @@ function SpawnForm({
   useIPhoneShare(focused && !busy ? "/new" : null, (id, text, files) => {
     if (draft.busyRef.current) return;
     const detached = spawnDraftsStore.getState().detachedShares;
-    if (detached?.ids.includes(id) && detached.cwd === draft.cwd && detached.url === window.location.href) return;
-    // Every project launcher shares the /new destination. A redelivery
-    // belongs to the draft that already accepted it, even while another is open.
-    for (const retained of spawnDraftsStore.getState().drafts.values()) {
-      if (retained.fields.getState().pendingShares.some((share) => share.id === id)) return;
-    }
+    if (detached?.ids.includes(id) && detached.url === window.location.href) return;
     if (savedFormHoldsShare(id)) return;
     const current = draft.fields.getState();
+    if (current.pendingShares.some((share) => share.id === id)) return;
     if (files.length === 0) {
       const { prompt, start } = prepareShareAppend(draft, text);
       updatePrompt(prompt);
@@ -1174,7 +1170,7 @@ function SpawnForm({
 
   function updatePrompt(next: string, splice?: TextSplice): void {
     if (isCurrentDraft()) textRef.current = next;
-    updateSpawnPrompt(draft, next, undefined, splice);
+    updateSpawnPrompt(draft, next, undefined, splice, stagedImageRangesAddedBy(next, splice));
   }
 
   useLayoutEffect(() => {
@@ -2371,16 +2367,6 @@ function SpawnForm({
     if (harnessChosen && !next.busyRef.current && (hostChanged || !next.fields.getState().harnessChosen)) {
       chooseHarness(next, chosenHarness);
     }
-    const outcome = carryPendingShare(draft, next);
-    if (outcome === "pending") {
-      toasts.push("info", "Shared files stayed on the previous project while images finish preparing.", "share-carry");
-    } else if (outcome === "destination-full") {
-      toasts.push(
-        "info",
-        "Shared files stayed on the previous project because this draft is at the attachment limit.",
-        "share-carry",
-      );
-    }
   }
   // The ACP-held row shows the retained mode; the native row shows the
   // resolved effective access. Both stay derived once, read where the row and
@@ -2580,23 +2566,36 @@ function SpawnForm({
   const sessionModelExcluded = usesEvenerModels && (modelDecision.excluded || modelDecision.secondaryExcluded);
 
   function captureLaunchPrompt() {
-    const { promptRevision, pendingShares } = draft.fields.getState();
+    const { prompt, promptRevision, pendingShares, skillNames, commandNames } = draft.fields.getState();
     // Snapshot settled attachments and their tile keys together with the prompt
     // before directory preflight or creation awaits, so anything staged during
     // the wait stays in the draft rather than riding the earlier launch.
     const submittedAttachments = attachments.toInputAttachments();
     // The identities of exactly the tiles `toInputAttachments` carries: a tile
     // still encoding has no bytes on the launch and cannot place its share.
-    const submittedStagedIds = new Set(stagedIdsOf(attachments.items.filter(carriesBytes)));
-    const submittedMarkers = new Set(submittedAttachments.map((item) => attachmentMarkerKey(item.kind, item.marker)));
+    const carriedTiles = attachments.items.filter(carriesBytes);
+    const attachmentStagedIds = new Set(stagedIdsOf(carriedTiles));
     return {
       revision: promptRevision,
+      message: spawnMessageKey({ prompt, skillNames, commandNames }, [...attachmentStagedIds]),
       shareIds: pendingShares
-        .filter((share) => shareIsPlaced(share, prompt, submittedStagedIds))
+        .filter((share) => shareIsPlaced(share, prompt, attachmentStagedIds))
         .map((share) => share.id),
       attachments: submittedAttachments,
-      submittedMarkers,
+      attachmentStagedIds,
     };
+  }
+
+  // The submitted tiles still present under their original staging identity.
+  // A late completion must not consume a newer tile that reused a marker number
+  // after the shared attachment store restarted at 1.
+  function survivingSubmittedAttachmentMarkers(submission: ReturnType<typeof captureLaunchPrompt>): Set<string> {
+    const markers = new Set<string>();
+    for (const item of draft.attachments.getState().items) {
+      if (item.stagedId === undefined || !submission.attachmentStagedIds.has(item.stagedId)) continue;
+      markers.add(attachmentMarkerKey(item.kind, item.marker));
+    }
+    return markers;
   }
 
   async function doSpawn(
@@ -2926,7 +2925,7 @@ function SpawnForm({
     // user returns to it. Sticky defaults (harness/model/cwd/access
     // mode, floor §1.9-§1.10) are deliberately left untouched - only the
     // one-shot prompt/attachments reset.
-    settleStartedForm(draft, clientMutationId, () => {
+    settleStartedForm(draft, clientMutationId, submission.message, (preserveSharedComposition) => {
       // Availability is one-shot. A newer change made while start was pending
       // belongs to the next launch and must survive this one's cleanup.
       if (draft.fields.getState().sessionInstances === latestSessionInstances) {
@@ -2937,10 +2936,11 @@ function SpawnForm({
         omittedForm: null,
         pendingShares: withoutPlacedShares(draft.fields.getState().pendingShares, placedShareIds),
       });
+      if (preserveSharedComposition) return;
       if (draft.fields.getState().promptRevision === submission.revision) {
         updatePrompt("");
       }
-      attachments.clearSubmitted(submission.submittedMarkers);
+      attachments.clearSubmitted(survivingSubmittedAttachmentMarkers(submission));
     });
     if (builtinMatch && builtinMatch.command.id === "goal") {
       // Post-start application runs AFTER navigation below: awaiting goal/set
@@ -3393,7 +3393,7 @@ function SpawnForm({
                   }
                   onChange={(value: SkillEditorValue, caret, meta) => {
                     textRef.current = value.text;
-                    updateSpawnPrompt(draft, value, meta?.replacedRange);
+                    updateSpawnPrompt(draft, nativeSettings ? value : value.text, meta?.replacedRange, meta?.splice);
                     const masked = maskSkillAtoms(value);
                     const tokens = resolveCompletionTokens(
                       masked,

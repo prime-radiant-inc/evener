@@ -756,7 +756,11 @@ describe("SkillEditor real ProseMirror view", () => {
 
     paste(editor, " pasted");
     expect(onChange).toHaveBeenCalledTimes(1);
-    expect(onChange.mock.calls[0]?.[2]).toEqual({ isPaste: true });
+    expect(onChange.mock.calls[0]?.[2]).toEqual({
+      isPaste: true,
+      replacedRange: undefined,
+      splice: { start: 0, end: 0, insertedLength: 7 },
+    });
     expect(onSelectionChange).not.toHaveBeenCalled();
 
     act(() => {

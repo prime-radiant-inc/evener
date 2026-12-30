@@ -1,6 +1,7 @@
 import type { AttachmentKind } from "./attachmentLimits";
 import { translateAttachmentMarkers } from "./attachmentMarkers";
 import { completeFileMentionAt } from "./fileMention";
+import type { TextSplice } from "./textareaMarkers";
 import type { InputItem } from "./types.gen";
 
 /** Editing-only identity and UTF-16 position on a text item, never activation
@@ -71,14 +72,14 @@ export function reconcileComposerMentions(
   before: string,
   after: string,
   mentions: readonly ComposerMention[],
+  splice?: TextSplice,
 ): ComposerMention[] {
   // A whole-draft prepend can share its leading slash with the old first label.
   // Prefer append when both interpretations fit, retaining the original identities.
-  const prepended = !after.startsWith(before) && after.endsWith(before);
-  const prefix = prepended ? 0 : sharedPrefixLength(before, after);
-  const suffix = sharedSuffixLength(before, after, prefix);
-  const oldEnd = before.length - suffix;
-  const delta = after.length - before.length;
+  const prepended = splice === undefined && !after.startsWith(before) && after.endsWith(before);
+  const prefix = splice ? splice.start : prepended ? 0 : sharedPrefixLength(before, after);
+  const oldEnd = splice ? splice.end : before.length - sharedSuffixLength(before, after, prefix);
+  const delta = splice ? splice.insertedLength - (splice.end - splice.start) : after.length - before.length;
   return mentions.flatMap((item) => {
     if (item.offset + mentionLabelLength(item) <= prefix)
       return hasCompleteComposerReference(after, item) ? [item] : [];

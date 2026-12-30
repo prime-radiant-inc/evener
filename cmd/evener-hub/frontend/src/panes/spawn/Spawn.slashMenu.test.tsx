@@ -100,7 +100,9 @@ test("launcher command and skill selections with identical spelling survive fail
   expect(promptField().querySelectorAll("[data-command-name]")).toHaveLength(1);
   expect(promptField().querySelectorAll("[data-skill-name]")).toHaveLength(1);
   await visitSpawnURL("/new?dir=/tmp/atomic-b");
-  expect(promptField().textContent).toBe("");
+  expect(promptField().textContent).toBe("Use /same and /same literal /same");
+  expect(promptField().querySelectorAll("[data-command-name]")).toHaveLength(1);
+  expect(promptField().querySelectorAll("[data-skill-name]")).toHaveLength(1);
   mounted.unmount();
   renderSpawn(fake);
   await visitSpawnURL("/new?dir=/tmp/atomic-a");

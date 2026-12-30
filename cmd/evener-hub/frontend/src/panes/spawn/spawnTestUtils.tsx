@@ -29,6 +29,7 @@ import { resetThreadsStoreForTests } from "../../stores/threads";
 import { enterText } from "../../textEntryTestUtils";
 import { Toast } from "../../widgets";
 import { resetToastStoreForTests } from "../../widgets/toast/store";
+import { replaceEditorText } from "../session/testing/editor";
 import Spawn from "./Spawn";
 import { resetSpawnDraftsForTests, spawnDraftsStore } from "./spawnDrafts";
 
@@ -207,6 +208,11 @@ export async function fillPrompt(user: ReturnType<typeof userEvent.setup>, text:
   await enterText(user, promptField(), text);
 }
 
+/** Replaces the composer's shared prompt through the editor's real selection and paste handlers. */
+export function replacePrompt(text: string): void {
+  replaceEditorText(promptField(), text);
+}
+
 // The pane debounces its catalog, slash-catalog and plugin-preview loads by
 // 250ms. Fake timers own that clock, and the stubbed `jest` global lets Testing
 // Library's findBy/waitFor polls advance it, so each debounce costs a poll
@@ -339,6 +345,19 @@ export async function pickModel(
 // a returning user can't resend a stale image (spawn.js:1331-1336); Spawn.tsx
 // had no equivalent, so both the prompt text and any attachment chip just
 // sat there, re-sendable, once the pane was revisited.
+
+export function pasteTextInto(el: HTMLElement, text: string): void {
+  const event = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", {
+    value: {
+      getData: (type: string) => (type === "text/plain" ? text : ""),
+      items: [],
+      files: [],
+      types: ["text/plain"],
+    },
+  });
+  el.dispatchEvent(event);
+}
 
 export function pastePngInto(el: HTMLElement, name = "shot.png"): void {
   const file = new File([new Uint8Array([1, 2, 3])], name, { type: "image/png" });

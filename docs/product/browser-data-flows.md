@@ -425,9 +425,11 @@ for the background queue.
 ## Sending and recovering work
 
 - **Start.** [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
-  keeps a draft by working directory and saves each one with something to lose:
-  text, choices and the launch ID of an unanswered Start in local storage,
-  attachment bytes in IndexedDB. Environment values and inline MCP server
+  keeps one first-message composition in page memory across working directories
+  and hosts while the page is open: the prompt, staged attachments and pending
+  shares stay together. Launch settings stay keyed by working directory, and
+  each draft with something to lose is saved: text, choices and the launch ID of
+  an unanswered Start in local storage, attachment bytes in IndexedDB. Environment values and inline MCP server
   definitions stay in the page's memory: the record leaves them out, says so, and
   keeps only a one-way digest of the whole form. A reload, a new tab or a return opens
   [the saved form](message-recovery.md#the-new-session-form), and only Start sends
@@ -467,7 +469,9 @@ for the background queue.
   retry reuses the launch ID, also after a reload once left-out settings are
   entered again, and after the hub refuses a
   retry because it cannot reach the host while an earlier attempt's outcome is
-  unknown. Success clears the saved form and returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
+  unknown. Success clears the saved form and the copies of the sent shared
+  message this page wrote or held, keeping independent forms and unanswered
+  Starts, and returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
   supply branch details for launch and local sessions when available.
   A Start or Resume error can include a full [harness report](../internals/acp-diagnostics.md).
   The [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)

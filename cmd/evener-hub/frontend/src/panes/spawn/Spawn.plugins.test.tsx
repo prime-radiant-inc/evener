@@ -21,6 +21,7 @@ import {
   promptField,
   readyClient,
   renderSpawn,
+  replacePrompt,
   SPAWN_PLUGIN_PREVIEW,
   settled,
   setupUser,
@@ -206,7 +207,7 @@ test.each(["failed", "loading then failed", "ready invalid", "newer origin selec
     await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
     if (scenario === "newer origin selection") await user.click(screen.getByRole("button", { name: "None" }));
     await setWorkingDir(user, "/tmp/completion-b");
-    await fillPrompt(user, "unsent-b");
+    replacePrompt("unsent-b");
     await openDesktopPluginSelection(user);
     await user.click(screen.getByRole("switch", { name: "beta" }));
     await screen.findByRole("button", { name: "Remove alpha" });

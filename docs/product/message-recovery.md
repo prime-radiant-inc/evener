@@ -268,6 +268,14 @@ hold credentials. Nothing starts by itself: the form opens again and the person 
   waiting stays.
 - **New session** without a folder opens the form this tab had open, else the one
   edited last. With a folder it opens that folder's form.
+- While the page is open, the prompt, its selections and attachments are one
+  shared composition: switching project or host keeps them. Each folder's record
+  still saves its own form, so a reload or new tab opens that folder's saved form.
+  A successful Start clears the sent shared message from the saved copies this
+  page wrote or held, keeping another folder's independent form, different
+  prompts and unanswered Starts. While another folder's unanswered Start still
+  shares that composition, the prompt and attachments remain until that Start's
+  own outcome clears them.
 - A link that brings its own text replaces the text on screen. The saved form it
   replaces keeps its record and opens in a later page.
 - A form whose Start has no answer yet keeps the host and the folder of that start
