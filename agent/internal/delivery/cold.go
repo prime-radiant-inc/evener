@@ -18,6 +18,13 @@ import (
 
 type AttentionWriterOpener func(string, string) (*transcript.Writer, []transcript.Entry, error)
 
+func (open AttentionWriterOpener) OrDefault() AttentionWriterOpener {
+	if open == nil {
+		return transcript.OpenWriterForSession
+	}
+	return open
+}
+
 func DelegateTranscriptPathFromRef(stateDir, ref string) (string, string, error) {
 	projectID, sessionID, err := transcriptsearch.DecodeRef(ref)
 	if err != nil {

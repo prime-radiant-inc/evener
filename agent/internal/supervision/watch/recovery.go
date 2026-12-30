@@ -11,7 +11,6 @@ import (
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/transcript"
 )
 
 // BootstrapSnapshot holds ordered source journals and receiver identities
@@ -184,10 +183,7 @@ func (snapshot BootstrapSnapshot) repairStore(storePath string) (err error) {
 		if snapshot.Now != nil {
 			now = snapshot.Now()
 		}
-		open := snapshot.AttentionOpen
-		if open == nil {
-			open = transcript.OpenWriterForSession
-		}
+		open := snapshot.AttentionOpen.OrDefault()
 		if _, err := delivery.AppendColdNotification(path, sessionID, StableAttentionID(state), NotificationContent(state.Frame), now, open); err != nil {
 			return err
 		}

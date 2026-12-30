@@ -18,7 +18,6 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 )
 
 const (
@@ -856,7 +855,7 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 	c.mu.Lock()
 	stateDir := c.stateDir
 	rootSessionID := c.rootSessionID
-	open := c.attentionOpen
+	open := c.attentionOpen.OrDefault()
 	now := c.now
 	ids := make([]string, 0, len(c.durable))
 	for id, aggregate := range c.durable {
@@ -914,9 +913,6 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 		}
 	}
 	c.mu.Unlock()
-	if open == nil {
-		open = transcript.OpenWriterForSession
-	}
 	for _, plan := range plans {
 		sourcePath, sourceSessionID, err := delivery.DelegateTranscriptPathFromRef(stateDir, plan.sourceRef)
 		if err != nil {

@@ -18,7 +18,6 @@ import (
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
-	"primeradiant.com/evener/agent/transcript"
 )
 
 var errDelegateDeliveryReceiverUnavailable = errors.New("delegate delivery receiver is unavailable")
@@ -168,11 +167,7 @@ func (receiver coldDelegateDeliveryReceiver) appendDelegateNotificationDurably(a
 	if receiver.now != nil {
 		now = receiver.now()
 	}
-	open := receiver.open
-	if open == nil {
-		open = transcript.OpenWriterForSession
-	}
-	return delivery.AppendColdNotification(path, sessionID, attentionID, content, now, open)
+	return delivery.AppendColdNotification(path, sessionID, attentionID, content, now, receiver.open.OrDefault())
 }
 
 type committedCallerDeliveryReceiver struct{}
@@ -677,10 +672,7 @@ func callerCommittedDelegateDelivery(c *delegateTreeController, plan delegateDel
 	if fold.DeliveryCommits[plan.deliveryID] == "" {
 		return false, nil
 	}
-	open := c.attentionOpen
-	if open == nil {
-		open = transcript.OpenWriterForSession
-	}
+	open := c.attentionOpen.OrDefault()
 	writer, entries, err := open(path, sessionID)
 	if err != nil {
 		return false, err

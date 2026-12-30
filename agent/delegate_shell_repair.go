@@ -20,7 +20,6 @@ import (
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/provenance"
-	"primeradiant.com/evener/agent/transcript"
 )
 
 type stableShellAttentionBootstrapTarget struct {
@@ -40,7 +39,7 @@ func repairStableShellAttentionForBootstrap(c *delegateTreeController) error {
 	c.mu.Lock()
 	stateDir := c.stateDir
 	now := c.now
-	open := c.attentionOpen
+	open := c.attentionOpen.OrDefault()
 	targets := make([]stableShellAttentionBootstrapTarget, 0, len(c.durable))
 	for delegateID, aggregate := range c.durable {
 		if aggregate == nil || !aggregate.Resumable || aggregate.PendingStopSeq != 0 || aggregate.Phase == delegatestore.PhaseClosed {
@@ -57,9 +56,6 @@ func repairStableShellAttentionForBootstrap(c *delegateTreeController) error {
 	slices.SortFunc(targets, func(a, b stableShellAttentionBootstrapTarget) int { return cmp.Compare(a.delegateID, b.delegateID) })
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
-	}
-	if open == nil {
-		open = transcript.OpenWriterForSession
 	}
 	for _, target := range targets {
 		info, err := os.Stat(target.storePath)
