@@ -35,6 +35,7 @@ import (
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -365,7 +366,7 @@ type Session struct {
 	//   delegateDeliveryMu > mu
 	//   metaSaveMu > mu                     (maybeAutoSave)
 	//   goalUpdateMu > mu, notesUpdateMu > mu (emit runs after mu is released)
-	// delegateDrain.mu and childCommittedSendMu are leaves: nothing is taken
+	// delegateDrain and childCommittedSendMu are leaves: nothing is taken
 	// under them.
 	//
 	// Every field whose comment says "Guarded by mu" (or s.mu) is guarded by mu.
@@ -491,11 +492,11 @@ type Session struct {
 	// per-child-generation abandonment stamps. Drain walks and drive paths read
 	// these sets under a child's sub.mu. A drive turn takes Session.mu under
 	// sub.mu; close takes the subagent manager mutex under Session.mu.
-	// LOCK ORDER: delegateDrain.mu is a leaf — nothing is acquired under it.
-	delegateDrain delegateDrainPolicy
+	// LOCK ORDER: delegateDrain is a leaf. Nothing is acquired under it.
+	delegateDrain children.Drain
 	// laneEvidenceMu guards the managed-job lane-evidence hold: the count of
 	// this session's running managed jobs while it is a delegate child, and
-	// the evidence ticker the first job started. A leaf like delegateDrain.mu —
+	// the evidence ticker the first job started. A leaf like delegateDrain,
 	// the job manager calls in and out of it at lifecycle transitions.
 	// LOCK ORDER: laneEvidenceMu is a leaf; the hold's ticker goroutine never
 	// re-enters it.
@@ -504,7 +505,7 @@ type Session struct {
 	laneEvidenceStop func()
 	// childCommittedSendMu guards childCommittedSendChildren. It is a leaf lock of
 	// its own — nothing is acquired under it — and is deliberately separate from
-	// delegateDrain.mu so the send-start claim never couples to drain state.
+	// delegateDrain so the send-start claim never couples to drain state.
 	// LOCK ORDER: leaf.
 	childCommittedSendMu sync.Mutex
 	// childCommittedSendChildren holds the child SESSION ids with a committed send

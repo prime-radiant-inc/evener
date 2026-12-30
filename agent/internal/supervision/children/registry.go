@@ -1,4 +1,4 @@
-// Package children tracks a parent's resident children and in-flight restores.
+// Package children tracks a parent's resident children, in-flight restores and drain state.
 package children
 
 import (

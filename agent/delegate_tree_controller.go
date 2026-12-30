@@ -985,8 +985,9 @@ func (c *delegateTreeController) childDrainAbandonedLocked(parentID string, aggr
 	if parent == nil {
 		return false
 	}
-	_, abandoned := parent.delegateDrain.abandonedAtGeneration(aggregate.Descriptor.ChildSessionID, aggregate.Generation)
-	return abandoned
+	parent.delegateDrain.Lock()
+	defer parent.delegateDrain.Unlock()
+	return parent.delegateDrain.AbandonedAtGenerationLocked(aggregate.Descriptor.ChildSessionID, aggregate.Generation)
 }
 
 // drainHoldForDelegateLocked samples the delegate's hold and returns the

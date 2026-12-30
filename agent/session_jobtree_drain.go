@@ -6,57 +6,12 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-)
-
-type drainAbandonedChild struct {
-	delegateID string
-	generation uint64
-}
-
-type drainGraceChild struct {
-	delegateID                 string
-	generation                 uint64
-	latestProductiveActivityAt time.Time
-	secondWindowStartedAt      time.Time
-}
-
-// delegateDrainPolicy tracks grace windows and abandonment for this session's
-// direct children. Overlapping drains share the same windows: entry and exit
-// clear them across the live subtree, and progress restarts second windows.
-//
-// Abandonment stamps survive those resets but apply only to the recorded
-// child generation, so an old stamp never fences a resumed successor.
-//
-// LOCK ORDER: mu is a leaf — nothing is acquired under it.
-type delegateDrainPolicy struct {
-	mu        sync.Mutex
-	grace     map[string]drainGraceChild
-	abandoned map[string]drainAbandonedChild
-}
-
-// drainGraceResult reports what one drain pass did with a child's grace window.
-type drainGraceResult uint8
-
-const (
-	// drainGraceWalkChild means the child is outside the abandonment policy or
-	// its first window has not completed: any phase is cleared and the caller
-	// keeps walking the child's subtree this pass.
-	drainGraceWalkChild drainGraceResult = iota
-	// drainGracePending means window two was just armed or is already running for
-	// this generation, so the child remains outstanding.
-	drainGracePending
-	// drainGraceRestarted means productive progress cleared the phase and
-	// restarted window one; this pass does not walk the child's subtree.
-	drainGraceRestarted
-	// drainGraceAbandoned means a full second window followed the first for this
-	// exact generation; the caller records the abandonment stamp.
-	drainGraceAbandoned
+	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
 // DrainStallTimeout bounds how long the one-shot drain will keep blocking on a
@@ -792,57 +747,12 @@ func (s *Session) subtreeHasLiveComponent() (bool, error) {
 	return false, nil
 }
 
-// delegateFirstGraceWindowComplete reports whether ONE delegate has completed
-// the first grace window. It does not itself license abandonment: production
-// records a generation-scoped second continuous-stall window and abandons only
-// after that whole second window also completes.
-//
-// EXPLICIT STOP: TIME, NOT ACTIVITY. #378 measured silence instead, and could
-// not: every producer of a delegate's activity stamp runs through
-// admitLeaseLocked, which rejects on PendingStopSeq != 0, so a stop-requested
-// delegate CANNOT report activity at all. The honest first-window question for
-// that branch is how long the stop has gone unanswered. A never-stopped
-// delegate remains able to report productive activity, so its branch
-// deliberately reads that clock and restarts window one when it advances.
-//
-// NO RUN COMPLETION. currentRunOpen is the "with no run-completion" half: a
-// delegate whose run has finished is not wedged, it is done, and its terminal
-// packet is deliverable work the drain must still resolve — abandoning it would
-// drop a real delivery.
-//
-// WHY drainStartedAt STANDS IN FOR AN ABSENT REQUEST. In a one-shot run the
-// drain begins at the instant the root issued its terminal communicate: the
-// root has declared the work over. From that instant the whole delegate subtree
-// is treated as stop-requested, which is what brings #317's PRIMARY shape — the
-// delegates the root never stopped at all (video-processing xXLyvs9,
-// count-dataset-tokens MCJx5Pg, filter-js YUcy8do) — inside this predicate. It
-// is also the conservative reading of a journal written before PendingStopAt
-// existed, whose pending stop folds with a zero timestamp: unknown becomes "no
-// earlier than this drain", never "long ago".
-//
-// For an explicit pending stop, window one starts at the durable request time.
-// For a never-stopped delegate it starts at the one-shot drain boundary and any
-// later admitted productive activity restarts it. Stop-requested rows cannot
-// admit activity (the controller fence above), so those two branches are
-// intentionally distinct.
-func delegateFirstGraceWindowComplete(row delegateSnapshot, now, drainStartedAt time.Time) bool {
-	if !row.currentRunOpen {
-		return false
+func (row delegateSnapshot) drainRow() children.DrainRow {
+	return children.DrainRow{
+		DelegateID: row.id, Generation: row.generation, RunOpen: row.currentRunOpen,
+		StopPending: row.pendingStopSeq != 0, StopAt: row.pendingStopAt,
+		ActivityAt: row.latestProductiveActivityAt,
 	}
-	since := row.pendingStopAt
-	if since.IsZero() {
-		if drainStartedAt.IsZero() {
-			return false
-		}
-		since = drainStartedAt
-		if row.latestProductiveActivityAt.After(since) {
-			since = row.latestProductiveActivityAt
-		}
-	}
-	if since.IsZero() {
-		return false
-	}
-	return !now.Before(since.Add(DrainStallTimeout))
 }
 
 // drainAbandonmentReference returns the timestamp that arms the drain's
@@ -904,77 +814,22 @@ func (s *Session) markDrainAbandonedDelegates(now, drainStartedAt time.Time) {
 		// The gate is read off the row this pass already holds, not by
 		// re-snapshotting the controller for each question.
 		if s.childDrainAbandoned(child.id) || s.childFatalRunGated(child.id) || tracked && delegateRowStopGated(row) {
-			s.delegateDrain.clearGrace(child.id)
+			s.delegateDrain.ClearGrace(child.id)
 			continue
 		}
 		if !tracked {
-			s.delegateDrain.clearGrace(child.id)
+			s.delegateDrain.ClearGrace(child.id)
 			child.markDrainAbandonedDelegates(now, drainStartedAt)
 			continue
 		}
-		switch s.delegateDrain.advanceGrace(child.id, row, now, drainStartedAt, s.cfg.TurnEndsProcess) {
-		case drainGraceWalkChild:
+		switch s.delegateDrain.AdvanceGrace(child.id, row.drainRow(), now, drainStartedAt, DrainStallTimeout, s.cfg.TurnEndsProcess) {
+		case children.GraceWalkChild:
 			child.markDrainAbandonedDelegates(now, drainStartedAt)
-		case drainGracePending, drainGraceRestarted:
-		case drainGraceAbandoned:
+		case children.GracePending, children.GraceRestarted:
+		case children.GraceAbandoned:
 			s.recordDrainAbandonedChild(child.id, row.id, row.generation, "two drain grace windows passed with its run still open")
 		}
 	}
-}
-
-// advanceGrace runs one drain pass's grace-window decision for childSessionID
-// using row, a snapshot of its current generation. It arms window two when
-// window one completes, restarts window one when a never-stopped delegate made
-// productive progress, and reports abandonment only after a full second window
-// for the exact generation. A phase recorded for another generation is never
-// used to fence the successor.
-func (p *delegateDrainPolicy) advanceGrace(childSessionID string, row delegateSnapshot, now, drainStartedAt time.Time, turnEndsProcess bool) drainGraceResult {
-	if (!turnEndsProcess && row.pendingStopSeq == 0) ||
-		!delegateFirstGraceWindowComplete(row, now, drainStartedAt) {
-		p.clearGrace(childSessionID)
-		return drainGraceWalkChild
-	}
-	phase, armed := p.graceForRow(childSessionID, row)
-	if !armed {
-		p.recordGrace(childSessionID, row, now)
-		return drainGracePending
-	}
-	if row.latestProductiveActivityAt.After(phase.latestProductiveActivityAt) {
-		// A never-stopped delegate made productive progress. Restart window one
-		// at that progress stamp rather than carrying a stale phase forward.
-		p.clearGrace(childSessionID)
-		return drainGraceRestarted
-	}
-	if now.After(phase.secondWindowStartedAt.Add(DrainStallTimeout)) {
-		p.clearGrace(childSessionID)
-		return drainGraceAbandoned
-	}
-	return drainGracePending
-}
-
-func (p *delegateDrainPolicy) recordGrace(childSessionID string, row delegateSnapshot, now time.Time) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.grace == nil {
-		p.grace = make(map[string]drainGraceChild)
-	}
-	p.grace[childSessionID] = drainGraceChild{
-		delegateID: row.id, generation: row.generation,
-		latestProductiveActivityAt: row.latestProductiveActivityAt, secondWindowStartedAt: now,
-	}
-}
-
-func (p *delegateDrainPolicy) clearGrace(childSessionID string) {
-	p.mu.Lock()
-	delete(p.grace, childSessionID)
-	p.mu.Unlock()
-}
-
-func (p *delegateDrainPolicy) graceForRow(childSessionID string, row delegateSnapshot) (drainGraceChild, bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	phase, ok := p.grace[childSessionID]
-	return phase, ok && phase.delegateID == row.id && phase.generation == row.generation
 }
 
 func (s *Session) childDrainGracePending(childSessionID string) bool {
@@ -985,8 +840,9 @@ func (s *Session) childDrainGracePending(childSessionID string) bool {
 	if !ok || !row.currentRunOpen {
 		return false
 	}
-	_, pending := s.delegateDrain.graceForRow(childSessionID, row)
-	return pending
+	s.delegateDrain.Lock()
+	defer s.delegateDrain.Unlock()
+	return s.delegateDrain.GracePendingLocked(childSessionID, row.drainRow())
 }
 
 func (s *Session) treeHasDrainGracePending() bool {
@@ -1015,7 +871,7 @@ func (s *Session) restartDrainGraceSecondWindows(now time.Time) {
 	if s == nil {
 		return
 	}
-	s.delegateDrain.restartGraceWindows(now)
+	s.delegateDrain.RestartGraceWindows(now)
 	for _, sub := range s.liveDirectSubagents() {
 		sub.mu.Lock()
 		child := sub.sess
@@ -1026,20 +882,11 @@ func (s *Session) restartDrainGraceSecondWindows(now time.Time) {
 	}
 }
 
-func (p *delegateDrainPolicy) restartGraceWindows(now time.Time) {
-	p.mu.Lock()
-	for id, phase := range p.grace {
-		phase.secondWindowStartedAt = now
-		p.grace[id] = phase
-	}
-	p.mu.Unlock()
-}
-
 func (s *Session) clearDrainGraceTree() {
 	if s == nil {
 		return
 	}
-	s.delegateDrain.clearGraceWindows()
+	s.delegateDrain.ClearGraceWindows()
 	for _, sub := range s.liveDirectSubagents() {
 		sub.mu.Lock()
 		child := sub.sess
@@ -1050,12 +897,6 @@ func (s *Session) clearDrainGraceTree() {
 	}
 }
 
-func (p *delegateDrainPolicy) clearGraceWindows() {
-	p.mu.Lock()
-	clear(p.grace)
-	p.mu.Unlock()
-}
-
 // recordDrainAbandonedChild stamps one abandonment and announces it. The
 // announcement is here rather than at the drain's return because the return
 // path varies: once the last live component is abandoned the subtree is no
@@ -1063,7 +904,7 @@ func (p *delegateDrainPolicy) clearGraceWindows() {
 // reaching the stall watchdog's give-up. Warning at the decision point is the
 // only placement that reports the abandonment on every path.
 func (s *Session) recordDrainAbandonedChild(childSessionID, delegateID string, generation uint64, reason string) {
-	if !s.delegateDrain.recordAbandoned(childSessionID, delegateID, generation) {
+	if !s.delegateDrain.RecordAbandoned(childSessionID, delegateID, generation) {
 		return
 	}
 	if s.delegateController != nil {
@@ -1075,21 +916,6 @@ func (s *Session) recordDrainAbandonedChild(childSessionID, delegateID string, g
 		Code:       events.WarningCodeDelegateAbandonedByDrain,
 		DelegateID: delegateID,
 	})
-}
-
-// recordAbandoned stamps one child generation and reports whether the stamp
-// changed. A duplicate stamp for the same child, delegate and generation does
-// not announce again.
-func (p *delegateDrainPolicy) recordAbandoned(childSessionID, delegateID string, generation uint64) bool {
-	p.mu.Lock()
-	if p.abandoned == nil {
-		p.abandoned = make(map[string]drainAbandonedChild)
-	}
-	previous, already := p.abandoned[childSessionID]
-	stamp := drainAbandonedChild{delegateID: delegateID, generation: generation}
-	p.abandoned[childSessionID] = stamp
-	p.mu.Unlock()
-	return !already || previous != stamp
 }
 
 // recordDrainAbandonedChildOnLaneRefusal marks the child whose lane failed
@@ -1132,24 +958,9 @@ func (s *Session) childDrainAbandoned(childSessionID string) bool {
 	if !ok {
 		return false
 	}
-	_, abandoned := s.delegateDrain.abandonedAtGeneration(childSessionID, row.generation)
-	return abandoned
-}
-
-// abandonedAtGeneration reports whether childSessionID's row was given up on at
-// exactly this generation. mu is a leaf, so the
-// controller's hold sampler may call this under its own lock.
-func (p *delegateDrainPolicy) abandonedAtGeneration(childSessionID string, generation uint64) (drainAbandonedChild, bool) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	abandoned, exists := p.abandoned[childSessionID]
-	return abandoned, exists && abandoned.generation == generation
-}
-
-func (p *delegateDrainPolicy) abandonedDelegateID(childSessionID string) string {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	return p.abandoned[childSessionID].delegateID
+	s.delegateDrain.Lock()
+	defer s.delegateDrain.Unlock()
+	return s.delegateDrain.AbandonedAtGenerationLocked(childSessionID, row.generation)
 }
 
 // clearDrainAbandonedDelegate clears every drain-abandonment stamp recorded
@@ -1160,20 +971,10 @@ func (s *Session) clearDrainAbandonedDelegate(delegateID string) {
 	if s == nil || delegateID == "" {
 		return
 	}
-	s.delegateDrain.clearAbandonedDelegate(delegateID)
+	s.delegateDrain.ClearAbandonedDelegate(delegateID)
 	if s.delegateController != nil {
 		s.delegateController.clearLaneHeldAttention(delegateID)
 	}
-}
-
-func (p *delegateDrainPolicy) clearAbandonedDelegate(delegateID string) {
-	p.mu.Lock()
-	for childSessionID, abandoned := range p.abandoned {
-		if abandoned.delegateID == delegateID {
-			delete(p.abandoned, childSessionID)
-		}
-	}
-	p.mu.Unlock()
 }
 
 // subtreeUndisposableStoppedDelegates names the delegates this session and its
@@ -1190,7 +991,7 @@ func (s *Session) subtreeUndisposableStoppedDelegates() []string {
 			continue
 		}
 		if s.childDrainAbandoned(child.id) {
-			ids = append(ids, s.delegateDrain.abandonedDelegateID(child.id))
+			ids = append(ids, s.delegateDrain.AbandonedDelegateID(child.id))
 			continue
 		}
 		ids = append(ids, child.subtreeUndisposableStoppedDelegates()...)
@@ -1368,10 +1169,9 @@ func (s *Session) drainJobTreeWith(ctx context.Context, recheck <-chan time.Time
 	s.settlePresentedDelegateUpdates(drivenUpdates)
 	// drainStartedAt is the instant the root declared the work over: in a
 	// one-shot run this loop starts the moment the coordinator's terminal
-	// communicate ended its turn. It is the reference
-	// delegateFirstGraceWindowComplete uses for a delegate nobody stopped — see
-	// its doc. A quiet yield waits for managed work instead of declaring it
-	// over, so it leaves this unarmed.
+	// communicate ended its turn. This starts the first grace window for a
+	// delegate nobody stopped. A quiet yield waits for managed work instead
+	// of declaring it over, so it leaves this unarmed.
 	drainStartedAt := s.drainAbandonmentReference(s.sclock().Now())
 	// bgAnnounced counts undisposed-background-job announcements per job SET
 	// (sorted ids joined). Keying on the set, not a bool, is what lets a job
