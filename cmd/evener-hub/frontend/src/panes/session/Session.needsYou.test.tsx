@@ -616,10 +616,13 @@ test("nothing floating: the stack and its slots stay unmounted", async () => {
   expect(screen.queryByTestId("transcript-end-clearance")).toBeNull();
 });
 
-test("desktop queue floats without a dedicated footer row", async () => {
+test("desktop keeps the same queue and goal mounted between tasks", async () => {
   vi.mocked(ComposerModule.Composer).mockRestore();
   const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => attentionRead("ref_a"));
+  const snapshot = attentionRead("ref_a");
+  // A change to goal availability triggers a tool-surface refresh.
+  snapshot.thread.evener.goal = { objective: "Verify totals", status: "active", iterations: 0 };
+  fake.on("thread/read", () => snapshot);
   installNeedsYouRows(["ref_a", "ref_b"]);
   const pane = attentionSession("next-only-pane");
   workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
@@ -629,8 +632,27 @@ test("desktop queue floats without a dedicated footer row", async () => {
   await screen.findByTestId("composer-form");
   await flushPendingTurnsProjectionForTests();
 
-  expect((await screen.findByTestId("next-needs-you")).closest("[data-composer-footer]")).toBeNull();
-  expect(within(screen.getByTestId("flow-overlay-stack")).getByTestId("next-needs-you")).toBeTruthy();
+  const queue = await screen.findByTestId("next-needs-you");
+  expect(queue.closest("[data-composer-footer]")).toBeTruthy();
+  const target = { ref: "ref_a", threadId: "thr_ref_a" };
+  const goal = await screen.findByTestId("current-work-goal");
+  for (const done of [0, 1]) {
+    act(() => {
+      fake.emitNotification({
+        method: "evener/task/updated",
+        params: { ...target, total: 1, done, current: done ? undefined : { id: 1, description: "Check tax" } },
+      });
+    });
+    await waitFor(() => expect(Boolean(screen.queryByTestId("current-work-task"))).toBe(!done));
+    expect(screen.getByTestId("current-work-goal")).toBe(goal);
+    expect(screen.getByTestId("next-needs-you")).toBe(queue);
+  }
+  delete snapshot.thread.evener.goal;
+  act(() => {
+    fake.emitNotification({ method: "evener/goal/updated", params: { ...target, goal: null } });
+  });
+  await waitFor(() => expect(screen.queryByTestId("current-work")).toBeNull());
+  expect(screen.getByTestId("next-needs-you")).toBe(queue);
 });
 
 test("a visible pill mounts its slot without an empty attention slot below it or extra end clearance", async ({

@@ -772,10 +772,9 @@ function LiveConversationBody({
   // stack and its announcements mount (the steering-ghost spec §2 rule,
   // extended to every pending family).
   const showDormantSurface = isDormantTranscript(model.turns) && !pendingRowsVisible;
-  // Share an existing work row. Otherwise let the transcript scroll beside the control.
-  const inlineQueue =
-    showDormantSurface ||
-    (!isMobile && !landscapePhone && !!(model.tasks?.current?.description?.trim() || model.goal?.objective?.trim()));
+  // Keep one desktop queue mount through task and goal updates. Moving it
+  // between the transcript and footer also drops focus and any open menu.
+  const inlineQueue = showDormantSurface || (!isMobile && !landscapePhone);
   const dormantSurface = showColdStartSkeleton ? (
     <ColdStartSkeleton />
   ) : (

@@ -145,6 +145,9 @@
 }
 
 .body {
+  /* Anchor absolute screen-reader labels (counts, separators) inside the
+   * list so offscreen rows cannot extend the document scroll range. */
+  position: relative;
   flex: 1 1 auto;
   /* min-height: 0 is required for a flex child to actually be able to
    * scroll instead of stretching its column parent to fit its content. */
