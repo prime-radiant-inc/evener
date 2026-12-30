@@ -496,7 +496,7 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
         !page.error &&
         !page.stale &&
         selectNeedsYouRows(state).some((row) => row.ref === ref) &&
-        ref !== queueSessionRef()
+        ref !== focusedSessionRef()
       ) {
         openAttentionSession(ref);
         onOpened?.();

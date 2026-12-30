@@ -1,6 +1,6 @@
 # Attention navigation
 
-Use **Next needs you** to work through the hub's queue. Use the Live
+Use **Next waiting** to work through the hub's queue. Use the Live
 section to see what each session is doing. The two can differ. For
 example, a session with a warning and a running job can appear under
 **Working** and still be next in the queue.
@@ -99,7 +99,10 @@ combines Live and Needs you by session ref. It splits `waiting` rows out of the
 [TypeScript model's](../../appwire-client/typescript/state/navigation/liveAttention.ts)
 Working band, then sorts **each** group by **Newest created** (the default)
 or **Recent activity**. That choice changes the order you see, including
-the order of failures. **Next needs you** still follows the hub's queue.
+the order of failures. **Next waiting** follows the same Sessions list
+preference for loaded destinations. The hub still determines membership
+and which rows arrive on each page. Loading another page can change
+where a session falls in the browser's sorted list.
 
 Use the plain **+N older** row below the bands to load the next Live page.
 It can bring in more Working, Waiting, and Idle sessions. Needs you has
@@ -113,7 +116,7 @@ its own paging control. Both can appear at once.
   **Needs you · +N older** appear after the bands. A failed read leaves
   loaded rows in place, shows an error, and lets you retry with the same
   control. The queue can include a session
-  the rail files as archived by age: the tier never decays, and Next needs you
+  the rail files as archived by age: the tier never decays, and Next waiting
   walks these rows in the hub's needs-you order. When both sections supply a
   session, the rail uses its Needs you copy.
 
@@ -207,19 +210,19 @@ lookup, conversation refresh, and session events. Keep the shared
 three-band API intact. Splitting the group is a display choice. It
 requires no new AppWire field, Cadence state, widget, or alert.
 
-## The floating control
+## Next waiting
 
-The web app offers the **Needs you** button above the composer at every
-width. Press it to advance, or use the ellipsis to choose another session.
-For focus, gestures, and layout see
-[the floating control](../web-ui/README.md#floating-next-needs-you-control).
+Press **Next waiting** to advance through Needs you, or use the down
+chevron to choose a destination. See [the queue control](../web-ui/README.md#next-waiting)
+for keyboard and touch behavior.
 
 [ConversationBody](../../cmd/evener-hub/frontend/src/panes/session/ConversationBody.tsx)
-gives the control to the focused reader, including the active leaf of
-a cascade. The mounted control shares a measured
-[overlay](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/FlowOverlay.tsx)
-with New Content. New Content moves inside the conversation. Needs you
-switches sessions. A dormant conversation has a separate dock.
+places the control in the footer above the composer, including in an empty
+conversation. On desktop it stays with the main conversation when focus
+moves to a file or agent beside it. On a phone it follows the visible
+conversation, including a linked session above the one retained for Back.
+A mobile agent inspector has no queue control. The down arrow over the
+transcript scrolls to the latest content within the same conversation.
 
 Check these conditions when the button disappears.
 
@@ -368,7 +371,7 @@ Confirm that reconnecting after a later page cannot steal focus.
 At widths of 320, 390, 700, 899, 900, 1024, and 1400 CSS pixels, check
 long titles, list bounds, keyboard resize, hold cancellation, and the
 click after a hold. Confirm that Send and Stop remain reachable and that
-the last message clears both floating controls.
+the last message clears the footer and the floating scroll button.
 
 ## Composer Stop
 

@@ -9,6 +9,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { connectionStore } from "../stores/connection";
 import { navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
 import { threadsStore } from "../stores/threads";
+import "../panes/doc";
 import "../panes/session";
 import "../panes/transcript";
 import "../panes/zoom";
@@ -1657,4 +1658,23 @@ test("a modal in an unfocused popout stops blocking after focus returns", async 
   await whenBlocked(controller, false);
   expect(controller.getSnapshot().blocked).toBe(false);
   controller.dispose();
+});
+
+test("explicit selection focuses the conversation beside a file while cycling skips it", async () => {
+  const page = await heldNeedsYouPage("local:a");
+  page.release();
+  await whenSectionSettled();
+  window.history.replaceState({}, "", "/s/local%3Aa");
+  const main = workspaceStore.getState().openPane("session", { ref: "local:a" });
+  const preview = workspaceStore.getState().openPane("doc", { session: "local:a", path: "README.md" });
+  const controller = createNeedsYouController();
+  try {
+    expect(workspaceStore.getState().focusedPaneId).toBe(preview);
+    expect(controller.getSnapshot().nextRef).toBeNull();
+    controller.select("local:a");
+    expect(workspaceStore.getState().focusedPaneId).toBe(main);
+    expect(pane(preview).slot).toBe("secondary");
+  } finally {
+    controller.dispose();
+  }
 });

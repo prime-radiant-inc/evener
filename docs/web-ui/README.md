@@ -554,12 +554,11 @@ can authorize a page within three viewport heights of the top
 overflowing page alone. A visible, measured page that fits the
 viewport, even exactly, can load more without a gesture. See [reader tests](../developing-evener/web-testing.md#test-a-transcript-reader).
 
-## Floating Next-needs-you control
+## Next waiting
 
-In the focused conversation the
-[floating control](../../cmd/evener-hub/frontend/src/panes/session/NextNeedsYou.tsx)
-shows **Needs you** and the next session's title when available.
-Press it to advance. Press **More** (the horizontal ellipsis) or hold
+The [queue control](../../cmd/evener-hub/frontend/src/panes/session/NextNeedsYou.tsx)
+shows **Next waiting** and the next session's title when available.
+Press it to advance. Press **More** (the down chevron) or hold
 the main button for 500 ms to choose from the other loaded sessions.
 Moving more than 10 CSS pixels, releasing early, or cancelling the gesture
 ends the hold. A completed hold consumes the trailing click.
@@ -569,19 +568,11 @@ If none qualify it focuses the list itself. Escape returns focus to More.
 Scrolling inside the list keeps it open. Outside clicks, outer scrolling,
 and resizing dismiss it without forcing focus back to More.
 
-The control and the New Content affordance share one stack at the transcript's
-trailing bottom edge, with New Content above Next. Only the Next slot (together
-with the stack's bottom inset, which carries the phone's floating composer
-reserve) becomes end clearance inside the virtual list, so the last transcript
-row scrolls clear of Next without changing `scrollHeight` as the scroll-to-latest
-pill mounts and unmounts at the bottom. A dormant or empty transcript floats
-the same control above the composer in its own dock.
-
-Each stack slot mounts only while its control would actually render — the New
-Content pill exactly when its own gate would show it, Next only while its
-visibility predicate holds — and the stack disappears entirely while neither
-would. End clearance disappears whenever Next is unmounted, so no clearance
-band pads the transcript's end until Next floats over it.
+Next waiting sits in the composer footer above the input. On desktop
+it stays in the main conversation. On phones it follows the visible
+conversation and disappears in the agent inspector. A pending question,
+approval or permission request hides it until the decision is resolved.
+New Content floats independently over the transcript.
 
 The control appears for an available successor. It can also appear
 when the controller can request a page and either the queue reports
@@ -589,14 +580,13 @@ more rows or it already lists a different session. That keeps a
 populated page usable during a retry. A count in the navigation manifest
 alone cannot put the control on screen.
 
-Only the focused reader can show it, including the active leaf of a
-cascade. Text input through an IME, a pending question or approval,
+Text input through an IME, a pending question or approval,
 an external harness permission prompt, the palette, or a blocking
 modal can hide it. Ordinary editor focus and a saved draft leave it
 available. A change of reader invalidates a pending jump. If the same
 reader loses the control, `ConversationBody` cancels the jump.
 
-Keyboard Next, the palette, and the floating control use the
+Keyboard Next, the palette, and the footer control use the
 [same controller](../product/attention-navigation.md#controller-ownership).
 The list and palette label unavailable rows **Refreshing** or
 **Couldn't refresh** when the controller knows the reason. Tab can
