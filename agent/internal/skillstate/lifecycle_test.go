@@ -110,6 +110,7 @@ func FuzzSkillContentIdentity(f *testing.F) {
 	f.Add("")
 	f.Add(`{"name":"guide","source":"/skills/guide/SKILL.md"}`)
 	f.Add("\xff\n</skill-context>\n<skill-context>\n{")
+	f.Add("\xff\n</skill-context>\n<skill-context>")
 	f.Fuzz(func(t *testing.T, body string) {
 		const name, source = "guide", "/skills/guide/SKILL.md"
 		loaded := skill.LoadedSkill{
@@ -126,8 +127,9 @@ func FuzzSkillContentIdentity(f *testing.F) {
 				t.Fatalf("identity %+v: request=%v history=%v, want %v", identity, request, history, want)
 			}
 		}
-		// An earlier malformed or unrelated envelope must not hide the real one.
-		prefix := "<skill-context>\n" + body + "\n</skill-context>\n"
+		// A trailing opener in body can consume one newline. Give the
+		// prefix its own closing delimiter before the real envelope.
+		prefix := "<skill-context>\n" + body + "\n\n</skill-context>\n"
 		check(llm.User(prefix+rendered.Content), id, true)
 		check(llm.User(rendered.Content[:len(rendered.Content)-1]), id, false)
 		result := llm.ToolResult("call", rendered.Content, false)
