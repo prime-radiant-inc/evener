@@ -8,26 +8,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/supervision/watch"
-	"primeradiant.com/evener/agent/internal/tool"
-	"primeradiant.com/evener/llm"
 )
-
-func managerWatchDefinition(def llm.ToolDefinition) llm.ToolDefinition {
-	params := tool.CloneSchemaMap(def.Parameters)
-	target := hubWatchSelectorSchema(map[string]any{"ref": map[string]any{"type": "string"}}, []string{"ref"})
-	params["properties"].(map[string]any)["hub"] = map[string]any{
-		"type": "object",
-		"oneOf": []any{
-			target,
-			map[string]any{"type": "object", "additionalProperties": false,
-				"properties": map[string]any{"scope": map[string]any{"type": "string", "const": "top_level"}},
-				"required":   []string{"scope"}},
-		},
-	}
-	def.Description += " In a Manager session, operation=create and hub={ref,events,completion} watches one local or remote session; a hub create selects its target and events inside `hub`, not with a top-level trigger. A hub create takes the ordinary `note` payload (it comes back with every fire) and `every` where the hub object selects exactly one event kind (each Nth matching observation fires); ordinary arguments a session watch cannot express are refused naming the argument. hub={scope:\"top_level\"} is one aggregate global roster watch with fixed events: new, needs_you, error, disappeared; events and completion cannot be selected for this scope. Re-register the same roster watch — hub={\"scope\":\"top_level\"} with the same note — after resync for a fresh snapshot. Completion fires when the watched turn is accepted as ended, including targets that do not offer an end reason, such as delegates and headless sessions. Active or question-pending watches retain their turn across reconnect; fresh idle watches catch up only with the latest recorded work. Connection loss suspends, target replacement ends a target watch, and Manager runtime restart requires re-registration."
-	def.Parameters = params
-	return def
-}
 
 var errHubWatchUnavailable = errors.New("invalid_request: a hub watch needs a Manager with hub-enabled job_watch; `hub` is unavailable here. " +
 	`Hand roster monitoring to a Manager, or omit hub and watch an observable source (for one running shell job: job_watch(operation="create", source="<job_id>", progress_interval_ms=120000))`)

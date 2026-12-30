@@ -10,6 +10,18 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+func TestManagerOperationResult(t *testing.T) {
+	t.Parallel()
+	response := appwire.SessionOperationResponse{Control: &appwire.SessionControlResponse{}}
+	if result, err := OperationResult(response, nil); err != nil || !reflect.DeepEqual(result, response) {
+		t.Fatalf("result = %+v, err = %v", result, err)
+	}
+	refusal := errors.New("refusal")
+	if result, err := OperationResult(response, refusal); result != nil || !errors.Is(err, refusal) {
+		t.Fatalf("refused result = %+v, err = %v", result, err)
+	}
+}
+
 func TestManagerControlSchemaHasEveryBehaviorAction(t *testing.T) {
 	t.Parallel()
 	want := []string{"approval", "resume", "fork", "clear", "model", "vision_model", "reasoning_effort", "compact", "drain_queue", "promote_queued", "cancel_queued", "rename", "goal", "human_notes", "remove_url", "archive", "delete", "pin", "unpin", "seen"}

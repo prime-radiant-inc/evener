@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
 	"primeradiant.com/evener/agent/internal/toolexec"
@@ -169,7 +170,7 @@ func TestPrepareToolCall_JobWatchNeutralReceiverValuesPass(t *testing.T) {
 		{name: "null receiver delegate", args: `{"operation":"create","hub":{"ref":"local:worker","events":["communicate"]},"receiver_delegate_id":null}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			def := managerWatchDefinition(tool.DefJobWatchNamed([]string{"job.notification"}, "communicate"))
+			def := hubtool.WatchDefinition(tool.DefJobWatchNamed([]string{"job.notification"}, "communicate"))
 			reg := tool.NewRegistry()
 			if err := reg.Register(regTool(def)); err != nil {
 				t.Fatal(err)

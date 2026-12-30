@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -16,10 +17,17 @@ import (
 type managerCreationClient struct {
 	worker        *Session
 	stage         string
-	creates       int
 	createReqs    []appwire.ThreadStartParams
 	createHeldErr error
 	starts        []appwire.TurnStartParams
+}
+
+func newManagerCreation(t *testing.T, adapter *messagingAdapter) (*Session, *managerCreationClient) {
+	t.Helper()
+	client := &managerCreationClient{worker: newTestSession(t)}
+	root := newMessagingRoot(t, adapter, func(cfg *SessionConfig) { cfg.Manager = true })
+	root.SetHubClient(client)
+	return root, client
 }
 
 func (*managerCreationClient) State(context.Context) (appwire.ManagerView, error) {
@@ -27,7 +35,6 @@ func (*managerCreationClient) State(context.Context) (appwire.ManagerView, error
 }
 func (c *managerCreationClient) Invoke(_ context.Context, req appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
 	if req.Create != nil {
-		c.creates++
 		c.createReqs = append(c.createReqs, *req.Create)
 		if c.createHeldErr != nil {
 			return appwire.SessionOperationResponse{}, c.createHeldErr
@@ -68,18 +75,15 @@ func TestManagerCreateRejectsInvalidWatchSelectorsBeforeCreate(t *testing.T) {
 		{name: "unknown event", watch: map[string]any{"events": []string{"unknown"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			worker := newTestSession(t)
-			client := &managerCreationClient{worker: worker}
-			root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-			root.SetHubClient(client)
+			root, client := newManagerCreation(t, newMessagingAdapter())
 			_, err := root.createHubDelegate(t.Context(), map[string]any{
 				"prompt": "worker task",
 				"hub": map[string]any{
 					"cwd": t.TempDir(), "model": "openai/gpt-5.2", "watch": tc.watch,
 				},
 			})
-			if client.creates != 0 {
-				t.Fatalf("Create calls=%d, want zero before selector rejection", client.creates)
+			if len(client.createReqs) != 0 {
+				t.Fatalf("Create calls=%d, want zero before selector rejection", len(client.createReqs))
 			}
 			if err == nil {
 				t.Fatal("invalid watch selectors were accepted")
@@ -89,10 +93,7 @@ func TestManagerCreateRejectsInvalidWatchSelectorsBeforeCreate(t *testing.T) {
 }
 
 func TestManagerCreateAcceptsCompletionOnlyWatch(t *testing.T) {
-	worker := newTestSession(t)
-	client := &managerCreationClient{worker: worker}
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	root.SetHubClient(client)
+	root, client := newManagerCreation(t, newMessagingAdapter())
 	value, err := root.createHubDelegate(t.Context(), map[string]any{
 		"prompt": "worker task",
 		"hub": map[string]any{
@@ -103,12 +104,12 @@ func TestManagerCreateAcceptsCompletionOnlyWatch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, ok := value.(managerCreateOutcome)
+	out, ok := value.(hubtool.CreateOutcome)
 	if !ok || out.Watch.Status != "attached" || out.Watch.WatchID == "" {
 		t.Fatalf("completion-only watch was not attached: %#v", value)
 	}
-	if client.creates != 1 || len(client.starts) != 1 {
-		t.Fatalf("Create calls=%d, Start calls=%d; want one each", client.creates, len(client.starts))
+	if len(client.createReqs) != 1 || len(client.starts) != 1 {
+		t.Fatalf("Create calls=%d, Start calls=%d; want one each", len(client.createReqs), len(client.starts))
 	}
 }
 
@@ -126,14 +127,12 @@ func TestManagerCreationReturnsPersistedMutationIdentity(t *testing.T) {
 	t.Parallel()
 	for _, stage := range []string{"submitted", "unknown", "missingReceipt", "notAccepted", "watchFailed", "createFailed"} {
 		t.Run(stage, func(t *testing.T) {
-			worker := newTestSession(t)
-			client := &managerCreationClient{worker: worker, stage: stage}
 			adapter := newMessagingAdapter()
 			adapter.script("root", func(llm.Request) llm.Response {
 				return delegateToolCall("create-worker", map[string]any{"prompt": "worker-input", "hub": map[string]any{"cwd": t.TempDir(), "model": "openai/gpt-5.2", "watch": map[string]any{"events": []string{"communicate"}, "completion": true}}})
 			})
-			root := newMessagingRoot(t, adapter, func(cfg *SessionConfig) { cfg.Manager = true })
-			root.SetHubClient(client)
+			root, client := newManagerCreation(t, adapter)
+			client.stage = stage
 			if _, err := root.ProcessInput(t.Context(), "create-input", nil); err != nil {
 				t.Fatal(err)
 			}
@@ -142,9 +141,18 @@ func TestManagerCreationReturnsPersistedMutationIdentity(t *testing.T) {
 				t.Fatal(err)
 			}
 			var out struct {
-				Created managerCreateStage `json:"created"`
-				Watch   managerWatchStage  `json:"watch"`
-				Input   managerInputStage  `json:"input"`
+				Created struct {
+					Status     string `json:"status"`
+					Ref        string `json:"ref"`
+					InstanceID string `json:"instanceId"`
+				} `json:"created"`
+				Watch struct {
+					Status string `json:"status"`
+				} `json:"watch"`
+				Input struct {
+					Status           string `json:"status"`
+					ClientMutationID string `json:"clientMutationId"`
+				} `json:"input"`
 			}
 			found := false
 			for _, entry := range data.Entries {
@@ -193,7 +201,7 @@ func TestManagerCreationReturnsPersistedMutationIdentity(t *testing.T) {
 			if clientMutationID == "" || clientMutationID != client.starts[0].ClientMutationID {
 				t.Fatalf("persisted mutation ID=%q, submitted=%q", clientMutationID, client.starts[0].ClientMutationID)
 			}
-			if out.Created.Ref == "" || out.Created.InstanceID != worker.ID() || out.Watch.Status != "attached" {
+			if out.Created.Ref == "" || out.Created.InstanceID != client.worker.ID() || out.Watch.Status != "attached" {
 				t.Fatalf("lost recovery identity: %+v", out)
 			}
 			if stage == "unknown" || stage == "missingReceipt" {
@@ -205,7 +213,7 @@ func TestManagerCreationReturnsPersistedMutationIdentity(t *testing.T) {
 				if !ok || response.Start == nil || response.Start.Receipt.Disposition != appwire.MutationDispositionReplayed {
 					t.Fatalf("retry did not replay: %+v", value)
 				}
-				snapshot := worker.clientMutations.Snapshot()
+				snapshot := client.worker.clientMutations.Snapshot()
 				if len(snapshot.PendingExecutions) != 1 || len(snapshot.Journal) != 1 {
 					t.Fatalf("retry duplicated work: pending=%d journal=%d", len(snapshot.PendingExecutions), len(snapshot.Journal))
 				}
@@ -225,10 +233,7 @@ func TestManagerCreatePassesTheNamedHost(t *testing.T) {
 		{name: "absent host stays local", host: "", want: "local"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			worker := newTestSession(t)
-			client := &managerCreationClient{worker: worker}
-			root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-			root.SetHubClient(client)
+			root, client := newManagerCreation(t, newMessagingAdapter())
 			hub := map[string]any{
 				"cwd": t.TempDir(), "model": "openai/gpt-5.2",
 				"watch": map[string]any{"events": []string{}, "completion": true},
@@ -240,7 +245,7 @@ func TestManagerCreatePassesTheNamedHost(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			out, ok := value.(managerCreateOutcome)
+			out, ok := value.(hubtool.CreateOutcome)
 			if !ok || out.Created.Status != "created" || out.Watch.Status != "attached" || out.Input.Status != "submitted" {
 				t.Fatalf("creation stages = %#v", value)
 			}
@@ -256,10 +261,8 @@ func TestManagerCreatePassesTheNamedHost(t *testing.T) {
 // not created.
 func TestManagerCreateSurfacesTheHubHostRefusal(t *testing.T) {
 	t.Parallel()
-	worker := newTestSession(t)
-	client := &managerCreationClient{worker: worker, createHeldErr: appwire.Unavailable("spawn source is not available: ghost")}
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	root.SetHubClient(client)
+	root, client := newManagerCreation(t, newMessagingAdapter())
+	client.createHeldErr = appwire.Unavailable("spawn source is not available: ghost")
 	value, err := root.createHubDelegate(t.Context(), map[string]any{
 		"prompt": "worker task",
 		"hub": map[string]any{
@@ -270,7 +273,7 @@ func TestManagerCreateSurfacesTheHubHostRefusal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, ok := value.(managerCreateOutcome)
+	out, ok := value.(hubtool.CreateOutcome)
 	if !ok || out.Created.Status == "created" || out.Created.Error == "" {
 		t.Fatalf("hub refusal lost: %#v", value)
 	}
@@ -279,5 +282,29 @@ func TestManagerCreateSurfacesTheHubHostRefusal(t *testing.T) {
 	}
 	if len(client.createReqs) != 1 || len(client.starts) != 0 {
 		t.Fatalf("create calls=%d start calls=%d; want one create and no start", len(client.createReqs), len(client.starts))
+	}
+}
+
+// A hub-branch call that validates still has to reach the wire with its
+// reasoning effort: the create request the hub receives carries it, so the
+// spawned session starts at the requested effort rather than the launch
+// default.
+func TestManagerDelegateHubCreatePassesReasoningEffortToTheSpawn(t *testing.T) {
+	t.Parallel()
+	root, client := newManagerCreation(t, newMessagingAdapter())
+	out, err := root.createHubDelegate(t.Context(), map[string]any{
+		"prompt":           "worker task",
+		"reasoning_effort": "high",
+		"hub":              map[string]any{"cwd": t.TempDir(), "model": "openai/gpt-5.2", "watch": map[string]any{"events": []string{}, "completion": true}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, ok := out.(hubtool.CreateOutcome)
+	if !ok || created.Created.Status != "created" || created.Input.Status != "submitted" {
+		t.Fatalf("creation stages = %#v", out)
+	}
+	if len(client.createReqs) != 1 || client.createReqs[0].ReasoningEffort != "high" {
+		t.Fatalf("create requests = %+v, want one carrying reasoning_effort high", client.createReqs)
 	}
 }

@@ -4,79 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"slices"
 	"testing"
-
-	"github.com/santhosh-tekuri/jsonschema/v5"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
-
-func TestDefScheduleSchema(t *testing.T) {
-	def := DefSchedule()
-	if def.Name != scheduleToolName || def.Strict == nil || *def.Strict || def.Description == "" {
-		t.Fatalf("definition = %+v", def)
-	}
-	raw, err := json.Marshal(def.Parameters)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var root struct {
-		Required   []string                   `json:"required"`
-		Properties map[string]json.RawMessage `json:"properties"`
-	}
-	if err := json.Unmarshal(raw, &root); err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(root.Required, []string{"action"}) {
-		t.Fatalf("required = %v", root.Required)
-	}
-	var action, job struct {
-		Enum       []string                   `json:"enum"`
-		Properties map[string]json.RawMessage `json:"properties"`
-	}
-	if err := json.Unmarshal(root.Properties["action"], &action); err != nil {
-		t.Fatal(err)
-	}
-	wantActions := []string{"list", "get", "create", "update", "delete", "run_now", "runs"}
-	if !slices.Equal(action.Enum, wantActions) {
-		t.Fatalf("action enum = %v, want %v", action.Enum, wantActions)
-	}
-	if err := json.Unmarshal(root.Properties["job"], &job); err != nil {
-		t.Fatal(err)
-	}
-	for _, key := range []string{"name", "cron", "timezone", "session", "cwd", "model", "effort", "prompt", "grace", "max_run", "keep_runs", "enabled"} {
-		if job.Properties[key] == nil {
-			t.Errorf("job.%s missing", key)
-		}
-	}
-	if job.Properties["sandbox"] != nil {
-		t.Errorf("job.sandbox must not be exposed on Manager schedule tool")
-	}
-
-	compiled, err := jsonschema.CompileString("https://evener.test/schedule.json", string(raw))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, tc := range []struct {
-		args  string
-		valid bool
-	}{
-		{`{"action":"create","job":{"cron":"@daily","timezone":"UTC","max_run":"45m","keep_runs":10}}`, true},
-		{`{"action":"create","job":{"cron":"@daily","timezone":"UTC","sandbox":"off"}}`, false},
-		{`{"action":"list","extra":true}`, false},
-		{`{"action":"create","job":{"unknown":"x"}}`, false},
-	} {
-		var payload any
-		if err := json.Unmarshal([]byte(tc.args), &payload); err != nil {
-			t.Fatal(err)
-		}
-		if err := compiled.Validate(payload); (err == nil) != tc.valid {
-			t.Errorf("Validate(%s) valid=%v, want %v (err=%v)", tc.args, err == nil, tc.valid, err)
-		}
-	}
-}
 
 func TestScheduleToolManagerOnly(t *testing.T) {
 	for _, tc := range []struct {
@@ -122,10 +54,16 @@ func (*scheduleHubStub) Watch(context.Context, appwire.SessionWatchRequest) (<-c
 	return nil, errors.New("not implemented")
 }
 
-func TestScheduleToolDispatch(t *testing.T) {
+func newScheduleToolSession(t *testing.T) (*Session, *scheduleHubStub) {
+	t.Helper()
 	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
 	stub := &scheduleHubStub{}
 	root.SetHubClient(stub)
+	return root, stub
+}
+
+func TestScheduleToolDispatch(t *testing.T) {
+	root, stub := newScheduleToolSession(t)
 	stub.handler = func(req appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
 		resp := &appwire.ScheduleResponse{Action: req.Schedule.Action}
 		switch req.Schedule.Action {
@@ -191,10 +129,10 @@ func TestScheduleToolDispatch(t *testing.T) {
 }
 
 func TestScheduleToolPropagatesWireRefusal(t *testing.T) {
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	root.SetHubClient(&scheduleHubStub{handler: func(appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	root, stub := newScheduleToolSession(t)
+	stub.handler = func(appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
 		return appwire.SessionOperationResponse{}, appwire.TargetBusy("schedule target is busy")
-	}})
+	}
 	res := root.reg.ExecuteCall(t.Context(), root.currentEnv(), llm.ToolCallData{
 		ID: "busy", Name: "schedule", Arguments: json.RawMessage(`{"action":"run_now","id":"morning","intent":"Running job"}`),
 	})
@@ -209,11 +147,11 @@ func TestScheduleToolPropagatesWireRefusal(t *testing.T) {
 }
 
 func TestScheduleToolRejectsMissingArgumentsBeforeHub(t *testing.T) {
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	root.SetHubClient(&scheduleHubStub{handler: func(appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
+	root, stub := newScheduleToolSession(t)
+	stub.handler = func(appwire.SessionOperationRequest) (appwire.SessionOperationResponse, error) {
 		t.Fatal("invalid call reached the hub")
 		return appwire.SessionOperationResponse{}, nil
-	}})
+	}
 	for _, args := range []string{
 		`{"action":"create","intent":"x"}`,
 		`{"action":"get","intent":"x"}`,

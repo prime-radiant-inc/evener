@@ -36,8 +36,6 @@ const (
 	hubWatchStateRetryCeiling = 30 * time.Second
 )
 
-var hubObservationEvents = [...]string{"status", "question", "approval", "communicate"}
-
 const hubRosterWatchKey = "hub:roster"
 
 // A roster occupies one ordinary live-watch slot and journal identity. Its
@@ -190,29 +188,6 @@ func (jm *jobManager) onHubRoster(id string, update appwire.SessionWatchUpdate) 
 	return nil
 }
 
-func hubObservationSelector(event string) bool {
-	return slices.Contains(hubObservationEvents[:], event)
-}
-
-func validateHubWatchSelectors(selectors []string, completion bool, every int) error {
-	// every counts observations of one selected kind, the ordinary path's
-	// single-kind rule applied to the hub vocabulary; it is checked first so
-	// a watch that names neither events nor completion is refused for the
-	// argument it got wrong.
-	if every > 0 && len(selectors) != 1 {
-		return errors.New(`invalid_request: every requires the hub object's events to name exactly one kind (e.g. hub={"ref":"local:...","events":["communicate"]} with every 3)`)
-	}
-	if len(selectors) == 0 && !completion {
-		return errors.New("invalid_request: watch needs events or completion")
-	}
-	for _, event := range selectors {
-		if !hubObservationSelector(event) {
-			return fmt.Errorf("invalid_request: unsupported hub observation %q", event)
-		}
-	}
-	return nil
-}
-
 // Hub watches use the same journal, pending-send rail and watch ID as ordinary
 // watches. Their source is a canonical ref, not a local job or event stream.
 // caller names the Manager whose binding admitted the watch; the durable
@@ -225,7 +200,7 @@ func (jm *jobManager) configureHubWatchContext(ctx context.Context, ref, instanc
 	if ref == "" || instance == "" || generation == "" || caller == "" {
 		return watch.Result{}, errors.New("source_not_watchable: authoritative hub target generation and Manager caller are required")
 	}
-	if err := validateHubWatchSelectors(selectors, completion, every); err != nil {
+	if err := hubtool.ValidateWatchSelectors(selectors, completion, every); err != nil {
 		return watch.Result{}, err
 	}
 	a := watch.Request{Target: ref, Source: ref, Send: &watch.Send{To: watch.Caller}, ReceiverSendInternal: true, Note: note}
@@ -828,7 +803,7 @@ func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]
 	}
 	// The roster's events are fixed and not selectable, so every has no kind
 	// to count there; the single-kind rule for target watches lives in
-	// validateHubWatchSelectors, which configureHubWatchContext re-checks for
+	// hubtool.ValidateWatchSelectors, which configureHubWatchContext re-checks for
 	// the seam it owns.
 	if ordinary.Every > 0 && request.Scope == "top_level" {
 		return nil, appwire.InvalidParams("invalid_request: every counts one selected event kind, and the top-level roster watch's events are fixed: new, needs_you, error, disappeared")
@@ -836,7 +811,7 @@ func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]
 	// Request-shape validation runs before the client is touched, so a
 	// malformed watch fails fast without a round trip.
 	if request.Scope == "" {
-		if err := validateHubWatchSelectors(request.Events, request.Completion, ordinary.Every); err != nil {
+		if err := hubtool.ValidateWatchSelectors(request.Events, request.Completion, ordinary.Every); err != nil {
 			return nil, appwire.InvalidParams(err.Error())
 		}
 	}

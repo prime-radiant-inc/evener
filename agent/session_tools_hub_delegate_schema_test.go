@@ -13,17 +13,29 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+func managerDelegateRegistration(t *testing.T, hubOnly bool) *tool.RegisteredTool {
+	t.Helper()
+	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
+	if hubOnly {
+		root.mu.Lock()
+		root.profile = &provider.Profile{}
+		root.rebuildToolDefsCache()
+		root.mu.Unlock()
+	}
+	registered := root.reg.Get("delegate")
+	if registered == nil {
+		t.Fatal("Manager delegate tool not registered")
+	}
+	return registered
+}
+
 // managerDelegateHubCall drives one Manager-mode delegate tool call through the
 // real pre-dispatch path: the registry's composed schema, argument repair, and
 // the schema-error explainer. It returns the prepared call's refusal, empty
 // when the call validates.
 func managerDelegateHubCall(t *testing.T, args string) string {
 	t.Helper()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	registered := root.reg.Get("delegate")
-	if registered == nil {
-		t.Fatal("Manager delegate tool not registered")
-	}
+	registered := managerDelegateRegistration(t, false)
 	res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "hub-call", Name: "delegate", Arguments: json.RawMessage(args)},
 		registered, []string{"delegate"}, "delegate", "communicate", "")
 	return res.PrevalErr
@@ -50,7 +62,7 @@ func TestManagerDelegateHubCallExtraArgumentDoesNotClaimMissingPrompt(t *testing
 	if refusal == "" {
 		t.Fatal("hub-branch call with an extra owned-delegate argument was accepted")
 	}
-	if strings.Contains(refusal, "Required arguments: prompt") {
+	if strings.Contains(refusal, "prompt") {
 		t.Fatalf("refusal claimed the supplied prompt argument was missing: %s", refusal)
 	}
 	if !strings.Contains(refusal, "name") {
@@ -99,7 +111,7 @@ func TestManagerDelegateHubExtraRefusedAtRegistryDispatch(t *testing.T) {
 	if !strings.Contains(res.Output, "name") {
 		t.Fatalf("dispatch refusal did not name the rejected argument: %s", res.Output)
 	}
-	if strings.Contains(res.Output, "Required arguments: prompt") {
+	if strings.Contains(res.Output, "prompt") {
 		t.Fatalf("dispatch refusal claimed the supplied prompt argument was missing: %s", res.Output)
 	}
 }
@@ -135,50 +147,13 @@ func TestManagerDelegateOrdinaryCallWithNullHubIsNotRefused(t *testing.T) {
 	}
 }
 
-// The hub-only variant has one branch, so its property descriptions must
-// coach hub creation rather than the owned-delegate arguments that branch
-// refuses: a Manager whose only path is hub creation would otherwise be told
-// to put steps in task_list, use fork_context and isolation, and that an
-// absent effort inherits from a parent that does not exist.
-func TestManagerDelegateHubOnlyDescriptionsCoachHubCreation(t *testing.T) {
-	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	root.mu.Lock()
-	root.profile = &provider.Profile{}
-	root.rebuildToolDefsCache()
-	root.mu.Unlock()
-	registered := root.reg.Get("delegate")
-	if registered == nil {
-		t.Fatal("Manager delegate tool not registered")
-	}
-	props, _ := registered.Definition.Parameters["properties"].(map[string]any)
-	prompt, _ := props["prompt"].(map[string]any)["description"].(string)
-	for _, field := range []string{"task_list", "fork_context", "isolation"} {
-		if strings.Contains(prompt, field) {
-			t.Fatalf("hub-only prompt description coaches the refused argument %s", field)
-		}
-	}
-	effort, _ := props["reasoning_effort"].(map[string]any)["description"].(string)
-	if !strings.Contains(effort, "launch default") {
-		t.Fatalf("hub-only effort description does not name the hub's launch default: %s", effort)
-	}
-}
-
 // A hub-only profile judges placeholders against the owned-delegate property
 // schemas, exactly like the ordinary variant: its pruned top level does not
 // declare isolation, but repair still drops an empty-enum value there as an
 // unknown key, so the refusal must not name it.
 func TestManagerDelegateHubOnlyEmptyEnumPlaceholderIsNotRefused(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	root.mu.Lock()
-	root.profile = &provider.Profile{}
-	root.rebuildToolDefsCache()
-	root.mu.Unlock()
-	registered := root.reg.Get("delegate")
-	if registered == nil {
-		t.Fatal("Manager delegate tool not registered")
-	}
+	registered := managerDelegateRegistration(t, true)
 	res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "hub-only-enum", Name: "delegate",
 		Arguments: json.RawMessage(`{"prompt":"worker task","hub":{"cwd":"/tmp","model":"openai/gpt-5.2","watch":{"completion":true}},"isolation":"","intent":"spawn the worker"}`),
 	}, registered, []string{"delegate"}, "delegate", "communicate", "")
@@ -412,25 +387,6 @@ func descriptionOfRegisteredDelegate(t *testing.T, s *Session) string {
 	return description
 }
 
-// The ordinary variant's effort description must state the hub branch's
-// absent-effort default too: the base "inherits from parent" text alone
-// would tell a hub caller the new session inherits the parent's effort,
-// where the hub's launch default applies.
-func TestManagerDelegateEffortDescriptionStatesHubDefault(t *testing.T) {
-	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	registered := root.reg.Get("delegate")
-	if registered == nil {
-		t.Fatal("Manager delegate tool not registered")
-	}
-	hubBranch := hubBranchArgumentNames(tool.WithIntentParameter(registered.Definition).Parameters)
-	effort, _ := hubBranch["reasoning_effort"].(map[string]any)
-	description, _ := effort["description"].(string)
-	if !strings.Contains(description, "launch default") {
-		t.Fatalf("ordinary variant's effort description does not state the hub default: %s", description)
-	}
-}
-
 // The explainer must not misattribute a hub-branch schema failure to the
 // supplied prompt against the real composed schema the session registers, not
 // only the mirrored fixture in the repair package. The session-level refusals
@@ -439,11 +395,7 @@ func TestManagerDelegateEffortDescriptionStatesHubDefault(t *testing.T) {
 // explainer.
 func TestManagerDelegateHubExtraSchemaExplanationDoesNotNameSuppliedPrompt(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	registered := root.reg.Get("delegate")
-	if registered == nil {
-		t.Fatal("Manager delegate tool not registered")
-	}
+	registered := managerDelegateRegistration(t, false)
 	args := map[string]any{
 		"prompt": "worker task",
 		"hub":    map[string]any{"cwd": "/tmp", "model": "openai/gpt-5.2", "watch": map[string]any{"completion": true}},
@@ -453,39 +405,16 @@ func TestManagerDelegateHubExtraSchemaExplanationDoesNotNameSuppliedPrompt(t *te
 	if err == nil {
 		t.Fatal("hub-branch call with an extra argument validated against the composed schema")
 	}
-	msg, _ := toolexec.ExplainSchemaError("delegate", registered.Definition.Parameters, args, err)
-	if strings.Contains(msg, "Required arguments: prompt") {
+	msg, path := toolexec.ExplainSchemaError("delegate", registered.Definition.Parameters, args, err)
+	if path == "prompt" {
 		t.Fatalf("explanation claimed the supplied prompt argument was missing: %s", msg)
 	}
 	if !strings.Contains(msg, "reasoning_effort") {
 		t.Fatalf("explanation did not render the hub arm's accepted-argument set: %s", msg)
 	}
-}
-
-// A hub-branch call that validates still has to reach the wire with its
-// reasoning effort: the create request the hub receives carries it, so the
-// spawned session starts at the requested effort rather than the launch
-// default.
-func TestManagerDelegateHubCreatePassesReasoningEffortToTheSpawn(t *testing.T) {
-	t.Parallel()
-	worker := newTestSession(t)
-	client := &managerCreationClient{worker: worker}
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	root.SetHubClient(client)
-	out, err := root.createHubDelegate(t.Context(), map[string]any{
-		"prompt":           "worker task",
-		"reasoning_effort": "high",
-		"hub":              map[string]any{"cwd": t.TempDir(), "model": "openai/gpt-5.2", "watch": map[string]any{"events": []string{}, "completion": true}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	created, ok := out.(managerCreateOutcome)
-	if !ok || created.Created.Status != "created" || created.Input.Status != "submitted" {
-		t.Fatalf("creation stages = %#v", out)
-	}
-	if len(client.createReqs) != 1 || client.createReqs[0].ReasoningEffort != "high" {
-		t.Fatalf("create requests = %+v, want one carrying reasoning_effort high", client.createReqs)
+	delete(args, "name")
+	if err := registered.Schema.Validate(args); err != nil {
+		t.Fatalf("removing only the extra argument left a schema error: %v", err)
 	}
 }
 
@@ -496,24 +425,14 @@ func TestManagerDelegateHubCreatePassesReasoningEffortToTheSpawn(t *testing.T) {
 // argument instead.
 func TestManagerDelegateHubOnlyCallExtraArgumentNamesTheRejectedArgument(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	// Drop the profile's delegate definition so only the Manager hub branch
-	// composes, mirroring the composition matrix's profile-omitted mode.
-	root.mu.Lock()
-	root.profile = &provider.Profile{}
-	root.rebuildToolDefsCache()
-	root.mu.Unlock()
-	registered := root.reg.Get("delegate")
-	if registered == nil {
-		t.Fatal("Manager delegate tool not registered")
-	}
+	registered := managerDelegateRegistration(t, true)
 	res := toolexec.PrepareToolCall(llm.ToolCallData{ID: "hub-only", Name: "delegate",
 		Arguments: json.RawMessage(`{"prompt":"worker task","hub":{"cwd":"/tmp","model":"openai/gpt-5.2","watch":{"completion":true}},"name":"watch-delivery-fix","intent":"spawn the worker"}`),
 	}, registered, []string{"delegate"}, "delegate", "communicate", "")
 	if res.PrevalErr == "" {
 		t.Fatal("hub-only call with an extra owned-delegate argument was accepted")
 	}
-	if strings.Contains(res.PrevalErr, "Required arguments: prompt") || strings.Contains(res.PrevalErr, "Required arguments: hub") {
+	if strings.Contains(res.PrevalErr, "prompt") {
 		t.Fatalf("refusal claimed a supplied required argument was missing: %s", res.PrevalErr)
 	}
 	if !strings.Contains(res.PrevalErr, "name") {
@@ -521,5 +440,13 @@ func TestManagerDelegateHubOnlyCallExtraArgumentNamesTheRejectedArgument(t *test
 	}
 	if len(res.Changes) != 0 {
 		t.Fatalf("refusal still recorded argument changes: %+v", res.Changes)
+	}
+	var args map[string]any
+	if err := json.Unmarshal(res.Call.Arguments, &args); err != nil {
+		t.Fatal(err)
+	}
+	delete(args, "name")
+	if err := registered.Schema.Validate(args); err != nil {
+		t.Fatalf("removing only the extra argument left a schema error: %v", err)
 	}
 }
