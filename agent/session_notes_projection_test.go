@@ -7,6 +7,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
@@ -53,8 +54,11 @@ func TestNotesProjectionStillProjectsAfterCompaction(t *testing.T) {
 	}
 }
 
-func clearedNotesBlock(t *testing.T, turn schema.Turn, stale string) string {
+func clearedNotesBlock(t *testing.T, previous, turn schema.Turn, stale string) string {
 	t.Helper()
+	if previous.Kind != schema.TurnNotesContext || !strings.Contains(previous.Message.Text(), stale) {
+		t.Fatalf("expected a notes projection containing %q before the clear, got %+v", stale, previous)
+	}
 	if turn.Kind != schema.TurnNotesContext {
 		t.Fatalf("cleared projection kind = %s, want %s", turn.Kind, schema.TurnNotesContext)
 	}
@@ -63,7 +67,11 @@ func clearedNotesBlock(t *testing.T, turn schema.Turn, stale string) string {
 	if body == "" || strings.Contains(body, "\n") || strings.Contains(body, stale) {
 		t.Fatalf("expected one explicit marker without %q, got %q", stale, block)
 	}
-	return block
+	want := notes.ContextBlock("", "", nil, true)
+	if block != want {
+		t.Fatalf("projection after clearing the store = %q, want %q", block, want)
+	}
+	return want
 }
 
 func TestNotesRemoveAllProjectsEmptySnapshot(t *testing.T) {
@@ -82,7 +90,7 @@ func TestNotesRemoveAllProjectsEmptySnapshot(t *testing.T) {
 	if len(history) != 2 {
 		t.Fatalf("history length after fill→remove-all = %d, want 2 (snapshot + explicit empty)", len(history))
 	}
-	clearedNotesBlock(t, history[1], entry.URL)
+	clearedNotesBlock(t, history[0], history[1], entry.URL)
 }
 
 func TestNotesNeverPopulatedProjectsNothing(t *testing.T) {
@@ -151,10 +159,10 @@ func TestNotificationWakeFirstRequestReflectsURLRemoval(t *testing.T) {
 	}
 	// The carrier follows the latest projection. The previous one stays in history.
 	history := residentHistoryCopy(s)
-	if len(history) < 3 || !strings.Contains(history[0].Message.Text(), entry.URL) {
-		t.Fatalf("carrier wake lost the pre-removal projection: %+v", history)
+	if len(history) < 3 {
+		t.Fatalf("expected two projections followed by the carrier, got %+v", history)
 	}
-	clearedNotesBlock(t, history[len(history)-2], entry.URL)
+	clearedNotesBlock(t, history[0], history[len(history)-2], entry.URL)
 }
 
 // TestRestoredNotesContextNeverReachesModelUnescaped covers the resume path for
@@ -240,11 +248,16 @@ func TestRestoredClearedNotesStillReportTheClearedMarker(t *testing.T) {
 	if len(history) != 2 {
 		t.Fatalf("live history length after clear = %d, want 2", len(history))
 	}
-	cleared := clearedNotesBlock(t, history[1], populated)
+	clearedNotesBlock(t, history[0], history[1], populated)
 	meta := live.Meta()
 	live.Close()
 
 	restored := resumeNotesSession(t, live, meta)
+	history = residentHistoryCopy(restored)
+	if len(history) != 2 {
+		t.Fatalf("restored history length after clear = %d, want 2", len(history))
+	}
+	cleared := clearedNotesBlock(t, history[0], history[1], populated)
 
 	// History stays append-only across the restart: the model keeps the block it
 	// saw before the clear, followed by the explicit cleared marker — never a
@@ -256,7 +269,8 @@ func TestRestoredClearedNotesStillReportTheClearedMarker(t *testing.T) {
 	if got := strings.Count(text, cleared); got != 1 {
 		t.Fatalf("restored history carried %d cleared markers, want 1:\n%s", got, text)
 	}
-	if i, j := strings.Index(text, populated), strings.Index(text, cleared); i < 0 || j < 0 || i > j {
+	filled := notes.ContextBlock(populated, "", nil, false)
+	if i, j := strings.Index(text, filled), strings.Index(text, cleared); i < 0 || j < 0 || i > j {
 		t.Fatalf("restored history order = (%d, %d), want the pre-clear block before the cleared marker:\n%s", i, j, text)
 	}
 
