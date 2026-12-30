@@ -74,7 +74,7 @@ Before opening any issue, search open GitHub issues by symbol, file, and mechani
 
 - **Symmetric Draft hold contract:** open ordinary unheld PRs **Ready for Review** so CI and RoboRev run immediately. Open or keep every held PR (explicit merge hold, or a prompt/tool-schema/skill edit awaiting live-model behavioral evals) as a **GitHub Draft PR** (`gh pr create --draft` or `gh pr ready --undo`). Never rely on prose in the PR description alone to hold a merge.
 - **Pre-enqueue body and label check:** before calling `scripts/ops/merge-enqueue.sh`, inspect the PR's Draft state, labels, and body for any hold prose (for example `"HOLD MERGE"`, `"do not merge"`, `"no merge yet"`, `"stop after review"`, `"review first"`, or `"awaiting evals"`). If a Ready PR carries hold text, stop immediately instead of enqueueing, convert it to Draft (`gh pr ready --undo`), and alert Jesse.
-- **Releasing a hold:** once Jesse explicitly lifts a hold or approves the live-model behavioral evals, clear the resolved hold prose and labels from the PR, mark it Ready for Review (`gh pr ready <N>`), and recheck every queue-edge gate below before enqueueing. Lifting a merge hold does not authorize `--admin` override or merge-queue jumping; those still require separate explicit approval.
+- **Releasing a hold:** clear hold markers as each hold is resolved, keeping the PR in Draft while any hold (an explicit merge hold or pending live-model behavioral eval approval) remains active. Only after every applicable hold is lifted, mark the PR Ready for Review (`gh pr ready <N>`) and recheck every queue-edge gate below before enqueueing. Lifting holds does not authorize `--admin` override or merge-queue jumping; those still require separate explicit approval.
 
 `main` requires one approving review, supplied by the `roborev-primeradiant` app a few minutes after its combined review names the PR head (approving when nothing is medium or above, and requesting changes otherwise). Pushing a new commit dismisses approval until RoboRev reviews the new head.
 
@@ -127,7 +127,7 @@ Post evidence-backed rebuttals directly on the PR so RoboRev can re-evaluate the
 
 1. Merge `origin/main` if the branch is behind.
 2. Wait for every CI check to finish green on that head.
-3. Once Jesse explicitly approves `--admin` override, clear any resolved hold markers and mark the PR Ready for Review (`gh pr ready <N>`) if it is Draft, then merge with admin override:
+3. Once Jesse explicitly approves `--admin` override and zero merge holds remain active, clear any resolved hold markers, mark the PR Ready for Review (`gh pr ready <N>`) if it is Draft, and merge with admin override (keep the PR in Draft and stop if any hold remains active):
 
 ```sh
 gh pr merge <N> --repo prime-radiant-inc/evener --squash --admin
