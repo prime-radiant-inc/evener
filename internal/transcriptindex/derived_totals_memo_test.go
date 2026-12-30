@@ -2,8 +2,7 @@ package transcriptindex
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
+	"fmt"
 	"testing"
 	"time"
 
@@ -12,6 +11,18 @@ import (
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
 )
+
+func memoFixture(name string, turns int) fixture {
+	fx := fixture{name: name, header: derivedTotalsHeader()}
+	for i := 1; i <= turns; i++ {
+		id := fmt.Sprintf("t%d", i)
+		fx.lines = append(fx.lines,
+			entryLine(opens(id, schema.TurnSpanExecution, user("q"))),
+			entryLine(usageTurn(opens(id, schema.TurnSpanExecution, user("q")), 100*i, 10*i)),
+		)
+	}
+	return fx
+}
 
 // TestDerivedTotalsMemoMatchesAFullRecomputation is the check #6417 asks for: a
 // memoized answer must equal what a full recomputation of the same records
@@ -23,20 +34,10 @@ import (
 // this handle has not necessarily folded the appended entries into turn
 // summaries yet, and the scan reads raw transcript lines.
 func TestDerivedTotalsMemoMatchesAFullRecomputation(t *testing.T) {
-	fx := fixture{name: "derived-memo", header: derivedTotalsHeader(), lines: []fixtureLine{
-		entryLine(opens("t1", schema.TurnSpanExecution, user("q"))),
-		entryLine(usageTurn(opens("t1", schema.TurnSpanExecution, user("q")), 100, 10)),
-		entryLine(opens("t2", schema.TurnSpanExecution, user("q"))),
-		entryLine(usageTurn(opens("t2", schema.TurnSpanExecution, user("q")), 200, 20)),
-		entryLine(opens("t3", schema.TurnSpanExecution, user("q"))),
-		entryLine(usageTurn(opens("t3", schema.TurnSpanExecution, user("q")), 300, 30)),
-	}}
+	fx := memoFixture("derived-memo", 3)
 	fxHeader, lines := fx.encode(t)
 
-	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
-	if err := os.WriteFile(path, append(append([]byte(nil), fxHeader...), joinLines(lines[:2])...), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	path := writeEncodedFixture(t, fxHeader, lines[:2])
 	// One sidecar directory for every handle, so a later open EXTENDS the
 	// previous build instead of starting a private one.
 	dir := t.TempDir()
@@ -88,12 +89,7 @@ func TestDerivedTotalsMemoMatchesAFullRecomputation(t *testing.T) {
 // so both sides describe the same folded records.
 
 func TestDerivedTotalsMemoAgreesWithTheScan(t *testing.T) {
-	fx := fixture{name: "derived-memo-scan", header: derivedTotalsHeader(), lines: []fixtureLine{
-		entryLine(opens("t1", schema.TurnSpanExecution, user("q"))),
-		entryLine(usageTurn(opens("t1", schema.TurnSpanExecution, user("q")), 100, 10)),
-		entryLine(opens("t2", schema.TurnSpanExecution, user("q"))),
-		entryLine(usageTurn(opens("t2", schema.TurnSpanExecution, user("q")), 200, 20)),
-	}}
+	fx := memoFixture("derived-memo-scan", 2)
 	path := writeFixture(t, fx)
 	lines := len(fx.lines)
 	dir := t.TempDir()
@@ -136,14 +132,7 @@ func TestDerivedTotalsMemoAgreesWithTheScan(t *testing.T) {
 // walk every turn record again. This drives the real entry point twice and
 // requires the second read to answer without walking.
 func TestDerivedTotalsMemoSurvivesAcrossObservedReads(t *testing.T) {
-	fx := fixture{name: "derived-memo-observed", header: derivedTotalsHeader(), lines: []fixtureLine{
-		entryLine(opens("t1", schema.TurnSpanExecution, user("q"))),
-		entryLine(usageTurn(opens("t1", schema.TurnSpanExecution, user("q")), 100, 10)),
-		entryLine(opens("t2", schema.TurnSpanExecution, user("q"))),
-		entryLine(usageTurn(opens("t2", schema.TurnSpanExecution, user("q")), 200, 20)),
-		entryLine(opens("t3", schema.TurnSpanExecution, user("q"))),
-		entryLine(usageTurn(opens("t3", schema.TurnSpanExecution, user("q")), 300, 30)),
-	}}
+	fx := memoFixture("derived-memo-observed", 3)
 	path := writeFixture(t, fx)
 	x := openIndex(t, path, t.TempDir())
 	defer x.Close() //nolint:errcheck // read-only test handle
@@ -173,5 +162,62 @@ func TestDerivedTotalsMemoSurvivesAcrossObservedReads(t *testing.T) {
 	}
 	if *first != *second {
 		t.Fatalf("repeated read usage = %+v, first = %+v", *second, *first)
+	}
+}
+
+// TestDerivedTotalsReplayOwnsItsMemo is the regression a review asked for, and
+// it asserts the invariant rather than staging the collision.
+//
+// A full-prefix replay builds a private turn table by replaying a prefix, and
+// it must answer from its own memo. The memo is keyed on the table's epoch and
+// turn count, which a private prefix can reach describing different records
+// than the handle's full table, so sharing the handle's memo lets a historical
+// read and a current read answer each other's totals. Staging that collision
+// needs an exact epoch and count match, which the public API does not offer;
+// the invariant that prevents it is exact and is what the fix establishes.
+//
+// The read below must take the replay: the tail announces a deferred
+// communicate call, and reconstructAtCut refuses a cut whose tail announced one
+// because the announce leaves no committed record distinguishing it from a
+// re-announcement.
+func TestDerivedTotalsReplayOwnsItsMemo(t *testing.T) {
+	fx := memoFixture("derived-replay-memo", 2)
+	fx.lines = append(fx.lines, entryLine(communicated("t2", "c1", "hello")))
+	fxHeader, lines := fx.encode(t)
+	path := writeEncodedFixture(t, fxHeader, lines)
+	x := openIndex(t, path, t.TempDir())
+	defer x.Close() //nolint:errcheck // read-only test handle
+
+	cut := int64(len(fxHeader) + len(lines[0]) + len(lines[1]))
+	if x.reconstructAtCut(cut) != nil {
+		t.Fatal("the cut reconstructs, so this test would not exercise the replay fallback")
+	}
+
+	if err := x.ReadAt(cut, func(s *Snapshot) error {
+		if s.index.derivedOwner != nil {
+			t.Fatal("a full-prefix replay shares the handle's derived memo: its private table can reach the handle's epoch and turn count describing different records")
+		}
+		// The read must still answer.
+		usage, _, err := s.DerivedTotals(0)
+		if err != nil {
+			return err
+		}
+		if usage == nil || usage.InputTokens != 100 {
+			t.Fatalf("replay totals = %+v, want the first turn's 100 input tokens", usage)
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("ReadAt: %v", err)
+	}
+
+	// The current-boundary view does answer from the handle, or the memo it
+	// exists to serve would never be reused.
+	if err := x.ReadAt(x.meta.Length, func(s *Snapshot) error {
+		if s.index.derivedOwner == nil {
+			t.Fatal("a current-boundary view does not answer from the handle, so its memo dies with the request")
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("ReadAt: %v", err)
 	}
 }

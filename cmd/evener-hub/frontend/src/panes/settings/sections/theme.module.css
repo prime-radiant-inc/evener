@@ -5,3 +5,15 @@
 .intro {
   composes: helpUi from "../../../styles/help.module.css";
 }
+
+.sessionStyle {--choice-column:minmax(min-content,1fr);--choice-wrap:normal;}
+@container (min-width:340px) {
+  .sessionStyle {--choice-columns:1fr 1fr 1.26fr;}
+}
+@container (max-width:265px) {
+  .sessionStyle {--choice-flow:row;}
+}
+@container (max-width:619px) {
+  .root {gap:var(--space-4);}
+  .root .intro {font-size:var(--font-size-ui);}
+}

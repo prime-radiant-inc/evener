@@ -3,6 +3,7 @@
 // from the selected navigation row.
 
 import type { SessionDelegate } from "@evener/appwire-client";
+import { ListChecks, SquareTerminal, Users } from "lucide-react";
 import type { ComponentType, ReactNode } from "react";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { WatchGlyph } from "../rail/railIcons";
@@ -19,6 +20,7 @@ const WATCH_GLYPH_CLASS = requireClass(styles.watchGlyph, "activitybar.module.cs
 
 export interface ActivityTabBodyProps {
   scope: ActivityScope;
+  currentAgent?: string | null;
   now: number;
   onDrill?: (sub: SessionDelegate, chain: readonly SessionDelegate[]) => void;
 }
@@ -67,7 +69,7 @@ export const ACTIVITY_TABS: readonly ActivityTabSpec[] = [
   {
     id: "agents",
     label: "Agents",
-    glyph: "⌘",
+    glyph: <Users size={15} strokeWidth={1.7} aria-hidden />,
     chipCount: (c) => fraction(c.activeSubagents, c.delegatesTotal),
     chipLabel: (c) => countLabel("Agents", c.activeSubagents, c.delegatesTotal, "active"),
     tabDetail: (c) => fraction(c.activeSubagents, c.delegatesTotal),
@@ -77,7 +79,7 @@ export const ACTIVITY_TABS: readonly ActivityTabSpec[] = [
   {
     id: "jobs",
     label: "Jobs",
-    glyph: "$",
+    glyph: <SquareTerminal size={15} strokeWidth={1.7} aria-hidden />,
     chipCount: (c) => fraction(c.runningJobs, c.jobsTotal),
     chipLabel: (c) => countLabel("Jobs", c.runningJobs, c.jobsTotal, "running"),
     tabDetail: (c) => fraction(c.runningJobs, c.jobsTotal),
@@ -97,7 +99,7 @@ export const ACTIVITY_TABS: readonly ActivityTabSpec[] = [
   {
     id: "tasks",
     label: "Tasks",
-    glyph: "☑",
+    glyph: <ListChecks size={15} strokeWidth={1.7} aria-hidden />,
     chipCount: (c) => fraction(c.tasksSettled, c.tasksTotal),
     chipLabel: (c) => countLabel("Tasks", c.tasksSettled, c.tasksTotal, "settled"),
     tabDetail: (c) => fraction(c.tasksSettled, c.tasksTotal),

@@ -36,3 +36,23 @@
   display: block;
   block-size: 100%;
 }
+
+/* Inert HTML and interactive previews share the existing tool inset. */
+.source :is(pre, p) {
+  margin-block: 0;
+}
+
+.source .preview {
+  display: block;
+}
+
+/* Keep Open beside next to the file's disclosure, even in a wide pane. */
+.heading {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+}
+
+.heading h4 button {
+  padding-inline-end: var(--space-1);
+  overflow-wrap: anywhere;
+}

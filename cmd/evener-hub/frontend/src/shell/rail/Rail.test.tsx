@@ -29,6 +29,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactElement } from "react";
 import { lazy } from "react";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, onTestFinished, test, vi } from "vitest";
+import { accessibleName } from "../../accessibleNameTestUtils";
 import { installMobileViewport } from "../../panes/session/testing/mobileViewport";
 import { StubResizeObserver } from "../../resizeObserverTestUtils";
 import {
@@ -55,6 +56,7 @@ import { toastKinds } from "../../widgets/toast/toastTestUtils";
 import { hoverForTooltip } from "../../widgets/tooltip/tooltipTestUtils";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
 import { ClientProvider } from "../clientContext";
+import { LastAgentContext } from "../mobile/lastAgent";
 import { MobilePanel } from "../mobile/MobilePanel";
 import { NavigationChromeProvider } from "../navigationChrome";
 import { sessionSummary } from "../needsYouTestUtils";
@@ -67,6 +69,7 @@ import { ARCHIVED_SECTION_KEY, EXPANSION_STORAGE_KEY, loadExpansion, PROJECTS_SE
 import { RailCreateActionProvider } from "./railHeaderAction";
 import * as railNodeExports from "./railNodes";
 import { projectNodes } from "./railNodes";
+import { RailPlaceContext } from "./railPlace";
 import { RailRenderObserver } from "./railRenderObserver";
 import { adaptNavigationResources } from "./railResources";
 
@@ -305,6 +308,7 @@ function catalogResource(
     key: string;
     name: string;
     session_count: number;
+    favorite?: boolean;
     default_expanded?: boolean;
     is_archived?: boolean;
     more_archived?: number;
@@ -426,8 +430,6 @@ function render(ui: ReactElement, client = new FakeClient()) {
   return renderUI(ui, { wrapper: ({ children }) => <ClientProvider client={client}>{children}</ClientProvider> });
 }
 
-/** The disclosure button inside the heading named `name` - the rail's section
- * fold, the same control however the section is authored. */
 function sectionDisclosure(name: string | RegExp): HTMLElement {
   const heading = screen.getByRole("heading", { name });
   return within(heading).getByRole("button", { name });
@@ -436,6 +438,7 @@ function sectionDisclosure(name: string | RegExp): HTMLElement {
 /** The <section> a heading owns - so a row-name assertion can't be satisfied
  * by the same text appearing in some unrelated section's row gloss. */
 function sectionRoot(name: string | RegExp): HTMLElement {
+  if (name === "Live") return screen.getByRole("region", { name: "Live" });
   const section = screen.getByRole("heading", { name }).closest("section");
   if (!section) throw new Error(`no section for ${String(name)}`);
   return section;
@@ -800,6 +803,97 @@ describe("project session order", () => {
   });
 });
 
+test("status filters share Overview keyboard navigation and keep selection on repeat", () => {
+  installState([sectionResource("live", [summary({ state: "active", title: "Review receipts" })])]);
+  render(<Rail />);
+  const all = screen.getByRole("button", { name: "All" });
+  const working = screen.getByRole("button", { name: /^Working / });
+  fireEvent.click(working);
+  fireEvent.click(working);
+  expect(working.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.keyDown(working, { key: "Home" });
+  expect(document.activeElement).toBe(all);
+  expect(all.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.keyDown(all, { key: "ArrowLeft" });
+  expect(document.activeElement?.getAttribute("aria-pressed")).toBe("true");
+  expect(document.activeElement).not.toBe(all);
+});
+
+test("reopening a drawer restores its filter, band and scroll position", () => {
+  installState([sectionResource("live", [summary({ state: "active", title: "Review receipts" })])]);
+  const place = { current: null };
+  const drawer = (
+    <RailPlaceContext.Provider value={place}>
+      <Rail scrollOwner="parent" />
+    </RailPlaceContext.Provider>
+  );
+  const first = render(drawer);
+  fireEvent.click(screen.getByRole("button", { name: /^Working / }));
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Review" } });
+  first.container.scrollTop = 320;
+  first.unmount();
+  const second = render(drawer);
+  expect(second.container.scrollTop).toBe(320);
+  expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("Review");
+  expect(screen.getByRole("button", { name: /^Working / }).getAttribute("aria-pressed")).toBe("true");
+});
+
+test("the edge drawer restores and resets the sheet, not the slide surface", () => {
+  installState([sectionResource("live", [summary({ state: "active", title: "Review receipts" })])]);
+  const place = { current: null };
+  const drawer = (
+    <RailPlaceContext.Provider value={place}>
+      <div data-overlay-body="" data-testid="sheet">
+        <div data-motion="open">
+          <Rail scrollOwner="parent" />
+        </div>
+      </div>
+    </RailPlaceContext.Provider>
+  );
+  const first = render(drawer);
+  screen.getByTestId("sheet").scrollTop = 320;
+  first.unmount();
+  render(drawer);
+  expect(screen.getByTestId("sheet").scrollTop).toBe(320);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Review" } });
+  expect(screen.getByTestId("sheet").scrollTop).toBe(0);
+});
+
+test("external navigation reveals an offscreen selection without scrolling on later edits", () => {
+  installState([
+    sectionResource("live", [
+      summary({ ref: "local:a", session_id: "a", title: "Session Alpha" }),
+      summary({ ref: "local:b", session_id: "b", title: "Session Beta" }),
+    ]),
+  ]);
+  const { container } = render(<Rail />);
+  const viewport = container.querySelector<HTMLElement>(`.${railStyles.body}`) as HTMLElement;
+  const target = screen.getByRole("treeitem", { name: /Session Beta/i });
+  vi.spyOn(viewport, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 300, 400));
+  vi.spyOn(target, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 700, 300, 40));
+  act(() => {
+    workspaceStore.setState({
+      panes: [{ id: "pane_b", type: "session", params: { ref: "local:b" }, slot: "main" }],
+      focusedPaneId: "pane_b",
+    });
+  });
+  expect(viewport.scrollTop).toBe(420);
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Alpha" } });
+  expect(viewport.scrollTop).toBe(0);
+  expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("Alpha");
+});
+
+test("changing status or search in a scrolled drawer starts at the first result", () => {
+  installState([sectionResource("live", [summary({ state: "active", title: "Review receipts" })])]);
+  const { container } = render(<Rail scrollOwner="parent" />);
+  container.scrollTop = 800;
+  fireEvent.click(screen.getByRole("button", { name: /^Working / }));
+  expect(container.scrollTop).toBe(0);
+  container.scrollTop = 240;
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value: "Review" } });
+  expect(container.scrollTop).toBe(0);
+});
+
 describe("Live session order", () => {
   beforeEach(() => {
     resetPrefsStoreForTests();
@@ -808,7 +902,7 @@ describe("Live session order", () => {
     resetPrefsStoreForTests();
   });
 
-  test("the Live heading control orders each band by the selected session order", () => {
+  test("the Live toolbar control orders each band by the selected session order", () => {
     const oldCreated = summary({
       ref: "local:old",
       session_id: "old",
@@ -833,8 +927,9 @@ describe("Live session order", () => {
     );
     render(<Rail />);
     const live = sectionRoot("Live");
-    const sort = within(live).getByRole("button", { name: "Sort Live sessions" });
-    expect(screen.getByRole("heading", { name: "Live" }).parentElement?.contains(sort)).toBe(true);
+    const toolbar = screen.getByTestId("rail-header");
+    const sort = within(toolbar).getByRole("button", { name: "Sort Live sessions" });
+    expect(within(toolbar).queryByRole("button", { name: /collapse live sessions/i })).toBeNull();
     const refs = () =>
       [...live.querySelectorAll<HTMLElement>("[data-session-ref]")].map((row) => row.getAttribute("data-session-ref"));
     expect(refs()).toEqual(["local:new", "local:old"]);
@@ -862,10 +957,10 @@ describe("resource-backed Rail", () => {
       pinCatalogResource([{ id: "notes", name, count: 1 }]),
       pinSectionResource("notes", [summary({ ref: "local:pinned" })]),
     ]);
-    render(<Rail />);
+    render(<Rail width={220} />);
     for (const label of ["Live", "Projects", "Archived sessions"]) {
-      const disclosure = within(screen.getByRole("heading", { name: new RegExp(label) })).getByRole("button");
-      expect(disclosure).toBeTruthy();
+      const heading = screen.getByRole("heading", { name: new RegExp(label) });
+      expect(!!within(heading).queryByRole("button")).toBe(label === "Archived sessions");
     }
     const authored = screen.getByRole("heading", { name });
     const disclosure = within(authored).getByRole("button", { name });
@@ -921,7 +1016,7 @@ describe("resource-backed Rail", () => {
   function sectionFoldResources(): ResourceState[] {
     return [
       sectionResource("live", [summary({ ref: "local:live", title: "Live row" })]),
-      catalogResource([{ key: "p", name: "Proj", session_count: 1 }]),
+      catalogResource([{ key: "p", name: "Proj", favorite: true, session_count: 1 }]),
       projectResource("p", [summary({ ref: "local:proj", title: "Project row" })]),
       catalogResource([{ key: "tr", name: "Test run", session_count: 0 }], { catalog: "test_runs" }),
       catalogResource([{ key: "old", name: "Old project", session_count: 1 }], { catalog: "archived_projects" }),
@@ -930,27 +1025,34 @@ describe("resource-backed Rail", () => {
     ];
   }
 
-  test("every section heading carries a disclosure whose chevron trails the title", () => {
+  test("All includes live rows, pins and the project tree even with legacy collapsed preferences", () => {
     installState(sectionFoldResources());
+    navigationStore.setState({
+      expanded: new Map([
+        ["section:live", false],
+        ["section:projects", false],
+      ]),
+    });
     render(<Rail />);
-
-    for (const name of ["Live", "Notes", "Projects", /Archived sessions/] as const) {
-      expect(sectionDisclosure(name)).toBeTruthy();
-    }
+    expect(within(sectionRoot("Live")).getByText("Live row")).toBeTruthy();
+    expect(within(sectionRoot("Notes")).getByText("Pinned row")).toBeTruthy();
+    expect(within(sectionRoot("Projects")).getByText("Proj")).toBeTruthy();
+    expect(within(sectionRoot("Projects")).getByTestId("favorite-star")).toBeTruthy();
+    expect(within(screen.getByRole("heading", { name: "Projects" })).queryByRole("button")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Working / }));
+    expect(screen.queryByText("Pinned row")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Projects" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Organize by" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    expect(within(sectionRoot("Notes")).getByText("Pinned row")).toBeTruthy();
+    expect(within(sectionRoot("Projects")).getByText("Proj")).toBeTruthy();
+    expect(within(sectionRoot("Projects")).getByTestId("favorite-star")).toBeTruthy();
   });
 
-  test("section folds hide their rows and remember that across a remount", () => {
+  test("pinned and archived sections retain their individual disclosures", () => {
     installState(sectionFoldResources());
     const first = render(<Rail />);
-
-    expect(sectionDisclosure("Live").getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(sectionDisclosure("Live"));
-    expect(sectionDisclosure("Live").getAttribute("aria-expanded")).toBe("false");
-    expect(within(sectionRoot("Live")).queryByText("Live row")).toBeNull();
-
-    fireEvent.click(sectionDisclosure("Projects"));
-    expect(within(sectionRoot("Projects")).queryByText("Proj")).toBeNull();
-
+    expect(sectionDisclosure("Notes")).toBeTruthy();
     // Archived starts collapsed and opens on click, like today.
     expect(sectionDisclosure(/Archived sessions/).getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(sectionDisclosure(/Archived sessions/));
@@ -959,44 +1061,20 @@ describe("resource-backed Rail", () => {
     first.unmount();
     render(<Rail />);
 
-    expect(sectionDisclosure("Live").getAttribute("aria-expanded")).toBe("false");
-    expect(within(sectionRoot("Live")).queryByText("Live row")).toBeNull();
-    expect(within(sectionRoot("Projects")).queryByText("Proj")).toBeNull();
     expect(sectionDisclosure(/Archived sessions/).getAttribute("aria-expanded")).toBe("true");
     expect(within(sectionRoot(/Archived sessions/)).getByText("Old project")).toBeTruthy();
   });
 
-  test("a section fold reads the navigation store's expansion, not a second storage snapshot", () => {
-    localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify({ "section:projects": true }));
-    installState(sectionFoldResources());
-    // The store is the one owner: a value it holds wins over the stale blob.
-    navigationStore.setState({ expanded: new Map([["section:projects", false]]) });
-
-    render(<Rail />);
-
-    expect(sectionDisclosure("Projects").getAttribute("aria-expanded")).toBe("false");
-  });
-
-  test("toggling a row persists the store's whole expansion map, not a second snapshot", () => {
+  test("toggling Archived persists the whole store expansion map", () => {
     installState(sectionFoldResources());
     navigationStore.setState({ expanded: new Map([["section:projects", false]]) });
-
     render(<Rail />);
-    fireEvent.click(sectionDisclosure("Live"));
-
-    expect([...loadExpansion()]).toEqual([
-      ["section:projects", false],
-      ["section:live", false],
-    ]);
-    expect([...navigationStore.getState().expanded]).toEqual([
-      ["section:projects", false],
-      ["section:live", false],
-    ]);
+    fireEvent.click(sectionDisclosure(/Archived sessions/));
+    expect(loadExpansion()).toEqual(navigationStore.getState().expanded);
+    expect(loadExpansion().get(ARCHIVED_SECTION_KEY)).toBe(true);
   });
 
-  // A section fold must not break the /project reveal: the row it asks for can
-  // be sitting inside a section the reader folded away.
-  test("a reveal opens the Live section it lands in", async () => {
+  test("a reveal scrolls to the live session despite a stale section fold", async () => {
     const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
     if (!originalScroll) {
       Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
@@ -1013,11 +1091,9 @@ describe("resource-backed Rail", () => {
     const consumed = vi.fn();
     try {
       const view = render(<Rail />);
-      fireEvent.click(sectionDisclosure("Live"));
-      expect(within(sectionRoot("Live")).queryByText("Target row")).toBeNull();
+      act(() => navigationStore.getState().setRowExpanded("section:live", false));
       view.rerender(<Rail revealTarget="local:target" onRevealConsumed={consumed} />);
       await act(async () => undefined);
-      expect(sectionDisclosure("Live").getAttribute("aria-expanded")).toBe("true");
       expect(within(sectionRoot("Live")).getByText("Target row")).toBeTruthy();
       expect(consumed).toHaveBeenCalledTimes(1);
     } finally {
@@ -1063,7 +1139,8 @@ describe("resource-backed Rail", () => {
       try {
         render(<Rail revealTarget={revealTarget} onRevealConsumed={consumed} />);
         await act(async () => undefined);
-        expect(sectionDisclosure(expectedSection).getAttribute("aria-expanded")).toBe("true");
+        if (expectedSection !== "Projects")
+          expect(sectionDisclosure(expectedSection).getAttribute("aria-expanded")).toBe("true");
         expect(within(sectionRoot(expectedSection)).getByText(expectedRow)).toBeTruthy();
         expect(consumed).toHaveBeenCalledTimes(1);
       } finally {
@@ -1112,8 +1189,10 @@ describe("resource-backed Rail", () => {
     navigationStore.setState({ loadCatalog, loadProject });
     render(<Rail revealTarget="local:target" />);
     await act(async () => undefined);
-    expect(navigationStore.getState().expanded.get(expectedExpandedKey)).toBe(true);
-    expect(sectionDisclosure(expectedDisclosure).getAttribute("aria-expanded")).toBe("true");
+    if (expectedExpandedKey === ARCHIVED_SECTION_KEY) {
+      expect(navigationStore.getState().expanded.get(expectedExpandedKey)).toBe(true);
+      expect(sectionDisclosure(expectedDisclosure).getAttribute("aria-expanded")).toBe("true");
+    }
     expect(loadCatalog).toHaveBeenCalledWith(expectedCatalog);
     expect(loadProject).toHaveBeenCalledWith(expectedProject);
   });
@@ -1219,9 +1298,8 @@ describe("resource-backed Rail", () => {
     );
     installState([legacy()]);
     const first = render(<Rail />);
-    // The Projects fold owns the active row while the Archived fold keeps the
-    // archived one: no third fold hides either.
-    expect(document.querySelector('[data-project-key="legacy-active"]')).toBeNull();
+    // Legacy section state cannot hide active projects.
+    expect(document.querySelector('[data-project-key="legacy-active"]')).toBeTruthy();
     expect(document.querySelector('[data-project-key="legacy-archived"]')).toBeTruthy();
     first.unmount();
 
@@ -1368,10 +1446,7 @@ describe("resource-backed Rail", () => {
     navigationStore.setState({ loadCatalog });
     render(<Rail />);
     // Later rows can be active even if everything loaded so far is archived.
-    expect(screen.queryByTestId("rail-row-overflow")).toBeNull();
-    act(() => {
-      navigationStore.getState().setRowExpanded(PROJECTS_SECTION_KEY, true);
-    });
+
     fireEvent.click(screen.getByTestId("rail-row-overflow"));
     expect(loadCatalog).toHaveBeenCalledWith("test_runs", 6, 100);
   });
@@ -1384,7 +1459,7 @@ describe("resource-backed Rail", () => {
     const wordmark = brand.getByTestId("rail-wordmark");
     const settings = brand.getByRole("button", { name: "Settings" });
     const search = brand.getByRole("button", { name: "Search" });
-    const hide = brand.getByRole("button", { name: "Hide sidebar" });
+    const hide = brand.getByRole("button", { name: "Hide Sessions" });
     for (const [left, right] of [
       [wordmark, settings],
       [settings, search],
@@ -1428,7 +1503,7 @@ describe("resource-backed Rail", () => {
     installState();
     render(<Rail onHide={vi.fn()} />);
     const brand = within(screen.getByTestId("rail-brand"));
-    const buttons = ["Settings", "Search", "Hide sidebar"].map((label) => brand.getByRole("button", { name: label }));
+    const buttons = ["Settings", "Search", "Hide Sessions"].map((label) => brand.getByRole("button", { name: label }));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       for (const button of buttons) {
@@ -1552,19 +1627,19 @@ describe("resource-backed Rail", () => {
     expect(body?.className.split(/\s+/)).toContain(railStyles.parentScrollBody);
   });
 
-  test("renders New session as a sticky floating action inside .body in both rail-scroll and parent-scroll modes, dismissing mobile chrome on click", () => {
+  test("floats New session clear of scrolling desktop rows and dismisses mobile chrome on click", () => {
     installState([sectionResource("live", [summary({ title: "Live resource" })])]);
     const { container, unmount } = render(<Rail scrollOwner="rail" />);
 
-    const button = screen.getByRole("button", { name: "New session" });
-    expect(button.getAttribute("data-testid")).toBe("rail-new-session");
+    const button = screen.getByTestId("rail-new-session");
+    expect(accessibleName(button)).toBeTruthy();
     const body = container.querySelector(`.${railStyles.body}`);
     const row = container.querySelector(`.${railStyles.newSessionRow}`);
     expect(body).not.toBeNull();
     expect(row).not.toBeNull();
-    expect(body?.contains(button)).toBe(true);
+    expect(body?.contains(button)).toBe(false);
     expect(row?.contains(button)).toBe(true);
-    expect(body?.lastElementChild).toBe(row);
+    expect(body?.nextElementSibling).toBe(row);
     expect(container.querySelector(`.${railStyles.header}`)?.contains(button)).toBe(false);
 
     try {
@@ -3012,6 +3087,37 @@ describe("resource-backed Rail", () => {
     expect(screen.queryByRole("treeitem", { name: /keyboard child/i })).toBeNull();
   });
 
+  test.each([
+    [/^Receipt audit/, "local:main"],
+    ["Open main session: Receipt audit", "local:main"],
+    ["Resume single-item", "local:child"],
+  ])("the drawer shortcut %s opens its own conversation", (label, destination) => {
+    const restoreViewport = installMobileViewport();
+    resetMobileViewportForTests();
+    const path = window.location.pathname;
+    try {
+      installState([sectionResource("live", [summary({ ref: "local:main", title: "Receipt audit" })])]);
+      const resume = {
+        ref: "local:child",
+        label: "single-item",
+        root: "Receipt audit",
+        rootRef: "local:main",
+        generation: navigationStore.getState().clientGenerationID,
+      };
+      render(
+        <LastAgentContext.Provider value={{ resume }}>
+          <MobilePanel rail={<Rail scrollOwner="parent" />} open onClose={vi.fn()} />
+        </LastAgentContext.Provider>,
+      );
+      fireEvent.click(screen.getByRole("button", { name: label }));
+      expect(window.location.pathname).toBe(`/s/${encodeURIComponent(destination)}`);
+    } finally {
+      window.history.replaceState({}, "", path);
+      restoreViewport();
+      resetMobileViewportForTests();
+    }
+  });
+
   test("the mobile drawer groups actions with its title and closes on the already-focused session", async () => {
     const restoreViewport = installMobileViewport();
     resetMobileViewportForTests();
@@ -3954,6 +4060,24 @@ describe("host grouping (organize by)", () => {
     window.history.replaceState({}, "", "/");
   });
 
+  test.each(["host-project", "project-host"] as const)(
+    "shows the remote project host only at the root in %s",
+    (sidebarGrouping) => {
+      prefsStore.setState({ sidebarGrouping });
+      installState(
+        [
+          catalogResource([{ key: "r", name: "Remote", session_count: 1, sources: ["devbox"] }]),
+          projectResource("r", [summary({ ref: "devbox:r1", host_id: "devbox" })]),
+        ],
+        remoteManifest(),
+      );
+      const { container } = render(<Rail />);
+      const row = container.querySelector('[data-project-key="r"]');
+      expect(row).toBeTruthy();
+      expect(row?.querySelector(".sessionHost") !== null).toBe(sidebarGrouping === "project-host");
+    },
+  );
+
   test("a coalesced project's host copies launch with their own member working_dir", () => {
     prefsStore.setState({ sidebarGrouping: "host-project" });
     installState(
@@ -4263,7 +4387,7 @@ describe("host grouping (organize by)", () => {
     );
     render(<Rail />);
     const live = sectionRoot("Live");
-    // Live mixes projects, so its three-line rows name the project directly.
+    // Live mixes projects, so its rows name the project directly.
     expect(within(live).getByText("Evener")).toBeTruthy();
     expect(within(live).getByText("Radiant")).toBeTruthy();
 
@@ -4467,6 +4591,21 @@ describe("the selected session's rail row", () => {
     const other = screen.getByRole("treeitem", { name: /Session Beta/i });
     expect(selected.getAttribute("aria-selected")).toBe("true");
     expect(other.getAttribute("aria-selected")).toBe("false");
+  });
+
+  test("a focused child keeps the owning session highlighted in the list", () => {
+    installState([sectionResource("live", [summary({ ref: "local:a", title: "Session Alpha" })])]);
+    const params = {
+      ref: "local:child",
+      source: { type: "session", params: { ref: "local:a" } },
+      edges: [{ ownerRef: "local:a", childRef: "local:child", delegateId: "edge" }],
+    };
+    workspaceStore.setState({
+      panes: [{ id: "nested", type: "sessionZoom", params, slot: "secondary" }],
+      focusedPaneId: "nested",
+    });
+    render(<Rail />);
+    expect(screen.getByRole("treeitem", { name: /Session Alpha/i }).getAttribute("aria-selected")).toBe("true");
   });
 
   test("no session row is selected while the workspace shows no session", () => {
@@ -5304,7 +5443,7 @@ describe("archived rows come from evener/archived/list", () => {
         navigationStore.setState({ loadCatalog });
         render(<Rail />);
         act(() => navigationStore.getState().setRowExpanded(ARCHIVED_SECTION_KEY, true));
-        expect(screen.getAllByTestId("rail-row-overflow")).toHaveLength(1);
+        expect(within(sectionRoot(/Archived sessions/)).getByTestId("rail-row-overflow")).toBeTruthy();
         await act(async () => {
           RailBoundaryObserver.observers.at(-1)?.emit(true);
         });
@@ -5332,17 +5471,17 @@ describe("archived rows come from evener/archived/list", () => {
     }
   });
 
-  describe("inline sessions board search (<= 899px)", () => {
+  describe("inline sessions board search", () => {
     afterEach(() => {
       resetMobileViewportForTests();
     });
 
-    test("renders the palette trigger without an inline filter on desktop, and swaps to an inline filter on phone and tablet", () => {
+    test("keeps the desktop palette trigger alongside the inline filter and shows just the filter on touch devices", () => {
       installState([sectionResource("live", [summary({ ref: "local:s1", session_id: "s1", title: "Alpha" })])]);
 
       const desktop = render(<Rail />);
       expect(screen.getByTestId("rail-search")).toBeTruthy();
-      expect(screen.queryByRole("searchbox")).toBeNull();
+      expect(screen.getByRole("searchbox")).toBeTruthy();
       desktop.unmount();
 
       const restoreTablet = installMobileViewport([MOBILE_QUERY, TABLET_QUERY]);
@@ -5372,7 +5511,7 @@ describe("archived rows come from evener/archived/list", () => {
       }
     });
 
-    test("retains rail-search and the three-line Live reading target on narrowed fine-pointer desktop windows below 900px", () => {
+    test("retains rail-search and the Live reading target on narrowed fine-pointer desktop windows below 900px", () => {
       const restoreNarrowDesktop = installMobileViewport([MOBILE_QUERY, TABLET_QUERY, FINE_HOVER_POINTER_QUERY]);
       resetMobileViewportForTests();
       try {
@@ -5387,8 +5526,7 @@ describe("archived rows come from evener/archived/list", () => {
         expect(within(screen.getByTestId("rail-header")).getByRole("searchbox")).toBeTruthy();
         const row = document.querySelector<HTMLElement>('[data-session-ref="local:s1"]');
         expect(row).not.toBeNull();
-        // The Live row is three lines even in this compact-by-pointer layout;
-        // its age lives in the metadata line inside the title's target.
+        // The compact Live row keeps the age inside the title target.
         expect(within(row!).getByTestId("rail-row-time")).toBeTruthy();
         const title = within(row!).getByTestId("rail-row-title");
         expect(within(title).getByTestId("rail-row-time")).toBeTruthy();
@@ -5414,7 +5552,7 @@ describe("archived rows come from evener/archived/list", () => {
           ref: "buildbox:w1",
           host_id: "buildbox",
           session_id: "w1",
-          title: "CI runner",
+          title: "Local cache",
           project: "Beta",
           state: "active",
           running_job_intent: "Running integration matrix",
@@ -5487,6 +5625,10 @@ describe("archived rows come from evener/archived/list", () => {
 
         const filter = screen.getByRole("searchbox") as HTMLInputElement;
 
+        fireEvent.change(filter, { target: { value: "no-such-title" } });
+        expect(screen.getByRole("status")).toBeTruthy();
+        expect(screen.getByTestId("rail-filter-clear")).toBeTruthy();
+
         // Match by pending question subtitle: only Needs you row stays, other sections hide.
         fireEvent.change(filter, { target: { value: "roll forward" } });
         expect(screen.queryByRole("button", { name: "Organize by" })).toBeNull();
@@ -5501,8 +5643,29 @@ describe("archived rows come from evener/archived/list", () => {
         expect(document.querySelector('[data-session-ref="buildbox:w1"]')).not.toBeNull();
         expect(document.querySelector('[data-session-ref="local:q1"]')).toBeNull();
 
+        fireEvent.change(filter, { target: { value: "beta buildbox" } });
+        expect(document.querySelector('[data-session-ref="buildbox:w1"]')).not.toBeNull();
+        expect(document.querySelector('[data-session-ref="local:q1"]')).toBeNull();
+
+        fireEvent.change(filter, { target: { value: "local" } });
+        expect(document.querySelector('[data-session-ref="buildbox:w1"]')).not.toBeNull();
+        expect(document.querySelector('[data-session-ref="local:q1"]')).not.toBeNull();
+
         fireEvent.change(filter, { target: { value: "INTEGRATION MATRIX" } });
         expect(document.querySelector('[data-session-ref="buildbox:w1"]')).not.toBeNull();
+
+        // Clearing the query preserves the status. A second Escape restores all sessions.
+        const working = document.querySelector<HTMLButtonElement>('button[data-status="working"]');
+        if (!working) throw new Error("Expected a working status filter");
+        fireEvent.click(working);
+        fireEvent.change(filter, { target: { value: "unknown-project" } });
+        expect(document.querySelector("[data-search-query]")?.getAttribute("data-search-query")).toBe(
+          "unknown-project",
+        );
+        fireEvent.keyDown(filter, { key: "Escape" });
+        expect(working.getAttribute("aria-pressed")).toBe("true");
+        fireEvent.keyDown(filter, { key: "Escape" });
+        expect(working.getAttribute("aria-pressed")).toBe("false");
 
         // Match by dormant status text.
         fireEvent.change(filter, { target: { value: "not started" } });
@@ -5663,7 +5826,7 @@ describe("archived rows come from evener/archived/list", () => {
       }
     });
 
-    test("shows an empty-filter status with clear action on zero matches and suppresses archive auto-load while filtering", async () => {
+    test("shows a single empty-filter message on zero matches and suppresses archive auto-load while filtering", async () => {
       const restoreViewport = installMobileViewport(MOBILE_QUERY);
       resetMobileViewportForTests();
       vi.stubGlobal("IntersectionObserver", RailBoundaryObserver);
@@ -5695,9 +5858,10 @@ describe("archived rows come from evener/archived/list", () => {
         expect(screen.queryByTestId("rail-row-overflow")).toBeNull();
         expect(RailBoundaryObserver.observers).toHaveLength(0);
 
-        // Clear from the empty-filter state button restores the list.
+        // The existing search clear button restores the list.
         fireEvent.change(filter, { target: { value: "no-such-session-xyz" } });
-        fireEvent.click(within(screen.getByRole("status")).getByRole("button"));
+        expect(screen.getByRole("status")).toBeTruthy();
+        fireEvent.click(screen.getByTestId("rail-filter-clear"));
         expect(filter.value).toBe("");
         expect(screen.queryByRole("status")).toBeNull();
       } finally {
@@ -5707,7 +5871,7 @@ describe("archived rows come from evener/archived/list", () => {
       }
     });
 
-    test("resets any active mobile filter when crossing to desktop width", () => {
+    test("preserves an active mobile filter when crossing to desktop width", () => {
       let matchesMobile = true;
       const listeners = new Set<(event: MediaQueryListEvent) => void>();
       const original = window.matchMedia;
@@ -5735,9 +5899,9 @@ describe("archived rows come from evener/archived/list", () => {
         act(() => {
           for (const listener of listeners) listener({ matches: false } as MediaQueryListEvent);
         });
-        expect(screen.queryByRole("searchbox")).toBeNull();
+        expect((screen.getByRole("searchbox") as HTMLInputElement).value).toBe("beta");
         expect(screen.getByTestId("rail-search")).toBeTruthy();
-        expect(document.querySelector('[data-session-ref="local:a"]')).not.toBeNull();
+        expect(document.querySelector('[data-session-ref="local:a"]')).toBeNull();
       } finally {
         window.matchMedia = original;
       }

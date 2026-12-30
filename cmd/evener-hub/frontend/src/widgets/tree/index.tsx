@@ -30,12 +30,11 @@ export interface TreeProps<T extends TreeNode = TreeNode> {
   renderRow: (node: T, info: TreeRowInfo) => ReactNode;
   /** Flat selection bands and no nested guide lines, with the same tree interactions. */
   appearance?: "flat";
-  // Alt-held arrows (and Alt+Home/End) belong to the desktop global chords
+  // Alt-held arrows (and Alt+Home/End) belong to the global chords
   // (Alt+Arrow pane cycling, Alt+Shift+Arrow live-session navigation and
   // transcript scroll, Alt+Home/End); releasing them lets those chords fire
-  // while a row has focus. Desktop-only consumers set this: on mobile the
-  // bindings are not installed, and Alt+ArrowLeft/Right are the browser's
-  // history navigation - the tree keeps them tree-owned instead.
+  // while a row has focus. Keep them inside a modal drawer, where global
+  // navigation is suppressed and the browser could otherwise leave the app.
   releaseModifierKeys?: boolean;
   // Optional single-selection, owned by the caller: Tree only reflects it as
   // aria-selected on each treeitem (the shared selectable-row recipe keys the
@@ -224,17 +223,13 @@ export function Tree<T extends TreeNode = TreeNode>({
     // practice - but that's an invariant between two separate functions,
     // not something the type system enforces, so it's worth a real check.
     if (index === undefined) return;
-    // Alt-held arrows and Alt+Home/End belong to the desktop global chords
+    // Alt-held arrows and Alt+Home/End belong to the global chords
     // (Alt+Arrow session pane cycling, Alt+Shift+Arrow live-session
     // navigation and transcript scroll, Alt+Home/End); a blanket
     // preventDefault below would swallow all of them while a rail row has
     // focus - the same trap RailResizeHandle's own guard (roborev PR #884
-    // round 3) names. Opt-in via releaseModifierKeys: only a desktop
-    // consumer, where the bindings are installed - on mobile the chords
-    // are inert and Alt+ArrowLeft/Right would fall through to the
-    // browser's history navigation, so the tree keeps them tree-owned
-    // (roborev PR #1044 round-9 medium 1). No global chord binds a
-    // modifier+Enter, so activation stays tree-owned (round-2 low).
+    // round 3) names. The host opts in via releaseModifierKeys.
+    // No global chord binds a modifier+Enter, so activation stays tree-owned.
     // Shift, Ctrl and Meta stay tree-owned: the defaults map binds no
     // Ctrl/Meta arrow chord, so releasing them to the tree keeps its
     // navigation working where nothing else would handle them (round-8

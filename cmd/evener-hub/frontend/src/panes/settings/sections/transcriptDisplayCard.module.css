@@ -12,7 +12,7 @@
 
 .heading h2 {
   margin: 0;
-  font-size: var(--font-size-pane-title);
+  font-size: calc(17px * var(--font-scale));
 }
 
 .heading > span {
@@ -34,7 +34,7 @@
   min-width: 0;
   border-radius: var(--radius-control);
   background: var(--surface-canvas);
-  padding: var(--space-3);
+  padding: 14px;
 }
 
 .mobileCanvas {
@@ -43,9 +43,11 @@
   margin-inline: auto;
 }
 
-.example h3 {
+.preview .example h3 {
   margin: 0 0 var(--space-3);
-  font-size: var(--font-size-ui);
+  font-size: var(--font-size-activity);
+  color: var(--ink-mid);
+  font-weight: 600;
 }
 
 .inventory {
@@ -66,7 +68,7 @@
 .scope {
   margin: 0;
   color: var(--ink-mid);
-  font-size: var(--font-size-caption);
+  font-size: var(--font-size-activity);
   line-height: var(--line-height-body);
 }
 

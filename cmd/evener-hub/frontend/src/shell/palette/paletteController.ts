@@ -20,6 +20,7 @@ export interface PaletteState {
   // in-session matches on Enter, and offers a Find in session handoff when
   // older history or Find-only loaded matches exist.
   searchFirst: boolean;
+  dismissNavigation?: () => void;
   // Bumped on every openPalette call. The overlay keys its body on this so
   // EVERY open (even one issued while already open) remounts the body fresh,
   // which is how the atomic "reset state on open" contract (§2.1,
@@ -50,13 +51,25 @@ function focusPaletteTrigger(trigger: EventTarget | null | undefined): void {
   }
 }
 
-export function openPalette(initialQuery = ""): void {
-  paletteStore.setState((s) => ({ open: true, query: initialQuery, searchFirst: false, openSeq: s.openSeq + 1 }));
+export function openPalette(initialQuery = "", dismissNavigation?: () => void): void {
+  paletteStore.setState((s) => ({
+    open: true,
+    query: initialQuery,
+    searchFirst: false,
+    dismissNavigation,
+    openSeq: s.openSeq + 1,
+  }));
   if (buildPaletteContext().sessionRef !== null) void useCommandCatalog.getState().refresh();
 }
 
-export function openSearchPalette(initialQuery = ""): void {
-  paletteStore.setState((s) => ({ open: true, query: initialQuery, searchFirst: true, openSeq: s.openSeq + 1 }));
+export function openSearchPalette(initialQuery = "", dismissNavigation?: () => void): void {
+  paletteStore.setState((s) => ({
+    open: true,
+    query: initialQuery,
+    searchFirst: true,
+    dismissNavigation,
+    openSeq: s.openSeq + 1,
+  }));
   if (buildPaletteContext().sessionRef !== null) void useCommandCatalog.getState().refresh();
 }
 
@@ -68,13 +81,17 @@ export function openPaletteFromTrigger(trigger: EventTarget | null | undefined, 
   openPalette(initialQuery);
 }
 
-export function openSearchPaletteFromTrigger(trigger: EventTarget | null | undefined, initialQuery = ""): void {
+export function openSearchPaletteFromTrigger(
+  trigger: EventTarget | null | undefined,
+  initialQuery = "",
+  dismissNavigation?: () => void,
+): void {
   focusPaletteTrigger(trigger);
-  openSearchPalette(initialQuery);
+  openSearchPalette(initialQuery, dismissNavigation);
 }
 
 export function closePalette(): void {
-  paletteStore.setState({ open: false, query: "", searchFirst: false });
+  paletteStore.setState({ open: false, query: "", searchFirst: false, dismissNavigation: undefined });
 }
 
 export function usePaletteStore<T>(selector: (state: PaletteState) => T): T {

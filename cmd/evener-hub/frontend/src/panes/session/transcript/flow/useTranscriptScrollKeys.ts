@@ -18,15 +18,11 @@
 //   - scrollTop uses the virtualizer's scrollToIndex(0, { align: "start" }).
 //   - scrollBottom is the hook's own jumpToBottom (error-anchor aware, pill
 //     clearing) - the exact action NewContentPill's click target runs.
-//
-// Mobile: nothing registers at all (rail.toggle's no-registration pattern);
-// with no handler the bindings are inert there.
 
 import { ACTIONS } from "@evener/appwire-client";
 import { type RefObject, useEffect, useRef } from "react";
 import { keybindingsRegistry } from "../../../../keybindings/appRegistry";
 import { installKeybindings } from "../../../../shell/installKeybindings";
-import { useIsMobile } from "../../../../shell/useIsMobile";
 import { workspaceStore } from "../../../../shell/workspace";
 import type { VirtualListHandle } from "../../../../widgets";
 
@@ -91,7 +87,6 @@ export function useTranscriptScrollKeys({
   pageAtBoundary,
   onPositioningCommand,
 }: UseTranscriptScrollKeysOptions): void {
-  const isMobile = useIsMobile();
   // jumpToBottom's identity tracks useTranscriptScroll's renders; the ref
   // keeps the registered handler stable across them (SelectionQuote's
   // actionsRef idiom).
@@ -107,7 +102,7 @@ export function useTranscriptScrollKeys({
   positioningCommandRef.current = onPositioningCommand;
 
   useEffect(() => {
-    if (isMobile || paneId === null) return undefined;
+    if (paneId === null) return undefined;
     installKeybindings();
     const registry = keybindingsRegistry.getState();
     const focused = () => workspaceStore.getState().focusedPaneId === paneId;
@@ -152,5 +147,5 @@ export function useTranscriptScrollKeys({
     return () => {
       for (const dispose of unregister) dispose();
     };
-  }, [isMobile, paneId, listRef]);
+  }, [paneId, listRef]);
 }

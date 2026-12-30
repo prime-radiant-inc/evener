@@ -10,8 +10,15 @@
 // caching, in-flight deduplication and keeping data after refresh failures.
 
 import { createHubOverviewStore, type HubOverviewState, type SpeechSettings } from "@evener/appwire-client";
+import { useEffect } from "react";
 import { useStore } from "zustand";
-import { connectedClientPort, onConnectionNotification, onConnectionReplacedOrRecovered } from "./connection";
+import {
+  connectedClientPort,
+  connectionStore,
+  onConnectionNotification,
+  onConnectionReplacedOrRecovered,
+  readyConnectionTransition,
+} from "./connection";
 
 export type SettingsOverviewStoreState = HubOverviewState;
 
@@ -98,6 +105,21 @@ export function loadSettingsOverview(): void {
 async function reloadSettingsOverview(): Promise<void> {
   await settingsOverviewStore.getState().refresh();
   if (settingsOverviewStore.getState().error === null) stale = false;
+}
+
+// Opening the roster consumes a stale overview, as does recovery while
+// the section stays open. Do not spend a refresh on an unmounted section.
+export function useRosterOverview(fetch: () => Promise<unknown>, live: boolean): void {
+  useEffect(() => {
+    function read() {
+      if (live) loadSettingsOverview();
+      else void fetch().catch(() => {});
+    }
+    if (connectionStore.getState().state === "ready") read();
+    return connectionStore.subscribe((state, previous) => {
+      if (readyConnectionTransition(state, previous)) read();
+    });
+  }, [fetch, live]);
 }
 
 export function useSettingsOverviewStore(): SettingsOverviewStoreState;

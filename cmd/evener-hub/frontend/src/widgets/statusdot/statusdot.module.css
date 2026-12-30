@@ -35,7 +35,7 @@
     border: 1.5px solid var(--alive);
     border-top-color: transparent;
     background-color: transparent;
-    animation: statusDotSpin var(--motion-duration-activity) steps(8) infinite;
+    animation: statusDotSpin var(--motion-duration-activity) var(--motion-easing-activity) infinite;
   }
 }
 

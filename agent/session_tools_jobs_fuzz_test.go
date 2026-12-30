@@ -487,7 +487,7 @@ func jobtools_buildListResult(r *jobtools_reader) jobListResult {
 	res := jobListResult{Jobs: jobs, Count: len(jobs), DelegationAllowance: r.intn(6)}
 	nW := r.intn(3)
 	for i := 0; i < nW; i++ {
-		res.Watches = append(res.Watches, watchListEntry{
+		res.Watches = append(res.Watches, watch.Summary{
 			ID:         r.str(),
 			Source:     r.str(),
 			Condition:  r.str(),
@@ -497,7 +497,7 @@ func jobtools_buildListResult(r *jobtools_reader) jobListResult {
 	}
 	nR := r.intn(3)
 	for i := 0; i < nR; i++ {
-		res.RecentWatches = append(res.RecentWatches, recentWatchEntry{
+		res.RecentWatches = append(res.RecentWatches, watch.RecentSummary{
 			ID:         r.str(),
 			Source:     r.str(),
 			Condition:  r.str(),

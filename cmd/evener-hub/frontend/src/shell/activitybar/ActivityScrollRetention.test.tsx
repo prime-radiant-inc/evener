@@ -20,6 +20,7 @@ import { resetDisclosureStoreForTests, setDisclosureOpen } from "../../widgets/d
 import { requireClass } from "../../widgets/internal/requireClass";
 import { installFocusedScope } from "../statusbar/scopeTestUtils";
 import { resetWorkspaceStoreForTests } from "../workspace";
+import { ActivityViewport } from "./ActivityViewport";
 import styles from "./activitybar.module.css";
 import { ActivityBoundaryObserver as Visibility } from "./activityPagingTestUtils";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "./activitySidebarStore";
@@ -239,7 +240,7 @@ test.each(["refresh", "reconnect"] as const)(
     );
 
     fireEvent.click(screen.getByRole("tab", { name: "About" }));
-    await screen.findByText("owner");
+    await screen.findByRole("tabpanel", { name: "About" });
     fireEvent.click(screen.getByRole("tab", { name: /Jobs/ }));
     // The re-observed jobs read walks to the retained boundary page by page,
     // paced by the store's own clock. Await the walk's registered read span —
@@ -320,7 +321,7 @@ test("reload retains a clamped anchor until existing page demand supplies its tr
   expect(viewport().scrollTop).toBe(viewport().scrollHeight - VIEW_HEIGHT);
   fireEvent.scroll(viewport());
   await act(async () => Visibility.latest().emit(true));
-  await screen.findByRole("button", { name: /History 29/ });
+  expect((await screen.findByText("History 29")).closest("button")).toBeTruthy();
   expect(row.getBoundingClientRect().top).toBe(anchor.offset);
   expect(client.calls.filter((call) => call.method === "evener/thread/jobs/list")).toHaveLength(2);
 });
@@ -469,7 +470,7 @@ test("reopening during sidebar exit resumes the same viewport and its pending an
   const original = viewport();
   const boundary = Visibility.latest();
   vi.useFakeTimers();
-  fireEvent.click(screen.getByRole("button", { name: "Hide Overview" }));
+  act(() => activitySidebarStore.getState().close());
   // Real AnimatePresence keeps its one exiting aside mounted until motion ends.
   expect(original.isConnected).toBe(true);
   act(() => boundary.emit(true));
@@ -505,7 +506,7 @@ test.each(["tab", "scope", "completed exit"])(
     const obsoleteBody = viewport();
     const obsoleteBoundary = Visibility.latest();
     if (replacement !== "completed exit") vi.useFakeTimers();
-    fireEvent.click(screen.getByRole("button", { name: "Hide Overview" }));
+    act(() => activitySidebarStore.getState().close());
     expect(obsoleteBody.isConnected).toBe(true);
     if (replacement === "tab") {
       act(() => activitySidebarStore.getState().openWith("watches"));
@@ -751,3 +752,29 @@ test.each(["wheel", "touch", "pointer", "key", "scroll"])(
     expect(activitySidebarStore.getState().views.get(ref)?.categories.jobs?.anchor?.id).not.toBe(anchor.id);
   },
 );
+
+test.each(["about", "links"] as const)("%s keeps independent offsets on a shared tree", (tab) => {
+  const owner = "remote:child";
+  const store = activitySidebarStore.getState();
+  store.openFor(owner, tab);
+  const view = (inspectedRef: string) => (
+    <ActivityViewport key={inspectedRef} sessionRef={ref} inspectedRef={inspectedRef} className="viewport" tab={tab}>
+      <button type="button">History one</button>
+      <button type="button">History two</button>
+      <button type="button">History three</button>
+    </ActivityViewport>
+  );
+  const result = render(view(owner));
+  const current = () => result.container.firstElementChild as HTMLElement;
+  current().scrollTop = 41;
+  fireEvent.scroll(current());
+  store.selectOwner(ref);
+  result.rerender(view(ref));
+  expect(current().scrollTop).toBe(0);
+  current().scrollTop = 14;
+  fireEvent.scroll(current());
+  store.selectOwner(owner);
+  result.rerender(view(owner));
+  expect(current().scrollTop).toBe(41);
+  expect(activitySidebarStore.getState().views.get(ref)?.categories[tab]?.scrollTop).toBe(14);
+});

@@ -86,7 +86,7 @@ test("never re-renders on its own - no internal timers (now is fully prop-driven
 // stay opt-in behind prefers-reduced-motion: no-preference, never running
 // --- rail mode: the transcript's icon-rail seating ---------------------------
 // The content-free "Thinking…" row (ThinkBlock) seats the pulsing grid in the
-// same rail column the live/settled rows seat their bulb glyph in. jsdom
+// same rail column the live/settled rows seat their thought bubble glyph in. jsdom
 // cannot measure the seat, so the geometry is pinned at the declaration
 // level - the same source-reading technique as the motion test above.
 

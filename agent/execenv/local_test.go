@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -607,6 +608,62 @@ func TestLocalExecutionEnvironment_ListDirectory_Flags(t *testing.T) {
 	}
 }
 
+// Both directory walks report each file's modification time.
+func TestListDirectoryReportsModTime(t *testing.T) {
+	t.Parallel()
+	stamp := time.Date(2026, 3, 2, 12, 0, 0, 0, time.UTC)
+	seed := func(t *testing.T, dir string) {
+		t.Helper()
+		path := filepath.Join(dir, "sub", "page.md")
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, stamp, stamp); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(t *testing.T, entries []DirEntry) {
+		t.Helper()
+		for _, entry := range entries {
+			if entry.Name == filepath.Join("sub", "page.md") {
+				if !entry.ModTime.Equal(stamp) {
+					t.Fatalf("ModTime=%v want %v", entry.ModTime, stamp)
+				}
+				return
+			}
+		}
+		t.Fatalf("page missing from %+v", entries)
+	}
+	t.Run("confined", func(t *testing.T) {
+		t.Parallel()
+		root := t.TempDir()
+		env, err := NewConfinedFileEnvironment(root, "scope")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer env.Cleanup()
+		seed(t, filepath.Join(root, "scope"))
+		entries, err := env.ListDirectory(env.WorkingDirectory(), 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, entries)
+	})
+	t.Run("unsandboxed", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		seed(t, dir)
+		entries, err := NewLocalExecutionEnvironment(dir).ListDirectory(dir, 4)
+		if err != nil {
+			t.Fatal(err)
+		}
+		check(t, entries)
+	})
+}
+
 func TestExecCommand_AddsVenvBinToPATH_WhenPresent(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell/path semantics differ on windows")
@@ -980,6 +1037,27 @@ func TestLocalExecutionEnvironment_OSVersion_ReturnsActualVersion(t *testing.T) 
 	matched, _ := regexp.MatchString(`\d+\.\d+`, version)
 	if !matched {
 		t.Errorf("OSVersion should contain a version number, got %q", version)
+	}
+}
+
+// TestResolveOSVersionFallsBackWhenProbeFails forces the uname/ver probe command
+// to fail and asserts resolveOSVersion returns the GOOS/GOARCH fallback string.
+// This drives the previously-uncovered probe-error path + fallback return
+// through the execCommandContext seam, without depending on the host's uname.
+func TestResolveOSVersionFallsBackWhenProbeFails(t *testing.T) {
+	orig := execCommandContext
+	t.Cleanup(func() { execCommandContext = orig })
+	missing := filepath.Join(t.TempDir(), "no-such-probe-binary")
+	execCommandContext = func(ctx context.Context, _ string, _ ...string) *exec.Cmd {
+		// A path that cannot exist, so .Output() returns a start error and the
+		// switch arm falls through to the GOOS/GOARCH fallback.
+		return exec.CommandContext(ctx, missing)
+	}
+
+	got := resolveOSVersion()
+	want := runtime.GOOS + "/" + runtime.GOARCH
+	if got != want {
+		t.Fatalf("resolveOSVersion() = %q, want fallback %q", got, want)
 	}
 }
 

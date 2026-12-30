@@ -58,3 +58,23 @@
   justify-content: space-between;
   gap: var(--space-3);
 }
+
+/* Keep attachment tile frames in messages, but let tool images sit directly
+   on the result surface. A single image read needs no leading gap. */
+[data-tool-body] .strip:first-child {
+  margin-top: 0;
+}
+
+[data-tool-body] .thumb {
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+[data-tool-body] .thumbImgLarge {
+  max-width: min(600px, 100%);
+}
+
+[data-tool-body] .caption {
+  padding-inline: 0;
+}

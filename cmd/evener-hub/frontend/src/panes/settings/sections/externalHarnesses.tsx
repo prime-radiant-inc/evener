@@ -32,7 +32,6 @@ type Entry = Inventory["entries"][number];
 type Action = keyof typeof verbs;
 type MCPMode = "traditional" | "full";
 
-const PANE_HEADING = `${surfaceStyles.settingsSectionHeading} ${surfaceStyles.settingsSectionHeadingPaneTitle}`;
 const BODY_HEADING = `${surfaceStyles.settingsSectionHeading} ${surfaceStyles.settingsSectionHeadingBody}`;
 
 const modeOptions = [
@@ -146,9 +145,8 @@ function rowMeta(entry: Entry): string | undefined {
       parts.push(entry.connectorVersion ? `${connector} ${entry.connectorVersion}` : connector);
     }
   }
-  if (entry.missing) {
-    parts.push(`needs ${entry.missing.program}`);
-  } else if (!entry.manual && !entry.installed && entry.recipe && !entry.recipe.supported) {
+  // A missing program already has a dedicated status chip.
+  if (!entry.missing && !entry.manual && !entry.installed && entry.recipe && !entry.recipe.supported) {
     parts.push(entry.recipe.unsupportedReason ?? "no supported installer");
   }
   return parts.length > 0 ? parts.join(" · ") : undefined;
@@ -627,9 +625,8 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
   const sheetRefusal = selectedEntry && refusal?.entryId === selectedEntry.id ? refusal.reason : null;
   return (
     <section ref={focusRoot} className={styles.page}>
-      <h2 className={PANE_HEADING}>External harnesses</h2>
       <p className={styles.help}>
-        Manage the adapters offered in New session. Checking opens an ACP session without sending a prompt.
+        Manage adapters for new sessions. A check opens an ACP session without sending a prompt.
       </p>
       {refusal && !selectedEntry && <RefusalNotice refusal={refusal.reason} />}
       {unavailable ? (
@@ -657,7 +654,7 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
           {inventory.entries.map((entry) => (
             <li key={entry.id} data-harness={entry.id}>
               <ListRow
-                label={entry.label}
+                label={<span data-harness-name="">{entry.label}</span>}
                 chips={harnessChips(entry)}
                 meta={rowMeta(entry)}
                 onSelect={() => setSelectedId(entry.id)}

@@ -1286,7 +1286,8 @@ test.each(ENDED_STATUSES)("a %s session's compact card keeps controls and sends 
   // Focus does not expand the editor. There is no turn for Steer or Stop.
   await user.click(editor);
   expect(editor.style.minHeight).toBe("1lh");
-  expect(submitButton().textContent).not.toBe("");
+  expect(submitButton().getAttribute("aria-label")).toBe("Send");
+  expect(submitButton().textContent).toBe("");
   expect(screen.getByTestId("composer-attach")).toBeTruthy();
   expect(screen.queryByTestId("composer-steer")).toBeNull();
   expect(screen.queryByTestId("composer-stop")).toBeNull();

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"errors"
 	"slices"
 	"testing"
 	"time"
@@ -208,35 +207,6 @@ func TestAttentionTransparentRecentCutoff(t *testing.T) {
 	cutoff, ok = attentionTransparentRecentCutoff(history, 2)
 	if ok || cutoff != 0 {
 		t.Fatalf("cutoff=%d ok=%v, want 0 false for preserveRecent=2 (nothing before index 0)", cutoff, ok)
-	}
-}
-
-// Each invalid input is refused before the transcript is opened.
-func TestAppendColdDelegateAttentionMessageDurablyWithOpen_InvalidInputs(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name, sessionID, attentionID string
-		message                      llm.Message
-	}{
-		{"no session ID", "", "attn_1", llm.User("hi")},
-		{"no attention ID", "s1", "", llm.User("hi")},
-		{"non-user role", "s1", "attn_1", llm.System("hi")},
-		{"no content", "s1", "attn_1", llm.Message{Role: llm.RoleUser}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			opened := false
-			open := func(string, string) (*transcript.Writer, []transcript.Entry, error) {
-				opened = true
-				return nil, nil, errors.New("opened")
-			}
-			if _, err := appendColdDelegateAttentionMessageDurablyWithOpen("path", tc.sessionID, tc.attentionID, tc.message, testTime, open); err == nil || opened {
-				t.Fatalf("append = %v, opened the transcript = %t; want a refusal before opening", err, opened)
-			}
-		})
-	}
-	if _, err := appendColdDelegateAttentionMessageDurablyWithOpen("path", "s1", "attn_1", llm.User("hi"), testTime, nil); err == nil {
-		t.Fatal("nil opener should error")
 	}
 }
 

@@ -703,7 +703,7 @@ test("a lone secondary pane has a reachable native close control, and closing it
   await screen.findByText(/doc pane: ref_main/);
   expect(document.querySelectorAll(".dv-groupview")).toHaveLength(1); // no right-hand column yet
 
-  const beside = await act(async () => workspaceStore.getState().openPane("doc", { ref: "ref_a" })); // e.g. a file's "Open beside"
+  const beside = await act(async () => workspaceStore.getState().openPane("doc", { ref: "ref_a", path: "README.md" }));
   await screen.findByText(/doc pane: ref_a/);
   expect(document.querySelectorAll(".dv-groupview")).toHaveLength(2);
   expect(screen.getByText(/doc pane: ref_main/)).toBeTruthy();
@@ -1407,9 +1407,10 @@ async function mountedSecondaryInspector() {
     cleanup();
     resetConnectionStoreForTests();
   });
-  const client = cascadeClient((ref) =>
-    cascadeContext(ref, ref === "grandchild" ? ["root", "child"] : ref === "child" ? ["root"] : []),
-  );
+  const client = cascadeClient((ref) => ({
+    ...cascadeContext(ref, ref === "grandchild" ? ["root", "child"] : ref === "child" ? ["root"] : []),
+    delegateName: ref === "root" ? undefined : `${ref} review`,
+  }));
   connectionStore.getState().connect(client);
   window.history.replaceState({}, "", "/s/root");
   const mainId = workspaceStore.getState().openPane("session", { ref: "root" });
@@ -1453,10 +1454,10 @@ function inspectorPanel(layout: SerializedDockview, id: string) {
   return panel;
 }
 
-test("cascade tabs keep the selected leaf title across pop, drill and native reactivation", async () => {
+test("the accordion keeps the selected leaf title across pop, drill and native reactivation", async () => {
   const fixture = await mountedSecondaryInspector();
   const { api, mainId, neighborId, inspectorId } = fixture;
-  expect(api.getPanel(inspectorId)?.title).toBe("child");
+  expect(api.getPanel(inspectorId)?.title).toBe("child review");
   // The origin conversation never renders in the pane, so the cascade
   // cannot pop to it; a deeper drill leaves a real ancestor to pop to.
   await act(async () =>
@@ -1465,36 +1466,34 @@ test("cascade tabs keep the selected leaf title across pop, drill and native rea
       inspectorId,
     ),
   );
-  expect(api.getPanel(inspectorId)?.title).toBe("grandchild");
+  expect(api.getPanel(inspectorId)?.title).toBe("grandchild review");
   await act(async () => popAgentCascade(inspectorId, "child"));
-  expect(api.getPanel(inspectorId)?.title).toBe("child");
+  expect(api.getPanel(inspectorId)?.title).toBe("child review");
   await act(async () =>
     enterAgentCascade(
       activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "edge-grandchild" }),
       inspectorId,
     ),
   );
-  expect(api.getPanel(inspectorId)?.title).toBe("grandchild");
+  expect(api.getPanel(inspectorId)?.title).toBe("grandchild review");
   const intent = inspectionRecord(inspectorId).params;
   const savedTitle = api.getPanel(inspectorId)?.title;
-  await userEvent.click(screen.getByRole("tab", { name: "Doc neighbor" }));
+  expect(api.getPanel(inspectorId)?.group.model.header.hidden).toBe(false);
+  const tab = screen.getByRole("tab", { name: savedTitle });
+  expect(tab.closest('[draggable="true"]')).toBeTruthy();
+  await userEvent.click(screen.getByRole("tab", { name: api.getPanel(neighborId)?.title }));
   expect(api.activePanel?.id).toBe(neighborId);
   await userEvent.click(screen.getByRole("tab", { name: savedTitle }));
   expect(api.activePanel?.id).toBe(inspectorId);
   expect(workspaceStore.getState().focusedPaneId).toBe(inspectorId);
   expect(inspectionRecord(inspectorId).params).toBe(intent);
   expect(cascadeOrigin(inspectionRecord(inspectorId))).toBe(inspectionRecord(mainId));
-  // The origin conversation never renders in the pane: the drilled branch
-  // keeps the readable pair above the removed origin, with no origin spine.
-  expect(screen.getAllByTestId("cascade-column").map((column) => column.dataset.scopeRef)).toEqual([
-    "child",
-    "grandchild",
-  ]);
-  expect(screen.queryAllByTestId("cascade-spine")).toEqual([]);
+  expect(screen.getByTestId("cascade-column").dataset.scopeRef).toBe("grandchild");
+  expect(screen.getByTestId("cascade-spine").dataset.scopeRef).toBe("child");
   expect(api.getPanel(inspectorId)?.title).toBe(savedTitle);
 });
 
-test("docking a secondary inspector into the main group unhides its header so tab close dismisses it and returns focus to its source", async () => {
+test("docking an inspector keeps the accordion header and returns focus to the source on close", async () => {
   const fixture = await mountedSecondaryInspector();
   const { api, mainId, inspectorId } = fixture;
   const mainPanel = api.getPanel(mainId);
@@ -2042,12 +2041,9 @@ test.each([
       sourceType === "transcript" ? { ...intent, source: { ...intent.source, type: "session" } } : intent,
     );
     expect((workspaceStore.getState().layoutJSON() as { grid: unknown }).grid).toEqual(before.grid);
-    expect(screen.getAllByTestId("cascade-column").map((column) => column.getAttribute("data-scope-ref"))).toEqual([
-      "child",
-      "grandchild",
-    ]);
-    const footer = screen.getByTestId("statusbar");
-    expect(within(footer).getByText("grandchild").getAttribute("aria-current")).toBe("page");
+    expect(screen.getByTestId("cascade-column").dataset.scopeRef).toBe("grandchild");
+    expect(screen.getByTestId("cascade-spine").dataset.scopeRef).toBe("child");
+    expect(screen.getByTestId("statusbar")).toBeTruthy();
     expect(screen.getByText(/doc pane: kept-secondary/)).toBeTruthy();
   },
 );
@@ -2638,7 +2634,7 @@ test.each([
     if (overviewOpen) {
       const sidebar = within(await screen.findByTestId("activity-sidebar"));
       expect(sidebar.getByRole("tab", { name: "About" }).getAttribute("aria-selected")).toBe("true");
-      expect(await sidebar.findByText("about-owner")).toBeTruthy();
+      expect(await sidebar.findByTestId("session-details-context")).toBeTruthy();
     } else expect(screen.queryByTestId("activity-sidebar")).toBeNull();
     expect(screen.queryByText("Couldn't load the workspace")).toBeNull();
     expect(document.querySelector('[data-pane-scaffold="session-panel:activity:remote:a"]')).toBeNull();

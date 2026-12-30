@@ -228,7 +228,7 @@ export function ModelListField({
  * picker picks a model rather than submitting the row).
  */
 function ModelAddField({ host, value, onChange }: { host?: string; value: string; onChange: (value: string) => void }) {
-  return <SettingsModelCatalog host={host} value={value} onChange={onChange} />;
+  return <SettingsModelCatalog host={host} value={value} onChange={onChange} emptyLabel="Choose a model" />;
 }
 
 // --- envMap: name/value pairs, "NAME=value" add syntax ---------------------

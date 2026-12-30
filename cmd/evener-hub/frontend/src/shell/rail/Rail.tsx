@@ -1,6 +1,7 @@
 import type { NavigationMutation, NavigationSessionSummary, Source } from "@evener/appwire-client";
 import { errorText, LOCAL_HOST } from "@evener/appwire-client";
 import { type ProjectSortKey, projectAddress } from "@evener/appwire-client/state/navigation";
+import ListFilter from "lucide-react/icons/list-filter";
 import {
   type CSSProperties,
   type KeyboardEvent,
@@ -15,6 +16,8 @@ import {
   useState,
 } from "react";
 import { isIMECompositionKeydown } from "../../keybindings/dispatcher";
+import { cascadeOriginRef } from "../../panes/zoom/inspectionOrigin";
+import { parseZoomParams } from "../../panes/zoom/intent";
 import {
   archivedListKey,
   loadMoreArchivedList,
@@ -32,24 +35,28 @@ import { buildShutdownConvergence } from "../../stores/navigation/shutdownConver
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
 import { syncOutlineCacheArchivedValue } from "../../stores/outlineTranscriptSync";
 import {
-  defaultSessionListStyle,
   type ProjectSessionOrderPref,
   type SidebarGroupingPref,
+  useDefaultSessionListStyle,
   usePrefsStore,
 } from "../../stores/prefs";
 import { sessionReadProgress, useSessionSeen } from "../../stores/readProgress";
 import { threadsStore } from "../../stores/threads";
 import {
   Button,
+  Chevron,
   CloseIcon,
   ConfirmDialog,
   DisclosureHeading,
   EmptyState,
+  Eyebrow,
   IconButton,
   Input,
   Menu,
   Popover,
   RadioGroup,
+  Select,
+  SidebarTab,
   Skeleton,
   Tooltip,
   Tree,
@@ -63,7 +70,8 @@ import { useClient } from "../clientContext";
 import { closePanesForDeletedSessions } from "../deletedSessionPanes";
 import { EvenerMark } from "../EvenerMark";
 import { iPhoneHost } from "../iPhoneHost";
-import { useDismissNavigationChrome } from "../navigationChrome";
+import { LastAgentContext } from "../mobile/lastAgent";
+import { navigationSearchTriggers, useDismissNavigationChrome } from "../navigationChrome";
 import { navigate } from "../routing";
 import { SESSION_ORDER_OPTIONS } from "../sessionOrder";
 import { openSessionByRef } from "../sessionPlacement";
@@ -88,7 +96,7 @@ import { RailCreateButton } from "./RailCreateButton";
 import { RailNavigationActions } from "./RailNavigationActions";
 import { RAIL_WIDTH_PROPERTY, RailResizeHandle } from "./RailResizeHandle";
 import { RailFlatContext, RailRow, type RailRowActions } from "./RailRow";
-import { ARCHIVED_SECTION_KEY, LIVE_SECTION_KEY, PROJECTS_SECTION_KEY } from "./railExpansion";
+import { ARCHIVED_SECTION_KEY } from "./railExpansion";
 import { countSessionNodes, createRailFilterContext, filterRailNodes } from "./railFilter";
 import { useHideRailCreateAction, useRailHeaderAction } from "./railHeaderAction";
 import { MoreIcon, SidebarIcon, TuneIcon } from "./railIcons";
@@ -118,6 +126,7 @@ import {
 } from "./railNodes";
 import { RailTickProvider, useRailArchiveDay } from "./railNow";
 import { applyPending, buildPinSourceIndex, mutationReflected, type PendingOp } from "./railPending";
+import { RailPlaceContext } from "./railPlace";
 import {
   allRailProjects,
   holdProjectRows,
@@ -157,10 +166,10 @@ const CLASS = {
 
 interface RailSectionProps {
   title: string;
+  inlineHeader?: boolean;
   action?: ReactNode;
   nodes: RailNode[];
-  open: boolean;
-  onToggleOpen: () => void;
+
   onToggle: (node: RailNode) => void;
   onActivate: (node: RailNode) => void;
   actions: RailRowActions;
@@ -169,6 +178,8 @@ interface RailSectionProps {
 }
 
 interface RailSectionShellProps extends Omit<RailSectionProps, "title"> {
+  open?: boolean;
+  onToggleOpen?: () => void;
   label: string;
   action?: ReactNode;
   eyebrow?: boolean;
@@ -181,8 +192,9 @@ function RailSectionShell({
   label,
   action,
   eyebrow,
+  inlineHeader,
   nodes,
-  open,
+  open = true,
   onToggleOpen,
   actions,
   projectRetryCallback,
@@ -191,15 +203,23 @@ function RailSectionShell({
 }: RailSectionShellProps) {
   const renderRow = useMemo(() => renderRailRow(actions, projectRetryCallback), [actions, projectRetryCallback]);
   return (
-    <section className={CLASS.section}>
-      <DisclosureHeading
-        level={3}
-        label={label}
-        eyebrow={eyebrow}
-        action={action}
-        open={open}
-        onOpenChange={onToggleOpen}
-      />
+    <section className={CLASS.section} aria-label={inlineHeader ? label : undefined}>
+      {!inlineHeader &&
+        (onToggleOpen ? (
+          <DisclosureHeading
+            level={3}
+            label={label}
+            eyebrow={eyebrow}
+            action={action}
+            open={open}
+            onOpenChange={onToggleOpen}
+          />
+        ) : (
+          <div className={styles.sectionTitle}>
+            <Eyebrow as="h3">{label}</Eyebrow>
+            {action}
+          </div>
+        ))}
       {open && <RailTree nodes={nodes} renderRow={renderRow} isSelected={isRowSelected} {...tree} />}
     </section>
   );
@@ -459,33 +479,21 @@ function projectsTierFor(
   }
 }
 
-// One shared Tree wrapper for the rail's sections: the rail renders on
-// desktop (RailHost) AND mobile (StackHost's rail slot), but the global Alt
-// chords are desktop-only - so only the desktop instance releases
-// Alt-held arrows/Home/End from the tree. On mobile the chords are inert,
-// and released Alt+ArrowLeft/Right would fall through to the browser's
-// history navigation, so the tree keeps them tree-owned.
+// A modal drawer keeps modified arrows inside the tree. Docked rails and
+// tablet boards release them to session navigation and transcript scrolling.
 function RailTree(props: Omit<TreeProps<RailNode>, "releaseModifierKeys">) {
-  const isMobile = useIsMobile();
+  const inDrawer = useDismissNavigationChrome() !== null;
   const flat = useContext(RailFlatContext);
-  return <Tree {...props} appearance={flat ? "flat" : undefined} releaseModifierKeys={!isMobile} />;
+  return <Tree {...props} appearance={flat ? "flat" : undefined} releaseModifierKeys={!inDrawer} />;
 }
 
-function RailSection({ title, nodes, open, onToggleOpen, action, ...rest }: RailSectionProps) {
-  if (nodes.length === 0 && action === undefined) return null;
-  return (
-    <RailSectionShell
-      label={title}
-      eyebrow
-      nodes={nodes}
-      open={open}
-      onToggleOpen={onToggleOpen}
-      action={action}
-      {...rest}
-    />
-  );
+function RailSection({ title, ...props }: RailSectionProps) {
+  if (props.nodes.length === 0 && props.action === undefined) return null;
+  return <RailSectionShell label={title} {...props} />;
 }
 interface PinnedRailSectionProps extends Omit<RailSectionProps, "title" | "nodes"> {
+  open: boolean;
+  onToggleOpen: () => void;
   section: RailPinSection;
   nodes?: RailNode[];
   unreadOf: RailUnreadOf;
@@ -531,6 +539,7 @@ function PinnedRailSection(props: PinnedRailSectionProps) {
 }
 
 export interface RailProps {
+  shellBrand?: boolean;
   onHide?: () => void;
   width?: number;
   onWidthChange?: (width: number) => void;
@@ -588,6 +597,7 @@ export function archiveSessionIdentity(session: NavigationSessionSummary): strin
 }
 
 function NavigationRail({
+  shellBrand = false,
   onHide,
   width,
   onWidthChange,
@@ -629,33 +639,73 @@ function NavigationRail({
   // pane open/focus/close. Only session rows are selectable - a project or
   // host row returns undefined, leaving it without a selected state rather
   // than asserting it is a non-selection.
-  const selectedSessionRef = useWorkspaceStore(currentSessionRef);
+  const agentNavigation = useContext(LastAgentContext);
+  // The Sessions list represents the owning conversation. Keep its selection
+  // separate from the active child used by the transcript and Overview.
+  const visibleSessionRef = useWorkspaceStore((state) => {
+    const pane = state.panes.find((candidate) => candidate.id === state.focusedPaneId);
+    if (pane?.type === "sessionZoom") {
+      return cascadeOriginRef(pane) ?? parseZoomParams(pane.params)?.source.params.ref ?? currentSessionRef(state);
+    }
+    return currentSessionRef(state);
+  });
+  const selectedSessionRef = agentNavigation?.selectedRoot ?? visibleSessionRef;
   const dismissNavigationChrome = useDismissNavigationChrome();
   const isRowSelected = (node: RailNode): boolean | undefined =>
     node.kind === "session" ? node.session.ref === selectedSessionRef : undefined;
   const isMobile = useIsMobile();
-  const [filterQuery, setFilterQuery] = useState("");
+  const place = useContext(RailPlaceContext);
+  const [initialPlace] = useState(() => place?.current);
+  const [bandFilter, setBandFilter] = useState<(typeof RAIL_BAND_ORDER)[number] | null>(initialPlace?.band ?? null);
+  const [filterQuery, setFilterQuery] = useState(initialPlace?.query ?? "");
   const [filterExpanded, setFilterExpanded] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const filterInputRef = useRef<HTMLInputElement>(null);
-  const updateFilterQuery = useCallback((next: string) => {
-    setFilterQuery(next);
-    setFilterExpanded(new Map());
-  }, []);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const railRef = useRef<HTMLDivElement>(null);
+  // Edge controls add a slide surface between the list and its sheet.
+  const scrollViewport = useCallback(() => {
+    if (scrollOwner !== "parent") return bodyRef.current;
+    return railRef.current?.closest<HTMLElement>("[data-overlay-body]") ?? railRef.current?.parentElement;
+  }, [scrollOwner]);
+  // On phones the sheet scrolls and the rail grows to its full content.
+  // Moving only the inner body strands readers halfway down the new results.
+  const resetResults = useCallback(() => {
+    const viewport = scrollViewport();
+    if (viewport) viewport.scrollTop = 0;
+  }, [scrollViewport]);
+  const updateFilterQuery = useCallback(
+    (next: string) => {
+      resetResults();
+      setFilterQuery(next);
+      setFilterExpanded(new Map());
+    },
+    [resetResults],
+  );
   useEffect(() => {
-    if (!isMobile) updateFilterQuery("");
-  }, [isMobile, updateFilterQuery]);
+    if (revealTarget) {
+      setBandFilter(null);
+      updateFilterQuery("");
+    }
+  }, [revealTarget, updateFilterQuery]);
   const clearFilter = useCallback(() => {
+    if (!filterQuery) setBandFilter(null);
     updateFilterQuery("");
     filterInputRef.current?.focus();
-  }, [updateFilterQuery]);
+  }, [filterQuery, updateFilterQuery]);
   const [deleteTarget, setDeleteTarget] = useState<RailProject | null>(null);
   const [pending, setPending] = useState<readonly PendingOp[]>([]);
   // The operations whose confirmation wait failed, with the receipt each one
   // still waits on.
   const [unconfirmed, setUnconfirmed] = useState<ReadonlyMap<PendingOp, NavigationMutation>>(() => new Map());
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const railRef = useRef<HTMLDivElement>(null);
   const hideCreateAction = useHideRailCreateAction();
+  const createAction = hideCreateAction ? null : (
+    <RailCreateButton
+      onCreate={() => {
+        dismissNavigationChrome?.();
+        navigate("/new");
+      }}
+    />
+  );
   const overflowPagesInFlight = useRef(new Set<string>());
   const state = { ...navigationStore.getState(), resources: resourcesState, expanded };
   const archivedLists = useArchivedLists();
@@ -747,12 +797,18 @@ function NavigationRail({
     setRowDialogs((count) => Math.max(0, count + (open ? 1 : -1)));
   }, []);
   const dialogOpen = rowDialogs > 0;
+  // Freeze the live order while the pointer is reading a row. Keep applying
+  // fresh row facts; leave the hold on clicks, keyboard input or pointer exit.
+  const [readingList, setReadingList] = useState(false);
   const shownLiveBands = useRef(currentLiveBands);
   const liveBands = useMemo(() => {
-    const shown = dialogOpen ? holdLiveBands(shownLiveBands.current, currentLiveBands) : currentLiveBands;
+    const shown =
+      dialogOpen || readingList
+        ? holdLiveBands(shownLiveBands.current, currentLiveBands, dialogOpen ? "dialog" : "order")
+        : currentLiveBands;
     shownLiveBands.current = shown;
     return shown;
-  }, [currentLiveBands, dialogOpen]);
+  }, [currentLiveBands, dialogOpen, readingList]);
   // A project's rows leave the loaded root when a refresh re-ranks them (a
   // quiet session past the cutoff, a session that just finished work).
   // Unmounting the row that owns an open dialog would close it under the
@@ -785,17 +841,23 @@ function NavigationRail({
   });
 
   const filterCtx = useMemo(
-    () => (isMobile ? createRailFilterContext(filterQuery, displaySources, filterExpanded) : null),
-    [isMobile, filterQuery, displaySources, filterExpanded],
+    () => createRailFilterContext(filterQuery, displaySources, filterExpanded),
+    [filterQuery, displaySources, filterExpanded],
   );
-  const filtering = filterCtx !== null;
+  const filtering = filterCtx !== null || bandFilter !== null;
 
   function handleFilterKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (isIMECompositionKeydown(event.nativeEvent)) return;
-    if (event.key === "Escape" && filterQuery.length > 0) {
+    if (event.key === "Enter" && filtering) {
+      const first = bodyRef.current?.querySelector<HTMLButtonElement>('[data-testid="rail-row-title"]');
+      if (first) {
+        event.preventDefault();
+        first.click();
+      }
+    } else if (event.key === "Escape" && (filterQuery.length > 0 || bandFilter)) {
       event.preventDefault();
       event.stopPropagation();
-      updateFilterQuery("");
+      clearFilter();
     } else if (event.key === "ArrowDown") {
       const target = bodyRef.current?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]');
       if (!target) return;
@@ -847,6 +909,7 @@ function NavigationRail({
     // Dismiss first: selecting a session is the tap's own intent, whether or
     // not the placement changes focus, and the list must not cover the result.
     dismissNavigationChrome?.();
+    // Only the explicit Resume action may redirect to the last child.
     openSessionByRef(session.ref, { topLevel: isTopLevelSession(session) });
   }
   function handleActivate(node: RailNode) {
@@ -1303,15 +1366,46 @@ function NavigationRail({
     ),
   ];
   const filterNodes = (nodes: RailNode[]) => (filterCtx ? filterRailNodes(nodes, filterCtx) : nodes);
-  const visibleLiveNodes = filterNodes(liveNodes);
-  const visiblePinSections = filterCtx
-    ? pinSections.flatMap((section) => {
-        const nodes = filterRailNodes(sessionNodes(section.sessions ?? [], unreadOf), filterCtx);
-        return nodes.length > 0 ? [{ section, nodes }] : [];
+  const matchingLiveNodes = filterNodes(liveNodes);
+  const lastAgent = agentNavigation?.resume;
+  const labels = { needsYou: "Needs you", working: "Working", idle: "Idle", waiting: "Waiting" };
+  const emptyStatus = {
+    needsYou: "No sessions need your attention",
+    working: "No sessions are working",
+    waiting: "No sessions are waiting",
+    idle: "No idle sessions",
+  };
+  // At the resize floor, keep the same options available in one picker.
+  const compactFilters = !isMobile && width !== undefined && width < 260;
+  const statusOnly = bandFilter && !filterQuery.trim() ? bandFilter : null;
+  function countBand(band: (typeof RAIL_BAND_ORDER)[number]) {
+    const node = matchingLiveNodes.find((row) => row.kind === "band" && row.band === band);
+    return node?.kind === "band" ? node.children.filter((child) => child.kind === "session").length : 0;
+  }
+  const liveMatches = bandFilter && filterCtx ? RAIL_BAND_ORDER.reduce((sum, band) => sum + countBand(band), 0) : 0;
+  function changeBand(band: typeof bandFilter) {
+    if (band === bandFilter) return;
+    setBandFilter(band);
+    setFilterExpanded(new Map());
+    resetResults();
+  }
+  const visibleLiveNodes = bandFilter
+    ? matchingLiveNodes.flatMap((node): RailNode[] => {
+        if (node.kind === "overflow") return [node];
+        if (node.kind !== "band" || node.band !== bandFilter) return [];
+        return [...node.children];
       })
-    : pinSections.map((section) => ({ section, nodes: undefined as RailNode[] | undefined }));
-  const visibleProjectsNodes = filterNodes(projectsSectionNodes);
-  const visibleArchivedNodes = filterNodes(archivedNodes);
+    : matchingLiveNodes;
+  const visiblePinSections = bandFilter
+    ? []
+    : filterCtx
+      ? pinSections.flatMap((section) => {
+          const nodes = filterRailNodes(sessionNodes(section.sessions ?? [], unreadOf), filterCtx);
+          return nodes.length > 0 ? [{ section, nodes }] : [];
+        })
+      : pinSections.map((section) => ({ section, nodes: undefined as RailNode[] | undefined }));
+  const visibleProjectsNodes = bandFilter ? [] : filterNodes(projectsSectionNodes);
+  const visibleArchivedNodes = bandFilter ? [] : filterNodes(archivedNodes);
   const hasFilteredMatches =
     !filtering ||
     visiblePinSections.length > 0 ||
@@ -1331,7 +1425,7 @@ function NavigationRail({
   // even when it was the last thing the sections supplied.
   const displayed = nonEmpty(resources) || RAIL_BAND_ORDER.some((band) => liveBands[band].length > 0);
   const organizeAction =
-    hostGrouping && !filtering ? (
+    hostGrouping && !filtering && !bandFilter ? (
       <OrganizeByControl
         mode={grouping}
         onChange={setGrouping}
@@ -1341,7 +1435,103 @@ function NavigationRail({
     ) : undefined;
   const headerAction = useRailHeaderAction();
   const parentOwnsScroll = scrollOwner === "parent";
-  const showBrand = dismissNavigationChrome === null;
+  // A drawer unmounts on navigation. Restore once, then leave the reader's
+  // scroll alone as activity and relative timestamps change under the cursor.
+  // Remember the last visible position, even if the user scrolls the
+  // selected row out of view to pick their next session.
+  const positions = useRef(new Map<string, number>());
+  const restored = useRef(false);
+  const lastSelection = useRef(initialPlace?.selected);
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    const viewport = scrollViewport();
+    if (!body || !viewport || !displayed) return;
+    if (!restored.current) {
+      restored.current = true;
+      if (initialPlace && !revealTarget) viewport.scrollTop = initialPlace.scrollTop;
+    }
+    const positionKey = JSON.stringify([selectedSessionRef, filterQuery, bandFilter, grouping]);
+    let cachedRow: HTMLElement | undefined;
+    const currentRow = () => {
+      if (cachedRow?.isConnected && cachedRow.dataset.sessionRef === selectedSessionRef) return cachedRow;
+      cachedRow = Array.from(body.querySelectorAll<HTMLElement>("[data-session-ref]")).find(
+        (row) => row.dataset.sessionRef === selectedSessionRef,
+      );
+      return cachedRow;
+    };
+    if (revealTarget || !selectedSessionRef) {
+      lastSelection.current = selectedSessionRef;
+    } else if (lastSelection.current !== selectedSessionRef) {
+      const selected = currentRow();
+      if (selected) {
+        lastSelection.current = selectedSessionRef;
+        const item = (selected.closest('[role="treeitem"]') ?? selected).getBoundingClientRect();
+        const bounds = viewport.getBoundingClientRect();
+        const top = parentOwnsScroll
+          ? (railRef.current?.querySelector('[data-testid="rail-header"]')?.getBoundingClientRect().bottom ??
+            bounds.top)
+          : bounds.top;
+        // Only move the rail, never move focus or scroll the session pane.
+        if (item.top < top || item.bottom > bounds.bottom) {
+          const previous = positions.current.get(positionKey);
+          const offset =
+            previous === undefined
+              ? (bounds.bottom - top - item.height) / 2
+              : Math.min(previous, Math.max(0, bounds.bottom - top - item.height));
+          viewport.scrollTop += item.top - top - offset;
+        }
+      } else if (
+        filtering &&
+        RAIL_BAND_ORDER.some((band) => liveBands[band].some((row) => row.session.ref === selectedSessionRef))
+      ) {
+        // An external switch can target a session hidden by the previous filter.
+        setBandFilter(null);
+        updateFilterQuery("");
+      }
+    }
+    const remember = () => {
+      if (parentOwnsScroll || !selectedSessionRef) return;
+      const selected = currentRow();
+      if (!selected) return;
+      const item = (selected.closest('[role="treeitem"]') ?? selected).getBoundingClientRect();
+      const bounds = viewport.getBoundingClientRect();
+      if (item.top < bounds.top || item.bottom > bounds.bottom) return;
+      const map = positions.current;
+      map.delete(positionKey);
+      if (map.size >= 64) {
+        const oldest = map.keys().next();
+        if (!oldest.done) map.delete(oldest.value);
+      }
+      map.set(positionKey, item.top - bounds.top);
+    };
+    remember();
+    viewport.addEventListener("scroll", remember, { passive: true });
+    return () => {
+      viewport.removeEventListener("scroll", remember);
+      if (place)
+        place.current = {
+          query: filterQuery,
+          band: bandFilter,
+          scrollTop: viewport.scrollTop,
+          selected: lastSelection.current,
+        };
+    };
+  }, [
+    displayed,
+    grouping,
+    parentOwnsScroll,
+    scrollViewport,
+    initialPlace,
+    revealTarget,
+    selectedSessionRef,
+    filtering,
+    liveBands,
+    updateFilterQuery,
+    place,
+    filterQuery,
+    bandFilter,
+  ]);
+  const showBrand = dismissNavigationChrome === null || !isMobile;
   const railClassName = parentOwnsScroll
     ? hideCreateAction
       ? `${CLASS.rail} ${CLASS.parentScrollRail} ${CLASS.parentScrollRailCompact}`
@@ -1352,6 +1542,8 @@ function NavigationRail({
       className={railClassName}
       ref={railRef}
       data-testid="rail"
+      data-mobile-list={isMobile || undefined}
+      data-desktop-list={isMobile ? undefined : compactFilters ? "compact" : "standard"}
       data-sidebar-rail
       style={width === undefined ? undefined : ({ [RAIL_WIDTH_PROPERTY]: `${width}px` } as CSSProperties)}
     >
@@ -1361,8 +1553,8 @@ function NavigationRail({
       {(showBrand || isMobile) && (
         <div className={CLASS.header} data-testid="rail-header">
           {showBrand && (
-            <div data-testid="rail-brand" className={CLASS.brand}>
-              <EvenerMark className={CLASS.mark} testId="rail-mark" />
+            <div data-testid="rail-brand" data-shell-brand={shellBrand || undefined} className={CLASS.brand}>
+              {!shellBrand && <EvenerMark className={CLASS.mark} testId="rail-mark" />}
               {!iPhoneHost() && (
                 <span data-testid="rail-wordmark" className={CLASS.wordmark}>
                   evener
@@ -1373,7 +1565,8 @@ function NavigationRail({
                 {onHide ? (
                   <IconButton
                     data-rail-toggle=""
-                    label="Hide sidebar"
+                    aria-pressed="true"
+                    label="Hide Sessions"
                     icon={<SidebarIcon />}
                     variant="quiet"
                     size="md"
@@ -1385,38 +1578,120 @@ function NavigationRail({
               </div>
             </div>
           )}
-          {isMobile && (
-            <div className={CLASS.filterRow}>
-              <Input
-                ref={filterInputRef}
-                type="text"
-                role="searchbox"
-                fill
-                value={filterQuery}
-                onChange={(event) => updateFilterQuery(event.target.value)}
-                onKeyDown={handleFilterKeyDown}
-                placeholder="Filter sessions…"
-                aria-label="Filter sessions"
-                autoComplete="off"
-                data-testid="rail-filter"
+          <div className={CLASS.filterRow}>
+            <Input
+              ref={filterInputRef}
+              type="text"
+              role="searchbox"
+              fill
+              value={filterQuery}
+              onChange={(event) => updateFilterQuery(event.target.value)}
+              onKeyDown={handleFilterKeyDown}
+              placeholder={isMobile || compactFilters ? "Filter sessions" : "Filter sessions or projects"}
+              aria-label="Filter sessions"
+              autoComplete="off"
+              data-testid="rail-filter"
+            />
+            {(filterQuery.length > 0 || (compactFilters && bandFilter)) && (
+              <IconButton
+                data-testid="rail-filter-clear"
+                label={filterQuery ? "Clear query" : "Clear status filter"}
+                icon={<CloseIcon />}
+                variant="quiet"
+                size="sm"
+                onClick={clearFilter}
               />
-              {filterQuery.length > 0 && (
-                <IconButton
-                  data-testid="rail-filter-clear"
-                  label="Clear filter"
-                  icon={<CloseIcon />}
-                  variant="quiet"
-                  size="sm"
-                  onClick={clearFilter}
+            )}
+            {displayed && !compactFilters && liveNodes.length > 0 && (
+              <LiveSortControl order={liveSessionOrder} onChange={setLiveSessionOrder} />
+            )}
+            {displayed && compactFilters && (
+              <span
+                className={styles.filterBand}
+                data-active={bandFilter !== null}
+                title={bandFilter ? "Change status filter" : "Filter live sessions by status"}
+              >
+                <ListFilter aria-hidden="true" size={17} strokeWidth={1.8} />
+                <Select
+                  ariaLabel="Filter live sessions"
+                  value={bandFilter ?? ""}
+                  onChange={(event) => {
+                    changeBand(RAIL_BAND_ORDER.find((key) => key === event.target.value) ?? null);
+                  }}
+                  options={[
+                    { value: "", label: "All sessions" },
+                    ...RAIL_BAND_ORDER.filter(
+                      (band) => band !== "waiting" || liveBands.waiting.length > 0 || bandFilter === band,
+                    ).map((band) => ({ value: band, label: `${labels[band]} (${countBand(band)})` })),
+                  ]}
                 />
-              )}
-            </div>
+              </span>
+            )}
+          </div>
+          {displayed && !compactFilters && (
+            <fieldset aria-label="Filter live sessions" className={isMobile ? styles.mobileBands : styles.desktopBands}>
+              <SidebarTab aria-pressed={!bandFilter} onClick={() => changeBand(null)}>
+                All
+              </SidebarTab>
+              {RAIL_BAND_ORDER.map((band) => {
+                if (band === "waiting" && !liveBands.waiting.length && bandFilter !== band) return null;
+                const count = countBand(band);
+                return (
+                  <SidebarTab
+                    key={band}
+                    data-status={band}
+                    aria-pressed={bandFilter === band}
+                    onClick={() => changeBand(band)}
+                  >
+                    {labels[band]} <span>{count}</span>
+                  </SidebarTab>
+                );
+              })}
+            </fieldset>
+          )}
+          {lastAgent && !filtering && (
+            <nav className={styles.resumeAgent} aria-label="Last agent">
+              <Button
+                variant="quiet"
+                size="sm"
+                wrap
+                aria-label={lastAgent.root ? `Open main session: ${lastAgent.root}` : "Open main session"}
+                onClick={() => {
+                  dismissNavigationChrome?.();
+                  openSessionByRef(lastAgent.rootRef, { topLevel: true });
+                }}
+              >
+                {lastAgent.root || "Main session"}
+              </Button>
+              <Chevron direction="right" size={16} />
+              <Button
+                variant="quiet"
+                size="sm"
+                wrap
+                onClick={() => {
+                  dismissNavigationChrome?.();
+                  openSessionByRef(lastAgent.ref);
+                }}
+              >
+                Resume <strong>{lastAgent.label}</strong>
+              </Button>
+            </nav>
           )}
         </div>
       )}
       {/* The rail's clock (railNow.tsx): rows derive their relative stamps from
         it, and archived date folds rebuild when the local day changes. */}
-      <div className={parentOwnsScroll ? `${CLASS.body} ${CLASS.parentScrollBody}` : CLASS.body} ref={bodyRef}>
+      <div
+        className={parentOwnsScroll ? `${CLASS.body} ${CLASS.parentScrollBody}` : CLASS.body}
+        ref={bodyRef}
+        onPointerOver={(event) => {
+          if (event.pointerType === "mouse" && event.target instanceof Element)
+            setReadingList(Boolean(event.target.closest("[data-live-state]")));
+        }}
+        onPointerLeave={() => setReadingList(false)}
+        onClickCapture={() => setReadingList(false)}
+        onKeyDownCapture={() => setReadingList(false)}
+      >
         {loading && !displayed && <Skeleton lines={6} />}
         {!loading && !displayed && loadError && (
           <EmptyState
@@ -1429,16 +1704,12 @@ function NavigationRail({
             }
           />
         )}
-        {!loading && !displayed && !loadError && manifest && (
-          <EmptyState title="No sessions yet" hint="Start one with the button below." />
-        )}
+        {!loading && !displayed && !loadError && manifest && <EmptyState title="No sessions yet" />}
         {!displayed && manifest && organizeAction !== undefined && (
           <RailSection
             title={projectsTier.title}
             action={organizeAction}
             nodes={[]}
-            open={sectionOpen(PROJECTS_SECTION_KEY, true)}
-            onToggleOpen={() => toggleSection(PROJECTS_SECTION_KEY, true)}
             onToggle={handleToggle}
             onActivate={handleActivate}
             actions={rowActions}
@@ -1451,28 +1722,64 @@ function NavigationRail({
             <EmptyState
               size="compact"
               reason="empty"
-              title="No matching sessions"
-              hint="Try another title, status, or project."
-              action={
-                <Button variant="link" size="sm" onClick={clearFilter}>
-                  Clear filter
-                </Button>
+              title={
+                statusOnly
+                  ? emptyStatus[statusOnly]
+                  : bandFilter
+                    ? `No matches in ${labels[bandFilter]} for “${filterQuery.trim()}”`
+                    : "No matching sessions"
               }
             />
+            {filterCtx && (
+              <div className={styles.filterRecovery}>
+                {liveMatches > 0 && (
+                  <Button
+                    variant="link"
+                    onClick={() => {
+                      changeBand(null);
+                      filterInputRef.current?.focus();
+                    }}
+                  >
+                    Show {liveMatches} across all statuses
+                  </Button>
+                )}
+                <Button
+                  variant="link"
+                  data-search-trigger="true"
+                  data-search-query={filterQuery.trim()}
+                  ref={(button) => {
+                    if (button && dismissNavigationChrome)
+                      navigationSearchTriggers.set(button, dismissNavigationChrome);
+                  }}
+                >
+                  Search all sessions
+                </Button>
+                {bandFilter && (
+                  <Button
+                    variant="link"
+                    onClick={() => {
+                      changeBand(null);
+                      clearFilter();
+                    }}
+                  >
+                    Reset filters
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
         )}
         {displayed && hasFilteredMatches && (
           <>
             <RailSection
               title="Live"
+              inlineHeader={!compactFilters}
               action={
-                filtering || visibleLiveNodes.length === 0 ? undefined : (
+                !compactFilters || visibleLiveNodes.length === 0 ? undefined : (
                   <LiveSortControl order={liveSessionOrder} onChange={setLiveSessionOrder} />
                 )
               }
               nodes={visibleLiveNodes}
-              open={sectionOpen(LIVE_SECTION_KEY, true)}
-              onToggleOpen={() => toggleSection(LIVE_SECTION_KEY, true)}
               onToggle={handleToggle}
               onActivate={handleActivate}
               actions={rowActions}
@@ -1500,8 +1807,6 @@ function NavigationRail({
               title={projectsTier.title}
               action={organizeAction}
               nodes={visibleProjectsNodes}
-              open={sectionOpen(PROJECTS_SECTION_KEY, true)}
-              onToggleOpen={() => toggleSection(PROJECTS_SECTION_KEY, true)}
               onToggle={handleToggle}
               onActivate={handleActivate}
               actions={rowActions}
@@ -1524,21 +1829,11 @@ function NavigationRail({
             )}
           </>
         )}
-        {/* The session list's floating New-session action. Last child of the
-            scroll body across desktop, tablet, and mobile so its sticky row
-            pins to whichever box owns scrolling while rows scroll beneath it
-            and clear it at maximum scroll. */}
-        {!hideCreateAction && (
-          <div className={CLASS.newSessionRow}>
-            <RailCreateButton
-              onCreate={() => {
-                dismissNavigationChrome?.();
-                navigate("/new");
-              }}
-            />
-          </div>
-        )}
+        {/* A parent-owned scroller must keep the sticky action inside its content. */}
+        {parentOwnsScroll && createAction && <div className={CLASS.newSessionRow}>{createAction}</div>}
       </div>
+      {/* Anchor Create to the rail while desktop rows scroll underneath. */}
+      {!parentOwnsScroll && createAction && <div className={CLASS.newSessionRow}>{createAction}</div>}
       {pinSectionDialogs.dialogs}
       <ConfirmDialog
         open={deleteTarget !== null}
@@ -1557,7 +1852,8 @@ function NavigationRail({
 export function Rail(props: RailProps = {}) {
   const layout = useWebLayout();
   const style = usePrefsStore((state) => state.sessionListStyle[layout]);
-  const flat = (style === "auto" ? defaultSessionListStyle(layout) : style) === "flat";
+  const automatic = useDefaultSessionListStyle(layout);
+  const flat = (style === "auto" ? automatic : style) === "flat";
   return (
     <RailFlatContext.Provider value={flat}>
       <RailTickProvider>

@@ -52,7 +52,7 @@ import { chromeStore } from "./chromeStore";
 import { DockHost } from "./DockHost";
 import { paletteStore } from "./palette/paletteController";
 import { conversationPaneLifetime } from "./paneLifetime";
-import { navigate, refParam } from "./routing";
+import { navigate, refParam, settingsReturnURL } from "./routing";
 import { openSessionByRef } from "./sessionPlacement";
 import {
   conversationOpenParentRef,
@@ -1001,8 +1001,12 @@ test("browser Back and Forward route notifications replace the primary through A
     window.dispatchEvent(new PopStateEvent("popstate"));
   });
   await screen.findAllByText("local:history_session");
-  expect(workspaceStore.getState().panes).toHaveLength(1);
   expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:history_session" });
+  expect(workspaceStore.getState().panes).toHaveLength(2);
+  expect(workspaceStore.getState().panes.find((pane) => pane.type === "doc")?.params).toMatchObject({
+    session: "local:history_session",
+    path: "README.md",
+  });
 
   act(() => {
     window.history.pushState({}, "", "/settings");
@@ -1032,8 +1036,16 @@ test("rail activation updates the URL and a later Settings activation returns Se
     expect(workspaceStore.getState().mainPane()?.params).toEqual({ ref: "local:s1" });
   });
 
+  let peer = "";
+  await act(async () => {
+    peer = workspaceStore.getState().openPane("session", { ref: "local:peer" }, { slot: "secondary" });
+  });
+  act(() => workspaceStore.getState().focusPane(peer));
+  expect(workspaceStore.getState().focusedPaneId).toBe(peer);
+  expect(window.location.pathname).toBe("/s/local%3As1");
   await user.click(screen.getByTestId("rail-settings"));
 
+  expect(settingsReturnURL()).toBe("/s/local%3Apeer");
   expect(window.location.pathname).toBe("/settings");
   await screen.findByRole("navigation", { name: "Settings sections" });
   const settingsPanes = workspaceStore.getState().panes.filter((pane) => pane.type === "settings");

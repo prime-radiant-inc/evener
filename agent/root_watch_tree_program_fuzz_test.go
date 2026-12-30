@@ -296,7 +296,7 @@ func rwlpRunStableDeliveryProgram(t *testing.T, r *rwlpReader) {
 	if got := fixture.sourceJM.pendingWatchSendDeliveries(); len(got) != 0 {
 		t.Fatalf("drained stable watch remained pending: %+v", got)
 	}
-	if got := countAttentionEntries(t, fixture.rootTranscriptPath, stableWatchAttentionID(pending.state)); got != 1 {
+	if got := countAttentionEntries(t, fixture.rootTranscriptPath, watch.StableAttentionID(pending.state)); got != 1 {
 		t.Fatalf("stable watch receiver attention count = %d, want 1", got)
 	}
 }
@@ -743,7 +743,7 @@ func FuzzRootParentObserverLifecycleProgram(f *testing.F) {
 		if got := parentJM.pendingWatchSendDeliveries(); len(got) != 0 {
 			t.Fatalf("parent observer drain left pending sends: %+v", got)
 		}
-		attentionID := stableWatchAttentionID(pendingState)
+		attentionID := watch.StableAttentionID(pendingState)
 		if got := countAttentionEntries(t, childTranscriptPath, attentionID); got != 1 {
 			t.Fatalf("parent observer attention count = %d, want 1", got)
 		}

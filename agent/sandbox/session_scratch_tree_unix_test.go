@@ -4,9 +4,13 @@ package sandbox
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 )
 
@@ -340,5 +344,142 @@ func TestScratchTreeOfNamesOnlyANamedSessionsTree(t *testing.T) {
 	t.Cleanup(func() { _ = named.Cleanup() })
 	if got, want := scratchTreeOf(named.Dir), scratchTreePath(base, "ROOT1"); got != want {
 		t.Errorf("scratchTreeOf(%q) = %q, want %q", named.Dir, got, want)
+	}
+}
+
+// A session started by a command of another session inherits that session's temp
+// directory, which goes when that session ends. New named scratch goes in a base
+// that stays, when one can be used. Scratch the session already has stays where
+// it is.
+func TestScratchBaseOfANestedSessionOutlivesTheOuterOne(t *testing.T) {
+	outer := filepath.Join(UserTempDir(canonicalTempDir(t)), tmpTreeName, "OUTER")
+	if err := os.MkdirAll(outer, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	previous := sessionScratchTempDir
+	sessionScratchTempDir = func() string { return outer }
+	t.Cleanup(func() { sessionScratchTempDir = previous })
+	parent := canonicalTempDir(t)
+	if IsSessionScopedPath(parent) {
+		// Only the lasting control must escape the inherited session tree.
+		// Seatbelt can allow the checkout but deny writes to the host /tmp.
+		dir, err := os.MkdirTemp("/tmp", "evener-lasting-")
+		if err != nil {
+			dir, err = os.MkdirTemp(".", ".evener-lasting-")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		parent = CanonicalPath(dir)
+		t.Cleanup(func() {
+			if err := os.RemoveAll(parent); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	lasting := worldDirUnder(t, parent, "world", 0o755)
+	var unsandboxed *ResolvedPolicy
+	for _, tc := range []struct {
+		name  string
+		world []string
+		want  string
+	}{
+		{"another base serves", []string{lasting}, lasting},
+		{"no other base", nil, outer},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Cleanup(SetWorldTempBasesForTesting(tc.world))
+			got, err := unsandboxed.ScratchBase("", "", "ROOT", "NEW")
+			if err != nil || got != tc.want {
+				t.Errorf("new scratch goes in %s (%v), want %s", got, err, tc.want)
+			}
+		})
+	}
+	t.Cleanup(SetWorldTempBasesForTesting([]string{lasting}))
+	s, err := OpenSessionScratch(outer, "ROOT", "KEPT")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Retain(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := unsandboxed.ScratchBase("", "", "ROOT", "KEPT"); err != nil || got != outer {
+		t.Errorf("the session's scratch is in %s, but it starts in %s (%v)", outer, got, err)
+	}
+}
+
+// TestAcquireScratchLeaseRefusesNonRegularFile: opening a FIFO succeeds, so
+// the regular-file check is what refuses it as a lease.
+func TestAcquireScratchLeaseRefusesNonRegularFile(t *testing.T) {
+	dir := t.TempDir()
+	fifoPath := filepath.Join(dir, "lease.fifo")
+	if err := syscall.Mkfifo(fifoPath, 0o600); err != nil {
+		t.Fatalf("mkfifo: %v", err)
+	}
+	_, _, err := acquireScratchLease(fifoPath)
+	if err == nil {
+		t.Fatal("expected error for non-regular file")
+	}
+}
+
+// cancellingScratchDirectory reads the real fixture directory, then cancels
+// while enumeration is in progress. It does not choose or fake any entries.
+type cancellingScratchDirectory struct {
+	scratchTreeDirectory
+	cancel   context.CancelFunc
+	consumed int
+}
+
+func (d *cancellingScratchDirectory) ReadDir(n int) ([]os.DirEntry, error) {
+	entries, err := d.scratchTreeDirectory.ReadDir(n)
+	d.consumed += len(entries)
+	d.cancel()
+	return entries, err
+}
+
+// Dropping the ctx check or restoring an unbounded ReadDir consumes the whole
+// base and returns candidates from a pass whose cancellation is already known.
+func TestSessionScratchTreeRootIDsStopsDuringRealDirectoryEnumeration(t *testing.T) {
+	tempBase := isolateSessionScratchTreeBase(t) // package-wide base and reader seam: serial
+	canonicalBase, err := filepath.EvalSymlinks(tempBase)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const trees = 90
+	for i := range trees {
+		if err := os.MkdirAll(scratchTreePath(canonicalBase, fmt.Sprintf("ROOT%03d", i)), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var opened *cancellingScratchDirectory
+	previous := openScratchTreeDirectory
+	openScratchTreeDirectory = func(path string) (scratchTreeDirectory, error) {
+		dir, err := previous(path)
+		if err != nil || path != filepath.Join(UserTempDir(canonicalBase), scratchTreeName) {
+			return dir, err
+		}
+		opened = &cancellingScratchDirectory{scratchTreeDirectory: dir, cancel: cancel}
+		return opened, nil
+	}
+	t.Cleanup(func() { openScratchTreeDirectory = previous })
+
+	if got := SessionScratchTreeRootIDs(ctx); len(got) != 0 {
+		t.Errorf("cancelled listing returned %d candidates, want none from an incomplete pass", len(got))
+	}
+	if opened == nil {
+		t.Fatal("the real fixture directory was not opened")
+	}
+	if opened.consumed == 0 || opened.consumed >= trees {
+		t.Errorf("cancelled enumeration consumed %d of %d entries, want a nonempty bounded batch", opened.consumed, trees)
+	}
+	if _, err := opened.ReadDir(1); err == nil || errors.Is(err, io.EOF) {
+		t.Errorf("directory after cancellation ReadDir error = %v, want closed", err)
+	}
+
+	openScratchTreeDirectory = previous
+	if got := SessionScratchTreeRootIDs(t.Context()); len(got) != trees {
+		t.Errorf("later uninterrupted listing returned %d of %d trees", len(got), trees)
 	}
 }

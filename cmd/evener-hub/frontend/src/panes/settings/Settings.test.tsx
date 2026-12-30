@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { useEffect, useState } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 import { chromeStore, resetChromeStoreForTests } from "../../shell/chromeStore";
-import { urlToPane } from "../../shell/routing";
+import { navigate, urlToPane } from "../../shell/routing";
 import { resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../stores/connection";
 import { resetCredentialsStoreForTests } from "../../stores/credentials";
@@ -396,4 +396,33 @@ test("the remembered section carries the character-key toggle flow", async () =>
 
   expect(prefsStore.getState().characterKeyTriggers).toBe(false);
   expect(localStorage.getItem("evener.prefs.characterKeyTriggers")).toBe("0");
+});
+
+test.each(["Escape", "button"])(
+  "desktop %s returns from Agents to the exact session that opened settings",
+  async (method) => {
+    stubMatchMedia(false);
+    navigate("/s/buildbox%3Atasks?view=wide#turn");
+    navigate("/settings");
+    render(<RoutedSettings />);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Agents" }));
+    if (method === "Escape") await user.keyboard("{Escape}");
+    else await user.click(screen.getByRole("button", { name: "Close settings" }));
+    expect(location.pathname + location.search + location.hash).toBe("/s/buildbox%3Atasks?view=wide#turn");
+  },
+);
+
+test("mobile drill-down focuses the section and Back returns focus before exiting to the opener", async () => {
+  stubMatchMedia(true);
+  navigate("/s/local%3Aone");
+  navigate("/settings");
+  render(<RoutedSettings />);
+  const row = screen.getByRole("button", { name: "Agents" });
+  await userEvent.setup().click(row);
+  expect(document.activeElement).toBe(screen.getByRole("region", { name: "Agents" }));
+  act(() => chromeStore.getState().paneBack?.());
+  expect(document.activeElement).toBe(row);
+  act(() => chromeStore.getState().paneBack?.());
+  expect(location.pathname).toBe("/s/local%3Aone");
 });

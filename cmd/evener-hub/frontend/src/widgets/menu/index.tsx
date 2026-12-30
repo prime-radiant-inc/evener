@@ -35,6 +35,8 @@ import {
 import styles from "./menu.module.css";
 
 export interface MenuItem {
+  icon?: ReactNode;
+  danger?: boolean;
   id: string;
   label: string;
   onSelect: () => void;
@@ -2260,6 +2262,7 @@ export function Menu({ trigger, icon, label, items, triggerTabIndex, variant = "
                     key={item.id}
                     // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: ARIA APG menu markup, see the ul above
                     role="menuitem"
+                    data-danger={item.danger || undefined}
                     tabIndex={!item.disabled && index === resolvedActiveIndex ? 0 : -1}
                     aria-disabled={item.disabled === true ? true : undefined}
                     className={`${CLASS.item} ${item.disabled ? CLASS.itemDisabled : ""}`}
@@ -2268,6 +2271,11 @@ export function Menu({ trigger, icon, label, items, triggerTabIndex, variant = "
                     }}
                     onClick={() => selectItem(item)}
                   >
+                    {item.icon && (
+                      <span aria-hidden="true" className={styles.itemIcon}>
+                        {item.icon}
+                      </span>
+                    )}
                     {item.label}
                   </li>
                 ),

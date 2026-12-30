@@ -4,6 +4,7 @@ import { beforeEach, expect, test } from "vitest";
 import { documentPaneState, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { resetThreadsStoreForTests, threadsStore } from "../../../stores/threads";
 import { TranscriptRenderProvider } from "../../../transcriptDisplay/renderContext";
+import { installMobileViewport } from "../testing/mobileViewport";
 import { FileOpenBesideButton, fileBesideReference } from "./fileOpenBeside";
 import "../../doc";
 
@@ -87,6 +88,19 @@ test("renders an accessible Open beside button that opens a bound doc owned by t
     readTarget: "/home/proj/src/a.ts",
     provenance: "absolute",
   });
+});
+
+test("a phone opens the document without promising a side-by-side layout", () => {
+  const restore = installMobileViewport();
+  try {
+    const reference = fileBesideReference("/home/proj/src/a.ts", "/home/proj");
+    if (!reference) throw new Error("test path did not bind");
+    const view = render(<FileOpenBesideButton reference={reference} sessionRef="ref_a" sourcePaneId="source" />);
+    expect(screen.getByRole("button", { name: "Open file: src/a.ts" })).toBeTruthy();
+    view.unmount();
+  } finally {
+    restore();
+  }
 });
 
 test("Open beside is icon-only: no visible text label, but keeps its accessible name and a title tooltip", () => {

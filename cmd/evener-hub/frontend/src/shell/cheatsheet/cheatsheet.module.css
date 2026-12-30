@@ -2,7 +2,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-  min-width: 22rem;
+  min-width: min(22rem, 100%);
 }
 
 .group {
@@ -17,4 +17,32 @@
   gap: var(--space-1);
   color: var(--ink-mid);
   font-size: var(--font-size-caption);
+}
+
+/* On phones, give long remapped chords and their descriptions separate
+   lines. Container width also accounts for larger text settings. */
+.groups[data-mobile] {
+  container: mobile-help / inline-size;
+  min-width: 0;
+  width: 100%;
+}
+
+@container mobile-help (max-width: 30rem) {
+  .group dl[data-layout="table"] {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: var(--space-4);
+  }
+
+  .group dl[data-layout="table"] > div {
+    display: flex;
+    flex-direction: column-reverse;
+    align-items: flex-start;
+    gap: var(--space-1);
+  }
+
+  .group dt,
+  .group dt span {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
 }

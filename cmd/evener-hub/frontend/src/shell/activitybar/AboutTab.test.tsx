@@ -105,31 +105,27 @@ test("About renders the explicit remote session's hydrated accounting", async ()
   );
   activitySidebarStore.getState().openWith("about");
   mountSidebar(client);
-  await screen.findByText("about-owner");
+  await findSessionId("about-owner");
   expect(screen.getByTestId("session-details-goal").textContent).toContain("Ship the release notes");
   expect(screen.getByTestId("session-details-goal-status").textContent).toBe("blocked");
   expect(screen.getByTestId("session-details-model").textContent).toContain("anthropic/claude-sonnet");
-  expect(screen.getByTestId("session-details-state").textContent).toContain("idle");
+  expect(screen.getByTestId("session-details-state").textContent).toContain("Idle");
   expect(screen.getByTestId("session-details-context").textContent).toContain("42%");
   expect(screen.getByTestId("session-details-context").textContent).toContain("58K left");
   expect(screen.getByTestId("session-details-tokens").textContent).toContain("↑100K");
   expect(screen.getByTestId("session-details-tokens").textContent).toContain("↓20K");
   expect(screen.getByTestId("session-details-cost").textContent).toContain("~$1.00");
   expect(screen.getByTestId("session-details-work-time").textContent).toContain("4s");
-  const agents = await screen.findByTestId("session-progress-subagents");
-  expect(agents.textContent?.match(/\d+/g)).toEqual(["5", "116"]);
-  const progress = within(agents.closest("section") as HTMLElement);
-  expect(progress.getByTestId("rail-context-tasks").textContent?.match(/\d+/g)).toEqual(["4", "7"]);
-  expect(progress.getByTestId("rail-context-current-task").textContent).toContain(current);
-  expect(
-    agents.compareDocumentPosition(screen.getByTestId("session-details-context")) & Node.DOCUMENT_POSITION_FOLLOWING,
-  ).toBeTruthy();
+  // Progress lives in the tab labels. Delegate totals include active work.
+  const counts = (name: RegExp) => screen.getByRole("tab", { name }).getAttribute("aria-label")?.match(/\d+/g);
+  await waitFor(() => expect(counts(/^Agents/)).toEqual(["5", "121"]));
+  expect(counts(/^Tasks/)).toEqual(["4", "7"]);
   expect(screen.getByTestId("session-details-cwd").textContent).toContain("/work/session");
   expect(screen.getByTestId("session-details-project").textContent).toContain("/work");
   expect(screen.getByTestId("session-details-branch").textContent).toContain("feature/overview");
   expect(screen.getByTestId("session-details-created")).toBeTruthy();
   expect(screen.getByTestId("session-details-updated").querySelector("time")?.dateTime).toBe(updated);
-  expect(screen.getAllByRole("tab").map((el) => el.firstElementChild?.firstElementChild?.textContent)).toEqual([
+  expect(screen.getAllByRole("tab").map((el) => el.getAttribute("aria-label")?.split(",")[0])).toEqual([
     "About",
     "Links",
     "Agents",
@@ -138,7 +134,7 @@ test("About renders the explicit remote session's hydrated accounting", async ()
     "Tasks",
   ]);
   expect(screen.getByRole("tab", { name: "About" }).textContent).toBe("About");
-  expect(screen.getByRole("tab", { name: /^Links/ }).textContent).toContain("3");
+  expect(screen.getByRole("tab", { name: /^Links/ }).getAttribute("aria-label")).toContain("3");
   // About no longer buries links beneath metadata; they live on the dedicated Links tab.
   expect(screen.queryByTestId("about-link-u-web")).toBeNull();
   fireEvent.click(screen.getByRole("tab", { name: /^Links/ }));
@@ -147,15 +143,20 @@ test("About renders the explicit remote session's hydrated accounting", async ()
   expect(webLink.getAttribute("href")).toBe("https://example.com/pr/1");
   expect(webLink.getAttribute("target")).toBe("_blank");
   expect(webLink.getAttribute("rel")?.split(/\s+/)).toEqual(expect.arrayContaining(["noopener", "noreferrer"]));
-  // Label-only at rest (no raw multi-line URL rendered inside the anchor),
-  // with full destination revealed on hover/focus in the verification bar, and
-  // relative timestamps shown in Recent mode when addedAt is present.
+  expect(screen.getByText("Pull Requests")).toBeTruthy();
   expect(within(webLink).queryByText("https://example.com/pr/1")).toBeNull();
-  const webTime = webLink.querySelector('[data-activity-time][data-meaning="added"]');
+  expect(webLink.getAttribute("title")).toBe(webLink.getAttribute("href"));
+  expect(webLink.querySelector("[data-destination]")?.getAttribute("data-destination")).toBe(
+    webLink.getAttribute("href"),
+  );
+  fireEvent.focus(webLink);
+  fireEvent.pointerOver(webLink);
+  expect(screen.queryByTestId("session-links-destination")).toBeNull();
+  fireEvent.click(screen.getByRole("radio", { name: "Recent" }));
+  const recentLink = screen.getByTestId("about-link-u-web");
+  const webTime = recentLink.querySelector('[data-activity-time][data-meaning="added"]');
   expect(webTime).toBeTruthy();
   expect(webTime?.textContent?.trim()).toBeTruthy();
-  fireEvent.focus(webLink);
-  expect(screen.getByTestId("session-links-destination").textContent).toContain("https://example.com/pr/1");
   const fileRow = screen.getByTestId("about-link-u-file");
   expect(fileRow.querySelector("[data-activity-time]")).toBeNull();
   expect(within(fileRow).getByRole("button")).toBeTruthy();
@@ -199,7 +200,7 @@ test.each([
   installFocusedScope(ref, summaryOf({ ref, title: "Release" }));
   activitySidebarStore.getState().openWith("about");
   mountSidebar(client);
-  await screen.findByText("about-owner");
+  await findSessionId("about-owner");
   fireEvent.click(screen.getByRole("tab", { name: /^Links/ }));
   const row = await screen.findByTestId("about-link-u-file");
   fireEvent.click(within(row).getByRole("button"));
@@ -223,8 +224,8 @@ test.each(["ended", "closed"] as const)("About preserves %s accounting without l
   installFocusedScope(ref);
   activitySidebarStore.getState().openWith("about");
   mountSidebar(client);
-  await screen.findByText("about-owner");
-  expect(screen.getByText(status)).toBeTruthy();
+  await findSessionId("about-owner");
+  expect(screen.getByText("Ended")).toBeTruthy();
   expect(screen.queryByTestId("session-details-context")).toBeNull();
   expect(screen.getByTestId("session-details-work-time").textContent?.match(/\d+/g)).toEqual(["4"]);
   expect(screen.getByTestId("session-details-cost").textContent).toContain("~$1.00");
@@ -243,7 +244,7 @@ test("About omits unavailable accounting and empty sections", async () => {
   installFocusedScope(ref);
   activitySidebarStore.getState().openWith("about");
   mountSidebar(client);
-  await screen.findByText("owner");
+  await findSessionId("owner");
   expect(screen.queryByRole("region", { name: "Usage" })).toBeNull();
   expect(screen.queryByTestId("session-progress-subagents")).toBeNull();
   expect(screen.queryByTestId("about-link-u-web")).toBeNull();
@@ -268,12 +269,12 @@ test("About clears A immediately while B's model read is pending", async () => {
   installFocusedScope("remote:a");
   activitySidebarStore.getState().openWith("about");
   mountSidebar(client);
-  await screen.findByText("identity-A");
+  await findSessionId("identity-A");
   act(() => installFocusedScope("remote:b"));
   expect(screen.queryByText("identity-A")).toBeNull();
   expect(screen.getByRole("status", { name: "Loading" })).toBeTruthy();
   await act(async () => pendingB.resolve(activityDetailsThread("remote:b", { id: "identity-B" })));
-  await screen.findByText("identity-B");
+  await findSessionId("identity-B");
   expect(screen.queryByText("identity-A")).toBeNull();
 });
 
@@ -307,7 +308,7 @@ test.each(["close", "switch-tab"] as const)(
     act(() => activitySidebarStore.getState().openWith("about"));
     await waitFor(() => expect(richReads).toBe(2));
     await act(async () => newRead.resolve(activityDetailsThread(ref, { id: "accepted-new" })));
-    await screen.findByText("accepted-new");
+    await findSessionId("accepted-new");
     await act(async () => oldRead.resolve(activityDetailsThread(ref, { id: "obsolete-old" })));
     expect(screen.queryByText("obsolete-old")).toBeNull();
     expect(screen.getByText("accepted-new")).toBeTruthy();
@@ -334,7 +335,7 @@ test("rapid reopen during About exit preserves its pending reader", async () => 
   act(() => activitySidebarStore.getState().openWith("about"));
   expect(screen.getByTestId("activity-sidebar")).toBe(sidebar);
   await act(async () => pending.resolve(activityDetailsThread(ref, { id: "preserved-read" })));
-  expect(screen.getByText("preserved-read")).toBeTruthy();
+  await findSessionId("preserved-read");
   expect(richReads).toBe(1);
 });
 
@@ -350,10 +351,10 @@ test("About accepts a replacement instance at the same public ref", async () => 
   installFocusedScope(ref);
   activitySidebarStore.getState().openWith("about");
   mountSidebar(client);
-  await screen.findByText("instance-first");
+  await findSessionId("instance-first");
   instance = "instance-replacement";
   act(() => client.emitNotification({ method: "evener/thread/resync", params: { ref, threadId: "instance-first" } }));
-  await screen.findByText("instance-replacement");
+  await findSessionId("instance-replacement");
   expect(screen.queryByText("instance-first")).toBeNull();
   expect(threadsStore.getState().threads.get(ref)?.instanceId).toBe("instance-replacement");
 });
@@ -372,7 +373,7 @@ test("About releases prior collection demand through invalidation and reconnect"
   mountSidebar(client);
   await screen.findByRole("button", { name: /inspect/ });
   fireEvent.click(screen.getByRole("tab", { name: "About" }));
-  await screen.findByText("about-owner");
+  await findSessionId("about-owner");
   const delegateReads = client.calls.filter((call) => call.method === "evener/thread/delegates/list").length;
   const summaryReads = summaries;
   act(() => client.emitNotification(activityChangedNotification({ ref, threadId: "owner" }, ["summary", "delegates"])));
@@ -409,7 +410,7 @@ test("leaving About releases its rich model while the sidebar keeps its summary"
   installFocusedScope(ref);
   activitySidebarStore.getState().openWith("about");
   mountSidebar(client);
-  await screen.findByText("about-owner");
+  await findSessionId("about-owner");
   expect(
     client.calls.some(
       (call) => call.method === "thread/read" && (call.params as { includeTurns: boolean }).includeTurns,
@@ -452,7 +453,7 @@ test("closing About preserves the independent conversation's updating model", as
   installFocusedScope(ref);
   activitySidebarStore.getState().openWith("about");
   mountSidebar(client);
-  await screen.findByText("about-owner");
+  await findSessionId("about-owner");
   const conversation = render(
     <ClientProvider client={client}>
       <MotionProvider>
@@ -508,7 +509,7 @@ test("visible About work time advances during an active turn", async () => {
       params: { ref, threadId: "about-owner", status: { type: "ended" } },
     }),
   );
-  expect(screen.getByText("ended")).toBeTruthy();
+  expect(screen.getByText("Ended")).toBeTruthy();
   expect(screen.queryByTestId("session-details-context")).toBeNull();
 });
 
@@ -528,7 +529,7 @@ test("About keeps accepted accounting during disconnection and refreshes on read
   installFocusedScope(ref);
   activitySidebarStore.getState().openWith("about");
   mountSidebar(client);
-  await screen.findByText("about-owner");
+  await findSessionId("about-owner");
   expect(screen.getByTestId("session-details-cost").textContent).toContain("~$1.00");
   act(() => client.emitStateChange("reconnecting"));
   expect(screen.getByText("about-owner")).toBeTruthy();
@@ -550,7 +551,7 @@ test("About resolves a local session's repo and branch together when the wire ca
       originUrl: includeOrigin ? "git@gitlab.com:forge/team/repo.git" : undefined,
     }),
   });
-  await screen.findByText("about-owner");
+  await findSessionId("about-owner");
   const branch = await screen.findByTestId("session-details-branch");
   expect(branch.textContent).toBe("trunk");
   const repo = screen.getByTestId("session-details-repo");
@@ -567,13 +568,13 @@ test("About resolves no branch for a source-backed session's cwd", async () => {
   const client = mountAbout(ref, {
     thread: (threadRef) => activityDetailsThread(threadRef, { gitInfo: undefined }),
   });
-  await screen.findByText("about-owner");
+  await findSessionId("about-owner");
   expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(false);
   expect(screen.queryByTestId("session-details-branch")).toBeNull();
   const branch = "release/navigation-only";
   act(() => installFocusedScope(ref, summaryOf({ ref, title: "Release", branch })));
   expect((await screen.findByTestId("session-details-branch")).textContent).toBe(branch);
-  expect(screen.getByTestId("session-details-repo").textContent?.trim()).toBeTruthy();
+  expect(screen.queryByTestId("session-details-repo")).toBeNull();
   expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(false);
 });
 
@@ -601,7 +602,7 @@ test.each([
     },
     gitHead: () => checkout.promise,
   });
-  await screen.findByText("about-owner");
+  await findSessionId("about-owner");
   expect(screen.getByTestId("session-details-branch").textContent).toBe(branch);
   await act(async () => checkout.resolve({ head: current, originUrl: host ? `git@${host}:${repo}.git` : undefined }));
   expect(screen.getByTestId("session-details-branch").textContent).toBe(result === "current" ? current : branch);
@@ -615,13 +616,10 @@ test("About does not pair a wire branch with the origin of a different local HEA
   const client = mountAbout(localRef, {
     gitHead: () => ({ head: "different-head", originUrl: "git@github.com:other/checkout.git" }),
   });
-  await screen.findByText("about-owner");
+  await findSessionId("about-owner");
   await waitFor(() => expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(true));
   expect(screen.getByTestId("session-details-branch").textContent).toBe("feature/overview");
-  const value = screen.getByTestId("session-details-repo").textContent;
-  expect(value?.trim()).toBeTruthy();
-  expect(value).not.toBe("other/checkout");
-  expect(value).not.toContain("work");
+  expect(screen.queryByTestId("session-details-repo")).toBeNull();
 });
 
 test("About omits the branch when the local lookup finds no repository", async () => {
@@ -629,7 +627,7 @@ test("About omits the branch when the local lookup finds no repository", async (
     thread: (threadRef) => activityDetailsThread(threadRef, { gitInfo: undefined }),
     gitHead: () => ({ head: "" }),
   });
-  await screen.findByText("about-owner");
+  await findSessionId("about-owner");
   await waitFor(() => expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(true));
   expect(screen.queryByTestId("session-details-branch")).toBeNull();
   expect(screen.queryByTestId("session-details-repo")).toBeNull();
@@ -645,7 +643,7 @@ test("About retries a branch lookup that failed while the hub was away", async (
     thread: (threadRef) => activityDetailsThread(threadRef, { gitInfo: undefined }),
     gitHead: () => ({ head }),
   });
-  await screen.findByText("about-owner");
+  await findSessionId("about-owner");
   await waitFor(() => expect(client.calls.some((call) => call.method === "evener/git/head")).toBe(true));
   expect(screen.queryByTestId("session-details-branch")).toBeNull();
   head = "main";
@@ -663,11 +661,17 @@ test("About fences a branch answer from a cwd it has left", async () => {
         : activityDetailsThread(threadRef, { gitInfo: undefined, id: "session-b", cwd: "/repo-b" }),
     gitHead: ({ cwd }) => (cwd === "/repo-a" ? pendingA.promise : { head: "branch-b" }),
   });
-  await screen.findByText("session-a");
+  await findSessionId("session-a");
   act(() => installFocusedScope("local:b"));
-  await screen.findByText("session-b");
+  await findSessionId("session-b");
   expect((await screen.findByTestId("session-details-branch")).textContent).toContain("branch-b");
   await act(async () => pendingA.resolve({ head: "branch-a" }));
   expect(screen.getByTestId("session-details-branch").textContent).toContain("branch-b");
   expect(screen.queryByText("branch-a")).toBeNull();
 });
+
+async function findSessionId(id: string) {
+  const launch = await screen.findByText("Launch settings");
+  if (!launch.closest("details")?.open) fireEvent.click(launch);
+  return screen.findByText(id);
+}

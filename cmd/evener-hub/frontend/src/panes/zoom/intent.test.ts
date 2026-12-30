@@ -55,10 +55,10 @@ test("a live origin scope never renders, readable or spine", () => {
   expect(renderedScopes(scopes(["root"]), "root")).toEqual([]);
 });
 
-test("rendered scopes drop the live origin wherever it sits in the path", () => {
+test("opening from a nested session excludes the origin and all its ancestors", () => {
   expect(renderedScopes(scopes(["root", "child"]), "root")).toEqual(scopes(["child"]));
   expect(renderedScopes(scopes(["root", "child", "grandchild"]), "root")).toEqual(scopes(["child", "grandchild"]));
-  expect(renderedScopes(scopes(["owner", "child", "grandchild"]), "child")).toEqual(scopes(["owner", "grandchild"]));
+  expect(renderedScopes(scopes(["owner", "child", "grandchild"]), "child")).toEqual(scopes(["grandchild"]));
 });
 
 test("the phone renders the selected leaf alone", () => {
@@ -75,9 +75,10 @@ test("the phone keeps only the Return path when the removed origin is the leaf",
   expect(phoneScopes(scopes(["root"]), renderedScopes(scopes(["root"]), "root"))).toEqual([]);
 });
 
-test("a cascade without a live origin renders every scope", () => {
-  expect(renderedScopes(scopes(["root", "child"]), null)).toEqual(scopes(["root", "child"]));
-  expect(renderedScopes(scopes(["root", "child"]), "unrelated")).toEqual(scopes(["root", "child"]));
+test("a detached accordion excludes the root but keeps an unresolved leaf", () => {
+  expect(renderedScopes(scopes(["root", "child"]), null)).toEqual(scopes(["child"]));
+  expect(renderedScopes(scopes(["root", "child"]), "unrelated")).toEqual(scopes(["child"]));
+  expect(renderedScopes(scopes(["leaf"]), null)).toEqual(scopes(["leaf"]));
 });
 
 test("valid intent retains only requested bindings and exact conversation return params", () => {
@@ -284,4 +285,12 @@ test("pop can select an authoritative ancestor absent from the clicked segment",
     ],
   };
   expect(popZoomIntent(deep, "earlier-root", path)).toEqual({ ...deep, ref: "earlier-root", edges: [] });
+});
+
+test("loading the full ancestry keeps the same columns after a nested launch", () => {
+  const visible = scopes(["regression", "boundary", "validation"]);
+  const initial = [...scopes(["review"]), ...visible];
+  expect(renderedScopes(initial, "review")).toEqual(visible);
+  expect(renderedScopes([...scopes(["root"]), ...initial], "review")).toEqual(visible);
+  expect(renderedScopes([...scopes(["root"]), ...initial], "boundary")).toEqual(scopes(["validation"]));
 });

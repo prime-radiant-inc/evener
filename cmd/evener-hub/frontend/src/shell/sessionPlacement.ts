@@ -1,10 +1,12 @@
 import { zoomIntentOf } from "../panes/zoom/intent";
+import { activitySidebarStore } from "./activitybar/activitySidebarStore";
 import { navigate, paneToURL, refParam } from "./routing";
 import {
   cancelCarriedComposerSeat,
   type OpenPaneRecord,
   presentedPanes,
   recordConversationOpenParent,
+  reviewingAgent,
   workspaceStore,
 } from "./workspace";
 
@@ -59,9 +61,11 @@ export function openSessionByRef(ref: string, options: SessionOpenOptions = {}):
   if (url) navigate(url, { ordinary: true });
   if (existing) {
     workspace.focusPane(existing.id);
+    activitySidebarStore.getState().selectOwner(ref);
   } else {
     if (options.topLevel === true) {
-      openTopLevelSession(ref);
+      openTopLevelSession(ref, { focusRoot: true });
+      activitySidebarStore.getState().selectOwner(ref);
     } else {
       workspace.openPane("session", { ref });
     }
@@ -95,7 +99,7 @@ export function focusRoutedSession(ref: string, existing?: OpenPaneRecord): bool
   const workspace = workspaceStore.getState();
   const pane = existing ?? presentedPanes(workspace.panes).find((candidate) => isSessionPaneFor(candidate, ref));
   if (pane) {
-    workspace.focusPane(pane.id);
+    if (!reviewingAgent(pane)) workspace.focusPane(pane.id);
     return true;
   }
   const main = cascadeMainForRef(ref);
@@ -126,7 +130,7 @@ function cascadeMainCoversRef(ref: string): boolean {
 }
 
 // Reusable session-placement helpers shared by AppShell and contextual callers.
-export function openTopLevelSession(ref: string): void {
+export function openTopLevelSession(ref: string, options?: { focusRoot: boolean }): void {
   if (cascadeMainCoversRef(ref)) {
     const workspace = workspaceStore.getState();
     // The duplicate contract of replacePrimary's matching arm, with the
@@ -143,7 +147,7 @@ export function openTopLevelSession(ref: string): void {
     }
     return;
   }
-  workspaceStore.getState().replacePrimary("session", { ref });
+  workspaceStore.getState().replacePrimary("session", { ref }, options);
 }
 
 // Keeps a nested session out of main by putting the owner in main and the

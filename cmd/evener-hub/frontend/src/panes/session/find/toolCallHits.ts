@@ -11,8 +11,21 @@
 //     screen is shown by ToolCallItem's excerpt. A descriptor that bounds a
 //     long text can name the mounted subset with bodyPreviewTexts; the full
 //     text stays searchable, and a hit outside the preview keeps its excerpt.
-import { type ItemModel, parseAnsiLines, textMatchesFind } from "@evener/appwire-client";
-import { defaultToolBody, defaultToolBodyTexts, toolRendererFor } from "../transcript/toolRenderers";
+
+import {
+  type ItemModel,
+  type TranscriptDisplayConfigV1,
+  type TurnModel,
+  textMatchesFind,
+} from "@evener/appwire-client";
+import { fileCallOutcome } from "../transcript/fileCallOutcome";
+import { defaultToolBody, defaultToolBodyTexts, outputAsShown, toolRendererFor } from "../transcript/toolRenderers";
+
+// Even with intent off, a call without a separate summary needs its identifying line.
+export function hidesToolIntent(summary: string, config?: TranscriptDisplayConfigV1): boolean {
+  const content = config?.content;
+  return summary.trim() !== "" && content?.kind === "custom" && content.toolCalls && !content.toolIntent;
+}
 
 export interface ToolCallTexts {
   /** The row's intent line: always on screen, empty where it shows none. */
@@ -31,6 +44,8 @@ export interface ToolCallContext {
   /** The intent line ToolCallItem paints (displayedIntentOf), read by that
    * renderer's own rule - a delegate's clipped brief included. */
   readonly intent?: string;
+  readonly config?: TranscriptDisplayConfigV1;
+  readonly turn?: TurnModel;
   /** The session's working directory: a shell summary reads at it. */
   readonly cwd?: string;
 }
@@ -43,15 +58,6 @@ export const FIND_EXCERPT_MAX_CHARS = 400;
  * summary() returns text. Both the renderer and Find read this one rule. */
 export function displayedSummaryOf(item: ItemModel, summary: string): string {
   return item.toolName === "delegate" ? "" : summary;
-}
-
-/** Tool output as a reader sees it: terminal control codes interpreted away,
- * so words split by a colour change still read as one phrase. */
-function outputAsShown(text: string): string {
-  if (!text.includes("\u001b")) return text;
-  return parseAnsiLines(text)
-    .map((line) => line.map((run) => run.text).join(""))
-    .join("\n");
 }
 
 /** The texts one tool call shows, or null where its descriptor suppresses the
@@ -82,9 +88,11 @@ export function toolCallTexts(item: ItemModel, context: ToolCallContext = {}): T
   } else if (output !== "") {
     body.push(outputAsShown(output));
   }
-  const summary = displayedSummaryOf(item, descriptor.summary(item, { cwd: context.cwd }));
+  const summary =
+    fileCallOutcome(item, context.turn, context.cwd)?.summary ??
+    displayedSummaryOf(item, descriptor.summary(item, { cwd: context.cwd }));
   return {
-    intent: context.intent ?? "",
+    intent: hidesToolIntent(summary, context.config) ? "" : (context.intent ?? ""),
     summary,
     body,
     ...(descriptor.bodyPreviewTexts === undefined ? {} : { visibleBody }),

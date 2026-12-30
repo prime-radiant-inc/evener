@@ -83,3 +83,30 @@
   font-family: var(--font-mono);
   overflow-wrap: anywhere;
 }
+
+.list [data-harness] > button {
+  border: none;
+  padding: 9px 4px;
+}
+.list [data-kind] {
+  border: 0;
+}
+.list [data-kind="status"]:not([data-launch-available]) {
+  padding-inline-start: 0;
+  color: var(--ink-mid);
+}
+.list [data-harness-name] {
+  font-size: var(--font-size-body);
+  font-weight: 600;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.list [data-harness] button > span:has([data-harness-name]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+}
+.list [data-harness] button > span:has([data-harness-name]) + span {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

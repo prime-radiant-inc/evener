@@ -23,6 +23,7 @@ import {
   structuredResultNote,
   structuredRowLabel,
   structuredValueText,
+  watchDisplay,
 } from "../transcript/messages/notificationText";
 import { markdownAsRead } from "./messageText";
 
@@ -152,7 +153,7 @@ export function notificationCardsFor(item: ItemModel, version: number): readonly
     cards.push({
       notification,
       index,
-      shown: [...headTexts(notification), ...bodyTexts(notification)],
+      shown: [...headTexts(watchDisplay(notification)), ...bodyTexts(notification)],
       // A job or watch card keeps its verbatim frame inspectable behind one
       // disclosure; a delegate report is fully extracted into the fields
       // above, so it renders no raw disclosure to search.

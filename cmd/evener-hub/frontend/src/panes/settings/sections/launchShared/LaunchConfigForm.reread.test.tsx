@@ -166,7 +166,7 @@ test("Save still emits the user's draft after a conflicting re-read", async () =
     </>,
   );
 
-  await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+  await user.click(screen.getByTestId("save-defaults"));
   expect(onSave).toHaveBeenCalledTimes(1);
   expect(onSave.mock.calls[0]?.[0]).toEqual({ agent: "typed-on-beta" });
 });

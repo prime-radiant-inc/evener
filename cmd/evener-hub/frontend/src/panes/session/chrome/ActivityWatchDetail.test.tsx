@@ -463,6 +463,20 @@ test("labels an output target only from its exact physical source despite duplic
   expect(screen.getByTestId("watch-facts").textContent).not.toContain("Parent build");
 });
 
+test("Overview uses its agent name only for that agent’s own watch", () => {
+  const child = { ...hydrateThread(activityThread("local:child"), "local:child", 1000), name: "Round sales tax" };
+  threadsStore.setState({ threads: new Map([[child.ref, child]]) });
+  const value = row();
+  value.watch.receiverRef = child.ref;
+  const detail = (ref: string) => (
+    <ActivityWatchDetail row={value} now={NOW} viewing={{ ref, delegateName: "round-up" }} underSummary />
+  );
+  const view = render(detail(child.ref));
+  expect(screen.getByText("Notifies round-up")).toBeTruthy();
+  view.rerender(detail("local:sibling"));
+  expect(screen.getByText("Notifies Round sales tax")).toBeTruthy();
+});
+
 test("recipient names follow renames without subscribing to unrelated thread data", () => {
   const parent = { ...hydrateThread(activityThread("local:parent"), "local:parent", 1000), name: "Review results" };
   threadsStore.setState({ threads: new Map([[parent.ref, parent]]) });

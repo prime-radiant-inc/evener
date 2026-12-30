@@ -2,15 +2,18 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -54,7 +57,6 @@ func factsOf(s *Session) constructionFacts {
 			"clock":              jm.clock != nil,
 			"now":                jm.now != nil,
 			"delegateController": jm.delegateController == s.delegateController,
-			"retirementOwner":    jm.retirementOwner == s,
 		},
 	}
 }
@@ -82,6 +84,30 @@ func TestNewSessionAndRestoreAgreeOnSharedConstruction(t *testing.T) {
 			t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
 		}
 		t.Cleanup(restored.Close)
+		for _, s := range []*Session{fresh, restored} {
+			// The controller attaches after both constructors wire the manager.
+			c := retirementEvidenceController(t, s)
+			claim, state, err := c.TryClaim(true)
+			if err != nil || claim == nil {
+				t.Fatalf("claim %s: %+v, %v", s.ID(), state, err)
+			}
+			request := watch.Request{Target: watch.Caller, Source: "self", Events: []string{"communicate"}}
+			if _, err := s.jobManager.configureWatch(request); !errors.Is(err, ErrRetirementUnavailable) {
+				t.Fatalf("watch behind claim on %s: %v", s.ID(), err)
+			}
+			if err := c.Abort(claim, ""); err != nil {
+				t.Fatal(err)
+			}
+			registered, err := s.jobManager.configureWatch(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			requireSessionActivityInvalidation(t, s.Events(), s.ID(), s.ID(), appwire.SessionActivityResourceWatches)
+			if _, err := s.jobManager.clearWatchByID(registered.WatchID); err != nil {
+				t.Fatal(err)
+			}
+			assertRetirementEvidenceEligible(t, c)
+		}
 		return factsOf(fresh), factsOf(restored)
 	}
 

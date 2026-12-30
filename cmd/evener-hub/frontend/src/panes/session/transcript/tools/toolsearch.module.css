@@ -1,0 +1,10 @@
+.names {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+.details { composes: details from "./toolDetails.module.css"; }

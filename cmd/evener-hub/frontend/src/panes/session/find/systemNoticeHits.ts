@@ -11,18 +11,13 @@ import {
   isQuietYield,
   MEMORY_CONTEXT_EVENT_KIND,
   systemEventWords,
-  type TranscriptDisplayConfigV1,
   type TurnModel,
   type WarningWords,
   warningWords,
 } from "@evener/appwire-client";
 import { roundTimingsHeadline, roundTimingsSummary } from "../transcript/messages/roundTimingsView";
-import {
-  isCompactHookFailure,
-  isRoundTimingsItem,
-  isScaffoldItem,
-  noticeText,
-} from "../transcript/messages/systemGrouping";
+import { isRoundTimingsItem, isScaffoldItem, noticeText } from "../transcript/messages/systemGrouping";
+import { isHookFailure } from "../transcript/transcriptVisibility";
 import { FAILURE_FALLBACK_LABEL, failureText } from "../transcript/turnFailure";
 import { markdownAsRead } from "./messageText";
 
@@ -57,14 +52,9 @@ export function warningTexts(item: ItemModel): readonly string[] {
  * them. Memory refreshes belong to their own slice; a failure, an attention
  * warning, a scaffold, a round-timings headline and a quiet line each read
  * exactly what their renderer paints. */
-export function systemMessageTexts(
-  item: ItemModel,
-  turn: TurnModel | undefined,
-  config: TranscriptDisplayConfigV1,
-  version: number,
-): readonly string[] {
+export function systemMessageTexts(item: ItemModel, turn: TurnModel | undefined, version: number): readonly string[] {
   if (item.eventKind === MEMORY_CONTEXT_EVENT_KIND) return [];
-  if (isErrorEvent(item) || isCompactHookFailure(item, config.advanced.hookExits)) {
+  if (isErrorEvent(item) || isHookFailure(item)) {
     const text = turn === undefined ? undefined : failureText(item, turn);
     return [text ?? FAILURE_FALLBACK_LABEL];
   }

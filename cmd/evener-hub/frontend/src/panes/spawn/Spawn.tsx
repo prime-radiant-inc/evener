@@ -59,6 +59,7 @@ import { useExtensionsStore } from "../../stores/extensions";
 import { withLaunchConfig } from "../../stores/launchConfig";
 import { selectDisplaySources, selectSources } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
+import { prefsStore, usePrefsStore } from "../../stores/prefs";
 import { createSecureUUID } from "../../stores/secureUUID";
 import {
   Button,
@@ -276,7 +277,6 @@ const CLASS = {
   promptIntro: requireClass(styles.promptIntro, "spawn.module.css", "promptIntro"),
   promptHeading: requireClass(styles.promptHeading, "spawn.module.css", "promptHeading"),
   promptAnchor: requireClass(styles.promptAnchor, "spawn.module.css", "promptAnchor"),
-  submitLabel: requireClass(styles.submitLabel, "spawn.module.css", "submitLabel"),
 };
 
 function splitDirectoryPath(path: string): [string, string] | null {
@@ -691,6 +691,7 @@ function SpawnForm({
   } = useConnectProviderDialogChunk();
 
   const [prompt] = useDraftField(draft, "prompt");
+  const enterToSend = usePrefsStore((s) => s.enterToSend);
   const [skillNames] = useDraftField(draft, "skillNames");
   const [commandNames] = useDraftField(draft, "commandNames");
   const [mentions] = useDraftField(draft, "mentions");
@@ -1245,6 +1246,7 @@ function SpawnForm({
     items: fileItems,
     open: fileOpen,
     showLoader: fileShowLoader,
+    waitingForRows: filePending,
     truncated: fileTruncated,
     activeIndex: fileActiveIndex,
     activeId: fileActiveId,
@@ -2374,6 +2376,7 @@ function SpawnForm({
     if (!hasDirectory) return "Choose a folder";
     if (resolveStatus === "ready") return effectiveAccess?.label ?? (effectiveSandbox || "inherited");
     if (resolveStatus === "error") return "Unresolved";
+    if (!cwd.trim()) return accessModeForSandbox(sandboxOverride ?? "")?.label ?? (sandboxOverride || "Default");
     return "Resolving…";
   }
   function accessRowNote(): string {
@@ -2390,6 +2393,7 @@ function SpawnForm({
     }
     if (resolveStatus === "error")
       return "Effective access is unresolved because launch settings could not be resolved.";
+    if (!cwd.trim()) return "Choose a folder to check effective access.";
     return "Effective access is being resolved.";
   }
   const accessState = hasDirectory ? resolveStatus : "no-directory";
@@ -2537,24 +2541,21 @@ function SpawnForm({
   }
 
   function handlePromptKeyDown(event: React.KeyboardEvent<HTMLDivElement>): void {
-    // Inline slash-completion's own keyboard mechanics, ADAPTED for Spawn's
-    // submit model (deliberately NOT a verbatim Composer port - Composer's
-    // Enter sends, Spawn's plain Enter is a newline and only Mod/Ctrl+Enter
-    // submits): ArrowUp/Down move the highlighted option (wrapping at both
-    // ends) OVER the caret rather than moving the caret itself, unmodified Tab
-    // OR unmodified non-composing Enter commits the highlighted option,
-    // Escape dismisses without touching the prompt. Modified Tab (notably
-    // Shift+Tab) falls through for focus navigation. The committing Enter never
-    // steals a submit path - it IS the newline key in Spawn, and
-    // Mod/Ctrl+Enter always falls through to the submit branch below even
-    // with the menu open. Shift+Enter, Alt+Enter, and composing Enter keep
-    // their existing behavior (newline/composition).
+    // Let the IME confirm text and completion menus consume their own keys.
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (handleSlashKeyDown(event) || handleFileKeyDown(event)) return;
-    // ⌘/Ctrl+Enter submits (floor §1.12).
-    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
-      event.preventDefault();
-      void handleSpawn();
+    if (event.key !== "Enter") return;
+    // Only an explicit shortcut or Start can create an empty session.
+    // A file picker waiting for results has no highlighted item to commit.
+    if (!event.metaKey && !event.ctrlKey) {
+      if (event.shiftKey || event.altKey || !prefsStore.getState().enterToSend) return;
+      if (event.repeat || slashOpen || fileOpen || filePending || emptyPrompt) {
+        event.preventDefault();
+        return;
+      }
     }
+    event.preventDefault();
+    void handleSpawn();
   }
 
   function handlePaste(event: React.ClipboardEvent<HTMLDivElement>): void {
@@ -3238,9 +3239,11 @@ function SpawnForm({
   const advancedSummary = nativeSettings
     ? advancedSummaryLabel(Object.keys(advancedOverrides).length, manager, customHarnessLabel)
     : customHarnessLabel;
+  const emptyPrompt = prompt.trim() === "" && attachments.items.length === 0;
+  const startShortcut =
+    enterToSend && !emptyPrompt && !slashOpen && !fileOpen && !filePending ? ["Enter"] : ["Mod", "Enter"];
   const startTooltip =
-    startBlockedReason ??
-    `${prompt.trim() === "" && attachments.items.length === 0 ? "Start an empty session" : "Start session"} · ${chordLabel(["Mod", "Enter"])}`;
+    startBlockedReason ?? `${emptyPrompt ? "Start an empty session" : "Start session"} · ${chordLabel(startShortcut)}`;
   return (
     <PaneScaffold mobileTitle="New session" scaffoldMarker="spawn">
       <div className={CLASS.form}>
@@ -3291,7 +3294,7 @@ function SpawnForm({
         )}
 
         <div className={CLASS.promptIntro} data-testid="spawn-prompt-intro">
-          <h2 className={CLASS.promptHeading}>What's next?</h2>
+          <h2 className={CLASS.promptHeading}>New session</h2>
         </div>
 
         {providerRequired && (
@@ -3300,7 +3303,7 @@ function SpawnForm({
             action={
               <>
                 {providerSetupIsLocal && (
-                  <Button variant="secondary" onClick={openProviderSetup}>
+                  <Button variant="primary" onClick={openProviderSetup}>
                     Connect provider
                   </Button>
                 )}
@@ -3311,7 +3314,7 @@ function SpawnForm({
             }
           >
             {providerSetupIsLocal
-              ? "Connect a provider to use a model. Sign in or add an API key here."
+              ? "Sign in to a provider or add an API key to start a session."
               : `No provider is configured on ${remoteSourceLabel}. Configure one on that host to use a model.`}
           </InlineNotice>
         )}
@@ -3426,7 +3429,7 @@ function SpawnForm({
                     setSlashToken(null);
                     setFileToken(null);
                   }}
-                  placeholder="How can I help? Tell me what needs doing. The more descriptive, the better."
+                  placeholder="Describe the task. Use @ for files or / for commands."
                   aria-label="Prompt"
                   // The PromptCard around it draws the one border this field
                   // needs and owns the focus ring - without this the field drew
@@ -3451,7 +3454,7 @@ function SpawnForm({
                     <AttachControl inputRef={fileInputRef} testId="spawn-attach" />
                     <ComposerModelSlot
                       state={modelTriggerState}
-                      label={modelTriggerLabel}
+                      label={modelTriggerLabel === "(default)" ? "Model" : modelTriggerLabel}
                       value={draftModel}
                       loadCatalog={loadCatalog}
                       refreshKey={modelListRevision}
@@ -3510,22 +3513,22 @@ function SpawnForm({
               }
               actions={
                 <Tooltip label={startTooltip}>
-                  <Button
-                    variant="primary"
-                    size="xs"
-                    data-testid="spawn-submit"
-                    data-compact-action={busy ? undefined : ""}
-                    aria-label="Start"
-                    icon={busy ? undefined : <SendIcon />}
-                    onClick={() => void handleSpawn()}
-                    disabled={startBlocked}
-                  >
-                    {busy ? (
+                  {busy ? (
+                    <Button variant="primary" size="xs" data-testid="spawn-submit" aria-label="Start" disabled>
                       <StartingLoader startedAt={busyStartedAt ?? Date.now()} />
-                    ) : (
-                      <span className={CLASS.submitLabel}>Start</span>
-                    )}
-                  </Button>
+                    </Button>
+                  ) : (
+                    <IconButton
+                      variant="primary"
+                      size="xs"
+                      data-testid="spawn-submit"
+                      data-compact-action=""
+                      label="Start"
+                      icon={<SendIcon />}
+                      onClick={() => void handleSpawn()}
+                      disabled={startBlocked}
+                    />
+                  )}
                 </Tooltip>
               }
             />
@@ -3938,14 +3941,16 @@ function SpawnForm({
                 sandboxOverride ? { ...resolvedDefaults, sandbox: undefined } : (resolvedDefaults ?? undefined)
               }
             >
-              <FormRow label="Harness" htmlFor="spawn-harness">
-                <Select
-                  id="spawn-harness"
-                  value={harness || "evener"}
-                  onChange={(e) => chooseHarness(draft, e.target.value)}
-                  options={harnessOptions}
-                />
-              </FormRow>
+              <div className={CLASS.desktopOnly}>
+                <FormRow label="Harness" htmlFor="spawn-harness">
+                  <Select
+                    id="spawn-harness"
+                    value={harness || "evener"}
+                    onChange={(e) => chooseHarness(draft, e.target.value)}
+                    options={harnessOptions}
+                  />
+                </FormRow>
+              </div>
               {usesEvenerModels && providerInstancesSettled && providerSetup.instances.length > 0 && (
                 <SessionInstanceList
                   instances={providerSetup.instances}

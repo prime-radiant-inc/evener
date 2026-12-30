@@ -95,10 +95,11 @@
    * yield there without the popup's own measurement ever deciding what it
    * measures - a class that changed the padding would make the width it is
    * keyed on flip every pass. */
-  padding: var(--space-2) var(--menu-row-inline-pad, var(--space-3));
+  min-height: var(--choice-height);
+  padding: 6px var(--menu-row-inline-pad, var(--choice-pad));
   border-radius: var(--radius-control);
   font-family: var(--font-sans);
-  font-size: var(--font-size-ui);
+  font-size: var(--choice-size);
   color: var(--ink-hi);
   cursor: pointer;
   white-space: nowrap;
@@ -170,4 +171,27 @@
 :global(body[data-iphone-glass]) .separator {
   margin-inline: var(--menu-row-inline-pad);
   border-color: var(--glass-edge);
+}
+
+.item:has(.itemIcon) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.itemIcon {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--ink-mid);
+}
+
+.item[data-danger=true]:not([aria-disabled]),
+.item[data-danger=true]:not([aria-disabled]) .itemIcon {
+  color: var(--danger-ink);
+}
+@media (max-width: 899px), (any-pointer: coarse) {
+  .item:has(.itemIcon) {
+    min-width: min(13rem, 85dvw);
+
+  }
 }

@@ -18,7 +18,6 @@ import {
 } from "../../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests } from "../../../stores/threads";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
-import { conversationContextIncludes } from "./openTranscript";
 import { TranscriptBody } from "./TranscriptBody";
 import { seedCurrentDelegate } from "./tools/currentDelegate.testFixture";
 import { currentDelegate, resetSubagentModuleStoreForTests } from "./tools/subagentModuleStore";
@@ -922,16 +921,13 @@ test("post-Clear workspace resolves finished delegate card and controls under re
   const directOpen = directTrigger?.parentElement?.querySelector("button");
   if (!directOpen) throw new Error("expected inline open control for post-Clear direct delegate");
   fireEvent.click(directOpen);
-  const directPane = workspaceStore
-    .getState()
-    .panes.find(
-      (pane) => pane.type === "session" && (pane.params as { ref?: string }).ref === "local:child-after-clear",
-    );
-  if (!directPane) throw new Error("expected direct child session pane");
+  const directPane = workspaceStore.getState().panes.find((pane) => pane.type === "sessionZoom");
+  expect(directPane).toMatchObject({
+    slot: "secondary",
+    params: { edges: [{ ownerRef: workspaceRef, childRef: "local:child-after-clear", delegateId: directDelegateId }] },
+  });
   expect(workspaceStore.getState().mainPane()?.id).toBe(mainId);
-  expect(workspaceStore.getState().focusedPaneId).toBe(directPane.id);
-  expect(conversationOpenParentRef(directPane)).toBe(workspaceRef);
-  expect(conversationContextIncludes(conversationOpenParentRef(directPane) ?? "", workspaceRef)).toBe(true);
+  expect(workspaceStore.getState().focusedPaneId).toBe(directPane?.id);
 
   // Nested delegates preserve their actual parent ref rather than rewriting it
   // to the workspace routing ref.
@@ -939,13 +935,15 @@ test("post-Clear workspace resolves finished delegate card and controls under re
   const nestedOpen = nestedTrigger?.parentElement?.querySelector("button");
   if (!nestedOpen) throw new Error("expected inline open control for post-Clear nested delegate");
   fireEvent.click(nestedOpen);
-  const nestedPane = workspaceStore
-    .getState()
-    .panes.find(
-      (pane) => pane.type === "session" && (pane.params as { ref?: string }).ref === "local:grandchild-after-clear",
-    );
-  if (!nestedPane) throw new Error("expected nested child session pane");
-  expect(conversationOpenParentRef(nestedPane)).toBe("local:child-after-clear");
+  expect(workspaceStore.getState().panes.find((pane) => pane.type === "sessionZoom")).toMatchObject({
+    slot: "secondary",
+    params: {
+      edges: [
+        { ownerRef: workspaceRef, childRef: "local:child-after-clear", delegateId: directDelegateId },
+        { ownerRef: "local:child-after-clear", childRef: "local:grandchild-after-clear", delegateId: nestedDelegateId },
+      ],
+    },
+  });
 });
 
 test("find_session_transcripts query summary resolves inline delegate control beyond page 1", async () => {

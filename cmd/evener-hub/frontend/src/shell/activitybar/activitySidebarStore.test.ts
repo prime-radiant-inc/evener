@@ -674,3 +674,51 @@ test("reset cancels pending persistence and blocked storage leaves current ancho
     vi.useRealTimers();
   }
 });
+
+test("explicit agent selection restores the visited tab without closing the inspector", () => {
+  const store = activitySidebarStore;
+  store.getState().openFor("local:leaf", "jobs");
+  store.getState().close();
+  store.getState().openFor("local:root", "agents");
+  store.getState().selectOwner("local:leaf");
+  expect(store.getState()).toMatchObject({ ref: "local:leaf", open: true, tab: "jobs" });
+  store.getState().selectOwner("local:root");
+  expect(store.getState()).toMatchObject({ ref: "local:root", open: true, tab: "agents" });
+  store.getState().retarget("local:unrelated", false, false);
+  expect(store.getState()).toMatchObject({ ref: "local:unrelated", open: false, tab: "about" });
+});
+
+test("desktop focus changes never take ownership or reopen a dismissed inspector", () => {
+  workspaceStore.setState({
+    panes: [
+      { id: "parent", type: "session", params: { ref: "local:parent" }, slot: "main" },
+      { id: "other", type: "session", params: { ref: "local:other" }, slot: "secondary" },
+    ],
+    focusedPaneId: "parent",
+  });
+  const sidebar = activitySidebarStore.getState();
+  sidebar.openFor("local:parent", "jobs");
+  workspaceStore.getState().focusPane("other");
+  expect(activitySidebarScopeRef()).toBe("local:parent");
+  expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "local:parent", tab: "jobs" });
+  sidebar.openFor("local:other", "tasks");
+  workspaceStore.getState().focusPane("parent");
+  expect(activitySidebarScopeRef()).toBe("local:other");
+  workspaceStore.getState().focusPane("other");
+  sidebar.close();
+  workspaceStore.getState().focusPane("parent");
+  expect(activitySidebarStore.getState()).toMatchObject({ open: false, ref: "local:parent", tab: "jobs" });
+});
+
+test("sibling switches preserve the comparison tab across an intermediate root selection", () => {
+  const sidebar = activitySidebarStore.getState();
+  sidebar.openFor("local:root", "watches");
+  sidebar.openFor("local:first", "tasks");
+  sidebar.switchSibling("local:first", "local:second", () => {
+    sidebar.selectOwner("local:root");
+    sidebar.selectOwner("local:second");
+  });
+  expect(activitySidebarStore.getState()).toMatchObject({ ref: "local:second", tab: "tasks", open: true });
+  sidebar.close();
+  expect(activitySidebarStore.getState().dismissed).toEqual({ ref: "local:second", tab: "tasks" });
+});

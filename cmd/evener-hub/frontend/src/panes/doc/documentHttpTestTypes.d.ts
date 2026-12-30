@@ -3,6 +3,7 @@
 // tree, not substitute implementations. Vitest executes Node's real builtins.
 declare module "node:http" {
   export interface IncomingMessage {
+    method?: string;
     url?: string;
     socket: { destroy(error?: Error): unknown };
   }

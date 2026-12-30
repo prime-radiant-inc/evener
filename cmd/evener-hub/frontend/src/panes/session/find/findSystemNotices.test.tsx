@@ -147,18 +147,40 @@ test("a compact hook failure stays standalone and splits the notices around it",
   expect(group()).toBeNull();
 });
 
-test("a compact hook failure's own words are searched on its standalone row", async () => {
-  const model = modelOf([
-    turn([system("a", "alpha"), system("b", "beta"), hook("f", 1), system("c", "gamma"), system("d", "delta")]),
-  ]);
-  requestFindInSession(REF, { query: "permission denied" });
-  render(<FindRowHarness model={model} config={SHOWN_HOOKS} scope={SCOPE} />);
+test.each(["none", "successful", "all"] as const)(
+  "Find targets the failed hook's own row with %s exits",
+  async (hookExits) => {
+    const config = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }, { systemEvents: true, hookExits });
+    const model = modelOf([
+      turn([system("a", "alpha"), system("b", "beta"), hook("f", 1), system("c", "gamma"), system("d", "delta")]),
+    ]);
+    requestFindInSession(REF, { query: "permission denied" });
+    render(<FindRowHarness model={model} config={config} scope={SCOPE} />);
 
-  await waitFor(() => expect(count()).toBe(1));
-  await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("f"));
-  await waitFor(() => expect(painted("evener-find-current")).toEqual(["permission denied"]));
-  expect(group()).toBeNull();
-});
+    await waitFor(() => expect(count()).toBe(1));
+    await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("f"));
+    await waitFor(() => expect(painted("evener-find-current")).toEqual(["permission denied"]));
+    expect(group()).toBeNull();
+  },
+);
+
+test.each(["rate_limit", "capacity", "Summary rate limited"])(
+  "Find reveals summary warning matches for %s",
+  async (query) => {
+    const model = modelOf([
+      turn([
+        warning("warn", {
+          text: "provider rate_limit HTTP 429",
+          warning: { title: "Summary rate limited", hint: "wait for capacity" },
+        }),
+      ]),
+    ]);
+    requestFindInSession(REF, { query });
+    render(<FindRowHarness model={model} config={SHOWN} scope={SCOPE} />);
+    await waitFor(() => expect(painted("evener-find-current")).toEqual([query]));
+    expect(screen.getByTestId("warning-item").querySelector("details")?.open).toBe(query !== "Summary rate limited");
+  },
+);
 
 test("an attention warning and a turn error stay standalone and split a run", async () => {
   const attention = system("w", "disk full", {
@@ -246,29 +268,35 @@ test("an approval decision matches its words without landing on the timestamp", 
       approved: true,
       tool: "write_file",
       kind: "file_tool",
-      deniedPath: "/tmp/secret",
+      deniedPath: "/tmp/very-long-hidden-directory-for-invoices/secret",
     },
   };
   const model = modelOf([
     turn([
-      system("d", "Allowed: write /tmp/secret", {
+      system("d", "Allowed: write /tmp/very-long-hidden-directory-for-invoices/secret", {
         eventKind: "approval_decision",
         raw,
         startedAt: "2026-08-25T18:00:00.000Z",
       }),
     ]),
   ]);
-  requestFindInSession(REF, { query: "secret" });
+  requestFindInSession(REF, { query: "hidden-directory" });
   render(<FindRowHarness model={model} config={SHOWN} scope={SCOPE} />);
 
   await waitFor(() => expect(count()).toBe(1));
   await waitFor(() => expect(currentAnchor()?.getAttribute("data-view-anchor-id")).toBe("d"));
   await waitFor(() => {
-    expect(currentAnchor()?.querySelector("[data-message-body]")?.textContent).toBe("Allowed: write /tmp/secret");
-    expect(painted("evener-find-current")).toEqual(["secret"]);
+    expect(currentAnchor()?.querySelector("[data-message-body]")?.textContent).toBe(
+      "Allowed: write /tmp/very-long-hidden-directory-for-invoices/secret",
+    );
+    expect(currentAnchor()?.querySelector("button")?.getAttribute("aria-expanded")).toBe("true");
+    expect(painted("evener-find-current")).toEqual(["hidden-directory"]);
   });
 
-  const stamp = currentAnchor()?.textContent?.replace("Allowed: write /tmp/secret", "").trim() ?? "";
+  const stamp =
+    currentAnchor()
+      ?.textContent?.replace("Allowed: write /tmp/very-long-hidden-directory-for-invoices/secret", "")
+      .trim() ?? "";
   expect(stamp).not.toBe("");
   act(() => requestFindInSession(REF, { query: stamp }));
   await waitFor(() => expect(bar().getAttribute("data-find-status")).toBe("none"));

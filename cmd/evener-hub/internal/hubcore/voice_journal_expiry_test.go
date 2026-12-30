@@ -29,13 +29,7 @@ func voiceJournalExpiredOwner(t *testing.T) (*VoiceJournal, string, VoiceBinding
 	if _, err := j.db.ExecContext(ctx, `UPDATE voice_bindings SET record=? WHERE id=?`, raw, owner.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := j.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := NewVoiceJournal(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reopened := reopenVoiceJournal(t, j, root)
 	t.Cleanup(func() { _ = reopened.Close() })
 	return reopened, root, owner, speech
 }
@@ -50,13 +44,7 @@ func TestVoiceJournalExpiredOwnerDoesNotRequireTakeover(t *testing.T) {
 	if err := j.CreateBinding(ctx, next, false); err != nil {
 		t.Fatalf("fresh Arm blocked by expired owner: %v", err)
 	}
-	if err := j.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := NewVoiceJournal(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reopened := reopenVoiceJournal(t, j, root)
 	defer reopened.Close()
 	old, err := reopened.Binding(ctx, owner.ID)
 	if err != nil || old.Active {
@@ -108,13 +96,7 @@ func TestVoiceJournalExpiredOwnerReplacementRollsBackOnInsertFailure(t *testing.
 	if !errors.As(err, &sqliteErr) || sqliteErr.Code() != sqlite3.SQLITE_CONSTRAINT_PRIMARYKEY {
 		t.Fatalf("expected duplicate-ID insertion failure after expiry retirement, got %v", err)
 	}
-	if err := j.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := NewVoiceJournal(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	reopened := reopenVoiceJournal(t, j, root)
 	defer reopened.Close()
 	got, err := reopened.Binding(ctx, owner.ID)
 	if err != nil || !reflect.DeepEqual(got, owner) {

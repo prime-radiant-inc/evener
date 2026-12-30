@@ -819,7 +819,10 @@ scripted providers and the real session tree.
 #### Quiet shell jobs
 
 [One timer per job manager](../../agent/job_long_running_reminder.go)
-covers live shells. To avoid waking an idle agent for every long
+covers live shells. The manager tracks when the goal parked in
+[`job.GoalHold`](../../agent/internal/supervision/job/reminder.go).
+Each run's `job.Reminders` tracks its own silence and goal check-ins.
+To avoid waking an idle agent for every long
 build, Evener measures silence from the latest output or, until
 the first byte, launch. The first reminder falls due after 55
 minutes. The second falls due 55 minutes after the first fires.

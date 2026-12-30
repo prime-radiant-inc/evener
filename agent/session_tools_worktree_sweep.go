@@ -203,7 +203,7 @@ func (s *Session) collectRegisteredLanes(ctx context.Context, run worktree.GitRu
 				// model-facing-only field): the automatic residue sweeps
 				// discard every skip reason, so the probe there is pure cost.
 				if m, ok := worktree.ParseMarker(e.LockReason); ok && m.DelegateID != "" && policy.reclaimStrandedOwnMarker {
-					reason = fmt.Sprintf("locked (%s); %s", e.LockReason, s.delegateLaneOwnerLiveness(m))
+					reason = fmt.Sprintf("locked (%s); %s", e.LockReason, s.worktreeOwnerProbe().Liveness(m))
 				}
 			}
 			skipped = append(skipped, WorktreeSweepEntry{Name: e.Name, Path: e.Path, Reason: reason})

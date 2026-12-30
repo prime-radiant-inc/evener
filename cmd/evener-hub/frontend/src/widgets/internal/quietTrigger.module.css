@@ -12,10 +12,13 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
+  gap: var(--quiet-gap, var(--space-1));
+  justify-content: center;
+  min-width: var(--tap-min, 0px);
+  min-height: max(var(--quiet-min-height, 0px), var(--tap-min, 0px));
   max-width: 100%;
   padding: var(--space-1);
+  padding-inline: var(--quiet-padding-inline, var(--space-1));
   border: none;
   border-radius: var(--radius-pill);
   background: transparent;
@@ -24,7 +27,7 @@
 }
 
 .quietTrigger:hover:not(:disabled):not([data-disabled="true"]) {
-  background: var(--hover-1);
+  background: var(--quiet-hover, var(--hover-1));
 }
 
 /* The focus ring belongs to the trigger's visible face even though focus
@@ -40,8 +43,9 @@
 .quietTrigger:disabled,
 .quietTrigger[data-disabled="true"] {
   cursor: not-allowed;
-  opacity: 0.5;
+  background: var(--surface-inset);
 }
+
 
 /* The current value, ellipsizing rather than widening the trigger. */
 .quietValue {
@@ -50,12 +54,13 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--ink-mid);
-  font-size: var(--font-size-caption);
+  font-size: var(--quiet-font-size, var(--font-size-caption));
 }
 
 .quietChevron {
-  display: inline-flex;
+  display: var(--quiet-chevron, inline-flex);
   align-items: center;
   flex: none;
   color: var(--ink-mid);
 }
+.quietTrigger:is(:disabled, [data-disabled="true"]) .quietChevron { opacity: 0.5; }

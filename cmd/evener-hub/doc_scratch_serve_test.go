@@ -473,19 +473,15 @@ func TestDocFile_DelegateScratchResolvesThroughTheTreeRoot(t *testing.T) {
 	}
 }
 
-// A delegate that shares its parent's environment writes into the directory of
-// the session that owns that environment, which its meta records; the doc route
-// resolves the delegate's scratch through that record, still fenced to the
-// owner's directory alone.
-func TestDocFile_SharedEnvDelegateServesTheEnvOwnerScratch(t *testing.T) {
-	t.Parallel()
+func sharedEnvDelegateScratchServer(t *testing.T) (*WebServer, string, string, string) {
+	t.Helper()
 	// The hub serves scratch from the symlink-resolved base, and a session
 	// names its scratch files by that path, so the fixture base is canonical.
 	base := testfs.CanonicalTempDir(t)
 	delegate := hubtest.SessionID(t)
 	treeRoot := hubtest.SessionID(t)
 	envOwner := hubtest.SessionID(t)
-	web, delegateID, ownerScratch, rootScratch := delegateScratchTestServer(t, schema.SessionMeta{
+	return delegateScratchTestServer(t, schema.SessionMeta{
 		ID: delegate, UpdatedAt: time.Now(), OriginalPrompt: "shared-env delegate",
 		EnvInfo:             schema.EnvironmentInfo{WorkingDir: t.TempDir()},
 		ScratchTempDir:      base,
@@ -493,6 +489,15 @@ func TestDocFile_SharedEnvDelegateServesTheEnvOwnerScratch(t *testing.T) {
 		ScratchDirSessionID: envOwner,
 		IsSubagent:          true,
 	}, base, treeRoot, envOwner)
+}
+
+// A delegate that shares its parent's environment writes into the directory of
+// the session that owns that environment, which its meta records; the doc route
+// resolves the delegate's scratch through that record, still fenced to the
+// owner's directory alone.
+func TestDocFile_SharedEnvDelegateServesTheEnvOwnerScratch(t *testing.T) {
+	t.Parallel()
+	web, delegateID, ownerScratch, rootScratch := sharedEnvDelegateScratchServer(t)
 	content := []byte("shared env evidence")
 	target := filepath.Join(ownerScratch, "report.md")
 	if err := os.WriteFile(target, content, 0o644); err != nil {
@@ -642,5 +647,41 @@ func TestSavedPredecessorAnnouncesTheScratchItsRefNowServes(t *testing.T) {
 	}
 	if thread.Evener.ScratchDir != replScratch {
 		t.Fatalf("saved predecessor announced scratch %q, want the ref's current root %q", thread.Evener.ScratchDir, replScratch)
+	}
+}
+
+// corruptSavedMeta breaks the metadata file of an already-indexed session
+// while leaving its transcript, sidecar, and any retained directories intact.
+func corruptSavedMeta(t *testing.T, index *hubcore.PastIndex, session string) {
+	t.Helper()
+	entry, ok := index.FindIndexed(session)
+	if !ok {
+		t.Fatalf("fixture session %q is missing from the past index", session)
+	}
+	if err := os.WriteFile(schema.SessionMetaPath(entry.StateDir, session), []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The scratch root resolves from the indexed session and its recorded
+// identity, so a stopped session whose metadata file cannot be read keeps the
+// directory its tools wrote into.
+func TestScratchDocRootSurvivesAnUnreadableMeta(t *testing.T) {
+	web, _, session, scratch := docScratchTestServer(t)
+	corruptSavedMeta(t, web.cfg.Past, session)
+	if got := sessionScratchRoot(t.Context(), web.cfg, "local:"+session); got != scratch {
+		t.Fatalf("scratch root = %q, want the retained directory %q", got, scratch)
+	}
+}
+
+// A delegate that shares its parent's environment resolves its scratch through
+// the tree and owner identities its meta records; those identity fields are
+// resident row facts, so the owner's directory stays reachable when the
+// delegate's metadata file cannot be read.
+func TestScratchDocRootUsesTheRowsDelegateIdentityWhenMetaIsUnreadable(t *testing.T) {
+	web, delegateID, ownerScratch, _ := sharedEnvDelegateScratchServer(t)
+	corruptSavedMeta(t, web.cfg.Past, delegateID)
+	if got := sessionScratchRoot(t.Context(), web.cfg, "local:"+delegateID); got != ownerScratch {
+		t.Fatalf("delegate scratch root = %q, want the env owner's directory %q", got, ownerScratch)
 	}
 }

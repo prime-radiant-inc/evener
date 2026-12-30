@@ -10,8 +10,8 @@
 // for created_at); notes render in full to NOTE_CLAMP_LINES, disclosure
 // only beyond; no watch id on single-watch surfaces (list rows, inspect
 // summaries, raw disclosures only); status chips only in list rows, where
-// watching vs ended varies per row; clear and terminal catch-up are quiet
-// one-liners — the summary line IS the rendering, expanded body empty.
+// watching vs ended varies per row. Completed watches keep their source
+// in details so long machine identifiers cannot crowd out the outcome.
 
 import type { ItemModel } from "@evener/appwire-client";
 import {
@@ -26,6 +26,7 @@ import {
   humanizeSeconds,
   isRecognizedWatchResult,
   type JsonObject,
+  jobStatusDisplay,
   jobWatchOperation,
   jobWatchSummary,
   normalizeRow,
@@ -42,7 +43,7 @@ import {
 } from "@evener/appwire-client";
 import type { ReactNode } from "react";
 import { useState } from "react";
-import { Button, Card, Chip, Disclosure, EmptyState } from "../../../../widgets";
+import { Button, Chip, Disclosure, EmptyState } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { formatMonthDay } from "../../../../widgets/timestamp/formatAbsoluteTime";
 import { EntityRef } from "../EntityRef";
@@ -751,6 +752,19 @@ function InspectBody({ raw }: { raw: JsonObject }) {
   );
 }
 
+function watchSummary(item: ItemModel): string {
+  const raw = asJsonObject(item.raw);
+  if (!raw || !boolField(raw, "terminal_catchup") || jobWatchOperation(item, raw) !== "create") {
+    return jobWatchSummary(item);
+  }
+  const status = strField(raw, "status");
+  const outcome = status && jobStatusDisplay(status, strField(raw, "reason"));
+  const result = outcome === status ? `Job ${status}` : outcome;
+  const match = conditionSpec(raw, asJsonObject(parseArgs(item.argumentsJSON)))?.outputMatch;
+  const action = boolField(raw, "fired") ? "Triggered" : match ? "No match" : "Did not fire";
+  return status ? `${action} · ${result}` : action;
+}
+
 function JobWatchBody(props: ToolRenderProps) {
   const { item, live } = props;
   const raw = asJsonObject(item.raw);
@@ -763,39 +777,49 @@ function JobWatchBody(props: ToolRenderProps) {
   switch (operation) {
     case "list":
       return (
-        <Card variant="outlined" padding="none" data-testid="job-watch-body">
+        <div data-testid="job-watch-body">
           <ListBody raw={raw} />
-        </Card>
+        </div>
       );
     case "inspect":
       return (
-        <Card variant="outlined" padding="none" data-testid="job-watch-body">
+        <div data-testid="job-watch-body">
           <InspectBody raw={raw} />
-        </Card>
+        </div>
       );
     case "clear":
       return null;
     default: {
-      if (boolField(raw, "terminal_catchup")) return null;
+      if (boolField(raw, "terminal_catchup")) {
+        const source = strField(raw, "source");
+        if (!source) return null;
+        return (
+          <div data-testid="job-watch-body" className={CLASS.section}>
+            {source === "self" ? (
+              "This session"
+            ) : (
+              <>
+                Job <EntityRef id={source} />
+              </>
+            )}
+          </div>
+        );
+      }
       const timer = timerSpec(raw);
       if (timer && !timer.note) return null;
-      // A recognized create with only a source has no sentence to render —
-      // the summary ("Watch this session") IS the rendering. Returning null
-      // here instead of an empty bordered card (CreateBody also returns null
-      // for this shape, but the wrapper would still draw the card chrome
-      // around nothing — combined RoboRev review).
+      // A source alone needs only the summary, with no empty disclosure.
       if (!timer && !conditionSpec(raw, asJsonObject(parseArgs(item.argumentsJSON)))) return null;
       return (
-        <Card variant="outlined" padding="none" data-testid="job-watch-body">
+        <div data-testid="job-watch-body">
           <CreateBody raw={raw} item={item} />
-        </Card>
+        </div>
       );
     }
   }
 }
 
 // jobWatchHasBody mirrors JobWatchBody's null conditions exactly: clear
-// results and terminal catch-ups are summary-only (the summary line IS the
+// results and catch-ups without a source are summary-only (the summary line IS the
 // rendering), as are noteless timers and sourceless-condition creates.
 // ToolCallItem consults this to withhold the disclosure control that would
 // otherwise open to nothing.
@@ -805,7 +829,7 @@ function jobWatchHasBody(item: ItemModel): boolean {
   const operation = jobWatchOperation(item, raw);
   if (operation === "clear") return false;
   if (operation === "list" || operation === "inspect") return true;
-  if (boolField(raw, "terminal_catchup")) return false;
+  if (boolField(raw, "terminal_catchup")) return Boolean(strField(raw, "source"));
   const timer = timerSpec(raw);
   if (timer && !timer.note) return false;
   if (!timer && !conditionSpec(raw, asJsonObject(parseArgs(item.argumentsJSON)))) return false;
@@ -819,7 +843,7 @@ registerToolRenderer({
   // standing condition, inventory) — it always stands on its own line,
   // like every other job descriptor after #947.
   fold: "never",
-  summary: jobWatchSummary,
+  summary: watchSummary,
   body: JobWatchBody,
   hasBody: jobWatchHasBody,
 });

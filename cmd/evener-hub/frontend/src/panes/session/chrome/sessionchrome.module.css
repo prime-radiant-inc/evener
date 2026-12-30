@@ -112,3 +112,11 @@
     flex: none;
   }
 }
+
+/* Give the two pickers and context ring the spare space beside the menu
+ * when a phone draft has both Steer and Send. The targets remain 44px. */
+@container (max-width: 399px) {
+  .inline.inlineRung:has([data-effort-control]) {
+    gap: var(--space-half);
+  }
+}

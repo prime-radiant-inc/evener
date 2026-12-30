@@ -154,7 +154,7 @@ beforeEach(() => {
   // test would be the one the eviction sweep (scheduled by the workspace
   // reset above) races against the fresh mount to reclaim, and whichever
   // lands last decides whether this test's edits find a record at all.
-  // Each test starts with none (TopNotesPanel.test.tsx does the same).
+  // Each test starts with none.
   resetHumanNoteDrafts();
   resetToastStoreForTests();
 });

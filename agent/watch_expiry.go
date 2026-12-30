@@ -293,7 +293,7 @@ func restartCancelledCallbackWatchAttentionID(receiverSessionID string, cancelle
 		origins = append(origins, watch.WatchID+"@"+watch.Generation)
 	}
 	slices.Sort(origins)
-	return watchSendAttentionPrefix + "restart_cancelled_callback_watches:" + receiverSessionID + ":" + shorthash.Sum([]byte(strings.Join(origins, "\n")))
+	return watchpkg.SendAttentionPrefix + "restart_cancelled_callback_watches:" + receiverSessionID + ":" + shorthash.Sum([]byte(strings.Join(origins, "\n")))
 }
 
 // watchFrameOrigin identifies the watch config a durable watch-send frame came

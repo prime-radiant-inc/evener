@@ -9,7 +9,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-2) 0;
+  min-width: 0;
 }
 
 /* The footer: aggregate sentence, meter, and the whole-list affordance. */

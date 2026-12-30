@@ -4,9 +4,8 @@
 // the shared quota-wait words while a model call waits out a usage limit
 // (answering first, outside any quiet gate), "rate limited — attempt 9/11 —
 // retrying in 60s — 14m on this call" while the
-// daemon is retrying a model call, or "Waiting on N subagents" while the
-// session's subagents are still running (design brief principle 6: a wait
-// explained is not a stall). That decision is driven
+// daemon is retrying a model call. Running children suppress silence warnings.
+// The display decision is driven
 // purely by describeLiveness (see liveness.ts); this component's own job is
 // sourcing its live inputs: `now` (Session.tsx's own useNowTick value,
 // already plumbed there for Cadence, so this never starts a second clock -

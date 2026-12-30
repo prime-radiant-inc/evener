@@ -164,6 +164,9 @@ export function ModelCatalogPanel({
   // aria-selected option - so the marker goes on the first occurrence only.
   const currentKey = useMemo(() => picks.find((row) => row.option.qualified === value)?.key, [picks, value]);
   const listShown = !loading && error === null;
+  // Long diagnostics can contain whole transport traces. Keep disclosure
+  // controls outside the listbox so arrow keys only navigate real choices.
+  const diagnostics = rows.flatMap((row) => (row.kind === "unavailable" && row.text.length > 72 ? [row] : []));
   const text = typed ?? value;
 
   // The sheet variant opens already scrolled to the current value, matching
@@ -281,6 +284,7 @@ export function ModelCatalogPanel({
               );
             }
             if (row.kind === "unavailable") {
+              if (diagnostics.includes(row)) return null;
               return (
                 <li key={row.key} role="presentation" className={CLASS.unavailable}>
                   {row.text}
@@ -337,6 +341,16 @@ export function ModelCatalogPanel({
             );
           })}
         </Listbox>
+      )}
+      {listShown && diagnostics.length > 0 && (
+        <div className={styles.diagnostics}>
+          {diagnostics.map((row) => (
+            <details key={row.key}>
+              <summary>{row.text.split(" — ")[0]} unavailable</summary>
+              <p>{row.text}</p>
+            </details>
+          ))}
+        </div>
       )}
     </div>
   );

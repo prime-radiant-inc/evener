@@ -87,6 +87,11 @@ func (fx fixture) encode(t testing.TB) (header []byte, lines [][]byte) {
 func writeFixture(t testing.TB, fx fixture) string {
 	t.Helper()
 	header, lines := fx.encode(t)
+	return writeEncodedFixture(t, header, lines)
+}
+
+func writeEncodedFixture(t testing.TB, header []byte, lines [][]byte) string {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
 	if err := os.WriteFile(path, append(header, bytes.Join(lines, nil)...), 0o600); err != nil {
 		t.Fatal(err)

@@ -467,6 +467,41 @@ describe("per-model summary rows and drill-in editor", () => {
     expect(fake.calls.some((c) => c.method === "evener/instance/modelEdit")).toBe(false);
   });
 
+  test("model errors block saving, and corrections clear both field and server errors", async () => {
+    const user = userEvent.setup();
+    const fake = new FakeClient("ready");
+    fake.on("evener/instance/modelEdit", () => {
+      throw new Error("Rejected alias target");
+    });
+    connectionStore.getState().connect(fake);
+    credentialsStore.setState({ instances: [entry()], availableProviders: [], listingFromPreviousConnection: false });
+    render(<InstanceSheet name="work" {...handlers()} />);
+    await user.click(screen.getByRole("button", { name: "+ Add custom model" }));
+    await user.type(await screen.findByLabelText("Model ID"), "custom-1");
+    const save = screen.getByRole("button", { name: "Save" }) as HTMLButtonElement;
+    const alias = screen.getByLabelText("Alias of");
+    await user.type(alias, "custom-1");
+    expect(save.disabled).toBe(true);
+    expect(screen.getByRole("alert").textContent).toContain("own alias");
+    await user.clear(alias);
+    await user.selectOptions(screen.getByLabelText("Default effort"), "high");
+    await user.click(screen.getByRole("button", { name: "low" }));
+    expect(save.disabled).toBe(true);
+    await user.click(screen.getByRole("button", { name: "high" }));
+    expect(save.disabled).toBe(false);
+    await user.selectOptions(screen.getByLabelText("Reasoning"), "false");
+    expect(save.disabled).toBe(false);
+    await user.selectOptions(screen.getByLabelText("Reasoning"), "true");
+    expect(save.disabled).toBe(false);
+    expect((screen.getByLabelText("Default effort") as HTMLSelectElement).value).toBe("high");
+    await user.type(alias, "missing");
+    await user.click(save);
+    await waitFor(() => expect(document.querySelector('[data-reason="save-failed"]')).toBeTruthy());
+    expect(toastKinds()).not.toContain("error");
+    await user.clear(alias);
+    expect(document.querySelector('[data-reason="save-failed"]')).toBeNull();
+  });
+
   test("create mode escapes an empty effort draft through the same Reset", async () => {
     const user = userEvent.setup();
     const fake = new FakeClient("ready");

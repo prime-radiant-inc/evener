@@ -137,7 +137,7 @@ export function HoverCard({ label, children, focusTarget, longPressEnabled, bloc
         // The lifted long press swallows exactly one click in the capture phase;
         // any other tap is the trigger's own and takes the card down with it.
         if (longPress.consumeClick(event)) return;
-        if (visible && touchInput()) dismiss();
+        dismiss();
       }}
       onContextMenu={(event) => {
         // The finger hold belongs to the card. A mouse keeps its own menu.

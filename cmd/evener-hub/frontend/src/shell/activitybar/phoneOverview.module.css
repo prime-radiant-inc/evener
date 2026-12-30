@@ -1,0 +1,10 @@
+.head {
+  composes: destinationHeader from "../../styles/surface.module.css";
+  --header-safe-top: env(safe-area-inset-top, 0px);
+  flex: none;
+}
+
+.head > button {
+  min-width: 44px;
+  min-height: 44px;
+}

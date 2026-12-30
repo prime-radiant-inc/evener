@@ -94,3 +94,27 @@ test("popping a reader disposes that handle and a later drill creates a fresh ha
   expect(returned).not.toBe(child);
   expect(returned.alive).toBe(true);
 });
+
+test("switching sessions keeps just the page coordinates with a scrolled-back capture", () => {
+  const pane: OpenPaneRecord = { id: "review", type: "session", params: { ref: "root" }, slot: "main" };
+  workspaceStore.setState({ panes: [pane] });
+  const lifetime = conversationPaneLifetime(pane);
+  const view = retainedTranscriptReadView(lifetime, "root", "session");
+  const range = {
+    cacheKey: "root",
+    epoch: 1,
+    incarnation: "incarnation",
+    first: { entry: 4, item: 0 },
+    last: { entry: 45, item: 2, sub: 1 },
+  };
+  view.setRange(range);
+  view.setCapture({ anchorId: "first", anchorOffset: -12, normalizedOffset: 0.1, followingBottom: false });
+  view.dispose();
+  const reopened = retainedTranscriptReadView(lifetime, "root", "session");
+  expect(reopened.getRange()).toEqual(range);
+  expect(reopened.getReaderPage()).toBeUndefined();
+  expect(reopened.getCapture()?.anchorId).toBe("first");
+  reopened.setCapture({ followingBottom: true, anchorOffset: 0, normalizedOffset: 1 });
+  reopened.dispose();
+  expect(retainedTranscriptReadView(lifetime, "root", "session").getRange()).toBeUndefined();
+});

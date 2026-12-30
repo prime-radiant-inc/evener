@@ -117,6 +117,10 @@ func (c *delegateTreeController) sessionAncestryLocked(sessionID string) []strin
 	return chain
 }
 
+func (s *Session) emitWatchActivity(ctx context.Context, receiver string) bool {
+	return s.emitSessionActivityChangedBounded(ctx, receiver, appwire.SessionActivityResourceWatches)
+}
+
 func (jm *jobManager) noteWatchActivity(receiver string) {
 	if receiver == "" {
 		receiver = jm.sessionID
@@ -145,11 +149,11 @@ func (jm *jobManager) publishWatchActivity() {
 // already correctly bounded. Undelivered invalidations are simply not published;
 // the receiver's next ordinary event publishes them, exactly as before.
 func (jm *jobManager) publishWatchActivityContext(ctx context.Context) {
-	if jm == nil || jm.retirementOwner == nil {
+	if jm == nil || jm.emitWatchActivity == nil {
 		return
 	}
 	for receiver := range jm.takeWatchActivity() {
-		if !jm.retirementOwner.emitSessionActivityChangedBounded(ctx, receiver, appwire.SessionActivityResourceWatches) {
+		if !jm.emitWatchActivity(ctx, receiver) {
 			// The bounded send expired with the receiver's invalidation still
 			// in it. Dropping it here is permanent: the set was cleared before
 			// the sends, so the next ordinary flush would see nothing pending

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/model/replay"
 
 	"primeradiant.com/evener/agent/events"
@@ -102,7 +103,7 @@ func (c *delegateTreeController) BeginSteerPersistence(actor delegateActor, dele
 		delegateID: delegateID,
 		lease:      live.binding.Lease(),
 		runtime:    live.binding.Runtime(),
-		entryID:    newQueueEntryID(),
+		entryID:    delivery.NewQueueEntryID(),
 		author:     c.transcriptActorAuthorLocked(actor),
 	}
 	c.steeringClaims[claim.token] = claim

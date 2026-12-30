@@ -55,8 +55,8 @@ test("every kind draws a distinct, non-empty drawing", () => {
 
 // The mapping is the design decision here; the drawing machinery is not. A
 // transposition (file <-> transcript, job <-> send, alert <-> shield) still
-// renders distinct drawings, so each kind's glyph is pinned by name. `mark`
-// draws the product mark instead and so names no lucide glyph.
+// renders distinct drawings, so each kind's glyph is pinned by name. `mark` and `thought`
+// use custom paths.
 const LUCIDE_KIND: Record<ToolIconKind, string | null> = {
   terminal: "terminal",
   file: "file-text",
@@ -76,7 +76,7 @@ const LUCIDE_KIND: Record<ToolIconKind, string | null> = {
   fold: "chevrons-down-up",
   person: "user",
   wrench: "wrench",
-  thought: "lightbulb",
+  thought: null,
   check: "check",
   cross: "x",
   alert: "triangle-alert",

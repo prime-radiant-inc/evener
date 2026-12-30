@@ -9,7 +9,7 @@
    * nowrap makes the label's min-content its full width, which a flex parent
    * then cannot shrink below (min-width:auto) - the label always fits. */
   white-space: nowrap;
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius-control);
   border: 1px solid transparent;
   font-family: var(--font-sans);
   font-weight: var(--font-weight-medium);
@@ -86,11 +86,7 @@
   font-size: var(--font-size-ui);
 }
 
-/* --- variants ------------------------------------------------------
- * danger is the one variant allowlisted (src/styles/token-contract.test.ts)
- * to reach for --danger directly - a destructive action is exactly the
- * "genuine semantic state" that allowlist exists for.
- */
+/* --- variants ------------------------------------------------------ */
 
 .primary {
   /* The one primary action on a surface wears the brand accent, with the
@@ -134,6 +130,15 @@
   color: var(--quiet-ink, var(--ink-hi));
 }
 
+.quiet:is([data-overview-toggle], [data-rail-toggle])[aria-pressed="true"] {
+  color: var(--accent-ink);
+}
+
+.quiet[aria-current="page"] {
+  background: var(--accent-bg);
+  color: var(--accent-ink);
+}
+
 .quiet:hover:not(:disabled):not([aria-disabled="true"]) {
   background: var(--quiet-hover, var(--hover-1));
 }
@@ -147,12 +152,12 @@
 }
 
 .danger {
-  background: var(--danger);
-  color: var(--surface-0);
+  background: var(--danger-fill);
+  color: var(--on-danger);
 }
 
 .danger:hover:not(:disabled):not([aria-disabled="true"]) {
-  background: color-mix(in oklab, var(--danger) 78%, var(--ink-hi));
+  background: color-mix(in oklab, var(--danger-fill) 78%, var(--ink-hi));
 }
 
 /* A destructive action that is NOT the primary one on its row (the composer's
@@ -161,7 +166,7 @@
  * attention. The tinted hover/focus surface is where the fill shows up. */
 .dangerQuiet {
   background: transparent;
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 .dangerQuiet:hover:not(:disabled):not([aria-disabled="true"]) {
@@ -243,9 +248,7 @@
 /* Tap floor (2026-07-30-mobile-session-layout-design.md, decision 4):
  * min-height, not height - the desktop heights above stay the desktop sizing
  * rule and this only ever grows them to the 44px --tap-min declared in
- * tokens.css for phones and coarse pointers. xs is deliberately included:
- * the composer's Stop/Send/Steer verb cluster uses it, and those are exactly
- * the buttons a thumb must hit. */
+ * tokens.css for phones and coarse pointers. */
 @media (max-width: 899px), (any-pointer: coarse) {
   .xs {
     min-height: var(--tap-min);
@@ -256,25 +259,28 @@
   .md {
     min-height: var(--tap-min);
   }
-  @container (max-width: 559px) {
-    .button[data-compact-action] {
-      min-width: var(--tap-min);
-    }
-  }
 }
 
-/* Reserve the painted glyph width beside the label, including at touch size. */
-.button[data-compact-action] > .icon {
-  width: max-content;
-  grid-template-columns: auto;
+/* Shared prompt actions occupy a fixed slot when the verb changes. */
+.button[data-compact-action] {
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius-pill);
   flex: none;
 }
 
-/* Where the composer hides the label, give Send, Stop and Start the same
- * circular slot for both pointer and touch input. */
+.button[data-compact-action] > .icon {
+  width: auto;
+  height: auto;
+}
+
 @container (max-width: 559px) {
   .button[data-compact-action] {
-    aspect-ratio: 1;
-    padding-inline: 0;
+    width: 44px;
+    height: 44px;
+  }
+  .button[data-compact-action] > .icon svg {
+    width: 20px;
+    height: 20px;
   }
 }

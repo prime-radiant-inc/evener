@@ -23,6 +23,19 @@
 // this menu can act on.
 
 import type { NavigationSessionSummary } from "@evener/appwire-client";
+import Archive from "lucide-react/icons/archive";
+import ArchiveRestore from "lucide-react/icons/archive-restore";
+import Octagon from "lucide-react/icons/octagon";
+import OctagonX from "lucide-react/icons/octagon-x";
+import PanelRight from "lucide-react/icons/panel-right";
+import PencilLine from "lucide-react/icons/pencil-line";
+import Pin from "lucide-react/icons/pin";
+import PinOff from "lucide-react/icons/pin-off";
+import Power from "lucide-react/icons/power";
+import Search from "lucide-react/icons/search";
+import SlidersHorizontal from "lucide-react/icons/sliders-horizontal";
+import SteeringWheel from "lucide-react/icons/steering-wheel";
+import Trash2 from "lucide-react/icons/trash-2";
 import { type ChangeEvent, useEffect, useState } from "react";
 import { Button, ConfirmDialog, Dialog, FormRow, Input, Menu, type MenuEntry } from "../../widgets";
 import { PinSectionPicker } from "../rail/PinSectionPicker";
@@ -151,20 +164,27 @@ export function SessionMenu({
     ? [
         {
           id: "overview",
+          icon: <PanelRight size={16} />,
           label: checked(overviewLabel ?? "Overview", overviewOpen),
           onSelect: actions.onOpenOverview,
         },
       ]
     : [];
   if (onFind) {
-    inspectionItems.push({ id: "find", label: "Find in session…", onSelect: onFind });
+    inspectionItems.push({ id: "find", icon: <Search size={16} />, label: "Find in session…", onSelect: onFind });
   }
   if (onOpenVerbosity) {
-    inspectionItems.push({ id: "verbosity", label: "Verbosity…", onSelect: onOpenVerbosity });
+    inspectionItems.push({
+      id: "verbosity",
+      icon: <SlidersHorizontal size={16} />,
+      label: "Conversation display…",
+      onSelect: onOpenVerbosity,
+    });
   }
   const organizeItems: MenuEntry[] = [
     {
       id: "rename",
+      icon: <PencilLine size={16} />,
       label: "Rename",
       disabled: !canRename,
       onSelect: () => {
@@ -176,10 +196,16 @@ export function SessionMenu({
   if (organizationEligible) {
     organizeItems.push(
       session?.pin_section_id
-        ? { id: "unpin", label: "Unpin", onSelect: () => void actions.onUnpin().catch(() => undefined) }
-        : { id: "pin", label: "Pin this session…", onSelect: () => setPickerOpen(true) },
+        ? {
+            id: "unpin",
+            icon: <PinOff size={16} />,
+            label: "Unpin",
+            onSelect: () => void actions.onUnpin().catch(() => undefined),
+          }
+        : { id: "pin", icon: <Pin size={16} />, label: "Pin this session…", onSelect: () => setPickerOpen(true) },
       {
         id: "archive",
+        icon: session?.tier === "archived" ? <ArchiveRestore size={16} /> : <Archive size={16} />,
         label: session?.tier === "archived" ? "Unarchive" : "Archive",
         onSelect: () => void actions.onToggleArchive().catch(() => undefined),
       },
@@ -188,16 +214,29 @@ export function SessionMenu({
   const destructiveItems: MenuEntry[] = [
     {
       id: "shutdown",
+      icon: <Power size={16} />,
       label: "Shut down",
       disabled: !canShutdown,
       onSelect: () => setShutdownOpen(true),
     },
   ];
   if (actions.onForceStop) {
-    destructiveItems.push({ id: "force-stop", label: "Force shutdown…", onSelect: () => setForceStopOpen(true) });
+    destructiveItems.push({
+      id: "force-stop",
+      icon: <OctagonX size={16} />,
+      danger: true,
+      label: "Force shutdown…",
+      onSelect: () => setForceStopOpen(true),
+    });
   }
   if (deleteEligible && stopped) {
-    destructiveItems.push({ id: "delete", label: "Delete…", onSelect: () => setDeleteOpen(true) });
+    destructiveItems.push({
+      id: "delete",
+      icon: <Trash2 size={16} />,
+      danger: true,
+      label: "Delete…",
+      onSelect: () => setDeleteOpen(true),
+    });
   }
   // The turn verbs' own group, leading the menu (the header comment says
   // why). Rendered only when the caller offered one; its separator goes with
@@ -206,6 +245,8 @@ export function SessionMenu({
   if (turnVerbs?.stop) {
     turnItems.push({
       id: "turn-stop",
+      icon: <Octagon size={16} />,
+      danger: true,
       label: "Stop",
       disabled: turnVerbs.stop.disabled,
       onSelect: turnVerbs.stop.onSelect,
@@ -214,6 +255,7 @@ export function SessionMenu({
   if (turnVerbs?.steer) {
     turnItems.push({
       id: "turn-steer",
+      icon: <SteeringWheel size={16} />,
       label: "Steer",
       disabled: turnVerbs.steer.disabled,
       onSelect: turnVerbs.steer.onSelect,

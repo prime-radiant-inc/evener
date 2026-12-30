@@ -363,6 +363,9 @@ func TestDocDownloadRouteRemoteHeadAndEmptyFile(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HEAD download: %v", err)
 	}
+	if !imageShaRegexp.MatchString(headResp.Header.Get("X-Doc-Version")) {
+		t.Fatal("remote HEAD omitted the opaque file version")
+	}
 	if headResp.StatusCode != http.StatusOK || headResp.ContentLength != int64(len(content)) || len(headBody) != 0 {
 		t.Fatalf("HEAD status=%d Content-Length=%d body=%d, want 200, %d and no bytes", headResp.StatusCode, headResp.ContentLength, len(headBody), len(content))
 	}

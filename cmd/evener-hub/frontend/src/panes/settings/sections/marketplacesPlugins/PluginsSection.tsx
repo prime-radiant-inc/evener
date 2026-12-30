@@ -399,7 +399,9 @@ export function PluginsSection({
           fill
           value={filterQuery}
           onChange={(event) => setFilterQuery(event.target.value)}
-          placeholder="Filter plugins and marketplaces…"
+          aria-label="Filter plugins and marketplaces"
+          placeholder="Filter…"
+          type="search"
         />
         <Button variant="quiet" size="sm" onClick={onOpenAdd}>
           + Add marketplace

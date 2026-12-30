@@ -78,7 +78,15 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 	}
 
 	retryTree := newDelegateShellTree(t)
-	retryRec := createDelegateShell(t, retryTree.childJM, "retry direct owner arm")
+	retryTree.child.sessionCtx = t.Context()
+	run, err := retryTree.childJM.newDelayedShell(shellArgs{Command: "true", Description: "retry direct owner arm"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := retryTree.childJM.commitDelayedShell(run); err != nil {
+		t.Fatal(err)
+	}
+	jobID := run.rec.JobID
 	injected := errors.New("injected stable shell arm failure")
 	faulted := false
 	retryTree.child.cfg.testOnly.delegateAttentionArmFault = func() error {
@@ -89,27 +97,43 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 		return injected
 	}
 	code := 0
-	if err := retryTree.childJM.finalize(retryRec.JobID, jobstore.StatusCompleted, "exit_zero", &code); !errors.Is(err, injected) {
+	if err := retryTree.childJM.finalize(jobID, jobstore.StatusCompleted, "exit_zero", &code); !errors.Is(err, injected) {
 		t.Fatalf("first shell finalization error = %v, want %v", err, injected)
 	}
-	retryStored := loadStableShellRecord(t, retryTree.childJM, retryRec.JobID)
-	if retryStored.NotifyState != jobstore.NotifyPending {
-		t.Fatalf("failed shell arm notify state = %q, want pending", retryStored.NotifyState)
+	pendingRecord := loadStableShellRecord(t, retryTree.childJM, jobID)
+	if pendingRecord.NotifyState != jobstore.NotifyPending || pendingRecord.TerminalGen == "" {
+		t.Fatalf("failed shell arm = %+v, want pending with a terminal generation", pendingRecord)
 	}
 	retryTree.childJM.mu.Lock()
-	_, running := retryTree.childJM.running[retryRec.JobID]
+	_, running := retryTree.childJM.running[jobID]
 	retryTree.childJM.mu.Unlock()
-	if !running {
-		t.Fatal("failed shell arm removed its finalization source")
+	retryTree.child.laneEvidenceMu.Lock()
+	jobs := retryTree.child.laneEvidenceJobs
+	retryTree.child.laneEvidenceMu.Unlock()
+	if !running || jobs != 1 {
+		t.Fatalf("failed shell arm: running=%t held jobs=%d, want true/1", running, jobs)
 	}
-	retryTree.child.cfg.testOnly.delegateAttentionReadFold = nil
-	if err := retryTree.childJM.finalize(retryRec.JobID, jobstore.StatusCompleted, "exit_zero", &code); err != nil {
-		t.Fatalf("retry shell finalization: %v", err)
+	// The ancestor goes away after the owner arms the wake, before the
+	// manager forwards the acknowledgement. The direct owner stays live.
+	retryTree.childJM.testOnlyAfterStableAttentionArm = func(string) {
+		lease := delegateLease{delegateID: "dlg_child", generation: 1}
+		retryTree.childJM.bindDelegateParent(retryTree.controller, lease.delegateID, retryTree.controller.shellAdmission(lease), nil, retryTree.child.stableJobBinding())
 	}
-	retryStored = loadStableShellRecord(t, retryTree.childJM, retryRec.JobID)
-	retryAttentionID := stableShellAttentionID(retryRec.JobID, retryStored.TerminalGen)
-	if retryStored.NotifyState != jobstore.NotifyDelivered || countAttentionEntries(t, transcriptPath(retryTree.controller.stateDir, retryTree.child.ID()), retryAttentionID) != 1 {
-		t.Fatalf("retried shell source = state:%q attention:%d, want delivered/1", retryStored.NotifyState, countAttentionEntries(t, transcriptPath(retryTree.controller.stateDir, retryTree.child.ID()), retryAttentionID))
+	finishDelegateShell(t, retryTree.childJM, jobID)
+	retryStored := loadStableShellRecord(t, retryTree.childJM, jobID)
+	retryAttentionID := stableShellAttentionID(jobID, pendingRecord.TerminalGen)
+	entries := countAttentionEntries(t, transcriptPath(retryTree.controller.stateDir, retryTree.child.ID()), retryAttentionID)
+	if retryStored.NotifyState != jobstore.NotifyDelivered || retryStored.TerminalGen != pendingRecord.TerminalGen || entries != 1 || retryTree.child.peekNotifications() != 0 {
+		t.Fatalf("retried shell = %+v, entries=%d, want one direct delivery of %s", retryStored, entries, retryAttentionID)
+	}
+	if ancestor := loadStableShellRecord(t, retryTree.rootJM, jobID); ancestor.NotifyState != jobstore.NotifyPending {
+		t.Fatalf("detached ancestor got acknowledgement: %+v", ancestor)
+	}
+	retryTree.child.laneEvidenceMu.Lock()
+	jobs, stop := retryTree.child.laneEvidenceJobs, retryTree.child.laneEvidenceStop
+	retryTree.child.laneEvidenceMu.Unlock()
+	if jobs != 0 || stop != nil {
+		t.Fatalf("retried shell: held jobs=%d ticker=%t, want 0/false", jobs, stop != nil)
 	}
 }
 

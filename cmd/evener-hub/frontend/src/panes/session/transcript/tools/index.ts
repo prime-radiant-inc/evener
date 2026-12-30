@@ -34,3 +34,4 @@ import "./worktreeTool";
 import "./compactContext";
 import "./displayHtml";
 import "./runCodeTool";
+import "./toolSearch";

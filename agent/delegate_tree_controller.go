@@ -12,9 +12,9 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/supervision/children"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -43,7 +43,7 @@ type delegateTreeControllerConfig struct {
 	maxRetainedTerminal int
 	now                 func() time.Time
 	newDelegateID       func() string
-	attentionOpen       delegateAttentionWriterOpener
+	attentionOpen       delivery.AttentionWriterOpener
 }
 
 // delegateHoldSample is one reading of a delegate's drain hold, compared to
@@ -165,7 +165,7 @@ type delegateTreeController struct {
 	// reaches the store. Tests inject a chosen append error; nil in
 	// production.
 	appendFault   func([]delegatestore.Event) error
-	attentionOpen delegateAttentionWriterOpener
+	attentionOpen delivery.AttentionWriterOpener
 }
 
 type delegateActor struct {
@@ -465,9 +465,6 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 	if cfg.newDelegateID == nil {
 		cfg.newDelegateID = identifier.MustNewDelegateID
 	}
-	if cfg.attentionOpen == nil {
-		cfg.attentionOpen = transcript.OpenWriterForSession
-	}
 	events, err := cfg.store.Load()
 	if err != nil {
 		return nil, err
@@ -493,7 +490,7 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 		driveLimit:          cfg.driveLimit,
 		maxRetainedTerminal: cfg.maxRetainedTerminal,
 		newDelegateID:       cfg.newDelegateID,
-		attentionOpen:       cfg.attentionOpen,
+		attentionOpen:       cfg.attentionOpen.OrDefault(),
 		reservations:        make(map[uint64]*delegateStartRecord),
 		steeringClaims:      make(map[uint64]*delegateSteeringClaim),
 		modelClaims:         make(map[uint64]*delegateModelRequestClaim),

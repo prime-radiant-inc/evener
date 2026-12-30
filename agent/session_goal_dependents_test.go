@@ -125,7 +125,14 @@ func exhaustSilenceReminders(t *testing.T, sess *Session, jobID string) {
 	if run == nil {
 		t.Fatalf("precondition: job %s is not running", jobID)
 	}
-	run.silentRemindersSent = delivery.LongRunningJobMaxRemindersPerStretch
+	reminders := jm.reminderRunLocked(run)
+	at := run.rec.StartedAt
+	for range delivery.LongRunningJobMaxRemindersPerStretch {
+		at = at.Add(delivery.LongRunningJobSilenceInterval)
+		if !reminders.Fire(at).Fired {
+			t.Fatalf("no reminder for %s at %v", jobID, at)
+		}
+	}
 }
 
 // seedProgressWatch installs an active progress-interval watch on a job, the
@@ -416,35 +423,6 @@ func TestGoalHoldUnwatchedBackgroundJobHolds(t *testing.T) {
 	}
 	if snap := goalSnapshot(t, sess); snap.Iterations != 2 || snap.NoProgressStreak != 1 {
 		t.Fatalf("snapshot after exhausted silence reminders = %+v, want Iterations=2 NoProgressStreak=1", snap)
-	}
-}
-
-// TestGoalHoldForegroundKeptSyncShellDoesNotHold ensures a non-background
-// shell still in jm.running (such as a foreground shell retrying
-// finalizeKeptSync) does not hold the goal, because it arms neither automatic
-// silence reminders nor an owner completion notification.
-func TestGoalHoldForegroundKeptSyncShellDoesNotHold(t *testing.T) {
-	t.Parallel()
-	sess := newGoalMethodSession(t)
-	defer sess.Close()
-	wireKickAndNotify(sess)
-	jm := sess.jobManager
-	jm.mu.Lock()
-	jm.running["job_sync"] = &runningJob{
-		rec: &jobstore.JobRecord{
-			JobID:          "job_sync",
-			Type:           jobstore.JobShell,
-			Status:         jobstore.StatusRunning,
-			Background:     false,
-			OwnerSessionID: sess.ID(),
-			StartedAt:      jm.now(),
-		},
-		done: make(chan struct{}),
-	}
-	jm.mu.Unlock()
-
-	if sess.jobManager.hasSupervisedRunningJobs() {
-		t.Fatal("non-background shell in jm.running must not hold the goal")
 	}
 }
 

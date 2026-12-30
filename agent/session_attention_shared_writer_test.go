@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -30,7 +31,7 @@ func TestColdAttentionAppendWhileSessionWriterOpenKeepsOneSequence(t *testing.T)
 	defer sessionWriter.Close() //nolint:errcheck // assertion fixture
 
 	for _, attentionID := range []string{"shell:one", "shell:two"} {
-		appended, err := appendColdDelegateNotificationDurablyWithOpen(path, sessionID, attentionID, "cold "+attentionID, time.Unix(100, 0), transcript.OpenWriterForSession)
+		appended, err := delivery.AppendColdNotification(path, sessionID, attentionID, "cold "+attentionID, time.Unix(100, 0), transcript.OpenWriterForSession)
 		if err != nil || !appended {
 			t.Fatalf("cold append %s = (%v, %v), want (true, nil)", attentionID, appended, err)
 		}

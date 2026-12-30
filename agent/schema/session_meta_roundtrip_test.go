@@ -2,6 +2,7 @@ package schema
 
 import (
 	"encoding/json"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -210,5 +211,59 @@ func TestSessionMetaFieldsRoundTrip(t *testing.T) {
 				t.Fatalf("rewritten meta = %s, want key %q and %s", persisted, tc.wireKey, tc.wantJSON)
 			}
 		})
+	}
+}
+
+func TestSessionMetaSharedNotesDefaultsEmpty(t *testing.T) {
+	dir := t.TempDir()
+	if err := SaveSessionMeta(dir, SessionMeta{ID: "notesempty1"}); err != nil {
+		t.Fatalf("SaveSessionMeta: %v", err)
+	}
+	got, err := LoadSessionMeta(dir, "notesempty1")
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	if got.HumanNote != "" || got.AgentNote != "" || len(got.SessionURLs) != 0 {
+		t.Fatalf("defaults = %+v", got)
+	}
+}
+
+// TestLoadSessionMetaIgnoresTheRetiredNoProjectPromptsKey pins that a meta
+// written by a build that still had the no_project_prompts setting keeps
+// loading after the setting's removal.
+func TestLoadSessionMetaIgnoresTheRetiredNoProjectPromptsKey(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	id := "retiredkey1"
+	if err := SaveSessionMeta(dir, SessionMeta{ID: id, Config: ConfigSnapshot{NonInteractive: true}}); err != nil {
+		t.Fatalf("SaveSessionMeta: %v", err)
+	}
+	path := SessionMetaPath(dir, id)
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	config, ok := doc["config"].(map[string]any)
+	if !ok {
+		t.Fatalf("meta has no config object: %s", raw)
+	}
+	config["no_project_prompts"] = true
+	edited, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, edited, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	got, err := LoadSessionMeta(dir, id)
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	if !got.Config.NonInteractive {
+		t.Fatalf("config = %+v, want the rest of the meta intact", got.Config)
 	}
 }

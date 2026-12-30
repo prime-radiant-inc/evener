@@ -50,7 +50,6 @@ import {
   useToasts,
 } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
-import { Diagnostics } from "../diagnostics";
 import { useConnectedEffect } from "../useConnectedEffect";
 import { ConnectProviderDialogBoundary, useConnectProviderDialogChunk } from "./ConnectProviderDialogBoundary";
 import styles from "./CredentialsSection.module.css";
@@ -59,6 +58,7 @@ import { ApiKeyDialog, CredentialJsonDialog } from "./instanceDialogs";
 import { DeviceCodeDialog, OAuthRedirectDialog } from "./oauthDialogs";
 import { type OAuthEditor, startOAuthFlow } from "./oauthFlow";
 import { ProviderInstanceGroups } from "./ProviderInstanceGroups";
+import { ProviderWarnings } from "./ProviderWarnings";
 import { confirmListingState, refreshListingAfterMutation } from "./reconcileListing";
 
 const CLASS = {
@@ -561,7 +561,7 @@ export function CredentialsSection(_props: CredentialsSectionProps) {
       {/* Gated on the raw marker rather than staleListingHeld: a warning
           describes the listing that produced it, and that is true even when the
           listing carried no rows to act on. */}
-      {!listingFromPreviousConnection && <Diagnostics diagnostics={diagnostics} />}
+      {!listingFromPreviousConnection && <ProviderWarnings diagnostics={diagnostics} writesRefused={writesRefused} />}
 
       {/* The skeleton is for the state it was written for - nothing to show yet
           - never for a read that is merely in flight. The rows a refresh would

@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { ThemeFlip } from "./ThemeFlip";
+import TypeSpecimen from "./TypeSpecimen";
 
 afterEach(() => {
   cleanup();
@@ -35,4 +36,11 @@ test("explicitly scopes both panes when the gallery is nested under a light root
     .getAllByTestId("content")
     .map((content) => content.closest("[data-theme]")?.getAttribute("data-theme"));
   expect(scopes).toEqual(["dark", "light"]);
+});
+
+// ThemeFlip renders the whole specimen once per theme.
+test("mounts the specimen in both themes", () => {
+  render(<TypeSpecimen />);
+  expect(document.querySelectorAll('[data-theme="light"]')).toHaveLength(1);
+  expect(document.querySelectorAll('[data-theme="dark"]')).toHaveLength(1);
 });

@@ -101,7 +101,7 @@ test("overview mode orders Overview (aria-pressed=true), Sessions top-to-bottom"
   expect(onToggleSessions).toHaveBeenCalledOnce();
 });
 
-test("session mode orders Search, Overview, Sessions top-to-bottom and badges Sessions only when inactive", async () => {
+test("session mode orders Search, Overview, Sessions top-to-bottom and announces attention only when inactive", async () => {
   const user = userEvent.setup();
   const onSearch = vi.fn();
   const onToggleOverview = vi.fn();

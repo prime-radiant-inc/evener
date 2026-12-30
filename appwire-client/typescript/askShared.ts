@@ -115,7 +115,7 @@ const ASK_ANSWER_LINE_RE = /^(\d+)\.\s(?:\[([^\]\r\n]*)\]|\[("(?:\\.|[^"\\])*")\
 // parseAskAnswerLine reads one line of a composed [answers] reply into its
 // number, the header it answers and the text after the arrow, or undefined
 // when the line is not an answer line at all.
-function parseAskAnswerLine(line: string): { ordinal: number; header: string; rest: string } | undefined {
+export function parseAskAnswerLine(line: string): { ordinal: number; header: string; rest: string } | undefined {
   const m = ASK_ANSWER_LINE_RE.exec(line);
   if (!m) return undefined;
   let header = m[2] ?? "";

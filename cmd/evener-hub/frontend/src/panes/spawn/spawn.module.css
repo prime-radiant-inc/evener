@@ -7,9 +7,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
-  padding-top: clamp(var(--space-4), 8vh, var(--space-9));
-  /* The query container for the shared Start word collapse
-   * (styles/sendbutton.module.css): pane width, not viewport width. */
+  padding-top: clamp(var(--space-4), 5vh, var(--space-8));
   container-type: inline-size;
 }
 
@@ -28,10 +26,6 @@
   margin-top: var(--space-4);
 }
 
-.submitLabel {
-  composes: sendWord from "../../styles/sendbutton.module.css";
-}
-
 /* The prompt card's leading cluster - the attach button, then the model
  * trigger, then effort. Deliberately identical to the session composer's own
  * .leading (composer.module.css): the control row is the SAME object on both
@@ -39,6 +33,8 @@
  * it (issue #198). */
 .leading {
   composes: cardLeading from "../../styles/surface.module.css";
+  --effort-separator-display: none;
+  gap: var(--space-2);
 }
 
 /* The card's own model slot: the session composer's ModelSwitchTrigger at
@@ -75,12 +71,13 @@
 }
 
 .promptIntro {
-  display: block;
+  display: grid;
+  gap: var(--space-2);
 }
 
 .promptHeading {
   margin: 0;
-  font-family: var(--font-prose);
+  font-family: var(--font-sans);
   color: var(--ink-hi);
   font-size: var(--font-size-page-title);
   font-weight: var(--font-weight-semibold);
@@ -98,7 +95,7 @@
   justify-content: flex-end;
   gap: var(--space-1);
   color: var(--ink-mid);
-  font-size: var(--font-size-caption);
+  font-size: var(--font-size-activity);
 }
 
 .dirPath {
@@ -159,11 +156,14 @@
 .quietRows {
   display: flex;
   flex-direction: column;
-  border-bottom: 1px solid var(--edge);
+  min-width: 0;
 }
 .quietRow {
   min-width: 0;
-  padding-block: var(--space-half);
+  padding-block: var(--space-1);
+}
+
+.quietRow + .quietRow {
   border-top: 1px solid var(--edge);
 }
 
@@ -208,7 +208,7 @@
 
 .quietSummary strong {
   color: var(--ink-hi);
-  font-size: var(--font-size-ui);
+  font-size: var(--font-size-activity);
   font-weight: var(--font-weight-medium);
 }
 
@@ -217,7 +217,7 @@
   flex: 1 1 12rem;
   min-width: 0;
   color: var(--ink-mid);
-  font-size: var(--font-size-caption);
+  font-size: var(--font-size-activity);
   text-align: right;
 }
 
@@ -253,5 +253,30 @@
 
   .mobileConfig {
     display: block;
+  }
+}
+
+@media (max-width: 899px) {
+  /* The phone stack already labels the new session. */
+  .promptIntro {
+    display: none;
+  }
+}
+
+@media (max-width: 899px) {
+  .mobileConfig + .quietRows {
+    margin-top: calc(-1 * var(--space-4));
+  }
+}
+
+@media (max-width: 899px) and (any-pointer: coarse) {
+  .chordHints {
+    display: none;
+  }
+}
+
+@media (max-width: 899px) {
+  .quietSummaryValue {
+    flex-basis: 8rem;
   }
 }

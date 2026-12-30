@@ -15,7 +15,7 @@ import {
   transcriptDisplayStore,
   useTranscriptDisplayStore,
 } from "../../../stores/transcriptDisplay";
-import { Button, InlineNotice, SegmentedControl, Switch, useToasts } from "../../../widgets";
+import { Button, InlineNotice, SegmentedControl, Switch } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { SectionStatus } from "./sectionStatus";
 import { TranscriptDisplayCard } from "./TranscriptDisplayCard";
@@ -46,7 +46,7 @@ function confirmedFor(
 }
 
 /**
- * Settings -> Transcript display. This section edits hub defaults only; the
+ * Settings -> Conversation display. This section edits hub defaults only; the
  * active browser-local view remains a separate layer and is called out on each
  * card when it is present.
  */
@@ -66,7 +66,6 @@ export function TranscriptSection() {
   const openAtUnreadReplies = usePrefsStore((state) => state.openAtUnreadReplies);
   const [pending, setPending] = useState<PendingSaves>({});
   const saveOperations = useRef<Partial<Record<Layout, number>>>({});
-  const { push } = useToasts();
 
   useEffect(() => {
     initTranscriptDisplay();
@@ -96,9 +95,6 @@ export function TranscriptSection() {
       // this layout. Do not inspect store-wide errors: another layout may be
       // settling concurrently.
       setPending((current) => ({ ...current, [layout]: { state: "idle" } }));
-      // A success toast is deliberately after the request and canonical
-      // response have settled; a draft is never described as saved.
-      push("success", "Settings saved");
     } catch (error) {
       if (saveOperations.current[layout] !== operation) return;
       const currentDraft = transcriptDisplayStore.getState().drafts[layout];
@@ -138,10 +134,8 @@ export function TranscriptSection() {
   }
 
   return (
-    <div className={CLASS.root}>
-      <p className={CLASS.intro}>
-        Transcript display defaults sync to devices paired with this hub. Live transcript choices remain browser-local.
-      </p>
+    <div className={CLASS.root} data-switch-layout="trailing">
+      <p className={CLASS.intro}>Changes to the shared default apply to all devices paired with this hub.</p>
 
       {storageWarning !== null && (
         <InlineNotice tone="danger">Browser-local storage warning: {storageWarning}</InlineNotice>
@@ -192,11 +186,8 @@ export function TranscriptSection() {
       <Switch
         label="Open at unread replies"
         checked={openAtUnreadReplies}
-        onChange={(value) => {
-          prefsStore.getState().setOpenAtUnreadReplies(value);
-          push("success", "Settings saved");
-        }}
-        description="When on, a session opens at the start of the first reply that finished since you last reached the end, instead of the latest message. Saved per-browser."
+        onChange={(value) => prefsStore.getState().setOpenAtUnreadReplies(value)}
+        description="Start at the first new completed reply after your last visit to the end. Saved in this browser."
       />
     </div>
   );

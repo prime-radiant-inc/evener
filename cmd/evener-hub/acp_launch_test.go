@@ -271,15 +271,21 @@ func TestACPSpawnSkipsNativeChecksAndUsesOnlyHostEnvironment(t *testing.T) {
 	}
 }
 
+func listHarnesses(t *testing.T, client *appwire.Client) []appwire.HarnessDescriptor {
+	t.Helper()
+	var result appwire.HarnessListResponse
+	if err := client.Request(t.Context(), appwire.MethodEvenerHarnessesList, appwire.HarnessListParams{}, &result); err != nil {
+		t.Fatal(err)
+	}
+	return result.Data
+}
+
 func TestACPHarnessDiscovery(t *testing.T) {
 	acpTestHost(t)
 	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{}))
 	defer hub.Close()
-	var list appwire.HarnessListResponse
-	if err := dialHubRPCInitialized(t, hub).Request(t.Context(), appwire.MethodEvenerHarnessesList, appwire.HarnessListParams{}, &list); err != nil {
-		t.Fatal(err)
-	}
-	if len(list.Data) != 2 || list.Data[0].ID != "evener" || list.Data[1].ID != "fixture" || list.Data[1].Kind != "acp" || list.Data[1].FileInput {
+	list := listHarnesses(t, dialHubRPCInitialized(t, hub))
+	if len(list) != 2 || list[0].ID != "evener" || list[1].ID != "fixture" || list[1].Kind != "acp" || list[1].FileInput {
 		t.Fatal(list)
 	}
 }
@@ -347,5 +353,50 @@ func TestACPStartMalformedLaunchConfigCarriesNoDiagnostic(t *testing.T) {
 	}
 	if data := decodeWireDiagnosticData(t, err); data.Diagnostic != nil || data.DiagnosticText != "" {
 		t.Fatalf("launch config failure carries a harness diagnostic: %+v", data)
+	}
+}
+
+func TestACPHarnessDiscoveryRecoversAfterRegistryRepair(t *testing.T) {
+	dir := acpTestHost(t)
+	registry := filepath.Join(os.Getenv("XDG_STATE_HOME"), "evener", "acp-harnesses.toml")
+	healthy, err := os.ReadFile(registry)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "private_registry_key"
+	if err := os.WriteFile(registry, []byte(marker+"=1\n"+marker+"=2\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	log := captureHubDiagnostics(t)
+	var got hubcore.SpawnRequest
+	hub := newHubRPCTestServer(t, testWebConfig(t, hubcore.WebConfig{
+		RunDir: t.TempDir(), Spawner: memoryTestSpawner(&got, "th_registry"),
+	}))
+	defer hub.Close()
+	client := dialHubRPCInitialized(t, hub)
+	foreign := appwire.ThreadStartParams{Harness: "fixture", CWD: dir}
+	_, err = appwiretest.ThreadStart(t.Context(), client, foreign)
+	assertWireCode(t, err, appwire.CodeUnavailable)
+	if got.WorkingDir != "" || strings.Contains(err.Error(), marker) {
+		t.Error("refused profile reached the spawner or exposed registry content")
+	}
+	if entries := listHarnesses(t, client); len(entries) != 1 || entries[0].ID != "evener" || entries[0].Kind != "evener" || !entries[0].FileInput {
+		t.Fatalf("usable harnesses: %+v", entries)
+	}
+	if lines := log.recorded(); len(lines) != 1 || strings.Contains(lines[0], marker) {
+		t.Fatalf("expected one redacted owner diagnostic, got %d lines", len(lines))
+	}
+	const model = "openai/gpt-5"
+	if _, err := appwiretest.ThreadStart(t.Context(), client, appwire.ThreadStartParams{Harness: "evener", CWD: dir, Model: model}); err != nil || got.ACPHarness != "" || got.Resolved.Effective.Model != model {
+		t.Fatalf("native spawn: harness=%q model=%q err=%v", got.ACPHarness, got.Resolved.Effective.Model, err)
+	}
+	if err := os.WriteFile(registry, healthy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if entries := listHarnesses(t, client); len(entries) != 2 || entries[0].ID != "evener" || entries[1].ID != foreign.Harness || entries[1].Kind != "acp" {
+		t.Fatalf("repaired harnesses: %+v", entries)
+	}
+	if _, err := appwiretest.ThreadStart(t.Context(), client, foreign); err != nil || got.ACPHarness != foreign.Harness {
+		t.Fatalf("ACP spawn: harness=%q err=%v", got.ACPHarness, err)
 	}
 }

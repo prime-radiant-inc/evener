@@ -18,11 +18,12 @@ import {
   MotionConfig,
   m,
   type Transition,
+  useIsPresent,
   useReducedMotion,
 } from "motion/react";
 import type { ReactNode } from "react";
 
-export { AnimatePresence, animate, m, useReducedMotion };
+export { AnimatePresence, animate, m, useIsPresent, useReducedMotion };
 
 export function MotionProvider({ children }: { children: ReactNode }) {
   return (
@@ -85,9 +86,11 @@ function tokenTransition(
   const key = `${durationToken}|${rawDuration}|${rawEase}`;
   const cached = transitionCache.get(key);
   if (cached) return cached;
-  const ms = rawDuration.endsWith("ms") ? Number.parseFloat(rawDuration) : Number.NaN;
+  // Production CSS minification may turn 240ms into .24s or 0ms into 0s.
+  const time = /^(\d*\.?\d+)(ms|s)$/.exec(rawDuration);
+  const seconds = time ? Number(time[1]) / (time[2] === "ms" ? 1000 : 1) : fallbackSeconds;
   const transition: Transition = {
-    duration: Number.isFinite(ms) ? ms / 1000 : fallbackSeconds,
+    duration: seconds,
     ease: parseEase(rawEase, fallbackEase),
   };
   transitionCache.set(key, transition);

@@ -4,9 +4,8 @@
 // us is waiting out a usage limit that named its reset (the quota level,
 // which answers first and takes no part in the quiet gate), a model call the
 // daemon has told us it is retrying ("rate limited — attempt 9/11 — retrying
-// in 60s", kata 4zn8), and the session's subagents still running ("waiting on
-// N subagents"). All are
-// design brief principle 6: a wait fully explained is not a stall. The retry
+// in 60s", kata 4zn8), and running children. Their count is already
+// available in Agents, so suppress the quiet line. The retry
 // wins when both hold, being the more specific and more directly observed of
 // the two. Driven by gap = now - ThreadModel.lastFrameAt, active, a
 // running-subagents COUNT (LivenessLine.tsx sources it - see there), and
@@ -22,7 +21,7 @@
 import { isStuck, RUNNING_QUIET_AFTER_MS } from "@evener/appwire-client";
 import { passedQuotaResetText, waitingForQuotaText } from "@evener/appwire-client/state/navigation";
 
-export type LivenessLevel = "none" | "quiet" | "stalled" | "waiting" | "retrying" | "quota";
+export type LivenessLevel = "none" | "quiet" | "stalled" | "retrying" | "quota";
 
 export interface LivenessInfo {
   level: LivenessLevel;
@@ -165,20 +164,11 @@ export function formatRetryWait(retry: RetryWait): string {
 }
 
 /**
- * Pluralizes the running-children count for the "waiting" level's text -
- * singular "1 subagent", plural otherwise - matching the design brief
- * mockup's own worked example (liveness indicator: "waiting on 1 subagent").
- */
-export function formatSubagentCount(count: number): string {
-  return count === 1 ? "1 subagent" : `${count} subagents`;
-}
-
-/**
  * The single entry point LivenessLine.tsx renders from: given the gap since
  * the model's last frame, whether the thread is currently "active" (liveness
  * only ever evaluates while active - any other status always reads as level
  * "none", matching the legacy renderer's own gate), and how many of the
- * session's subagents are still running, decides the quiet/stalled/waiting
+ * session's subagents are still running, decides the quiet/stalled
  * level and its display text.
  *
  * A wait explained by running children is not a stall (design brief principle
@@ -246,10 +236,7 @@ export function describeLiveness(
     if (!isStuck(gapMs, runningSubagents)) return { level: "retrying", text: retrying };
     return { level: "stalled", text: `${retrying} — no updates for ${formatExactGap(gapMs)}` };
   }
-  if (runningSubagents > 0) {
-    const waiting = `Waiting on ${formatSubagentCount(runningSubagents)}`;
-    return { level: "waiting", text: waiting };
-  }
+  if (runningSubagents > 0) return { level: "none", text: null };
   if (!isStuck(gapMs, runningSubagents)) return { level: "quiet", text: `Quiet ${formatQuietBucket(gapMs)}` };
   return { level: "stalled", text: `May be stalled — no updates for ${formatExactGap(gapMs)}` };
 }

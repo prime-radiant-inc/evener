@@ -7,9 +7,6 @@
   flex-direction: column;
   justify-content: flex-end;
   gap: var(--space-2);
-  /* The query container for the shared verb-word collapse
-   * (styles/sendbutton.module.css): a docked pane must compact like the phone,
-   * and this box's width comes from PaneScaffold, never its content. */
   container-type: inline-size;
 }
 
@@ -18,10 +15,32 @@
   font-size: var(--font-size-caption);
 }
 
-/* Positions SlashCompletionMenu (an absolutely-positioned child) above the
- * form it wraps, without affecting this element's own layout - see that
- * component's own slashcompletionmenu.module.css header comment for the
- * anchored-float recipe. */
+.queueHint {
+  display: none;
+}
+
+@media (max-width: 899px), (any-pointer: coarse) {
+  .queueHint {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-1) var(--space-3);
+    margin-block-end: var(--space-1);
+    color: var(--ink-mid);
+    font-size: var(--font-size-caption);
+  }
+  .queueHint span {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  .queueHint svg {
+    width: 1em;
+    height: 1em;
+  }
+}
+
+/* Positions the completion menus above the form. */
 .formAnchor {
   position: relative;
 }
@@ -135,29 +154,6 @@
   text-align: center;
 }
 
-.fileExt {
-  font-family: var(--font-mono);
-  font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-semibold);
-  line-height: var(--line-height-ui);
-  color: var(--ink-hi);
-}
-
-.fileName {
-  max-width: 100%;
-  overflow: hidden;
-  font-size: var(--font-size-caption);
-  line-height: var(--line-height-ui);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.fileSize {
-  font-size: var(--font-size-caption);
-  line-height: var(--line-height-ui);
-  color: var(--ink-low);
-}
-
 .filePending {
   width: var(--space-1);
   height: var(--space-1);
@@ -242,39 +238,6 @@
   }
 }
 
-/* Button owns no caller className API, so select the buttons that hold a verb
- * word or Stop's word stack; only those take this floor, whose coarse arm
- * covers the Duo past the phone breakpoint. */
-@media (max-width: 899px), (any-pointer: coarse) {
-  .composer :global(button):has(> .wordLabel),
-  .composer :global(button):has(> .stopLabelStack) {
-    min-width: var(--tap-min);
-  }
-}
-
-.wordLabel {
-  composes: sendWord from "../../../styles/sendbutton.module.css";
-}
-
-.stopLabelStack {
-  composes: sendWord from "../../../styles/sendbutton.module.css";
-}
-
-/* Send's hidden sizing label and Stop's word share one grid area, so the
- * danger/primary wording cannot resize their shared slot. :where() keeps this
- * at zero specificity so the shared 559px hide still wins here. */
-:where(.stopLabelStack) {
-  display: grid;
-}
-
-.stopLabelStack > span {
-  grid-area: 1 / 1;
-}
-
-.stopMeasure {
-  visibility: hidden;
-}
-
 /* The 466pt cover-width session dock keeps its existing controls but gives
  * more of the display back to the transcript. PromptCard owns the matching
  * empty, unfocused card spacing variant. */
@@ -345,4 +308,145 @@
  * the verbs, with the spare space on the Attach side. */
 .leading > .menuSlot {
   margin-inline-start: auto;
+}
+
+/* Keep the session editor distinct from the launch form. The shared
+ * PromptCard still owns its fold, mobile targets and expansion geometry. */
+.composer [data-prompt-card] {
+  /* Concentric with the 34px action, including the 8px inset and border.
+   * Keep this radius when the editor grows to multiple lines. */
+  border-radius: calc(17px + var(--space-2) + 1px);
+  background: var(--paper);
+  border-color:var(--edge);
+  box-shadow:0 1px 4px color-mix(in srgb,var(--ink-hi) 6%,transparent);
+}
+
+.composer [data-prompt-card]:focus-within {
+  outline: none;
+  border-color: color-mix(in oklab, var(--accent) 65%, var(--edge));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+.composer [data-compact-action]:focus-visible {
+  outline: var(--focus-ring);
+}
+
+@media (pointer: fine) and (min-width: 900px) {
+  .composer [data-prompt-card][data-folded="true"] {
+    padding-block: var(--space-2);
+  }
+}
+/* Document attachments reserve a fixed remove target and a second
+   filename line. Image previews keep the original 80px lightbox target. */
+.imageTile:has(.fileTileBody) {
+  max-width: 100%;
+  height: auto;
+  min-height: 54px;
+  flex: 0 1 260px;
+  margin: 0;
+  border: 0;
+  overflow: visible;
+}
+.imageTile .fileTileBody {
+  background: var(--surface-inset);
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-content: center;
+  gap: 2px 6px;
+  text-align: left;
+  padding: 7px 46px 7px 12px;
+}
+.imageTile .filePending {
+  position: absolute;
+  top: 8px;
+  left: 4px;
+}
+.imageTile:has(.fileTileBody) .removeSlot {
+  opacity: 1;
+  top: 50%;
+  right: 2px;
+  transform: translateY(-50%);
+}
+.imageTile:has(.fileTileBody) .removeSlot button {
+  background: none;
+  box-shadow: none;
+  border: none;
+}
+.imageTile:has(.fileTileBody) .removeSlot button:hover {
+  background: var(--hover-1);
+}
+.imageTile:has(.fileTileBody) .removeSlot button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.imageTile .removeSlot button svg {
+  width: 15px;
+  height: 15px;
+}
+.attachments:has(.fileTileBody) {
+  align-items: flex-start;
+  max-height: min(210px, 28dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scroll-padding-block: 3px;
+}
+@media (max-width: 599px) {
+  .imageTile:has(.fileTileBody) {
+    flex-basis: 100%;
+  }
+}
+
+.composer [data-prompt-card][data-folded] .attachSlot {
+  inset-block-start:50%;
+  inset-block-end:auto;
+  transform:translateY(-50%);
+}
+.composer [data-verb="stop"] {
+  --quiet-ink: var(--danger-ink);
+}
+
+.composer [data-verb="steer"] {
+  --quiet-ink: var(--accent-ink);
+}
+
+@media(max-width:899px) {
+  .composer [data-composer]:not([data-iphone-composer]) [data-prompt-card] {
+    border-radius: calc(22px + 6px);
+    padding-inline:6px;
+    @container (max-width: 340px) {
+      padding-inline-start: 0;
+      &:not([data-folded]) .leading {
+        padding-inline-start: var(--tap-min, 24px);
+        column-gap: 0;
+      }
+    }
+    padding-block-end:6px;
+    &::before {background:var(--surface-canvas);}
+    &[data-folded=true] {padding-block:6px;}
+    &:not([data-folded]) .attachSlot {inset-block-end:6px;}
+  }
+}
+
+@media(min-width:900px) and (pointer:fine) {
+  .composer [data-prompt-card]:not([data-folded]) .attachSlot {inset-block-end:13px;}
+  @container (max-width:559px) {
+    .composer [data-prompt-card]:not([data-folded]) .attachSlot {inset-block-end:18px;}
+  }
+}
+@container (max-width:559px) {
+  @media (min-width: 900px) {
+    .composer [data-prompt-card] { border-radius: calc(22px + var(--space-2) + 1px); }
+  }
+}
+
+.workBar {
+  --queue-max: 46%;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+@container (max-width: 559px) {
+  .workBar { flex-wrap: wrap; }
 }

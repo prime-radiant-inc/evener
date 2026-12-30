@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -122,39 +121,6 @@ func TestCovWatchConfigVisibleToSession(t *testing.T) {
 
 	// Non-matching session.
 	if watchConfigVisibleToSession(cfg, "sess2") {
-		t.Fatal("non-matching session should not be visible")
-	}
-}
-
-// TestCovWatchHistoryMatchesReceiver covers watchHistoryMatchesReceiver.
-func TestCovWatchHistoryMatchesReceiver(t *testing.T) {
-	t.Parallel()
-	h := watchHistoryEntry{receiverSessionID: "sess1", receiverDelegateID: "dlg_1"}
-	if !watchHistoryMatchesReceiver(h, "sess1", "dlg_1") {
-		t.Fatal("exact match should be true")
-	}
-	if watchHistoryMatchesReceiver(h, "sess2", "dlg_1") {
-		t.Fatal("session mismatch should be false")
-	}
-}
-
-// TestCovWatchHistoryVisibleToSession covers watchHistoryVisibleToSession.
-func TestCovWatchHistoryVisibleToSession(t *testing.T) {
-	t.Parallel()
-	// Empty receiver → visible to all.
-	h := watchHistoryEntry{}
-	if !watchHistoryVisibleToSession(h, "sess1") {
-		t.Fatal("empty receiver should be visible to all")
-	}
-
-	// Matching session.
-	h = watchHistoryEntry{receiverSessionID: "sess1"}
-	if !watchHistoryVisibleToSession(h, "sess1") {
-		t.Fatal("matching session should be visible")
-	}
-
-	// Non-matching session.
-	if watchHistoryVisibleToSession(h, "sess2") {
 		t.Fatal("non-matching session should not be visible")
 	}
 }
@@ -440,33 +406,3 @@ func TestCovChildFatalRunGated(t *testing.T) {
 }
 
 // ---- session_attention.go pure functions ----
-
-// TestCovDelegateTranscriptPathFromRef covers delegateTranscriptPathFromRef.
-func TestCovDelegateTranscriptPathFromRef(t *testing.T) {
-	t.Parallel()
-	// Valid ref with empty projectID.
-	stateDir := t.TempDir()
-	path, sessionID, err := delegateTranscriptPathFromRef(stateDir, "local:SESS123")
-	if err != nil {
-		t.Fatalf("valid ref: %v", err)
-	}
-	if sessionID != "SESS123" {
-		t.Fatalf("sessionID = %q", sessionID)
-	}
-	wantPath := filepath.Join(stateDir, "sessions", "SESS123.transcript.jsonl")
-	if path != wantPath {
-		t.Fatalf("path = %q, want %q", path, wantPath)
-	}
-
-	// Invalid ref.
-	_, _, err = delegateTranscriptPathFromRef(stateDir, "not-a-ref")
-	if err == nil {
-		t.Fatal("invalid ref should error")
-	}
-
-	// Ref with non-empty projectID → error.
-	_, _, err = delegateTranscriptPathFromRef(stateDir, encodeRef("project1", "SESS123"))
-	if err == nil {
-		t.Fatal("non-empty projectID should error")
-	}
-}

@@ -32,8 +32,7 @@ func Serve(w http.ResponseWriter, r *http.Request, source []byte) {
 	h.Set("Referrer-Policy", "no-referrer")
 	h.Set("Content-Security-Policy", policy+"; frame-ancestors 'self'")
 	h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), display-capture=(), usb=(), serial=(), payment=()")
-	// The author frame inherits this deny-all allowlist; the viewer proves the
-	// inherited enforcement in its temporary child before mounting the snapshot.
+	// Browsers that enforce this allowlist also restrict WebRTC in the author frame.
 	h.Set("Connection-Allowlist", "();report-to=evener-audit")
 	// Only base64 snapshot bytes enter the trusted document. Its script decodes them
 	// into the opaque iframe's srcdoc, never into the viewer's DOM as markup.

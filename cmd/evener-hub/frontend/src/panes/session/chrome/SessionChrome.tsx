@@ -10,7 +10,7 @@
 // The menu is the shared SessionMenu (2026-08-05-unified-session-context-
 // menu-design): rail and non-header placements retain Overview and Find;
 // an ordinary session's composer leaves those to its header. Pane-only
-// Verbosity stays in the menu, followed by Rename, the tree-gated
+// Conversation display stays in the menu, followed by Rename, the tree-gated
 // Pin/Archive/Delete organization group, and Shut down. The composer's row mounts can also lead with the
 // narrow-layout turn verbs (Stop/Steer - SessionMenuProps.turnVerbs): the
 // engaged inline chrome and the phone's collapsed-row menu. The
@@ -319,7 +319,7 @@ export function SessionChrome({
             canShutdown={model.capabilities.shutdown}
             stopped={SHUT_DOWN_STATUSES.has(model.status.type) || isConfirmedCrashedSession(fallbackSession)}
             session={menuSession}
-            showOverview={!headerOwnsInspection}
+            showOverview={!headerOwnsInspection && (isMobile || owningPaneType !== "sessionZoom")}
             overviewOpen={sidebarOpenHere}
             overviewLabel={overviewLabel}
             onOpenVerbosity={() => setVerbosityOpen(true)}

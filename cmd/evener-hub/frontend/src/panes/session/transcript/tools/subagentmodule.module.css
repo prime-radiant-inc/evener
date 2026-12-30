@@ -1,4 +1,4 @@
-/* Rail × Quote card. State hues are a token-contract semantic exception. */
+/* Inline delegate activity. */
 
 .lifecycle {
   display: flex;
@@ -24,30 +24,23 @@
   flex-direction: column;
   min-width: 0;
   max-width: 100%;
-  gap: var(--rhythm-line);
-  padding: var(--space-1) 0 var(--space-1) var(--space-3);
-  border-left: 2px solid var(--edge-strong);
-  border-radius: 0; /* square corners are the design, not an omission */
+  gap: 2px;
 }
 
-.card[data-kind="running"] {
-  border-left-color: var(--alive);
-}
-.card[data-kind="failed"] {
-  border-left-color: var(--danger);
+.preview {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  font-size: var(--font-size-ui);
+  line-height: var(--line-height-ui);
+  color: var(--ink-mid);
 }
 
 .quote {
-  display: block;
   min-width: 0;
-  font-family: var(--font-prose);
-  /* The child's latest words are secondary content below the status line -
-     UI-sized, a step below reading prose. */
-  font-size: var(--font-size-ui);
-  line-height: var(--line-height-body);
-  font-style: italic;
-  color: var(--ink-hi);
   overflow-wrap: anywhere;
+  font-style: normal;
 }
 .card[data-kind="failed"] .quote {
   color: var(--danger-ink);
@@ -56,6 +49,7 @@
   color: var(--ink-mid);
 }
 
+.stats[hidden] { display: none; }
 .stats {
   display: flex;
   min-width: 0;

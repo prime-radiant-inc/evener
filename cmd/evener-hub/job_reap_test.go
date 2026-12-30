@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/execsupport/procgroup"
+	"primeradiant.com/evener/identifier"
 )
 
 // TestReapCrashedSessionJobsVisitsEachCrashedSessionOnce pins the hub's startup
@@ -85,4 +86,51 @@ func TestReapSessionJobsEndsClaimedVendorGroup(t *testing.T) {
 	if reaped := reapSessionJobs(dir, "thread", nil); reaped != 0 {
 		t.Fatalf("spent claim reaped %d groups", reaped)
 	}
+}
+
+func startClaimedVendorSubtree(t *testing.T) (stateDir, parentID, childID string, rootVendor, childVendor *vendorProcess) {
+	t.Helper()
+	if !procgroup.ProcessGroupsSupported {
+		t.Skip("process groups are unsupported on this platform")
+	}
+	stateDir = t.TempDir()
+	parentID = writeACPRoot(t, stateDir, t.TempDir())
+	childID = identifier.MustNewSessionID()
+	writeACPDelegateJournal(t, stateDir, parentID, childID, "dlg-child")
+
+	rootVendor = startVendorGroupTestProcess(t)
+	saveTestVendorGroup(t, stateDir, parentID, rootVendor)
+	childVendor = startVendorGroupTestProcess(t)
+	saveTestVendorGroup(t, stateDir, childID, childVendor)
+	return stateDir, parentID, childID, rootVendor, childVendor
+}
+
+// TestReapSessionJobsReapsOwnedChildVendorGroups pins the strict subtree reap.
+// A departed ACP parent's worker was killed while its delegated child's vendor
+// group still runs; the reap walks the committed child IDs and ends both the
+// root's group and its owned child's group, retiring both claims.
+func TestReapSessionJobsReapsOwnedChildVendorGroups(t *testing.T) {
+	stateDir, parentID, childID, rootVendor, childVendor := startClaimedVendorSubtree(t)
+	reaped := reapSessionJobs(stateDir, parentID, nil)
+	if reaped != 2 {
+		t.Fatalf("departed ACP parent reaped %d vendor group(s), want the root and its owned child", reaped)
+	}
+	requireVendorGroupEnded(t, stateDir, parentID, rootVendor)
+	requireVendorGroupEnded(t, stateDir, childID, childVendor)
+}
+
+// TestReapSessionJobsResumedParentSkipsWholeSubtree pins the single gate. A
+// parent that came back under a new worker owns the whole subtree again: the
+// root skip check must gate the root AND every committed child, so no vendor
+// group in the subtree is signaled here (the new worker reaps what it owns).
+func TestReapSessionJobsResumedParentSkipsWholeSubtree(t *testing.T) {
+	stateDir, parentID, childID, rootVendor, childVendor := startClaimedVendorSubtree(t)
+	reaped := reapSessionJobs(stateDir, parentID, func(sessionID string) bool {
+		return sessionID == parentID
+	})
+	if reaped != 0 {
+		t.Fatalf("resumed parent reaped %d vendor group(s), want none", reaped)
+	}
+	requireVendorGroupLive(t, stateDir, parentID, rootVendor)
+	requireVendorGroupLive(t, stateDir, childID, childVendor)
 }

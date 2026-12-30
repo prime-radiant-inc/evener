@@ -1,56 +1,47 @@
-/* The floating attention control's own chrome. Placement belongs to
- * FlowOverlay's measured stack (live transcript) or session.module.css's
- * dormant attention dock; this file only lays out the trigger row and the
- * independent list panel. */
 .root {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  margin-inline-start: auto;
+  width: fit-content;
   min-width: 0;
   max-width: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent-bg);
   pointer-events: auto;
 }
-
-/* Layout only: the widget's own box is Button's, so a caller-side container
- * sets the compact ceiling. The slot is a one-column flex with stretch, not a
- * plain block: Button is an inline-flex shrink-to-fit box, and stretching the
- * slot hands Button the ceiling; the label clamps to two lines inside it. */
 .nextSlot {
   display: flex;
-  flex-direction: column;
-  align-items: stretch;
   min-width: 0;
-  max-width: min(18rem, 55vw);
 }
-
+.root button {
+  min-width: var(--tap-min, 0px);
+  min-height: max(30px, var(--tap-min, 0px));
+  border-radius: var(--radius-pill);
+  color: var(--accent-ink);
+}
+.root:has(button:hover, button[aria-expanded=true]) {
+  background: var(--selection-bg);
+}
+.root button:hover { background: var(--hover-1); }
 .nextStack {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-1);
-  min-width: 0;
-  text-align: start;
-}
-
-.nextLead {
-  display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
-  flex: none;
-  color: var(--ink-mid);
-  font-size: var(--font-size-caption);
-}
-
-.nextLabel {
   min-width: 0;
-  overflow: hidden;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  white-space: normal;
-  line-height: var(--line-height-ui);
+  gap: var(--space-1);
 }
-
+.nextLead, .nextStack svg { flex: none; }
+.nextLabel {
+  composes: truncate from "../../styles/text.module.css";
+  min-width: 0;
+  max-width: 16ch;
+  color: var(--ink-hi);
+}
+@container (min-width: 560px) {
+  .root { max-width: var(--queue-max, 100%); }
+}
+@media (max-width: 899px) {
+  .root button { min-height: 44px; }
+}
 .list {
   display: flex;
   flex-direction: column;

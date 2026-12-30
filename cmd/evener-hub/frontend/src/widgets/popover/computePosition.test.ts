@@ -84,3 +84,13 @@ describe("transformOriginFor", () => {
     expect(transformOriginFor(trigger, { top: 40, left: 150 })).toBe("right bottom");
   });
 });
+
+test("a composer menu prefers the space above but flips down when necessary", () => {
+  const trigger = { left: 100, right: 140, top: 200, bottom: 240 } as DOMRect;
+  const popup = { width: 120, height: 80 };
+  const viewport = { width: 390, height: 844 };
+  expect(computePopoverPosition(trigger, popup, viewport, true).top).toBe(120 - TRIGGER_GAP);
+  expect(computePopoverPosition(trigger, popup, viewport).top).toBe(240 + TRIGGER_GAP);
+  const nearTop = { ...trigger, top: 8, bottom: 48 } as DOMRect;
+  expect(computePopoverPosition(nearTop, popup, viewport, true).top).toBe(48 + TRIGGER_GAP);
+});

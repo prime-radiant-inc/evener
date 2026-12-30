@@ -57,17 +57,14 @@ async function flushUntil(done: () => boolean, maxTurns = 20): Promise<void> {
 
 const getMutationStorage = installSessionSuite();
 
-test("mounts TopNotesPanel at the top of the session content once hydrated", async () => {
+test("keeps notes out of the hydrated transcript", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => Promise.resolve(readResponse("ref_notes_top")));
 
   renderFocusedSession(fake, "ref_notes_top");
 
-  await waitFor(() => expect(screen.getByTestId("top-notes-panel")).toBeTruthy());
-  // "Top" is DOM order, not just presence: the panel sits above the
-  // transcript area below it in the pane scaffold.
-  const below = screen.getByTestId("empty-state");
-  expect(screen.getByTestId("top-notes-panel").compareDocumentPosition(below)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  await screen.findByTestId("empty-state");
+  expect(screen.queryByTestId("top-notes-panel")).toBeNull();
 });
 
 // A ref stays on "Loading transcript…" forever when thread/read simply never
@@ -103,7 +100,7 @@ test("a loading session shows a skeleton, delays its recovery affordance, and ha
   await flushUntil(() => fake.calls.some((c) => c.method === "thread/read"));
   expect(screen.getByTestId("session-loading-skeleton")).toBeTruthy();
   expect(screen.queryByTestId("session-loading-recovery")).toBeNull();
-  expect(screen.queryByRole("button", { name: "Verbosity" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Conversation display" })).toBeNull();
 
   await act(async () => {
     await vi.advanceTimersByTimeAsync(RECOVERY_HINT_DELAY_MS);
@@ -499,15 +496,15 @@ test("falls back to the navigation location title as the header when no thread n
   await waitFor(() => expect(screen.getByText("Fix the flaky CI job")).toBeTruthy());
 });
 
-test("the desktop pane header offers Find in session without Overview", async () => {
+test("the desktop pane header avoids a duplicate search control", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => readResponse("ref_header_actions"));
 
   renderFocusedSession(fake, "ref_header_actions");
 
   const actions = await screen.findByTestId("pane-actions");
-  await waitFor(() => expect(within(actions).getByRole("button", { name: "Find in session" })).toBeTruthy());
-  expect(within(actions).queryByRole("button", { name: "Overview" })).toBeNull();
+  await waitFor(() => expect(within(actions).getByRole("button", { name: "Show Overview" })).toBeTruthy());
+  expect(within(actions).queryByRole("button", { name: "Find in session" })).toBeNull();
 });
 
 // An empty transcript is two different situations wearing one face, and the

@@ -193,6 +193,7 @@ test("exchange-opening agent message shows the speaker header: name, meta, and a
   const root = screen.getByTestId("agent-message-item");
   expect(root.dataset.opensExchange).toBe("true");
   expect(speakerHeader()).toMatchObject({ named: true, label: "k3", time: STARTED_ISO });
+  expect(screen.getByTitle("Model · k3").textContent).toBe("k3");
   // The avatar is decorative - the header names the speaker in words, so
   // exposing the tile would announce the same fact twice.
   const avatar = within(root).getByTestId("speaker-avatar");
@@ -269,7 +270,7 @@ test("meta with an unparseable startedAt drops the time rather than guessing", (
   expect(speakerHeader()).toEqual({ named: true, label: "k3", time: null, onlyPart: true });
 });
 
-test("continuation fragments render no header, no avatar, no opens-exchange marker", () => {
+test("continuations omit the avatar and byline", () => {
   renderMessage(
     <AgentMessageItem
       item={item({ text: "more work", startedAt: STARTED_AT })}
@@ -338,7 +339,7 @@ test("every fragment renders its prose inside the bubble wrapper, live and settl
   expect(settledBubble.textContent).toContain("x");
 });
 
-test("an opener bubble sits in the column under the speaker header; a continuation bubbles with no header and no avatar", () => {
+test("an opener renders its prose after the speaker header", () => {
   renderMessage(
     <AgentMessageItem item={item({ text: "the reply" })} turn={turn} live={false} opensExchange agentLabel="k3" />,
   );

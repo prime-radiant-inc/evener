@@ -320,6 +320,95 @@ it("definitive unavailable jobs never claim empty or remain a loading promise", 
   expect(screen.queryByRole("button", { name: /retry|repair/i })).toBeNull();
 });
 
+it("keeps the selected agent visible across completion without reopening a manual fold on another update", async () => {
+  const client = activityClient();
+  let done = false;
+  client.on("evener/thread/delegates/list", ({ ref, scope }) => ({
+    context: activityContext(ref),
+    scope: scope ?? "session",
+    delegates: [
+      activityDelegate({ childRef: "remote:parent", delegateId: "parent" }),
+      activityDelegate({
+        ownerRef: "remote:parent",
+        childRef: "remote:leaf",
+        delegateId: "leaf",
+        description: "verify taxes",
+        terminal: done,
+        status: done ? "completed" : "running",
+        lifecycle: done ? "idle" : "running",
+      }),
+    ],
+    page: { complete: true, issues: [] },
+  }));
+  client.on("evener/thread/activity/read", ({ ref, scope }) => ({
+    ...activitySummary(ref, scope),
+    delegates: { known: true, active: done ? 1 : 2, total: 2, completed: done ? 1 : 0, failed: 0 },
+  }));
+  const refresh = () =>
+    act(async () => {
+      client.emitNotification(
+        activityChangedNotification({ ref: activityRef, threadId: "owner" }, ["summary", "delegates"]),
+      );
+      await settleSessionActivityForTests(client, activityRef, "subtree", "delegates");
+    });
+  connectionStore.getState().connect(client);
+  render(<AgentsTab now={NOW} scope={scope()} currentAgent="remote:leaf" />);
+  const selected = () => screen.getByRole("button", { current: true });
+  await waitFor(() => expect(selected()).toBeTruthy());
+  done = true;
+  await refresh();
+  const fold = await screen.findByText("1 inactive subagent");
+  await waitFor(() => expect(fold.closest("details")?.open).toBe(true));
+  expect(selected().closest("details")?.open).toBe(true);
+  fireEvent.click(fold);
+  await refresh();
+  expect(fold.closest("details")?.open).toBe(false);
+});
+
+it("Left and Right move between a finished child and its actual parent heading across active roots", async () => {
+  const client = activityClient();
+  client.on("evener/thread/delegates/list", ({ ref, scope }) => ({
+    context: activityContext(ref),
+    scope: scope ?? "session",
+    delegates: [
+      activityDelegate({ delegateId: "parent", childRef: "remote:parent", description: "First root" }),
+      activityDelegate({ delegateId: "other", childRef: "remote:other", description: "Other root" }),
+      activityDelegate({
+        delegateId: "child",
+        childRef: "remote:child",
+        ownerRef: "remote:parent",
+        parentDelegateId: "parent",
+        description: "Finished child",
+        terminal: true,
+        status: "completed",
+        lifecycle: "idle",
+      }),
+    ],
+    page: { complete: true, issues: [] },
+  }));
+  client.on("evener/thread/activity/read", ({ ref, scope }) => ({
+    ...activitySummary(ref, scope),
+    delegates: { known: true, active: 2, total: 3, completed: 1, failed: 0 },
+  }));
+  connectionStore.getState().connect(client);
+  render(<AgentsTab now={NOW} scope={scope()} />);
+  const history = await waitFor(() => inactiveFold(document.body, 1));
+  fireEvent.click(history.querySelector("summary")!);
+  const branch = history.querySelector("details")!;
+  const heading = branch.querySelector("summary")!;
+  heading.focus();
+  expect(branch.open).toBe(false);
+  fireEvent.keyDown(heading, { key: "ArrowRight" });
+  expect(branch.open).toBe(true);
+  expect(document.activeElement).toBe(heading);
+  const child = within(branch).getByRole("button");
+  child.focus();
+  fireEvent.keyDown(child, { key: "ArrowLeft" });
+  expect(document.activeElement).toBe(heading);
+  fireEvent.keyDown(heading, { key: "ArrowRight" });
+  expect(document.activeElement).toBe(child);
+});
+
 it("inactive subagents disclosure publishes its expansion state and controlled list", async () => {
   const client = activityClient();
   client.on("evener/thread/delegates/list", ({ ref, scope }) => ({

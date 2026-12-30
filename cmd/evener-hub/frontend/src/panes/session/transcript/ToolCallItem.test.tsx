@@ -39,8 +39,8 @@ import { ThinkBlock } from "./messages/ThinkBlock";
 import { ToolCallItem } from "./ToolCallItem";
 import itemStyles from "./toolcallitem.module.css";
 import { registerToolRenderer, type ToolRendererDescriptor, type ToolRenderProps } from "./toolRenderers";
-import { ignoringTurn, itemRendererFor } from "./types";
-import "./tools/shellTool"; // registers the real "shell" descriptor (its exitCode() feeds the inline exit mark)
+import { type ignoringTurn, itemRendererFor } from "./types";
+import "./tools/shellTool"; // registers the real "shell" descriptor
 import "./tools/fsTools"; // registers the real "read_file" (openBesidePath) + grep/list_dir/glob (opt-out)
 import "./tools/editTools"; // registers the real "write_file" (openBesidePath)
 import "./tools/jobTools"; // registers the real "delegate_send" (openTranscriptRef/openTranscriptInline)
@@ -177,7 +177,10 @@ test.each(["running", "completed"])(
 );
 
 test("is memoized ignoring turn identity - a fresh turn object on every streaming delta must not re-render an unrelated settled tool call", () => {
-  expect((ToolCallItem as unknown as { compare: unknown }).compare).toBe(ignoringTurn);
+  const compare = (ToolCallItem as unknown as { compare: typeof ignoringTurn }).compare;
+  const props = { item: item({ toolName: "write_file", status: "completed" }), turn, live: false };
+  expect(compare(props, { ...props, turn: { ...turn, items: [props.item, item({ id: "streaming" })] } })).toBe(true);
+  expect(compare(props, { ...props, live: true })).toBe(false);
 });
 
 const registeredItemRendererRows = [
@@ -976,7 +979,7 @@ test.each(disclosureSessionRows)("%s", (_name, target) => {
   expect(target.isOpen(rows[1]!)).toBe(false);
 });
 
-test("shell: a nonzero exit alone is NOT failed - it shows the inline exit mark and stays collapsed", () => {
+test("shell: a nonzero exit alone stays collapsed without an inline mark", () => {
   const output = "stdout\n[exit 1]";
   renderTools(
     <ToolCallItem
@@ -988,13 +991,10 @@ test("shell: a nonzero exit alone is NOT failed - it shows the inline exit mark 
   const details = screen.getByTestId("tool-call-item");
   expect(details.getAttribute("data-failed")).toBe(null);
   expect(screen.queryByTestId("failure-glyph")).toBe(null);
-  // The mark is the small attention cross (data-tone), not a danger-toned or
-  // oversized failure glyph.
-  const mark = screen.getByTestId("tool-row-exit");
-  const icon = mark.querySelector("svg");
-  expect(icon?.getAttribute("data-tone")).toBe("attention");
-  expect(icon?.getAttribute("width")).toBe("11");
   expect(rowIsOpen(details)).toBe(false);
+  expect(screen.queryByRole("img", { name: "exit 1" })).toBeNull();
+  toggleRow(details);
+  expect(details.textContent).toContain("[exit 1]");
 });
 
 test("shell: a clean exit does not auto-expand", () => {
@@ -1350,19 +1350,17 @@ test("a whitespace-only error renders no error block at all", () => {
   expect(body.querySelector(`.${itemStyles.error}`)).toBeNull();
 });
 
-type FailureExitMarkRow = [
+type FailureRowCase = [
   name: string,
   descriptor: ToolRendererDescriptor,
   overrides: Partial<ItemModel>,
   renderRow: (node: ReactElement) => unknown,
   failed: "true" | null,
   failureGlyph: boolean,
-  exitMark: boolean,
-  exitTone: "attention" | null,
   open: boolean,
 ];
 
-const failureExitMarkRows: FailureExitMarkRow[] = [
+const failureRows: FailureRowCase[] = [
   [
     "an errored tool row earns a failure marker in its summary",
     { match: "tci_err_glyph", summary: () => "did a thing" },
@@ -1370,8 +1368,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     render,
     "true",
     true,
-    false,
-    null,
     true,
   ],
   [
@@ -1383,8 +1379,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     renderTools,
     null,
     false,
-    false,
-    null,
     false,
   ],
   [
@@ -1398,8 +1392,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     render,
     "true",
     true,
-    false,
-    null,
     true,
   ],
   [
@@ -1411,8 +1403,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     "true",
     true,
     false,
-    null,
-    false,
   ],
   [
     "an interrupted tool call is a failure, exactly as the transcript projector classifies it",
@@ -1421,8 +1411,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     render,
     "true",
     true,
-    false,
-    null,
     true,
   ],
   [
@@ -1433,8 +1421,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     null,
     false,
     false,
-    null,
-    false,
   ],
   [
     "a nonzero exit code alone is not a failure even for a descriptor with no exitCode() hook",
@@ -1444,8 +1430,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     null,
     false,
     true,
-    "attention",
-    true,
   ],
   [
     "an error text still fails a call with a nonzero exit, and the row shows no exit mark",
@@ -1454,8 +1438,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     render,
     "true",
     true,
-    false,
-    null,
     true,
   ],
   [
@@ -1465,8 +1447,6 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     render,
     null,
     false,
-    false,
-    null,
     true,
   ],
   [
@@ -1479,26 +1459,18 @@ const failureExitMarkRows: FailureExitMarkRow[] = [
     null,
     false,
     false,
-    null,
-    false,
   ],
 ];
 
-test.each(failureExitMarkRows)(
-  "%s",
-  (_name, descriptor, overrides, renderRow, failed, failureGlyph, exitMark, exitTone, open) => {
-    registerToolRenderer(descriptor);
-    renderRow(<ToolCallItem item={item(overrides)} turn={turn} live={false} />);
-    const row = screen.getByTestId("tool-call-item");
-    expect(row.getAttribute("data-failed")).toBe(failed);
-    expect(screen.queryByTestId("failure-glyph") !== null).toBe(failureGlyph);
-    expect(screen.queryByTestId("tool-row-exit") !== null).toBe(exitMark);
-    expect(screen.queryByTestId("tool-row-exit")?.querySelector("svg")?.getAttribute("data-tone") ?? null).toBe(
-      exitTone,
-    );
-    expect(rowIsOpen(row)).toBe(open);
-  },
-);
+test.each(failureRows)("%s", (_name, descriptor, overrides, renderRow, failed, failureGlyph, open) => {
+  registerToolRenderer(descriptor);
+  renderRow(<ToolCallItem item={item(overrides)} turn={turn} live={false} />);
+  const row = screen.getByTestId("tool-call-item");
+  expect(row.getAttribute("data-failed")).toBe(failed);
+  expect(screen.queryByTestId("failure-glyph") !== null).toBe(failureGlyph);
+  expect(screen.queryByTestId("tool-row-exit")).toBeNull();
+  expect(rowIsOpen(row)).toBe(open);
+});
 
 // --- failures settle collapsed, like any other row -------------------------
 // A real execution failure/denial and a self-corrected preval-only bounce are
@@ -1886,7 +1858,7 @@ const openBesideRefusalRows: OpenBesideRefusalRow[] = [
         </TranscriptRenderProvider>,
       );
     },
-    true,
+    false,
   ],
   [
     "a grep card (a directory/pattern tool, not a single file) shows no Open beside control",
@@ -1924,7 +1896,12 @@ test("clicking Open beside does not toggle the row open (the summary's own toggl
   );
   const details = screen.getByTestId("tool-call-item");
   expect(rowIsOpen(details)).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: /open beside/i }));
+  const open = screen.getByRole("button", { name: /open beside/i });
+  // Keep the chevron beside Open in the wrapping label, outside the overlay button.
+  const chevron = screen.getByTestId("tool-row-chevron");
+  expect(chevron.parentElement?.contains(open)).toBe(true);
+  expect(chevron.closest("button")).toBeNull();
+  fireEvent.click(open);
   expect(rowIsOpen(details)).toBe(false); // still collapsed - the open-beside click did not toggle it
   expectOpenedDocument(
     source.sourcePaneId,
@@ -1933,10 +1910,7 @@ test("clicking Open beside does not toggle the row open (the summary's own toggl
   );
 });
 
-// read_file's openBesideInline: the summary quotes the path verbatim between
-// the verb and the line range, so the control rides INLINE between the file
-// name and the range it opens - not off at the end of the line.
-test("a read_file card's Open beside control rides inline between the file name and the line range", () => {
+test("a read_file card places Open beside after the complete range", () => {
   const source = seedSourceThread("ref_a", "/home/proj");
   // At activity level the body auto-expands (no head/tail split); use tools
   // level to test the collapsed summary's trailingAfter placement.
@@ -1955,15 +1929,7 @@ test("a read_file card's Open beside control rides inline between the file name 
     source,
   );
   const button = screen.getByRole("button", { name: /open beside/i });
-  const meta = screen.getByTestId("tool-row-summary-meta");
-  expect(meta.textContent).toBe(" · lines 1-3");
-  // The control precedes the line-range meta and follows the path text.
-  expect(button.compareDocumentPosition(meta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  const head = screen.getByTestId("tool-row-summary-head");
   const tail = screen.getByTestId("tool-row-summary-tail");
-  // The truncation cut may land inside the path, so the path's visible text
-  // is head+tail together - and the control sits right after it.
-  expect((head.textContent ?? "") + (tail.textContent ?? "")).toBe("Read /home/proj/src/widgets/sheet/sheet.test.tsx");
   expect(tail.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   fireEvent.click(button);
   expectOpenedDocument(
@@ -1989,6 +1955,17 @@ const intentReadFileRow = item({
   output: "x",
 });
 
+test("a file read that just repeats the name needs only one disclosure", () => {
+  const source = seedSourceThread("ref_a", "/home/proj");
+  const row = { ...intentReadFileRow, description: "Reading a.ts" };
+  renderIntentLevel(<ToolCallItem item={row} turn={turn} live={false} sessionRef="ref_a" />, source);
+  expect(screen.queryByTestId("tool-row-intent")).toBeNull();
+  expect(screen.getByTestId("tool-row-summary")).toBeTruthy();
+  expect(screen.getByRole("button", { name: /open beside/i })).toBeTruthy();
+  fireEvent.click(screen.getByTestId("tool-row-trigger"));
+  expect(screen.getByTestId("tool-call-body")).toBeTruthy();
+});
+
 test("an intent-bearing read_file row at intent level withholds Open beside", () => {
   const source = seedSourceThread("ref_a", "/home/proj");
   renderIntentLevel(<ToolCallItem item={intentReadFileRow} turn={turn} live={false} sessionRef="ref_a" />, source);
@@ -2005,9 +1982,8 @@ test("the same read_file row at tools level still shows Open beside on its summa
   const source = seedSourceThread("ref_a", "/home/proj");
   renderTools(<ToolCallItem item={intentReadFileRow} turn={turn} live={false} sessionRef="ref_a" />, source);
   expect(screen.getByTestId("tool-row-summary").textContent).toContain("Read /home/proj/src/a.ts");
-  const trailing = screen.getByTestId("tool-row-trailing");
   const button = screen.getByRole("button", { name: /open beside/i });
-  expect(trailing.contains(button)).toBe(true);
+  expect(screen.getByTestId("tool-row-summary").contains(button)).toBe(true);
   fireEvent.click(button);
   expectOpenedDocument(
     source.sourcePaneId,
@@ -2943,3 +2919,148 @@ test.each(
     }
   },
 );
+
+test("delegate_send suppresses Open control for self and foreign-hub peer sessions while keeping same-hub peers and delegates", () => {
+  const cases: { name: string; to: string; raw?: Record<string, unknown>; sessionRef: string; expectOpen: boolean }[] =
+    [
+      { name: "same-hub peer via local", to: "local:peer", sessionRef: "hub_a:me", expectOpen: true },
+      { name: "same-hub peer explicit", to: "hub_a:peer", sessionRef: "hub_a:me", expectOpen: true },
+      { name: "self peer local", to: "local:me", sessionRef: "local:me", expectOpen: false },
+      { name: "self peer qualified", to: "local:me", sessionRef: "hub_a:me", expectOpen: false },
+      { name: "self peer explicit", to: "hub_a:me", sessionRef: "hub_a:me", expectOpen: false },
+      { name: "foreign hub peer", to: "hub_b:peer", sessionRef: "hub_a:me", expectOpen: false },
+      { name: "local session foreign peer", to: "hub_b:peer", sessionRef: "local:me", expectOpen: true },
+      {
+        name: "delegate child target stays navigable",
+        to: "dlg_abc123",
+        raw: { action: "steered", running_in_background: true, transcript_ref: "local:child1" },
+        sessionRef: "hub_a:me",
+        expectOpen: true,
+      },
+    ];
+  for (const tc of cases) {
+    renderTools(
+      <ToolCallItem
+        item={item({
+          toolName: "delegate_send",
+          argumentsJSON: JSON.stringify({ to: tc.to, message: "ping" }),
+          raw: tc.raw,
+        })}
+        turn={turn}
+        live={false}
+        sessionRef={tc.sessionRef}
+      />,
+    );
+    const trailing = screen.queryByTestId("tool-row-trailing");
+    expect(trailing !== null, tc.name).toBe(tc.expectOpen);
+    cleanup();
+  }
+});
+
+test.each([
+  ["write_file", "Write"],
+  ["read_file", "Read"],
+  ["edit_file", "Edit"],
+])("a pending %s names the request without claiming a result or offering its file", (toolName, action) => {
+  const source = seedSourceThread("ref_a", "/home/proj");
+  const call = item({ toolName, status: "inProgress", argumentsJSON: JSON.stringify({ file_path: "review.md" }) });
+  renderTools(<ToolCallItem item={call} turn={{ ...turn, items: [call] }} live sessionRef="ref_a" />, source);
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe(`${action} requested · review.md`);
+  expect(screen.queryByRole("button", { name: /open beside/i })).toBeNull();
+});
+
+test("a structured denial is neutral and distinct from an ordinary failure and a successful retry", () => {
+  const source = seedSourceThread("ref_a", "/home/proj");
+  const call = item({
+    toolName: "write_file",
+    description: "Saving review notes",
+    status: "failed",
+    error: "blocked",
+    position: { entry: 5, item: 1 },
+    completedAtEntry: 7,
+    argumentsJSON: JSON.stringify({ file_path: "review.md" }),
+  });
+  const decision = item({
+    type: "systemMessage",
+    id: "approval",
+    position: { entry: 6, item: 0 },
+    eventKind: "approval_decision",
+    raw: { approvalDecision: { approved: false, tool: "write_file", deniedPath: "/home/proj/review.md" } },
+  });
+  const relative = { ...call, argumentsJSON: JSON.stringify({ file_path: "../proj//./review.md" }) };
+  renderTools(
+    <ToolCallItem item={relative} turn={{ ...turn, items: [relative, decision] }} live={false} sessionRef="ref_a" />,
+    source,
+  );
+  expect(screen.getByRole("button", { name: "Denied Saving review notes" })).toBeTruthy();
+  cleanup();
+  const retry = {
+    ...call,
+    id: "retry",
+    position: { entry: 8, item: 1 },
+    completedAtEntry: 9,
+    status: "completed",
+    error: undefined,
+  };
+  const recorded = { ...turn, items: [call, decision, retry] };
+  renderTools(<ToolCallItem item={call} turn={recorded} live={false} sessionRef="ref_a" />, source);
+  const row = screen.getByTestId("tool-call-item");
+  expect(row.hasAttribute("data-failed")).toBe(false);
+  expect(row.hasAttribute("data-attention")).toBe(false);
+  expect(screen.getByRole("button", { name: "Denied Saving review notes" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Write denied · review.md" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /open beside/i })).toBeNull();
+  cleanup();
+  renderTools(<ToolCallItem item={retry} turn={recorded} live={false} sessionRef="ref_a" />, source);
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe("Wrote review.md");
+  expect(screen.getByRole("button", { name: /open beside/i })).toBeTruthy();
+  cleanup();
+  const other = { ...call, argumentsJSON: JSON.stringify({ file_path: "other.md" }) };
+  renderTools(
+    <ToolCallItem item={other} turn={{ ...turn, items: [other, decision] }} live={false} sessionRef="ref_a" />,
+    source,
+  );
+  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe("true");
+  expect(screen.getByTestId("tool-row-summary").textContent).not.toContain("Wrote");
+  expect(screen.queryByRole("button", { name: /open beside/i })).toBeNull();
+  cleanup();
+  const edit = { ...call, toolName: "edit_file", error: "old_string not found in review.md" };
+  renderTools(<ToolCallItem item={edit} turn={{ ...turn, items: [edit] }} live={false} sessionRef="ref_a" />, source);
+  expect(screen.getByTestId("tool-call-item").getAttribute("data-failed")).toBe("true");
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe("Edit attempt · review.md");
+  expect(screen.getByRole("button", { name: /open beside/i })).toBeTruthy();
+});
+
+test("Custom with only calls shows a usable summary without its intent", () => {
+  registerToolRenderer({ match: "calls_only", summary: () => "Ran tests", body: () => <div>output</div> });
+  renderWithConfig(
+    makeTranscriptDisplayConfig({
+      kind: "custom",
+      toolIntent: false,
+      toolCalls: true,
+      reasoning: false,
+      expandByDefault: false,
+      thinkingOpenByDefault: false,
+    }),
+    item({ id: "calls_only", toolName: "calls_only", description: "Checking the change" }),
+  );
+  expect(screen.queryByText("Checking the change")).toBeNull();
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe("Ran tests");
+  fireEvent.click(screen.getByTestId("tool-row-trigger"));
+  expect(screen.getByText("output")).toBeTruthy();
+});
+
+test.each([
+  ["inProgress", "Patch requested"],
+  ["failed", "Patch attempt"],
+])("a %s patch keeps its targets in the summary without opening a file", (status, label) => {
+  const source = seedSourceThread("ref_a", "/home/proj");
+  const patch = "*** Begin Patch\n*** Add File: a.md\n+one\n*** Delete File: b.md\n*** End Patch";
+  const call = item({ toolName: "apply_patch", status, argumentsJSON: JSON.stringify({ patch }) });
+  renderTools(
+    <ToolCallItem item={call} turn={{ ...turn, items: [call] }} live={status === "inProgress"} sessionRef="ref_a" />,
+    source,
+  );
+  expect(screen.getByTestId("tool-row-summary").textContent).toBe(`${label} · a.md, b.md`);
+  expect(screen.queryByRole("button", { name: /open beside/i })).toBeNull();
+});

@@ -16,11 +16,13 @@ import { attentionEntryOwnsReader } from "../../shell/attentionHistory";
 import { conversationPaneLifetime } from "../../shell/paneLifetime";
 import type { PaneProps } from "../../shell/paneRegistry";
 import { navigate, paneToURL, refParam } from "../../shell/routing";
+import { useRemoteHost } from "../../shell/sessionIdentity";
 import { ForceStopDialog } from "../../shell/sessionMenu/ForceStopDialog";
 import { StatusBar } from "../../shell/statusbar/StatusBar";
 import { useIsMobile } from "../../shell/useIsMobile";
 import { carryComposerSeatForPlacement, workspaceStore } from "../../shell/workspace";
 import { useNavigationStore } from "../../stores/navigation/store";
+import { useSessionActivitySelector } from "../../stores/sessionActivity";
 import { useThreadsStore } from "../../stores/threads";
 import { Button, InlineNotice, Loader, PaneScaffold, Skeleton } from "../../widgets";
 import { ConversationBody, ConversationDeletedFace, type ConversationSeat } from "./ConversationBody";
@@ -28,7 +30,8 @@ import { SessionInspectionActions } from "./chrome/SessionInspectionActions";
 import { RepoLocation } from "./composer/RepoLocation";
 import { forceStopAndRefresh } from "./forceStop";
 import styles from "./session.module.css";
-import { resolveThreadName } from "./threadTitle";
+import { navigationSummaryFor, resolveThreadName } from "./threadTitle";
+import { openTranscript } from "./transcript/openTranscript";
 import { retainedTranscriptReadView } from "./transcript/transcriptReadView";
 
 export interface SessionPaneParams {
@@ -102,13 +105,23 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
   // that does not fail with the code — so it never outlives the repair.
   const repairingRef = useThreadsStore((state) => state.repairingRefs.has(ref));
   const resolvedTitle = useNavigationStore((state) => resolveThreadName(ref, name, state));
+  const projectName = useNavigationStore((state) => navigationSummaryFor(ref, state)?.project?.trim());
 
   // Same fallback chain, and same shared resolver, as DockHost's dockview
   // tab title — the live thread name wins once hydrated, else the rail's
   // tree store title, else the raw ref. Never the raw ref while the deleted
   // state is showing: the ref is the one thing about a gone session that
   // means nothing to a person reading the pane's own header.
-  const title = deletedRef ? "Session deleted" : (resolvedTitle ?? ref);
+  // Activity discovery can acquire its own background thread. Let the
+  // conversation claim hydrate first so it owns the only initial read.
+  const hydrated = useThreadsStore((state) => state.threads.has(ref));
+  const { snapshot: agentContext } = useSessionActivitySelector(
+    hydrated && !deletedRef ? ref : null,
+    "session",
+    (s) => s?.context,
+  );
+  const delegateName = agentContext?.delegateName?.trim() || undefined;
+  const title = deletedRef ? "Session deleted" : (delegateName ?? resolvedTitle ?? ref);
 
   // Closing follows Settings.tsx's own handleClose seam exactly: navigate()
   // to "/" FIRST, then closePane. AppShell reconciles the CURRENT pathname
@@ -122,17 +135,19 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
   }
 
   const footerCwd = deletedRef ? null : (cwd ?? null);
-  const edgeFooter = useMemo(() => {
+  const location = useMemo(() => {
     // The phone layout keeps one bottom surface, the composer: the activity
     // counts live in the top bar's Overview sheet, and the working-directory
     // line stays a desktop-line concern (a phone reads the working directory
     // and branch through that sheet's session facts), so a landscape phone
     // spends its height on content rather than chrome strips.
     if (isMobile) return undefined;
-    const location = footerCwd === null ? null : <RepoLocation cwd={footerCwd} local={ref.startsWith("local:")} />;
-    return <StatusBar sessionRef={ref} paneId={paneId} leading={location} />;
-  }, [footerCwd, isMobile, paneId, ref]);
+    return footerCwd === null ? null : <RepoLocation cwd={footerCwd} local={ref.startsWith("local:")} />;
+  }, [footerCwd, isMobile, ref]);
 
+  // Mobile links open standalone sessions. The recovery owner can be the
+  // top-level session, whereas Open parent must move exactly one level.
+  const parent = isMobile ? agentContext?.parentRef : undefined;
   const seat = useMemo<ConversationSeat>(
     () => ({
       readView,
@@ -168,16 +183,28 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
       },
       keyboardScrollPaneId: paneId,
       sessionMenu: true,
+      mobileAgent: parent ? { parentRef: parent, canonicalRef: agentContext?.ref } : undefined,
+      openParent: parent ? () => openTranscript(parent) : undefined,
     }),
-    [readView, composerSource, paneId, paneFocused, ref],
+    [readView, composerSource, paneId, paneFocused, ref, parent, agentContext?.ref],
   );
 
+  const host = useRemoteHost(ref);
   const scaffold = {
+    host,
     paneId,
     focused: paneFocused,
     scaffoldMarker: `session:${ref}`,
+    projectName: deletedRef ? undefined : projectName,
     title,
-    edgeFooter,
+    edgeFooter: isMobile ? undefined : (
+      <StatusBar
+        sessionRef={ref}
+        agentTreeRef={agentContext?.parentRef && agentContext.rootRef !== agentContext.ref ? agentContext.rootRef : ref}
+        paneId={paneId}
+        leading={location}
+      />
+    ),
   };
 
   return (
@@ -214,7 +241,9 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
             {...scaffold}
             focusSelector='[data-composer] [role="textbox"]'
             cadence={cadence}
-            actions={isMobile ? undefined : <SessionInspectionActions sessionRef={ref} paneId={paneId} />}
+            actions={
+              isMobile ? undefined : <SessionInspectionActions sessionRef={ref} paneId={paneId} ownerName={title} />
+            }
             footer={footer}
           >
             {content}

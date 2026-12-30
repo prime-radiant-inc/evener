@@ -1014,3 +1014,23 @@ test("show resolved config resolves from the live draft values, not the render s
   await waitFor(() => expect(resolveConfig).toHaveBeenCalled());
   expect(resolveConfig).toHaveBeenCalledWith({ maxRounds: 2 });
 });
+
+test("jumping to a distant launch field preserves all values and returns the picker to its prompt", async () => {
+  const user = userEvent.setup();
+  const { onOverridesChange } = renderPanel(
+    Array.from({ length: 10 }, (_, index) =>
+      option({ wireField: `field${index}`, kind: "integer", label: `Limit ${index}` }),
+    ),
+  );
+  await user.click(screen.getByText("Advanced"));
+  const picker = screen.getByRole("combobox", { name: "Jump to launch option" }) as HTMLSelectElement;
+  const field = screen.getByLabelText("Limit 9").closest<HTMLElement>("[data-launch-field]");
+  if (!field) throw new Error("Missing field");
+  field.scrollIntoView = vi.fn();
+  const changes = vi.mocked(onOverridesChange).mock.calls.length;
+  await user.selectOptions(picker, "field9");
+  expect(document.activeElement).toBe(field);
+  expect(field.scrollIntoView).toHaveBeenCalled();
+  expect(picker.value).toBe("");
+  expect(vi.mocked(onOverridesChange).mock.calls.length).toBe(changes);
+});

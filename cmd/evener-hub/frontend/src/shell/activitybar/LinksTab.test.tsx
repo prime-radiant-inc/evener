@@ -70,5 +70,8 @@ test("LinksTab stays pending while the thread model is an unconfirmed cached pre
     }));
   });
 
-  expect(screen.getByRole("link", { name: /PR #8322/ })).toBeTruthy();
+  const link = screen.getByRole("link", { name: /PR #8322/ });
+  expect(link.getAttribute("href")).toBe("https://github.com/prime-radiant-inc/evener/pull/8322");
+  expect(link.querySelector("img")).toBeNull();
+  expect(link.querySelector("svg")).toBeTruthy();
 });

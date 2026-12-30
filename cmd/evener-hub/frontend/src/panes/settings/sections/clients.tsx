@@ -127,8 +127,8 @@ export function ClientsSection() {
     // pairing already know everything they need.
     return (
       <div className={CLASS.root}>
-        <Card>
-          <h3 className={HEADING}>This hub</h3>
+        <Card data-settings-surface="">
+          <h3 className={HEADING}>Sign in on another device</h3>
           <Skeleton lines={4} />
         </Card>
         <InstallCard />
@@ -150,9 +150,10 @@ export function ClientsSection() {
         link={state.link}
         notice={
           <EmptyState
-            title="Choose an address your phone can reach"
+            size="compact"
+            title="Pair a phone with a QR code"
             reason="needs-configuration"
-            hint="Enter the Hub address to create a QR invitation. A Hub listening only on localhost needs a network listener or a reachable reverse proxy."
+            hint="Enter a hub address your phone can reach. If the hub only listens on localhost, set up a network listener or reverse proxy first."
             action={enterHubAddress}
           />
         }
@@ -202,9 +203,9 @@ export function ClientsSection() {
 function ThisHubCard({ authURL, origin, expiresAt, onNewLink }: HubLink & { onNewLink: () => void }) {
   const isPlaintextHTTP = authURL.toLowerCase().startsWith("http://");
   return (
-    <Card>
-      <h3 className={HEADING}>This hub</h3>
-      <p className={CLASS.intro}>Open this hub on another browser or device, already signed in.</p>
+    <Card data-settings-surface="">
+      <h3 className={HEADING}>Sign in on another device</h3>
+      <p className={CLASS.intro}>Copy a private link to sign in on another browser or device.</p>
       <div className={CLASS.facts}>
         <PropertyList
           layout="stacked"
@@ -217,7 +218,15 @@ function ThisHubCard({ authURL, origin, expiresAt, onNewLink }: HubLink & { onNe
             },
             {
               label: expiresAt === undefined ? "Link with key" : "Sign-in link",
-              value: authURL,
+              value: (
+                <details key={authURL} className={styles.privateLink}>
+                  <summary>
+                    <span>Show private link</span>
+                    <span>Hide private link</span>
+                  </summary>
+                  <span>{authURL}</span>
+                </details>
+              ),
               mono: true,
               rowProps: { "data-field": "hub-link" },
             },
@@ -250,7 +259,7 @@ function ThisHubCard({ authURL, origin, expiresAt, onNewLink }: HubLink & { onNe
 function InstallCard() {
   const offer = useInstallOffer();
   return (
-    <Card>
+    <Card data-settings-surface="">
       <h3 className={HEADING}>Install Evener</h3>
       <InstallOfferBody offer={offer} />
     </Card>
@@ -334,7 +343,7 @@ function PairPhoneCard({
   onSoundSetup: () => void;
 }) {
   return (
-    <Card>
+    <Card data-settings-surface="">
       <section className={CLASS.pair} aria-labelledby="pair-phone-heading">
         <h3 id="pair-phone-heading" className={HEADING}>
           Pair a phone

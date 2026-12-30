@@ -1,6 +1,6 @@
 import type { NavigationSessionSummary } from "@evener/appwire-client";
 
-/** Refs in the bounded needs-you resource, retaining server order. */
+/** Extract refs without changing the order supplied by the caller. */
 export function needsYouRefs(rows: readonly NavigationSessionSummary[] | null | undefined): string[] {
   return rows ? rows.map((row) => row.ref) : [];
 }

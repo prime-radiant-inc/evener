@@ -122,7 +122,7 @@ func TestBootstrapWatchRepairRepairsATornIdleJournal(t *testing.T) {
 	if err := os.WriteFile(path, append(slices.Clone(whole), `{"kind":"job_st`...), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := repairStableWatchStoreForBootstrap(c.stableWatchBootstrapSnapshot(), path); err != nil {
+	if err := repairStableWatchDeliveriesForBootstrap(c); err != nil {
 		t.Fatal(err)
 	}
 	repaired, err := os.ReadFile(path)
@@ -139,10 +139,10 @@ func TestBootstrapWatchRepairRepairsATornIdleJournal(t *testing.T) {
 func TestBootstrapWatchRepairDecodesAnIdleJournalOnce(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_a", "")
-	path := seedSettledShellJournal(t, c, "dlg_a")
+	seedSettledShellJournal(t, c, "dlg_a")
 	const eventsPerJournal = 4
 	decoded := countJournalDecodes(t)
-	if err := repairStableWatchStoreForBootstrap(c.stableWatchBootstrapSnapshot(), path); err != nil {
+	if err := repairStableWatchDeliveriesForBootstrap(c); err != nil {
 		t.Fatal(err)
 	}
 	if got := decoded.Load(); got != eventsPerJournal {

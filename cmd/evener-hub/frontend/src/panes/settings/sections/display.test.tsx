@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, test } from "vitest";
 import { prefsStore, resetPrefsStoreForTests } from "../../../stores/prefs";
@@ -19,7 +19,7 @@ test("Enter sends remains the only Display setting and defaults off", () => {
   expect(screen.getAllByRole("switch")).toHaveLength(1);
 });
 
-test("toggling Enter sends persists to the pinned key and toasts Settings saved", async () => {
+test("toggling Enter sends persists to the pinned key without a toast", async () => {
   const user = userEvent.setup();
   renderWithToasts(<DisplaySection />);
 
@@ -27,5 +27,5 @@ test("toggling Enter sends persists to the pinned key and toasts Settings saved"
 
   expect(prefsStore.getState().enterToSend).toBe(true);
   expect(localStorage.getItem("evener.prefs.enterToSend")).toBe("1");
-  await waitFor(() => expect(toastKinds()).toEqual(["success"]));
+  expect(toastKinds()).toEqual([]);
 });

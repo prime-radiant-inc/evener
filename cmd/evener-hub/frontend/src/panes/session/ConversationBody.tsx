@@ -59,12 +59,13 @@ import { useOwnedDocument } from "../../widgets/internal/useOwnedDocument";
 import { HarnessDiagnosticNotice } from "../harness/HarnessDiagnosticNotice";
 import { withMissingDetail } from "../spawn/startThread";
 import { zoomPaneCoversConversation } from "../zoom/cascadeCoverage";
-import { ACPPermissionCard } from "./ACPPermissionCard";
+import { MobileAgentBar } from "../zoom/SiblingControls";
+import { useACPPermissionCard } from "./ACPPermissionCard";
 import { SessionChrome } from "./chrome/SessionChrome";
-import { TopNotesPanel } from "./chrome/TopNotesPanel";
 import { ColdStartSkeleton, useColdStartSkeleton } from "./coldStart";
 import { AskDock, AskDockAnnouncements, useAskDockActivationEpoch, useAskDockPending } from "./composer/askDock";
 import { Composer } from "./composer/Composer";
+import { useLandscapePhoneLayout } from "./composer/narrowComposer";
 import {
   useBlockedMessageEntries,
   useCanceledMessageEntries,
@@ -83,6 +84,7 @@ import { NOW_TICK_MS, SessionNowContext, useNowTick, useSessionNow } from "./liv
 import { useMarkSessionSeenOnOpen } from "./markSeen";
 import { NextNeedsYou, useNextNeedsYouMount } from "./NextNeedsYou";
 import { withoutActiveRecoveries } from "./pending/pendingMessageLiveEdge";
+import { CanSkipDecision } from "./SkipDecision";
 import styles from "./session.module.css";
 import { useHydratedThreadModel } from "./transcript/bodyHydration";
 import { LivenessLine } from "./transcript/flow/LivenessLine";
@@ -143,6 +145,8 @@ export function ConversationUnavailableFace({ error }: { error: unknown }) {
 // derive from its ref alone, and owns its own frame: the pane's scaffold and
 // its deleted/loading faces, or the column's chrome and scoped explanations.
 export interface ConversationSeat {
+  mobileAgent?: { parentRef: string; canonicalRef?: string };
+  openParent?: () => void;
   // Scroll-position retention: the pane's own read view, or a column's
   // retained cascade view.
   readView: TranscriptReadView | null;
@@ -192,7 +196,7 @@ export interface ConversationParts {
 // pane is excluded — a cascade column replaces its whole path in place, so its
 // interior scopes are handled with it — and a ref left with no other view is the
 // ordinary single-view case, cleared as before.
-function otherRetainedViewOf(ref: string, exceptPaneId: string): boolean {
+export function otherRetainedViewOf(ref: string, exceptPaneId: string): boolean {
   return workspaceStore.getState().panes.some((pane) => {
     if (pane.id === exceptPaneId) return false;
     if (pane.type === "session") return refParam(pane.params) === ref;
@@ -261,7 +265,7 @@ function UnavailablePresentationControl() {
   return (
     <>
       <Button variant="quiet" onClick={() => setOpen(true)}>
-        Verbosity
+        Conversation display
       </Button>
       <TranscriptDetailControl
         open={open}
@@ -360,12 +364,13 @@ function LiveConversationBody({
   const restartPending = useThreadsStore((s) => s.restartBlockingObligations.has(ref));
   const mutationStateAuthoritative = useThreadsStore((s) => s.mutationAuthorityRefs.has(ref));
   const isMobile = useIsMobile();
+  const landscapePhone = useLandscapePhoneLayout();
 
   // While any question batch is pending, the answering surface is the
   // transcript's trailing row below (scrollable content, not the footer).
   const askPending = useAskDockPending(ref);
   const askEpoch = useAskDockActivationEpoch(ref);
-  const acpPermission = model?.pendingAcpPermissions?.[0];
+  const acpPermission = useACPPermissionCard(ref, model?.pendingAcpPermissions?.[0]);
   const approvalPending = (model?.pendingEscalations.length ?? 0) > 0;
   // Editing is an in-progress IME composition, reported by the composer.
   // Editor focus never hides the floating control: a session open autofocuses
@@ -404,19 +409,27 @@ function LiveConversationBody({
     observer.observe(node);
     return () => observer.disconnect();
   }, [footerPresent, isMobile]);
-  // Only the actual focused conversation participates: a session pane, or a
-  // cascade's active leaf (its keyboard-scroll pane id plus the exact focused
-  // ref). A parent column's broad seat.focused value never grants it.
-  const attentionOwner = useStore(workspaceStore, (state) => holdsKeyboard(state, seat.keyboardScrollPaneId, ref));
+  // On phones, a linked session can cover the main pane retained for Back.
+  // Desktop keeps the queue on main even when another pane has focus.
+  const attentionOwner = useStore(workspaceStore, (state) => {
+    const main = state.panes.find((p) => p.slot === "main");
+    if (seat.mobileAgent) return false;
+    if (isMobile || !main) return holdsKeyboard(state, seat.keyboardScrollPaneId, ref);
+    if (main.id !== seat.keyboardScrollPaneId) return false;
+    return main.type === "session" ? refParam(main.params) === ref : holdsKeyboard(state, main.id, ref);
+  });
   useEffect(() => {
     if (!attentionOwner) setOverlayHeight(0);
   }, [attentionOwner]);
-  const attentionHidden = editing || askPending || approvalPending || !!acpPermission;
+  const pendingDecision = Boolean(askPending || approvalPending || acpPermission);
+
+  const attentionHidden = editing || pendingDecision;
   // Production panes borrow the shell's shared owner; a bare conversation
   // fixture outside AppShell has no floating control. The mount flag is one
   // subscribed boolean (see useNextNeedsYouMount), so queue churn re-renders
   // the small control, not this whole pane.
-  const nextNeedsYouMounts = useNextNeedsYouMount(ref, attentionHidden);
+  const hasWaitingSession = useNextNeedsYouMount(ref, editing);
+  const canSkip = isMobile && attentionOwner && pendingDecision && hasWaitingSession;
   const pendingEntries = usePendingTurnEntries(ref);
   const blockedRows = useBlockedMessageEntries(ref);
   const canceledRows = useCanceledMessageEntries(ref);
@@ -470,12 +483,16 @@ function LiveConversationBody({
     editableRows.size > 0 ||
     (model?.queue?.depth ?? 0) > 0;
   const trailingRow =
-    askPending || pendingRowsVisible || overlayHeight > 0
+    askPending || approvalPending || acpPermission || pendingRowsVisible || overlayHeight > 0
       ? {
           id: "live-edge",
           content: (
             <>
-              {askPending && <AskDock ref={ref} paneId={seat.viewFallbackId} />}
+              <CanSkipDecision.Provider value={canSkip}>
+                {approvalPending && <SandboxEscalationRail sessionRef={ref} />}
+                {acpPermission}
+                {askPending && <AskDock ref={ref} paneId={seat.viewFallbackId} />}
+              </CanSkipDecision.Provider>
               {pendingRowsVisible && <PendingRowStack ref={ref} paneId={seat.viewFallbackId} />}
               {overlayHeight > 0 && (
                 <div data-testid="transcript-end-clearance" aria-hidden="true" style={{ height: overlayHeight }} />
@@ -523,8 +540,8 @@ function LiveConversationBody({
   // biome-ignore lint/correctness/useExhaustiveDependencies: release the previous session's retained rows on a ref change
   const planRows = useMemo(createTranscriptRowPlanner, [ref]);
   const renderRows = useMemo(
-    () => (projection ? planRows(projection, dividerTurnId) : []),
-    [planRows, projection, dividerTurnId],
+    () => (projection ? planRows(projection, dividerTurnId, displayConfig) : []),
+    [planRows, projection, dividerTurnId, displayConfig],
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: release the previous session's retained anchors on a ref change
   const planAnchors = useMemo(createTranscriptAnchorPlanner, [ref]);
@@ -546,6 +563,9 @@ function LiveConversationBody({
   );
 
   const openAtUnreadReplies = usePrefsStore((state) => state.openAtUnreadReplies);
+  // Disclosures follow the review across pane lifetimes. Standalone
+  // transcript readers keep independent controls.
+  const reviewScope = seat.readView?.reviewScope ?? seat.readView?.id ?? seat.viewFallbackId;
   const retainedCapture = seat.readView?.getCapture();
   const openingTurnId = unseenOpeningTurnId(
     seenBoundary,
@@ -650,7 +670,7 @@ function LiveConversationBody({
     rows: renderRows,
     config: displayConfig,
     cwd: model?.cwd,
-    disclosureScope: seat.readView?.id ?? seat.viewFallbackId,
+    disclosureScope: reviewScope,
     listRef: virtualListRef,
     ownerDocument,
     jumpToRow: flow.jumpToRow,
@@ -714,8 +734,8 @@ function LiveConversationBody({
     count: flow.pillCount,
     error: flow.pillError,
   });
-  const attentionMounted = attentionOwner && nextNeedsYouMounts;
-  const attentionOverlay = attentionMounted ? (
+  const attentionMounted = attentionOwner && !attentionHidden && hasWaitingSession;
+  const queue = attentionMounted ? (
     <NextNeedsYou sessionRef={ref} viewId={seat.readView?.id ?? seat.viewFallbackId} hidden={attentionHidden} />
   ) : undefined;
 
@@ -752,6 +772,9 @@ function LiveConversationBody({
   // stack and its announcements mount (the steering-ghost spec §2 rule,
   // extended to every pending family).
   const showDormantSurface = isDormantTranscript(model.turns) && !pendingRowsVisible;
+  // Keep one desktop queue mount through task and goal updates. Moving it
+  // between the transcript and footer also drops focus and any open menu.
+  const inlineQueue = showDormantSurface || (!isMobile && !landscapePhone);
   const dormantSurface = showColdStartSkeleton ? (
     <ColdStartSkeleton />
   ) : (
@@ -766,13 +789,29 @@ function LiveConversationBody({
   const cadence = (
     <ConversationCadence
       sessionRef={ref}
-      state={cadenceStateFor(model.status.type, {
-        askPending: model.askPending,
-        approvalPending,
-        awaitingAnswer: model.awaitingAnswer,
-      })}
+      state={
+        askPending || acpPermission || approvalPending
+          ? "needs-you"
+          : cadenceStateFor(model.status.type, {
+              askPending: model.askPending,
+              approvalPending,
+              awaitingAnswer: model.awaitingAnswer,
+            })
+      }
     />
   );
+
+  const scrollControl = pillWouldRender ? (
+    <NewContentPill
+      count={flow.pillCount}
+      visible={flow.pillVisible}
+      needsYou={pendingDecision || flow.pillNeedsYou}
+      destination={askPending ? "question" : pendingDecision ? "approval" : undefined}
+      error={flow.pillError}
+      pillArrowDirection={flow.pillArrowDirection}
+      onClick={jumpToLatest}
+    />
+  ) : undefined;
 
   const transcriptContent = (
     <div className={styles.transcript} ref={transcriptContainerRef}>
@@ -798,7 +837,7 @@ function LiveConversationBody({
         config={displayConfig}
         preparedView={preparedView}
         surface="live"
-        disclosureScope={seat.readView?.id ?? seat.viewFallbackId}
+        disclosureScope={reviewScope}
         sessionRef={ref}
         sourcePaneId={seat.viewFallbackId}
         viewId={seat.readView?.id}
@@ -827,19 +866,8 @@ function LiveConversationBody({
             />
           )
         }
-        liveOverlay={
-          pillWouldRender ? (
-            <NewContentPill
-              count={flow.pillCount}
-              visible={flow.pillVisible}
-              needsYou={flow.pillNeedsYou}
-              error={flow.pillError}
-              pillArrowDirection={flow.pillArrowDirection}
-              onClick={jumpToLatest}
-            />
-          ) : undefined
-        }
-        attentionOverlay={attentionOverlay}
+        attentionOverlay={inlineQueue ? undefined : queue}
+        liveOverlay={pendingDecision ? undefined : scrollControl}
         onOverlayHeightChange={handleOverlayHeightChange}
         listRef={virtualListRef}
         readerScrolledUp={flow.isReaderScrolledUp}
@@ -855,15 +883,9 @@ function LiveConversationBody({
           list: the dock row is virtualized, so an in-row region would
           re-announce on every scroll-away/scroll-back remount. */}
       <AskDockAnnouncements ref={ref} />
+      {pendingDecision && <div className={styles.decisionNavigation}>{scrollControl}</div>}
     </div>
   );
-  const attentionDock =
-    showDormantSurface && attentionOverlay !== undefined ? (
-      <div className={styles.attentionDock} data-testid="attention-dock">
-        {attentionOverlay}
-      </div>
-    ) : null;
-
   // The stack's committed clearance (its measured height plus the inset it
   // floats above the reader's bottom edge) is published as a property so the
   // end inset row can top up the phone's composer reserve instead of adding a
@@ -880,30 +902,35 @@ function LiveConversationBody({
         } as CSSProperties
       }
     >
-      <TopNotesPanel sessionRef={ref} model={model} sourcePaneId={seat.viewFallbackId} />
-      <SandboxEscalationRail sessionRef={ref} />
       {find.view && <FindBar view={find.view} />}
       {/* The held-steer ghosts' ONE live region, same rule as the ask
           dock's: outside the virtual list, live-gated per spec §1. */}
       {heldSurfaceLive && <HeldSteerAnnouncements ref={ref} />}
-      {showDormantSurface ? (
-        <>
-          {dormantSurface}
-          {attentionDock}
-        </>
-      ) : (
-        transcriptContent
-      )}
+      {showDormantSurface ? dormantSurface : transcriptContent}
     </div>
   );
 
+  // Keep all mobile agent navigation in the measured footer. An extra
+  // sibling above the full-height transcript makes its parent scroll too,
+  // leaving the last line of output behind the floating controls.
+  const agentBar =
+    isMobile && seat.mobileAgent && seat.openParent && model.kind !== "fork" ? (
+      <MobileAgentBar
+        sessionRef={ref}
+        paneId={seat.viewFallbackId}
+        {...seat.mobileAgent}
+        openParent={seat.openParent}
+        actions={
+          recoveryOwnerRef && seat.sessionMenu ? (
+            <SessionChrome ref={ref} paneId={seat.viewFallbackId} placement="menu" />
+          ) : null
+        }
+      />
+    ) : null;
   const footer = (
-    <div className={styles.footer} ref={footerRef}>
+    <div className={styles.footer} data-composer-footer="" ref={footerRef}>
       <div className={styles.measure}>
         <ConversationStatus sessionRef={ref} />
-        {acpPermission && (
-          <ACPPermissionCard key={`${ref}:${acpPermission.requestId}`} sessionRef={ref} card={acpPermission} />
-        )}
         {/* Recovery keeps the composer and its menu mounted. Retain the
             fallback for other local snapshots with no Send surface, and for
             remote ones on a phone: the composer never mounts for a
@@ -922,24 +949,27 @@ function LiveConversationBody({
             transcript row in the live-edge trailing region (the
             one-rendering rule), so the composer's measure row carries no
             message renderings. */}
-        {recoveryOwnerRef ? (
-          <>
-            {seat.sessionMenu && <SessionChrome ref={ref} paneId={seat.viewFallbackId} placement="menu" />}
-            <OwnerHandoff ownerRef={recoveryOwnerRef} />
-          </>
-        ) : (
-          seat.composerSource && (
-            <Composer
-              ref={ref}
-              paneId={seat.viewFallbackId}
-              source={seat.composerSource}
-              submission={submission}
-              focused={seat.focused}
-              mountAutofocus={seat.mountAutofocus}
-              onEditingChange={handleEditingChange}
-            />
-          )
-        )}
+        {inlineQueue && (recoveryOwnerRef || !seat.composerSource) && queue}
+        {agentBar}
+        {recoveryOwnerRef
+          ? !agentBar && (
+              <>
+                {seat.sessionMenu && <SessionChrome ref={ref} paneId={seat.viewFallbackId} placement="menu" />}
+                <OwnerHandoff ownerRef={recoveryOwnerRef} onOpen={seat.openParent} />
+              </>
+            )
+          : seat.composerSource && (
+              <Composer
+                ref={ref}
+                paneId={seat.viewFallbackId}
+                source={seat.composerSource}
+                attention={inlineQueue ? queue : undefined}
+                submission={submission}
+                focused={seat.focused}
+                mountAutofocus={seat.mountAutofocus}
+                onEditingChange={handleEditingChange}
+              />
+            )}
       </div>
     </div>
   );
@@ -964,7 +994,14 @@ function SessionNowProvider({ children }: { children: React.ReactNode }) {
 function ConversationCadence({ sessionRef, state }: { sessionRef: string; state: CadenceState }) {
   const now = useSessionNow();
   const frameTimes = useThreadsStore((s) => s.frameTimes.get(sessionRef) ?? EMPTY_FRAME_TIMES);
-  return <Cadence state={state} frameTimes={frameTimes} now={now} />;
+  return (
+    <span className="headerCadence" data-state={state}>
+      <Cadence state={state} frameTimes={frameTimes} now={now} />
+      <span aria-hidden="true">
+        {{ working: "Working", idle: "Idle", "needs-you": "Needs you", failed: "Failed", ended: "Ended" }[state]}
+      </span>
+    </span>
+  );
 }
 
 function ConversationStatus({ sessionRef }: { sessionRef: string }) {
@@ -1095,14 +1132,19 @@ function RestartRequiredNotice() {
 // A child session has no direct composer: its parent agent owns input. Keep the
 // next step in the composer's place rather than offering a field that cannot
 // accept a message.
-function OwnerHandoff({ ownerRef }: { ownerRef: string }) {
+function OwnerHandoff({ ownerRef, onOpen }: { ownerRef: string; onOpen?: () => void }) {
   const openParent = () => {
     openSessionByRef(ownerRef);
     const paneId = workspaceStore.getState().focusedPaneId;
     if (paneId !== null) requestPaneFocus(paneId);
   };
   return (
-    <InlineNotice tone="neutral" live="off" action={<Button onClick={openParent}>Open parent</Button>}>
+    <InlineNotice
+      data-owner-handoff=""
+      tone="neutral"
+      live="off"
+      action={<Button onClick={onOpen ?? openParent}>Open parent</Button>}
+    >
       This session is managed by another agent.
     </InlineNotice>
   );

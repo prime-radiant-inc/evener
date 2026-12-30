@@ -91,7 +91,7 @@ func (jm *jobManager) retryStableWatchSettlements() (bool, error) {
 			if err != nil {
 				return true, err
 			}
-			attentionID := stableWatchAttentionID(retry.State)
+			attentionID := watch.StableAttentionID(retry.State)
 			// A frame whose arm failed is armed before it is acknowledged:
 			// acknowledging releases its receipt and its retry, after which
 			// nothing would arm it.

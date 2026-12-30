@@ -6,7 +6,7 @@ export interface LoaderProps {
   /** Visible + accessible label. Defaults to "Loading". */
   label?: string;
   /** Seat the grid in the transcript's icon rail (the same column the
-   * speaker avatars, tool-row kind glyphs, and the thinking row's bulb
+   * speaker avatars, tool-row kind glyphs, and the thinking row's thought bubble
    * occupy): the grid centres in a --speaker-avatar-size slot with the
    * standard speaker gap after it, and above the 700px breakpoint the whole
    * row pulls one --speaker-gutter left, so the label lands at the content
@@ -29,6 +29,7 @@ const CELL_COUNT = 9;
 const BASE_CLASS = {
   loader: requireClass(styles.loader, "loader.module.css", "loader"),
   rail: requireClass(styles.rail, "loader.module.css", "rail"),
+  railGrid: requireClass(styles.railGrid, "loader.module.css", "railGrid"),
   grid: requireClass(styles.grid, "loader.module.css", "grid"),
   cell: requireClass(styles.cell, "loader.module.css", "cell"),
   label: requireClass(styles.label, "loader.module.css", "label"),
@@ -72,7 +73,7 @@ export function Loader({ label, rail, startedAt, now }: LoaderProps) {
 
   return (
     <span className={rail ? RAIL_CLASS_NAME : BASE_CLASS.loader} role="status" aria-label={accessibleLabel}>
-      <span data-testid="loader-grid" aria-hidden="true" className={BASE_CLASS.grid}>
+      <span data-testid="loader-grid" aria-hidden="true" className={rail ? BASE_CLASS.railGrid : BASE_CLASS.grid}>
         {Array.from({ length: CELL_COUNT }, (_, i) => (
           // Interchangeable, content-free, decorative cells - same
           // index-key rationale as Skeleton's placeholder lines.

@@ -34,9 +34,6 @@ func TestDelegateControllerProductionIntegrationMatchesInventory(t *testing.T) {
 	if err != nil {
 		t.Fatalf("enumerate production files: %v", err)
 	}
-	production = slices.DeleteFunc(production, func(name string) bool {
-		return delegateControllerPlatformExcludedProductionFiles()[name]
-	})
 	loadedFiles := make([]string, 0, len(pkg.Syntax))
 	for _, file := range pkg.Syntax {
 		loadedFiles = append(loadedFiles, filepath.Base(pkg.Fset.Position(file.Package).Filename))
@@ -53,15 +50,6 @@ func TestDelegateControllerProductionIntegrationMatchesInventory(t *testing.T) {
 		t.Error(inventoryError)
 	}
 }
-
-// delegateControllerPlatformExcludedProductionFiles names the top-level
-// production files whose build constraints exclude the CURRENT platform, so
-// packages.Load — which loads for the host GOOS — cannot load them. The set
-// is platform-conditional (the per-GOOS files beside this one, following the
-// for other GOOS families — the process-liveness and start-time arms behind
-// the owner-liveness reporting, issue #5471. Register any new
-// build-tag-excluded top-level production file in the arm for every GOOS that
-// cannot load it, or this inventory fails on the omission.
 
 func TestDelegateControllerDormancyGuardRejectsConstructionAndAliases(t *testing.T) {
 	t.Parallel()
@@ -267,11 +255,11 @@ var delegateControllerDormancyExpectedInventory = map[delegateControllerDormancy
 	{filename: "delegate_tree_restore.go", function: "(*delegateTreeController).executeDelegateAttentionCleanup", kind: "lifecycle method", symbol: "ReportAttentionResolved"}:         1,
 	{filename: "delegate_tree_restore.go", function: "(*delegateTreeController).executeDelegateAttentionCleanup", kind: "lifecycle method", symbol: "ReportAttentionConsumed"}:         1,
 	{filename: "delegate_tree_restore.go", function: "(*delegateTreeController).executeDelegateAttentionCleanup", kind: "lifecycle method", symbol: "ReportAttentionStabilized"}:       1,
-	{filename: "job_shell.go", function: "(*jobManager).beginDelegateShellReceipt", kind: "lifecycle method", symbol: "BeginShellWork"}:                                                1,
-	{filename: "job_shell.go", function: "(*delegateShellReceipt).commit", kind: "lifecycle method", symbol: "CommitShellWork"}:                                                        1,
-	{filename: "job_shell.go", function: "(*delegateShellReceipt).abort", kind: "lifecycle method", symbol: "AbortShellWork"}:                                                          1,
-	{filename: "job_shell.go", function: "(*delegateShellReceipt).finish", kind: "lifecycle method", symbol: "AbortShellWork"}:                                                         1,
-	{filename: "job_shell.go", function: "(*delegateShellReceipt).finish", kind: "lifecycle method", symbol: "ReportShellFinished"}:                                                    1,
+	{filename: "delegate_tree_work.go", function: "(*delegateTreeController).shellAdmission", kind: "lifecycle method", symbol: "BeginShellWork"}:                                      1,
+	{filename: "delegate_tree_work.go", function: "(*delegateShellReceipt).commit", kind: "lifecycle method", symbol: "CommitShellWork"}:                                               1,
+	{filename: "delegate_tree_work.go", function: "(*delegateShellReceipt).abort", kind: "lifecycle method", symbol: "AbortShellWork"}:                                                 1,
+	{filename: "delegate_tree_work.go", function: "(*delegateShellReceipt).finish", kind: "lifecycle method", symbol: "AbortShellWork"}:                                                1,
+	{filename: "delegate_tree_work.go", function: "(*delegateShellReceipt).finish", kind: "lifecycle method", symbol: "ReportShellFinished"}:                                           1,
 	{filename: "jobs_activity.go", function: "loadLiveActivityBase", kind: "lifecycle method", symbol: "Snapshot"}:                                                                     1,
 	{filename: "session_attention.go", function: "(*Session).resolveAttentionDurably", kind: "session attention method", symbol: "resolveAttentionDurablyForGeneration"}:               1,
 	{filename: "session_attention.go", function: "(*Session).finishRootDelegateAttentionTurn", kind: "session attention method", symbol: "resolveAttentionDurably"}:                    1,

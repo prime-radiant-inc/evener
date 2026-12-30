@@ -51,6 +51,7 @@ import { useCardPrimaryAction } from "../../../../keybindings/cardPrimaryAction"
 import { threadsStore, useThreadsStore } from "../../../../stores/threads";
 import { Button, Card, InlineNotice } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
+import { SkipDecision } from "../../SkipDecision";
 import styles from "./sandboxescalation.module.css";
 
 const CLASS = {
@@ -131,6 +132,7 @@ export function SandboxEscalationCard({ escalation, onApprove, onDeny, resolved,
           <Button variant="danger" size="sm" onClick={onDeny} disabled={resolved}>
             Deny
           </Button>
+          <SkipDecision disabled={resolved} />
         </div>
       </div>
     </Card>
@@ -232,31 +234,32 @@ function SandboxEscalationContent({
   // a SUCCESSFUL resolve never has to clear it explicitly: resolve() itself
   // drops the escalation from `pending`, which unmounts the card.
 
-  // Focuses the first pending card itself the moment an escalation arrives
-  // (empty -> non-empty), edge-triggered on pending.length exactly like
-  // AskDock.tsx's own dock-activation effect - so a LATER escalation that
-  // only grows an already-open rail never steals focus from a card already
-  // on screen. The card arrives at a moment the agent chooses, so focus
-  // lands on the non-actionable card, never on Allow: a Space or Enter the
-  // reader aimed elsewhere grants nothing, Tab reaches Allow in one step,
-  // and Mod+Enter from the card approves. A plain [data-sandbox-escalation-card]
-  // query on the rail's own root finds the first card without threading a
-  // ref down into SandboxEscalationCard for a one-time action.
-  //
-  // Skipped entirely while the reader is mid-keystroke in an editable surface
-  // (the composer's textarea, most likely): this same edge fires on mount as
-  // well as empty->non-empty, and moving focus out of text entry would drop
-  // the reader's next keystrokes.
+  // Overscan can mount a rail well below the viewport. Wait for it to
+  // become visible, then focus the card itself (never Allow). Growing
+  // the queue while it stays open must not claim focus again.
   const railRef = useRef<HTMLDivElement>(null);
-  const wasEmptyRef = useRef(true);
+  const hasPending = pending.length > 0;
   useEffect(() => {
-    const isEmpty = pending.length === 0;
-    const wasEmpty = wasEmptyRef.current;
-    wasEmptyRef.current = isEmpty;
-    if (!wasEmpty || isEmpty) return;
-    if (isEditableElement(document.activeElement)) return;
-    railRef.current?.querySelector<HTMLElement>("[data-sandbox-escalation-card]")?.focus();
-  }, [pending.length]);
+    const rail = railRef.current;
+    if (!hasPending || !rail) return;
+    const doc = rail.ownerDocument;
+    if (isEditableElement(doc.activeElement)) return;
+    const focusFirst = () => {
+      if (!rail.isConnected || rail.contains(doc.activeElement) || isEditableElement(doc.activeElement)) return;
+      rail.querySelector<HTMLElement>("[data-sandbox-escalation-card]")?.focus({ preventScroll: true });
+    };
+    if (typeof IntersectionObserver !== "function") {
+      focusFirst();
+      return;
+    }
+    const observer = new IntersectionObserver((entries) => {
+      if (!entries.some((entry) => entry.isIntersecting)) return;
+      observer.disconnect();
+      focusFirst();
+    });
+    observer.observe(rail);
+    return () => observer.disconnect();
+  }, [hasPending]);
 
   async function handleResolve(escalationId: string, approve: boolean) {
     if (inFlight.current.has(escalationId)) return;

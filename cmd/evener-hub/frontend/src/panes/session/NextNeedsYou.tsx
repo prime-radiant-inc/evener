@@ -1,15 +1,24 @@
-// The floating Next-needs-you control. One per focused conversation, rendered
-// above the composer by FlowOverlay (or by ConversationBody's dormant dock).
+// The main session owns the queue, even when an inspector takes focus.
 // It owns only "the list is open" and "a pointer hold is in progress"; every
 // session list, ordering, validity and navigation decision belongs to the
 // shared needs-you controller.
-import { attentionState, type NavigationSessionSummary } from "@evener/appwire-client";
+
+import {
+  ACTIONS,
+  attentionState,
+  displayBindingFor,
+  formatSequence,
+  type NavigationSessionSummary,
+} from "@evener/appwire-client";
+import { ArrowRight, ChevronDown } from "lucide-react";
 import type { ReactElement, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent } from "react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useStore } from "zustand";
+import { keybindingsRegistry } from "../../keybindings/appRegistry";
+import { ApprovalPreview } from "../../shell/ApprovalPreview";
 import { useOptionalNeedsYou, useOptionalNeedsYouController } from "../../shell/NeedsYouProvider";
 import type { NeedsYouChoice, NeedsYouSnapshot } from "../../shell/needsYouActions";
-import { MoreIcon } from "../../shell/rail/railIcons";
-import { Button, IconButton, ListRow, Popover, StatusDot } from "../../widgets";
+import { Button, IconButton, ListRow, Popover } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { useLongPress } from "../../widgets/internal/useLongPress";
 import styles from "./nextNeedsYou.module.css";
@@ -99,11 +108,43 @@ function attentionReasonLabel(reason: string | undefined): string | undefined {
   return undefined;
 }
 
-function rowMeta(choice: NeedsYouChoice, reason: string | undefined): string | undefined {
-  if (choice.selectable) return attentionReasonLabel(reason);
+function rowMeta(choice: NeedsYouChoice, reason: string | undefined) {
+  if (choice.selectable) {
+    if (reason === "approval") return <ApprovalPreview session={choice.summary} />;
+    const question = reason === "question" ? choice.summary.question?.text.trim() : undefined;
+    return question || attentionReasonLabel(reason);
+  }
+  if (choice.refreshState === "removed") return "No longer waiting";
   if (choice.refreshState === "failed") return "Couldn't refresh";
   if (choice.refreshState === "refreshing") return "Refreshing";
   return undefined;
+}
+
+// A menu is a set of stationary targets. Keep the original rows where
+// the reader found them, refresh their data, and append new arrivals. The
+// next opening starts again in the current sidebar order.
+function useMenuChoices(snapshot: NeedsYouSnapshot, sessionRef: string, open: boolean) {
+  const [slots, setSlots] = useState<NeedsYouChoice[]>([]);
+  const live = snapshot.choices.filter((choice) => choice.summary.ref !== sessionRef);
+  useLayoutEffect(() => {
+    if (!open) {
+      setSlots((prior) => (prior.length ? [] : prior));
+      return;
+    }
+    setSlots((prior) => {
+      const byRef = new Map(prior.map((choice) => [choice.summary.ref, choice]));
+      for (const choice of snapshot.choices) {
+        if (choice.summary.ref !== sessionRef) byRef.set(choice.summary.ref, choice);
+      }
+      return [...byRef.values()];
+    });
+  }, [open, sessionRef, snapshot.choices]);
+  if (!open || !slots.length) return live;
+  const current = new Map(live.map((choice) => [choice.summary.ref, choice]));
+  return slots.map(
+    (choice): NeedsYouChoice =>
+      current.get(choice.summary.ref) ?? { ...choice, selectable: false, refreshState: "removed" },
+  );
 }
 
 export function NextNeedsYou(props: NextNeedsYouProps): ReactElement | null {
@@ -119,6 +160,7 @@ function OwnedNextNeedsYou({
   needsYou,
 }: NextNeedsYouProps & { needsYou: NonNullable<ReturnType<typeof useOptionalNeedsYou>> }): ReactElement | null {
   const { controller, snapshot } = needsYou;
+  const shortcut = useStore(keybindingsRegistry, (s) => displayBindingFor(s.bindings, ACTIONS.nextNeedsYou)?.chord);
   const [listOpen, setListOpen] = useState(false);
   const listOpenRef = useRef(listOpen);
   listOpenRef.current = listOpen;
@@ -134,27 +176,70 @@ function OwnedNextNeedsYou({
     setListOpen(true);
   }, []);
 
+  // Count live destinations rather than the manifest or any rows held in
+  // place during interaction. Keep the menu open as its queue shrinks.
+  const hasAlternatives =
+    snapshot.canLoadMore || snapshot.choices.filter((choice) => choice.summary.ref !== sessionRef).length > 1;
+  const showMenu = hasAlternatives || listOpen;
   const longPress = useLongPress({
     onLongPress: openList,
-    enabled: !listOpen,
+    enabled: hasAlternatives && !listOpen,
     cancelOnVisibilityHidden: true,
   });
   const cancelLongPress = longPress.cancel;
   const consumeLongPressClick = longPress.consumeClick;
 
-  const nextChoice = snapshot.choices.find((choice) => choice.summary.ref === snapshot.nextRef);
-  const nextTitle = nextChoice?.summary.title?.trim() ?? "";
-  const otherChoices = snapshot.choices.filter((choice) => choice.summary.ref !== sessionRef);
   const visible = nextNeedsYouVisible(snapshot, sessionRef, hidden);
+  const [over, setOver] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [heldRef, setHeldRef] = useState<string | null>(null);
+  const pressedRef = useRef<string | undefined>(undefined);
+  const holding = visible && (over || focused || listOpen);
+  const held = holding && snapshot.choices.find((choice) => choice.summary.ref === heldRef);
+  const nextChoice = held || snapshot.choices.find((choice) => choice.summary.ref === snapshot.nextRef);
+  const target = nextChoice?.summary.ref;
+  useLayoutEffect(() => {
+    setHeldRef(holding && target ? target : null);
+    if (holding && target) return controller.holdNext(target);
+  }, [controller, holding, target]);
+  useLayoutEffect(() => {
+    if (visible) return;
+    setFocused(false);
+    setOver(false);
+    pressedRef.current = undefined;
+  }, [visible]);
+  const nextTitle = nextChoice?.summary.title?.trim() ?? "";
+  const otherChoices = useMenuChoices(snapshot, sessionRef, listOpen);
 
+  const nextRef = useRef<HTMLButtonElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLElement>(null);
+  const moreFocused = useRef(false);
+
+  // This menu grows upward. Give new arrivals scroll room inside its
+  // original footprint so an insertion cannot move a row under a finger.
+  const anchorList = useCallback((list: HTMLElement | null) => {
+    listRef.current = list;
+    if (!list?.offsetHeight) return;
+    list.style.width = `${list.offsetWidth}px`;
+    list.style.height = `${list.offsetHeight}px`;
+  }, []);
+
+  // A live update may retire the focused dropdown before it was opened.
+  useLayoutEffect(() => {
+    if (showMenu || !moreFocused.current) return;
+    moreFocused.current = false;
+    const next = nextRef.current;
+    if (next && next.ownerDocument.activeElement === next.ownerDocument.body) next.focus();
+  }, [showMenu]);
 
   function handleNextClick(event: ReactMouseEvent<HTMLButtonElement>) {
     // The one click a completed hold still emits belongs to the hold.
+    const requested = pressedRef.current ?? target;
+    pressedRef.current = undefined;
     if (consumeLongPressClick(event)) return;
     if (listOpenRef.current) closeList(false);
-    void controller.next();
+    void controller.next(requested);
   }
 
   function handleListKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
@@ -190,13 +275,37 @@ function OwnedNextNeedsYou({
     (first ?? list).focus();
   }, [listOpen]);
 
+  // The queue can change under keyboard focus. Keep a surviving choice,
+  // otherwise advance to its nearest enabled neighbour, including Load more.
+  // Never pull focus back from another control the reader deliberately used.
+  const focusedItem = useRef<{ node: HTMLElement; index: number } | null>(null);
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    const previous = focusedItem.current;
+    if (!listOpen || !list) {
+      focusedItem.current = null;
+      return;
+    }
+    if (!previous) return;
+    const doc = list.ownerDocument;
+    const active = doc.activeElement;
+    const lost = active === doc.body && (!previous.node.isConnected || previous.node.matches(":disabled"));
+    if (!lost && active !== previous.node) return;
+    const rows = Array.from(list.querySelectorAll("button"));
+    const enabled = (row: HTMLButtonElement) => !row.disabled && row.getAttribute("aria-disabled") !== "true";
+    if (previous.node !== list && !lost && previous.node.matches('button:not(:disabled):not([aria-disabled="true"])'))
+      return;
+    const candidate = rows.slice(previous.index).find(enabled) ?? rows.slice(0, previous.index).reverse().find(enabled);
+    (candidate ?? list).focus();
+  });
+
   // Escape restores the trigger once the panel has unmounted. Outside and
   // scroll dismissal leave focus wherever the click or scroll put it.
   useEffect(() => {
     if (listOpen) return;
     if (!restoreFocusRef.current) return;
     restoreFocusRef.current = false;
-    moreRef.current?.focus();
+    (moreRef.current ?? nextRef.current)?.focus();
   }, [listOpen]);
 
   // closeOnScroll=false preserves the list's own scrolling, so outer scroll
@@ -207,125 +316,137 @@ function OwnedNextNeedsYou({
     // The trigger's own window: a conversation in a Dockview popout scrolls and
     // resizes there, and the list lives there too.
     const view = moreRef.current?.ownerDocument?.defaultView ?? window;
-    // contains() reads across realms, where `instanceof Node` does not, and it
-    // throws on a target that is not a Node at all (a window, say).
-    const insideList = (target: EventTarget | null): boolean => {
-      const list = listRef.current;
-      if (!list || target === null) return false;
-      try {
-        return list.contains(target as Node);
-      } catch {
-        return false;
-      }
-    };
+    // Composer blur resizes the transcript and scrolls it to the live edge.
+    // Only a scroll ancestor of this trigger can detach the menu.
     const onScroll = (event: Event) => {
-      if (insideList(event.target)) return;
+      const target = event.target;
+      if (target instanceof view.Node && !target.contains(moreRef.current)) return;
       closeList(false);
     };
     const onResize = () => closeList(false);
     view.addEventListener("scroll", onScroll, true);
     view.addEventListener("resize", onResize);
-    // An iOS keyboard resizes the visual viewport without a window resize, and
-    // the panel's fixed coordinates would sit stale behind it. Only the resize:
-    // a visual-viewport scroll is the page's own scroll, which the capture-phase
-    // window listener above already judges.
-    const visualViewport = view.visualViewport;
-    visualViewport?.addEventListener("resize", onResize);
     return () => {
       view.removeEventListener("scroll", onScroll, true);
       view.removeEventListener("resize", onResize);
-      visualViewport?.removeEventListener("resize", onResize);
     };
   }, [listOpen, closeList]);
 
   if (!visible) return null;
 
-  const nextAccessibleName = nextTitle ? `Next needs you: ${nextTitle}` : "Next needs you";
+  const nextAccessibleName = nextTitle ? `Needs you: ${nextTitle}` : "Needs you";
 
   return (
     <div className={CLASS.root} data-testid="next-needs-you" data-view-id={viewId} data-session-ref={sessionRef}>
-      <div className={CLASS.nextSlot}>
+      <div className={CLASS.nextSlot} onPointerEnter={() => setOver(true)} onPointerLeave={() => setOver(false)}>
         <Button
-          variant="secondary"
-          size="md"
-          wrap
+          variant="quiet"
+          size="sm"
+          ref={nextRef}
           data-testid="next-needs-you-next"
           aria-label={nextAccessibleName}
+          title={shortcut ? `${nextAccessibleName} (${formatSequence(shortcut)})` : nextAccessibleName}
           {...longPress.handlers}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          onPointerDownCapture={() => {
+            setOver(true);
+            pressedRef.current = target;
+          }}
+          onPointerCancelCapture={() => {
+            pressedRef.current = undefined;
+            setOver(false);
+          }}
+          onKeyDown={(event) => {
+            if ((event.key === "Enter" || event.key === " ") && !event.repeat) pressedRef.current = target;
+          }}
           onClick={handleNextClick}
         >
           <span className={CLASS.nextStack}>
-            <span className={CLASS.nextLead}>
-              <StatusDot state="needs-you" decorative />
-              Needs you
-            </span>
-            {nextTitle !== "" && <span className={CLASS.nextLabel}>{nextTitle}</span>}
+            <span className={CLASS.nextLead}>Needs you</span>
+            <ArrowRight size={15} aria-hidden="true" />
+            {nextTitle && <span className={CLASS.nextLabel}>{nextTitle}</span>}
           </span>
         </Button>
       </div>
-      <Popover
-        open={listOpen}
-        onClose={() => closeList(false)}
-        autoFocus={false}
-        closeOnScroll={false}
-        data-testid="next-needs-you-list"
-        trigger={
-          <IconButton
-            ref={moreRef}
-            data-testid="next-needs-you-more"
-            label="More needs-you sessions"
-            aria-haspopup="true"
-            aria-expanded={listOpen}
-            icon={<MoreIcon />}
-            variant="secondary"
-            size="md"
-            onClick={() => {
-              if (listOpenRef.current) closeList(false);
-              else openList();
-            }}
-          />
-        }
-      >
-        <section
-          ref={listRef}
-          className={CLASS.list}
-          aria-label="Needs you sessions"
-          tabIndex={-1}
-          onKeyDown={handleListKeyDown}
-        >
-          {otherChoices.map((choice) => {
-            const reason = attentionReason(choice.summary);
-            return (
-              <ListRow
-                key={choice.summary.ref}
-                data-testid="next-needs-you-row"
-                data-ref={choice.summary.ref}
-                data-reason={reason}
-                variant="plain"
-                label={choice.summary.title || choice.summary.ref}
-                meta={rowMeta(choice, reason)}
-                data-refresh-state={choice.refreshState ?? undefined}
-                aria-disabled={choice.selectable ? undefined : "true"}
-                onSelect={() => {
-                  closeList(false);
-                  controller.select(choice.summary.ref);
-                }}
-              />
-            );
-          })}
-          {snapshot.canLoadMore && (
-            <Button
+      {showMenu && (
+        <Popover
+          open={listOpen}
+          onClose={() => closeList(false)}
+          preferAbove
+          autoFocus={false}
+          closeOnScroll={false}
+          data-testid="next-needs-you-list"
+          trigger={
+            <IconButton
+              ref={moreRef}
+              onFocus={() => {
+                moreFocused.current = true;
+              }}
+              onBlur={() => {
+                moreFocused.current = false;
+              }}
+              data-testid="next-needs-you-more"
+              label="More sessions needing you"
+              aria-haspopup="true"
+              aria-expanded={listOpen}
+              icon={<ChevronDown size={16} />}
               variant="quiet"
               size="sm"
-              data-testid="next-needs-you-load-more"
-              disabled={snapshot.loading}
-              onClick={() => void controller.loadMore()}
-            >
-              Load more
-            </Button>
-          )}
-        </section>
-      </Popover>
+              onClick={() => {
+                if (listOpenRef.current) closeList(false);
+                else openList();
+              }}
+            />
+          }
+        >
+          <section
+            ref={anchorList}
+            className={CLASS.list}
+            aria-label="Needs you sessions"
+            tabIndex={-1}
+            onFocus={(event) => {
+              const list = event.currentTarget;
+              const node = event.target;
+              const index = Array.from(list.querySelectorAll<HTMLElement>("button")).indexOf(node);
+              focusedItem.current = { node, index: Math.max(0, index) };
+            }}
+            onKeyDown={handleListKeyDown}
+          >
+            {otherChoices.map((choice) => {
+              const reason = attentionReason(choice.summary);
+              return (
+                <ListRow
+                  key={choice.summary.ref}
+                  data-testid="next-needs-you-row"
+                  data-ref={choice.summary.ref}
+                  data-reason={reason}
+                  variant="plain"
+                  label={choice.summary.title || choice.summary.ref}
+                  meta={rowMeta(choice, reason)}
+                  data-refresh-state={choice.refreshState ?? undefined}
+                  aria-disabled={choice.selectable ? undefined : "true"}
+                  onSelect={() => {
+                    closeList(false);
+                    controller.select(choice.summary.ref);
+                  }}
+                />
+              );
+            })}
+            {snapshot.canLoadMore && (
+              <Button
+                variant="quiet"
+                size="sm"
+                data-testid="next-needs-you-load-more"
+                disabled={snapshot.loading}
+                onClick={() => void controller.loadMore()}
+              >
+                Load more
+              </Button>
+            )}
+          </section>
+        </Popover>
+      )}
     </div>
   );
 }

@@ -300,3 +300,16 @@ test("clears the chrome store title on unmount", async () => {
 });
 
 // Approved editorial-instrument spec (2026-09-09): page headings are not bands.
+
+test.each([
+  ["reperl", "sfo", "reperl@sfo"],
+  ["ledger", undefined, "ledger"],
+  [undefined, "sfo", "sfo"],
+])("labels project %s and host %s", (projectName, host, label) => {
+  render(
+    <PaneScaffold title="Session" projectName={projectName} host={host}>
+      content
+    </PaneScaffold>,
+  );
+  expect(screen.getByText(label ?? "")).toBeTruthy();
+});

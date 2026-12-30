@@ -47,19 +47,23 @@ async function openDemo(browser, theme, viewport) {
 // laid out for a phone.
 async function captureEvidence(browser, theme) {
   const page = await openDemo(browser, theme, { width: 1000, height: 1000 });
+  await page.getByRole("button", { name: /^Show Sessions/ }).click();
   await page.getByText("Fix rounding on the printed").first().click();
-  await page.getByText("3 steps").click();
+  // Tools shows call summaries inside Steps. Leave an already open group alone.
+  const steps = page.getByTestId("intent-group").last();
+  await steps.waitFor();
+  if (!(await steps.evaluate((group) => group.open))) await steps.locator(":scope > summary").click();
   await page.getByRole("button", { name: "Edited tidewatch/printing.py" }).click();
   await page.getByRole("button", { name: "Ran pytest tests/test_print.py" }).last().click();
   // Off the list, so its hover card closes before the capture.
   await page.mouse.move(990, 700);
   await page.evaluate(() => document.activeElement?.blur());
-  await captureConversation(page, `evidence-${theme}`, { x: 284, width: 716 });
+  await captureConversation(page, `evidence-${theme}`);
   await page.setViewportSize({ width: 440, height: 1400 });
-  await captureConversation(page, `evidence-phone-${theme}`, { x: 0, width: 440 });
+  await captureConversation(page, `evidence-phone-${theme}`);
 }
 
-async function captureConversation(page, name, { x, width }) {
+async function captureConversation(page, name) {
   // Opened output fades in; wait for it to settle.
   await page.evaluate(() =>
     Promise.all(
@@ -69,6 +73,7 @@ async function captureConversation(page, name, { x, width }) {
         .map((animation) => animation.finished.catch(() => {})),
     ),
   );
+  const { x, width } = await page.getByRole("region", { name: "Transcript" }).boundingBox();
   const request = await page.getByText("The printed schedule says").boundingBox();
   const answer = await page.getByText("One line changed in").boundingBox();
   await page.locator("[role=tooltip], [data-popover]").waitFor({ state: "detached" });

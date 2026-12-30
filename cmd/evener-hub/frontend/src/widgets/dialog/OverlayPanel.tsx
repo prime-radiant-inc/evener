@@ -317,7 +317,11 @@ export function OverlayPanel({
               )}
             </header>
           )}
-          <div ref={bodyRef} className={bodyClassName ? `${CLASS.body} ${bodyClassName}` : CLASS.body}>
+          <div
+            ref={bodyRef}
+            data-overlay-body=""
+            className={bodyClassName ? `${CLASS.body} ${bodyClassName}` : CLASS.body}
+          >
             {shown.children}
           </div>
           {shown.footer !== undefined && <div className={CLASS.footer}>{shown.footer}</div>}

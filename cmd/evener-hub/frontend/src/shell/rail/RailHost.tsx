@@ -1,32 +1,28 @@
-// RailHost is the host AppShell mounts in place of <Rail/> at both sites (the
-// desktop flex sibling and StackHost's railSlot). Desktop visibility is one
-// persisted BOOLEAN — hidden or docked. There is no mode system: the old
-// tri-state sidebarMode (auto/pane/rail) with its overlay-drawer "Collapsed"
-// mode was removed 2026-07-24 at Jesse's direction; hiding now just removes
-// the docked rail and leaves a top-left Show sidebar button that docks it
-// right back. ⌘B (or Ctrl+B outside editable fields) toggles the same
-// boolean; the rail header's Hide sidebar button hides it - both draw
-// SidebarIcon, so one glyph owns the sidebar toggle. Mobile is untouched: StackHost's
-// TreeDrawer sheet hosts the same full-chrome Rail, and the hidden pref is
-// desktop-only (the drawer is mobile's own show/hide).
-//
-// RailHost also owns the reveal seam: the palette's /project command
-// (railController) hands it a session ref; if the rail is hidden, revealing
-// docks it first so there's a mounted Rail to expand + scroll.
+// Wide workspaces keep the persisted dock preference. A narrower desktop
+// uses the same rail as a transient overlay without changing that preference.
+// StackHost owns the mobile drawer.
 import { ACTIONS } from "@evener/appwire-client";
 import { type JSX, useCallback, useEffect, useMemo, useState } from "react";
 import { keybindingsRegistry } from "../../keybindings/appRegistry";
-import { m, ReducedMotionPresence, spatialExitTransition, spatialTransition, useReducedMotion } from "../../motion";
+import {
+  m,
+  ReducedMotionPresence,
+  spatialExitTransition,
+  spatialTransition,
+  useIsPresent,
+  useReducedMotion,
+} from "../../motion";
 import { selectNeedsYouCount } from "../../stores/navigation/selectors";
 import { useNavigationStore } from "../../stores/navigation/store";
 import { clampSidebarWidth, overviewYieldsRail, prefsStore, usePrefsStore } from "../../stores/prefs";
-import { IconButton } from "../../widgets";
+import { Button, FocusScope, IconButton } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { activitySidebarStore } from "../activitybar/activitySidebarStore";
 import { chromeStore, useChromeStore } from "../chromeStore";
+import { useDesktopEdges } from "../desktopEdges";
 import { EvenerMark } from "../EvenerMark";
 import { installKeybindings } from "../installKeybindings";
-import { useDismissNavigationChrome } from "../navigationChrome";
+import { NavigationChromeProvider, navigationSearchTriggers, useDismissNavigationChrome } from "../navigationChrome";
 import { PaneVisibilityContext } from "../paneVisibility";
 import { useIsMobile } from "../useIsMobile";
 import { Rail } from "./Rail";
@@ -37,55 +33,92 @@ import { SidebarIcon } from "./railIcons";
 const CLASS = {
   chipBar: requireClass(styles.chipBar, "RailHost.module.css", "chipBar"),
   railFrame: requireClass(styles.railFrame, "RailHost.module.css", "railFrame"),
-  railFrameExiting: requireClass(styles.railFrameExiting, "RailHost.module.css", "railFrameExiting"),
 };
 
 interface DesktopRailFrameProps {
   sidebarWidth: number;
   revealTarget: string | null;
   onRevealConsumed: () => void;
-  transition: ReturnType<typeof spatialTransition>;
-  exitTransition: ReturnType<typeof spatialExitTransition>;
+  drawer: { close: () => void; dismiss: () => void } | undefined;
 }
 
-// With motion, presence replays the captured element while exiting; subscribing
-// to sidebarHidden here marks the leaving rail inert and pointer-transparent on
-// the first exit frame, and restores it immediately if reopened mid-exit.
+// A leaving frame gives up focus immediately and releases its width as it slides. Keep the
+// same presence key on a quick reversal so there is only one session tree.
 function DesktopRailFrame({
   sidebarWidth,
   revealTarget,
   onRevealConsumed,
-  transition,
-  exitTransition,
+  drawer,
 }: DesktopRailFrameProps): JSX.Element {
-  const hidden = usePrefsStore((s) => s.sidebarHidden);
-  const yielded = useChromeStore((s) => s.railYieldedForOverview);
-  const offscreen = hidden || yielded;
-  const reducedMotion = useReducedMotion() === true;
+  const present = useIsPresent();
+  const yielded = useChromeStore((s) => s.railYieldedForOverview) && !drawer;
+  const offscreen = !present || yielded;
+  const reduced = useReducedMotion();
+  const enter = useMemo(spatialTransition, []);
+  const leave = useMemo(spatialExitTransition, []);
+  // The rail keeps its measured width. Moving its outer margin lets flex
+  // place the workspace against the moving edge on every frame.
+  const closed = drawer ? { x: "-100%" } : { marginLeft: -sidebarWidth };
+  const opened = drawer ? { x: 0 } : { marginLeft: 0 };
+  const rail = (
+    <Rail
+      shellBrand={!drawer}
+      {...(drawer ? { onHide: drawer.close } : {})}
+      width={sidebarWidth}
+      {...(drawer ? {} : { onWidthChange: (width: number) => prefsStore.getState().setSidebarWidth(width) })}
+      revealTarget={revealTarget}
+      onRevealConsumed={onRevealConsumed}
+      scrollOwner="rail"
+    />
+  );
   return (
-    <m.aside
-      className={offscreen ? `${CLASS.railFrame} ${CLASS.railFrameExiting}` : CLASS.railFrame}
-      aria-label="Sessions"
-      aria-hidden={yielded || undefined}
-      inert={offscreen || undefined}
-      // The Slide recipe: in from the left edge it lives on and back out to it,
-      // by the rail's own width (docs/web-ui/motion.md, recipe 4).
-      initial={reducedMotion ? false : { x: "-100%" }}
-      animate={{ x: yielded ? "-100%" : 0 }}
-      exit={reducedMotion ? undefined : { x: "-100%", transition: exitTransition }}
-      transition={reducedMotion ? { duration: 0 } : yielded ? exitTransition : transition}
-    >
-      <PaneVisibilityContext.Provider value={!offscreen}>
-        <Rail
-          onHide={() => prefsStore.getState().setSidebarHidden(true)}
-          width={sidebarWidth}
-          onWidthChange={(width) => prefsStore.getState().setSidebarWidth(width)}
-          revealTarget={revealTarget}
-          onRevealConsumed={onRevealConsumed}
-          scrollOwner="rail"
-        />
-      </PaneVisibilityContext.Provider>
-    </m.aside>
+    <>
+      {drawer && (
+        <m.div
+          className={styles.backdrop}
+          inert={!present || undefined}
+          initial={reduced ? false : { opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={reduced ? undefined : { opacity: 0, transition: leave }}
+          transition={reduced ? { duration: 0 } : enter}
+        >
+          <Button
+            variant="quiet"
+            block
+            style={{ height: "100%" }}
+            tabIndex={-1}
+            aria-label="Dismiss Sessions"
+            onClick={drawer.close}
+          >
+            {null}
+          </Button>
+        </m.div>
+      )}
+      <m.aside
+        className={drawer ? styles.overlay : CLASS.railFrame}
+        data-rail-overlay={drawer && present ? "" : undefined}
+        ref={(element) => {
+          if (element && drawer) navigationSearchTriggers.set(element, drawer.dismiss);
+        }}
+        aria-label="Sessions"
+        aria-hidden={offscreen || undefined}
+        inert={offscreen || undefined}
+        initial={reduced ? false : closed}
+        animate={yielded ? closed : opened}
+        exit={reduced ? undefined : { ...closed, transition: leave }}
+        transition={reduced ? { duration: 0 } : yielded ? leave : enter}
+      >
+        <PaneVisibilityContext.Provider value={!offscreen}>
+          {drawer ? (
+            <FocusScope trap={present} autoFocus={false} className={styles.drawerBody}>
+              <NavigationChromeProvider value={drawer.dismiss}>{rail}</NavigationChromeProvider>
+            </FocusScope>
+          ) : (
+            rail
+          )}
+        </PaneVisibilityContext.Provider>
+      </m.aside>
+    </>
   );
 }
 
@@ -98,7 +131,7 @@ function showDesktopSidebar(): void {
     (activitySidebarStore.getState().open && overviewYieldsRail(viewportWidth, clampSidebarWidth(prefs.sidebarWidth)));
   const activeBefore = typeof document === "undefined" ? null : document.activeElement;
   const focusWasOnShowSidebar = Boolean(
-    activeBefore instanceof HTMLElement && activeBefore.matches('button[aria-label^="Show sidebar"]'),
+    activeBefore instanceof HTMLElement && activeBefore.matches("[data-rail-chip][data-collapsed] [data-rail-toggle]"),
   );
   const overviewEl =
     typeof document === "undefined" ? null : document.querySelector('[data-testid="activity-sidebar"]');
@@ -116,9 +149,9 @@ function showDesktopSidebar(): void {
       const active = document.activeElement;
       if (active && active !== document.body && active.closest("[inert]") === null) return;
       const target = focusWasOnShowSidebar
-        ? document.querySelector<HTMLElement>('[data-sidebar-rail] [aria-label="Hide sidebar"]')
+        ? document.querySelector<HTMLElement>('[data-rail-toggle][aria-pressed="true"]')
         : (document.querySelector<HTMLElement>("[data-overview-toggle]") ??
-          document.querySelector<HTMLElement>('[data-sidebar-rail] [aria-label="Hide sidebar"]'));
+          document.querySelector<HTMLElement>('[data-rail-toggle][aria-pressed="true"]'));
       target?.focus({ preventScroll: true });
     });
   }
@@ -129,17 +162,60 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
   const inDrawer = useDismissNavigationChrome() !== null;
   const hidden = usePrefsStore((s) => s.sidebarHidden);
   const railYieldedForOverview = useChromeStore((s) => s.railYieldedForOverview);
-  const effectiveHidden = hidden || railYieldedForOverview;
+  const { overlayRail, dockWidth } = useDesktopEdges();
+  const overlay = !isMobile && overlayRail;
+  const [drawerFocus, setDrawerFocus] = useState<"toggle" | "search" | null>(null);
+  const drawerOpen = drawerFocus !== null;
+  const effectiveHidden = overlay || hidden || railYieldedForOverview;
+  const dismiss = useCallback(() => setDrawerFocus(null), []);
+  const closeDrawer = useCallback(() => {
+    dismiss();
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>("[data-rail-chip] [data-rail-toggle]")?.focus({ preventScroll: true }),
+    );
+  }, [dismiss]);
+  const show = useCallback(() => {
+    if (!overlay) return showDesktopSidebar();
+    setDrawerFocus("search");
+  }, [overlay]);
+  useEffect(() => {
+    if (!overlay) {
+      setDrawerFocus(null);
+      return;
+    }
+    if (!drawerFocus) return;
+    // navigate() and browser Back/Forward both dispatch popstate. Keep the
+    // drawer open when only the history entry's state changes.
+    const openedAt = window.location.href;
+    const onPopState = () => {
+      if (window.location.href !== openedAt) dismiss();
+    };
+    window.addEventListener("popstate", onPopState);
+    // The toggle shortcut is intentionally disabled in text fields.
+    const target = drawerFocus === "toggle" ? "[data-rail-toggle]" : "[role=searchbox]";
+    const frame = requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>(`[data-rail-overlay] ${target}`)?.focus({ preventScroll: true }),
+    );
+    const esc = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return;
+      if (document.querySelector('[role="dialog"],[role="menu"],[role="listbox"]')) return;
+      event.preventDefault();
+      closeDrawer();
+    };
+    document.addEventListener("keydown", esc);
+    return () => {
+      window.removeEventListener("popstate", onPopState);
+      cancelAnimationFrame(frame);
+      document.removeEventListener("keydown", esc);
+    };
+  }, [overlay, drawerFocus, closeDrawer, dismiss]);
   const sidebarWidth = usePrefsStore((s) => s.sidebarWidth);
   const navigation = useNavigationStore();
   const needsYou = selectNeedsYouCount(navigation);
   const [revealTarget, setRevealTarget] = useState<string | null>(null);
   const clearReveal = useCallback(() => setRevealTarget(null), []);
-  const transition = useMemo(() => spatialTransition(), []);
-  const exitTransition = useMemo(() => spatialExitTransition(), []);
 
-  // ⌘B toggles the sidebar (desktop only — mobile's drawer is its own
-  // show/hide, and with no action registered the binding is inert there).
+  // Desktop owns the rail. StackHost registers the same action for the mobile drawer.
   // PIN-D: ⌘B is the rail's; ⌘K (palette) is AppShell's. The chord itself is
   // the keybindings dispatcher's (keybindings/defaults.ts's rail.toggle
   // binding carries this listener's old policy verbatim: suppressed from
@@ -150,13 +226,18 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
     if (isMobile) return undefined;
     installKeybindings();
     return keybindingsRegistry.getState().registerAction(ACTIONS.railToggle, () => {
+      if (overlay) {
+        if (drawerOpen) closeDrawer();
+        else setDrawerFocus("toggle");
+        return;
+      }
       if (prefsStore.getState().sidebarHidden || chromeStore.getState().railYieldedForOverview) {
         showDesktopSidebar();
       } else {
         prefsStore.getState().setSidebarHidden(true);
       }
     });
-  }, [isMobile]);
+  }, [isMobile, overlay, drawerOpen, closeDrawer]);
 
   // Reveal seam (railController /project, PIN-A). Reveal-first when hidden:
   // dock the rail so a <Rail/> is mounted to expand + scroll, then hand it
@@ -164,11 +245,11 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
   const hostHidden = !isMobile && effectiveHidden;
   useEffect(() => {
     setRailRevealHandler((ref) => {
-      if (hostHidden) showDesktopSidebar();
+      if (hostHidden) show();
       setRevealTarget(ref);
     });
     return () => setRailRevealHandler(null);
-  }, [hostHidden]);
+  }, [hostHidden, show]);
 
   // Width/handle/slide are the desktop docked rail's alone: mobile's Rail fills
   // TreeDrawer's sheet (where the Sheet body owns scrolling) or StackHost's
@@ -179,35 +260,38 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
     );
   }
 
-  const label = needsYou > 0 ? `Show sidebar (${needsYou} need attention)` : "Show sidebar";
+  const label = needsYou > 0 ? `Show Sessions (${needsYou} need attention)` : "Show Sessions";
   return (
     <>
-      <ReducedMotionPresence>
-        {!hidden ? (
+      <ReducedMotionPresence key={overlay ? "overlay" : "dock"}>
+        {(overlay ? drawerOpen : !hidden) && (
           <DesktopRailFrame
             key="desktop-rail"
-            sidebarWidth={sidebarWidth}
+            sidebarWidth={overlay ? clampSidebarWidth(sidebarWidth) : dockWidth}
             revealTarget={revealTarget}
             onRevealConsumed={clearReveal}
-            transition={transition}
-            exitTransition={exitTransition}
+            drawer={overlay ? { close: closeDrawer, dismiss } : undefined}
           />
-        ) : null}
+        )}
       </ReducedMotionPresence>
-      {effectiveHidden ? (
-        <div className={CLASS.chipBar} data-rail-chip="">
-          <EvenerMark testId="collapsed-rail-mark" />
-          <IconButton
-            data-rail-toggle=""
-            label={label}
-            icon={<SidebarIcon />}
-            variant="quiet"
-            size="md"
-            badge={needsYou > 0 ? { count: needsYou, tone: "attention" } : undefined}
-            onClick={showDesktopSidebar}
-          />
-        </div>
-      ) : null}
+      <div className={styles.toggleAnchor} data-rail-chip="" data-collapsed={effectiveHidden || undefined}>
+        {!(overlay && drawerOpen) && (
+          <div className={CLASS.chipBar}>
+            <IconButton
+              data-rail-toggle=""
+              label={effectiveHidden ? label : "Hide Sessions"}
+              title={effectiveHidden ? "Show Sessions" : "Hide Sessions"}
+              icon={<SidebarIcon />}
+              variant="quiet"
+              size="md"
+              onClick={effectiveHidden ? show : () => prefsStore.getState().setSidebarHidden(true)}
+              aria-pressed={overlay ? undefined : !effectiveHidden}
+              aria-expanded={overlay ? drawerOpen : undefined}
+            />
+            <EvenerMark testId="rail-mark" />
+          </div>
+        )}
+      </div>
     </>
   );
 }

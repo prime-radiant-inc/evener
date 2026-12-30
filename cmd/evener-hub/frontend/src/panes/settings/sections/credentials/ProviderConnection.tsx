@@ -18,6 +18,7 @@ import {
 import type { EditSupersededReconcile } from "@evener/appwire-client/state/credentials";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { isIMECompositionKeydown, isTextEntryTarget } from "../../../../keybindings/dispatcher";
+import { ResponsiveModal } from "../../../../shell/ResponsiveModal";
 import { connectionStore, useConnectionStore } from "../../../../stores/connection";
 import {
   credentialsStore,
@@ -28,7 +29,6 @@ import {
 import {
   Button,
   Chip,
-  Dialog,
   Disclosure,
   InlineNotice,
   Input,
@@ -452,15 +452,14 @@ export function ProviderConnection(props: ProviderConnectionProps) {
   const matching = store.availableProviders.filter((row) =>
     `${row.id} ${row.name ?? ""} ${providerPresentation(row)?.label ?? ""}`
       .toLowerCase()
-      .includes(search.toLowerCase()),
+      .includes(search.trim().toLowerCase()),
   );
   const listingUnavailable = store.loading || !!store.error;
   if (selected)
     return <SelectedConnection key={selected.id} provider={selected} {...props} onChange={clearSelection} />;
   return (
-    <Dialog open onClose={props.onClose} title="Connect a provider">
+    <ResponsiveModal open onClose={props.onClose} title="Connect a provider">
       <div className={styles.body}>
-        <p>Connect one provider to get started. Add others later.</p>
         {store.loading && <Skeleton />}
         {store.error && (
           <InlineNotice
@@ -486,9 +485,24 @@ export function ProviderConnection(props: ProviderConnectionProps) {
           <div className={styles.catalogue}>
             <label className={styles.searchLabel} htmlFor="provider-search">
               Search providers
-              <Input id="provider-search" type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
+              <Input
+                id="provider-search"
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === "Escape" && search && !event.nativeEvent.isComposing) {
+                    event.preventDefault();
+                    setSearch("");
+                  }
+                }}
+              />
             </label>
-            <ProviderChoices rows={matching} disabled={listingUnavailable} onSelect={selectProvider} />
+            {!listingUnavailable && matching.length === 0 ? (
+              <p role="status">No matching providers</p>
+            ) : (
+              <ProviderChoices rows={matching} disabled={listingUnavailable} onSelect={selectProvider} />
+            )}
           </div>
         </Disclosure>
         <Disclosure
@@ -504,7 +518,7 @@ export function ProviderConnection(props: ProviderConnectionProps) {
           Cancel
         </Button>
       </div>
-    </Dialog>
+    </ResponsiveModal>
   );
 }
 
@@ -656,13 +670,18 @@ function SelectedConnection({
   const adding = !listed && needsConfiguration(row) && !configured;
   const [newName, setNewName] = useState(provider.setup?.name ?? provider.id);
   const [newBaseUrl, setNewBaseUrl] = useState("");
+  const [credentialCleared, setCredentialCleared] = useState(false);
   // Template variables a provider's registry entry declares. They are authored
   // here, on the add card, so a create carries them onto the instance; a
   // literal endpoint alone would drop the metadata those variables drive.
   const [addVars, setAddVars] = useState<Record<string, string>>(() =>
     Object.fromEntries(Object.keys(effectiveProvider.vars ?? {}).map((key) => [key, ""])),
   );
-  const addVarRows = varRows({ ...EMPTY_VAR_DRAFT, vars: addVars }, effectiveProvider);
+  // The explicit endpoint supplies BASE_URL. Keep other registry variables
+  // (such as an Azure resource) editable without prompting for two URLs.
+  const addVarRows = varRows({ ...EMPTY_VAR_DRAFT, vars: addVars }, effectiveProvider).filter(
+    ({ key }) => key !== "BASE_URL",
+  );
   const [endpointDraft, setEndpointDraft] = useState("");
   // The sanitized value the endpoint editor was opened with. The listing strips
   // query parameters and userinfo, so saving the seed back unchanged would
@@ -683,6 +702,7 @@ function SelectedConnection({
   // user can act on.
   const needsKey = storedMode && !adding && row?.activeSource !== "store";
   const [editing, setEditing] = useState<EditingRow>(() => (needsKey ? "key" : null));
+  const endpointChanged = editing === "endpoint" && endpointDraft.trim() !== endpointSeed.trim();
   const busy = phase === "saving" || phase === "refreshing" || phase === "checking";
   const presentation = providerPresentation(effectiveProvider);
   const unavailable = connection !== "ready" || store.loading;
@@ -892,6 +912,7 @@ function SelectedConnection({
     pendingRecovery.current = null;
     acquisitionSource.current = undefined;
     operation.current += 1;
+    setCredentialCleared(false);
     draftValue.current = next;
     // A typed credential replaces host access: the flag applies only while the
     // field is empty and the card is about to test whatever the host resolves.
@@ -931,6 +952,13 @@ function SelectedConnection({
     setEndpointDraft("");
     setEndpointClaim(undefined);
     setEditing(null);
+  }
+
+  // Returning to the original destination keeps any unsaved key visible
+  // so the person can review or cancel it before submitting the form.
+  function discardEndpointEdit() {
+    closeEndpointEditor();
+    if (!saved && value.trim()) setEditing("key");
   }
 
   /** closeSettings ends the settings disclosure's edit and drops its claim. */
@@ -1525,7 +1553,7 @@ function SelectedConnection({
     if (next === endpointSeed.trim()) {
       // Nothing the editor can see changed. Close it without writing the
       // sanitized display value back over the endpoint's hidden parts.
-      closeEndpointEditor();
+      discardEndpointEdit();
       setError(null);
       return;
     }
@@ -1812,7 +1840,12 @@ function SelectedConnection({
             disabled={busy}
             fill
             onChange={(event) => {
-              setNewBaseUrl(event.target.value);
+              const next = event.target.value;
+              if (next.trim() !== newBaseUrl.trim() && value.trim()) {
+                dropDraft();
+                setCredentialCleared(true);
+              }
+              setNewBaseUrl(next);
               setError(null);
             }}
           />
@@ -1844,14 +1877,16 @@ function SelectedConnection({
           type="password"
           autoComplete="off"
           required={required}
-          disabled={busy}
+          disabled={busy || !newBaseUrl.trim()}
           fill
           aria-describedby={missingCredential ? "provider-credential-error" : undefined}
           value={value}
           onChange={(event) => changeValue(event.target.value)}
         />
       ),
-      help: "Optional. Leave it empty to use the key this host resolves.",
+      help: credentialCleared
+        ? "The endpoint changed. Enter a credential for this URL or leave it empty to use host access."
+        : "Optional. Leave it empty to use the key this host resolves.",
       notice: missingCredential ? (
         <InlineNotice tone="danger" id="provider-credential-error">
           Enter a credential, or use this host&apos;s access.
@@ -1877,16 +1912,15 @@ function SelectedConnection({
         ) : (
           <span className={styles.monoValue}>{row?.baseUrl}</span>
         ),
+      help:
+        endpointChanged && row?.activeSource && row.activeSource !== "none"
+          ? "After saving, requests to this URL may include your current credential. Check that you trust this destination."
+          : undefined,
       actions:
         editing === "endpoint" ? (
-          <>
-            <Button variant="secondary" size="xs" disabled={mutationsBlocked} onClick={() => void saveEndpoint()}>
-              Save
-            </Button>
-            <Button variant="quiet" size="xs" disabled={busy} onClick={closeEndpointEditor}>
-              Cancel
-            </Button>
-          </>
+          <Button variant="quiet" size="xs" disabled={busy} onClick={discardEndpointEdit}>
+            {endpointChanged ? "Discard edit" : "Cancel edit"}
+          </Button>
         ) : (
           <Button
             variant="quiet"
@@ -1956,6 +1990,8 @@ function SelectedConnection({
                     </>
                   )}
                 </>
+              ) : endpointChanged ? (
+                "Save or discard your endpoint edit before entering credentials."
               ) : undefined,
             notice: missingCredential ? (
               <InlineNotice tone="danger" id="provider-credential-error">
@@ -1964,37 +2000,28 @@ function SelectedConnection({
             ) : undefined,
             actions:
               editing === "key" ? (
-                <>
-                  <Button
-                    variant="secondary"
-                    size="xs"
-                    disabled={busy || confirmationOwed}
-                    onClick={() => void submit()}
-                  >
-                    Save
-                  </Button>
-                  <Button
-                    variant="quiet"
-                    size="xs"
-                    disabled={busy}
-                    onClick={() => {
-                      setEditing(null);
-                      setHost(false);
-                      changeValue("");
-                      const stored = savedFor(row, false);
-                      acquisitionSource.current = stored ? "store" : undefined;
-                      setSavedAccess(stored);
-                    }}
-                  >
-                    Cancel
-                  </Button>
-                </>
-              ) : (
                 <Button
                   variant="quiet"
                   size="xs"
                   disabled={busy}
                   onClick={() => {
+                    setEditing(null);
+                    setHost(false);
+                    changeValue("");
+                    const stored = savedFor(row, false);
+                    acquisitionSource.current = stored ? "store" : undefined;
+                    setSavedAccess(stored);
+                  }}
+                >
+                  Cancel edit
+                </Button>
+              ) : (
+                <Button
+                  variant="quiet"
+                  size="xs"
+                  disabled={busy || endpointChanged}
+                  onClick={() => {
+                    if (editing === "endpoint") closeEndpointEditor();
                     setEditing("key");
                     setError(null);
                     document.getElementById("provider-credential")?.focus();
@@ -2025,7 +2052,7 @@ function SelectedConnection({
   // destination review (and not editing the endpoint), the review card owns
   // the single primary action.
   let primaryAction: ReactNode = null;
-  if (result?.status === "unsupported") {
+  if (result?.status === "unsupported" && editing !== "endpoint") {
     if (!unverifiedCompletionBlocked) {
       primaryAction = (
         <Button
@@ -2040,23 +2067,25 @@ function SelectedConnection({
     }
   } else if (!review || editing === "endpoint") {
     primaryAction = (
-      <Button type="submit" form="provider-connection-form" disabled={busy || unavailable || (adding && writesRefused)}>
+      <Button
+        type="submit"
+        form="provider-connection-form"
+        disabled={busy || unavailable || ((adding || editing === "endpoint") && writesRefused)}
+      >
         {primaryLabel}
       </Button>
     );
   }
   return (
-    <Dialog
+    <ResponsiveModal
       open
       onClose={() => leave(onClose)}
       title={adding ? "New connection" : row?.implicit === false ? name : providerLabel}
       footer={
         <>
-          {!adding && (
-            <Button variant="quiet" onClick={() => leave(onChange)}>
-              Change provider
-            </Button>
-          )}
+          <Button variant="quiet" disabled={endpointChanged} onClick={() => leave(onChange)}>
+            Change provider
+          </Button>
           <Button variant="quiet" onClick={() => leave(onClose)}>
             {storedAccess ? "Close, access stays saved" : "Cancel"}
           </Button>
@@ -2129,7 +2158,7 @@ function SelectedConnection({
             pending, another acquisition is not what the flow needs: the card is
             waiting on recovery or explicit review first. */}
         {modes.includes("oauth") && !busy && !retryScheduled && !review && (
-          <Button disabled={busy || unavailable || confirmationOwed} onClick={() => void signIn()}>
+          <Button disabled={busy || unavailable || confirmationOwed || endpointChanged} onClick={() => void signIn()}>
             Sign in
           </Button>
         )}
@@ -2274,6 +2303,6 @@ function SelectedConnection({
           />
         )}
       </form>
-    </Dialog>
+    </ResponsiveModal>
   );
 }

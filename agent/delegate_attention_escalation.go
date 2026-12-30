@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/llm/registry"
 )
 
@@ -54,7 +55,7 @@ func (s *Session) escalateUnreachableDelegateAttention() bool {
 // escalateOneUnreachableDelegateAttention transfers plan's attention to the
 // root, reading the source transcript's fold with readFold.
 func (s *Session) escalateOneUnreachableDelegateAttention(plan delegateFencedAttentionEscalation, readFold func(path, expectedSessionID string) (attentionfold.Fold, error)) error {
-	sourcePath, sourceSessionID, err := delegateTranscriptPathFromRef(s.delegateController.stateDir, plan.transcriptRef)
+	sourcePath, sourceSessionID, err := delivery.DelegateTranscriptPathFromRef(s.delegateController.stateDir, plan.transcriptRef)
 	if err != nil {
 		return err
 	}

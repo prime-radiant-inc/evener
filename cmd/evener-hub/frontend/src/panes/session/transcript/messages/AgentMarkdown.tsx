@@ -3,8 +3,9 @@ import { parseFileReference } from "@evener/appwire-client/docContent";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
-import { Markdown, OpenButton } from "../../../../widgets";
+import { Markdown } from "../../../../widgets";
 import { openDocBeside } from "../../../doc/openDoc";
+import { DocumentOpenButton } from "../DocumentOpenButton";
 import { enhanceEntityText } from "../EntityText";
 import { type AnalysisCache, createAnalysisCache } from "./analysisCache";
 import { EXCLUDED_ANCHOR_SELECTOR, enhanceEntityLinks } from "./entityLinkDOM";
@@ -138,10 +139,7 @@ export function AgentMarkdown({
         link.after(slot);
         slots.push(slot);
         affordances.push(
-          createPortal(
-            <OpenButton label={`Open beside: ${reference.path}`} onClick={() => openDocBeside(request)} />,
-            slot,
-          ),
+          createPortal(<DocumentOpenButton path={reference.path} onClick={() => openDocBeside(request)} />, slot),
         );
       }
     }

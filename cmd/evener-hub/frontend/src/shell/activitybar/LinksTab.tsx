@@ -4,6 +4,7 @@ import { EmptyState, Skeleton } from "../../widgets";
 import { refParam } from "../routing";
 import type { ActivityScope } from "../statusbar/statusScope";
 import { useWorkspaceStore } from "../workspace";
+import styles from "./savedlinks.module.css";
 
 export function LinksTab({ scope, now }: { scope: ActivityScope; now: number }) {
   const model = useThreadModel(scope.leaf.ref);
@@ -28,5 +29,9 @@ export function LinksTab({ scope, now }: { scope: ActivityScope; now: number }) 
     }
     return <Skeleton lines={2} />;
   }
-  return <SessionLinksSection sessionRef={scope.leaf.ref} model={model} sourcePaneId={sourcePaneId} now={now} />;
+  return (
+    <div className={styles.links} data-saved-links="">
+      <SessionLinksSection sessionRef={scope.leaf.ref} model={model} sourcePaneId={sourcePaneId} now={now} />
+    </div>
+  );
 }

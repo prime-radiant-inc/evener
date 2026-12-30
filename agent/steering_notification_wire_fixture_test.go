@@ -80,10 +80,10 @@ func notificationWireDescriptor(name string) delegatestore.Descriptor {
 }
 
 // notificationWireAttention is the steering turn an attention message
-// appends as (delegateAttentionTurn), with its random stable turn id pinned
+// appends as (delivery.AttentionTurn), with its random stable turn id pinned
 // so the corpus stays byte-stable.
 func notificationWireAttention(attentionID, text string) schema.Turn {
-	turn := delegateAttentionTurn(attentionID, llm.User(text), wireFixtureStart)
+	turn := delivery.AttentionTurn(attentionID, llm.User(text), wireFixtureStart)
 	turn.StableTurnID = "q_fixture_" + attentionID
 	return turn
 }

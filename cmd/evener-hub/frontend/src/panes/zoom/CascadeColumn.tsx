@@ -1,8 +1,11 @@
 import type { ReactNode } from "react";
+import { PanelControls } from "../../shell/PanelControls";
 import type { ActivityScope } from "../../shell/statusbar/statusScope";
 import { useIsMobile } from "../../shell/useIsMobile";
 import { requireClass } from "../../widgets/internal/requireClass";
+import { DesktopOverviewButton } from "../session/chrome/SessionInspectionActions";
 import { ScopeActivityControls, ScopeRuntimeState } from "./ActivityPeek";
+import { returnFromAgentCascade } from "./actions";
 import styles from "./zoom.module.css";
 
 const CLASS = {
@@ -23,12 +26,14 @@ export function CascadeColumn({
   paneId,
   scope,
   selected,
+  siblings,
   content,
   conversationFooter,
 }: {
   paneId: string;
   scope: ActivityScope;
   selected: boolean;
+  siblings?: ReactNode;
   content: ReactNode;
   conversationFooter: ReactNode;
 }) {
@@ -43,12 +48,21 @@ export function CascadeColumn({
       {!mobile && (
         <header className={CLASS.header}>
           <div className={CLASS.heading}>
-            <h3 className={CLASS.title}>{scope.leaf.title}</h3>
+            <h3 className={CLASS.title} title={scope.leaf.title}>
+              {scope.leaf.title}
+            </h3>
             <ScopeRuntimeState scope={scope} />
           </div>
+          <div className={styles.soloActions}>
+            <PanelControls closeLabel="Close agent view" onClose={() => returnFromAgentCascade(paneId)} />
+          </div>
+          {selected && (
+            <DesktopOverviewButton sessionRef={scope.leaf.ref} paneId={paneId} ownerName={scope.leaf.title} />
+          )}
           {!selected && <ScopeActivityControls paneId={paneId} scope={scope} compact />}
         </header>
       )}
+      {mobile && siblings && <div className={styles.mobileSiblings}>{siblings}</div>}
       <div className={CLASS.content} data-testid="cascade-column-content">
         {content}
       </div>

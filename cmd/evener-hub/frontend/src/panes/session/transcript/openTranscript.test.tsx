@@ -313,3 +313,26 @@ test("the row button names the conversation it opens for a session ref", () => {
   render(<OpenTranscriptButton transcriptRef="job:job-1" parentRef="local:owner" label="Open transcript" />);
   expect(screen.getByRole("button", { name: "Open transcript" })).toBeTruthy();
 });
+
+test("delegate links enter unvisited siblings in the same inspector and preserve parent selection", () => {
+  const root = workspaceStore.getState().openPane("session", { ref: "local:root" });
+  openTranscript("local:risk", "local:root", "dlg_risk");
+  const inspector = workspaceStore.getState().focusedPaneId;
+  expect(inspector).not.toBe(root);
+  openTranscript("local:returns", "local:risk", "dlg_returns");
+  openTranscript("local:risk", "local:root", "dlg_risk");
+  openTranscript("local:discounts", "local:risk", "dlg_discounts");
+  const state = workspaceStore.getState();
+  expect(state.panes).toHaveLength(2);
+  expect(state.focusedPaneId).toBe(inspector);
+  expect(state.panes.find((pane) => pane.id === inspector)).toMatchObject({
+    type: "sessionZoom",
+    params: {
+      ref: "local:discounts",
+      edges: [
+        { ownerRef: "local:root", childRef: "local:risk", delegateId: "dlg_risk" },
+        { ownerRef: "local:risk", childRef: "local:discounts", delegateId: "dlg_discounts" },
+      ],
+    },
+  });
+});

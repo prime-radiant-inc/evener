@@ -11,6 +11,7 @@ import { splitMarkdownSegments } from "../../../widgets/markdown/segments";
 import { closeOpenMarkdown } from "../../../widgets/markdown/streaming";
 import { MERMAID_FENCE_LANGUAGE } from "../../../widgets/mermaid/markers";
 import { mermaidSourceShown } from "../../../widgets/mermaid/renderState";
+import { answerReceiptLines } from "../transcript/messages/answerReceipt";
 
 // Marked preserves only semicolon-terminated references in ordinary text;
 // it escapes other ampersands before the browser parses the reply. Decode
@@ -105,6 +106,11 @@ export function messageAsShown(item: ItemModel): string | null {
     return source ? markdownAsRead(source, live) : null;
   }
   if (item.type === "userMessage") {
+    const receipt = item.actor?.kind !== "agent" && item.text ? answerReceiptLines(item.text) : null;
+    if (receipt)
+      return receipt
+        .flatMap(({ header, answer, note }) => (note ? [header, answer, note] : [header, answer]))
+        .join("\n");
     return item.text ? markdownAsRead(item.text, false, true) : null;
   }
   return null;

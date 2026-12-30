@@ -38,7 +38,7 @@
 /* The folded one-line row is as tall as its controls plus the same inset
  * above and below: no deeper top inset, because no field sits above the row. */
 .card[data-folded="true"] {
-  padding-block: var(--space-2);
+  padding-block: var(--space-3);
 }
 
 /* While the card's height interpolates, its content is laid out at the new
@@ -66,7 +66,7 @@
  * so the two read as one line instead of a card outline inside a focus ring.
  * The soft halo glows under that line, in front of the card's resting lift. */
 .card:focus-within {
-  outline: var(--focus-ring);
+  outline: 1px solid var(--accent);
   outline-offset: 0;
   border-color: var(--accent);
   box-shadow:
@@ -253,11 +253,10 @@
 }
 
 /* The field owns its text inset, so a narrow composer card can yield its
- * inline padding and column gap in every state. Three tap targets and half
- * the card remain available to the writing field without moving on expansion. */
+ * leading padding and column gap. Keep the trailing inset around Send. */
 @container (max-width: 340px) {
   :global([data-composer]) .card {
-    padding-inline: 0;
+    padding-inline-start: 0;
     column-gap: 0;
   }
   /* The composer's editor slot carries its own 8px inset there (and the 44px

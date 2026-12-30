@@ -194,10 +194,6 @@ func TestHubRPCSettingsOverview_NilPastIndexWhenNotConfigured(t *testing.T) {
 	}
 }
 
-// TestHubRPCSettingsOverview_Agents pins the built-in agent roster — the
-// same three names, in the same order, that renderSettingsPartial has always
-// reported (web_settings.go's builtinAgentNames), each with no on-disk file
-// to open (EditPath empty).
 func TestHubRPCSettingsOverview_Agents(t *testing.T) {
 	// Hermetic: pin MCPConfigPath so this test never falls back to the
 	// ambient machine's ~/.config/evener/mcp.json.
@@ -209,6 +205,7 @@ func TestHubRPCSettingsOverview_Agents(t *testing.T) {
 
 	want := []appwire.SettingsAgentEntry{
 		{Name: "default"},
+		{Name: "doctor"},
 		{Name: "explorer"},
 		{Name: "subagent"},
 	}

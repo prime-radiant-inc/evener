@@ -10,41 +10,19 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
-// longRunningJobNextDue returns the instant run next earns a silence reminder,
-// or false when run is not an eligible live shell job or has already hit
-// delivery.LongRunningJobMaxRemindersPerStretch for its current silent stretch.
-// Callers must hold jm.mu.
-func longRunningJobNextDue(run *runningJob) (time.Time, bool) {
-	if run == nil || run.rec == nil || run.rec.Type != jobstore.JobShell || run.terminal != nil {
-		return time.Time{}, false
+// reminderRunLocked borrows live state only while the caller holds jm.mu.
+func (jm *jobManager) reminderRunLocked(run *runningJob) job.ReminderRun {
+	if run == nil {
+		return job.ReminderRun{}
 	}
-	if run.silentRemindersSent >= delivery.LongRunningJobMaxRemindersPerStretch {
-		return time.Time{}, false
+	return job.ReminderRun{
+		Record:        run.rec,
+		State:         &run.reminders,
+		SessionID:     jm.sessionID,
+		Hold:          jm.goalHold,
+		Terminal:      run.terminal != nil,
+		Transitioning: run.isTransitioningLocked(),
 	}
-	if run.silentRemindersSent == 0 {
-		return delivery.LongRunningJobLastOutput(run.rec).Add(delivery.LongRunningJobSilenceInterval), true
-	}
-	return run.lastSilentReminderAt.Add(delivery.LongRunningJobSilenceInterval), true
-}
-
-// goalHoldJobNextDueLocked returns the instant run next earns a bounded
-// check-in while an active goal is parked on this manager, regardless of
-// ongoing output. Eligibility shares runningShellGuaranteesFutureWakeLocked so
-// a shell that cannot hold the goal (for example, one whose silence budget is
-// already exhausted) cannot schedule a goal-hold check-in either. Callers must
-// hold jm.mu.
-func (jm *jobManager) goalHoldJobNextDueLocked(run *runningJob) (time.Time, bool) {
-	if !jm.goalHoldActive || run == nil || !job.OwnedShell(run.rec, jm.sessionID) || !runningShellGuaranteesFutureWakeLocked(run) || run.isTransitioningLocked() {
-		return time.Time{}, false
-	}
-	if run.goalHoldRemindersSent == 0 {
-		anchor := jm.goalHoldSince
-		if run.rec.StartedAt.After(anchor) {
-			anchor = run.rec.StartedAt
-		}
-		return anchor.Add(delivery.LongRunningJobSilenceInterval), true
-	}
-	return run.lastGoalHoldReminderAt.Add(delivery.LongRunningJobSilenceInterval), true
 }
 
 // syncGoalHold mirrors the owning session's parked goal hold into the
@@ -56,21 +34,9 @@ func (jm *jobManager) syncGoalHold(active bool, epoch uint64) {
 	}
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	if epoch < jm.goalHoldEpoch {
-		return
+	if now, changed := jm.goalHold.Sync(active, epoch, jm.now); changed {
+		jm.reconcileLongRunningTimerLocked(now)
 	}
-	jm.goalHoldEpoch = epoch
-	if jm.goalHoldActive == active {
-		return
-	}
-	now := jm.now()
-	jm.goalHoldActive = active
-	if active {
-		jm.goalHoldSince = now
-	} else {
-		jm.goalHoldSince = time.Time{}
-	}
-	jm.reconcileLongRunningTimerLocked(now)
 }
 
 // armLongRunningReminder reconciles the owner's silence-reminder timer when a
@@ -93,12 +59,7 @@ func (jm *jobManager) reconcileLongRunningTimerLocked(now time.Time) {
 	}
 	var earliest time.Time
 	for _, run := range jm.running {
-		if due, ok := longRunningJobNextDue(run); ok && (earliest.IsZero() || due.Before(earliest)) {
-			earliest = due
-		}
-		if due, ok := jm.goalHoldJobNextDueLocked(run); ok && (earliest.IsZero() || due.Before(earliest)) {
-			earliest = due
-		}
+		earliest = jm.reminderRunLocked(run).Earliest(earliest)
 	}
 	if earliest.IsZero() {
 		jm.stopLongRunningReminderLocked()
@@ -148,42 +109,28 @@ func (jm *jobManager) fireLongRunningReminder() {
 	var goalHoldJobIDs map[string]bool
 	var stillSilent map[string]delivery.SilentReminderSnapshot
 	for _, run := range jm.running {
-		if run == nil || run.rec == nil || run.rec.Type != jobstore.JobShell || run.terminal != nil {
-			continue
-		}
-		silenceAt, silenceOK := longRunningJobNextDue(run)
-		silenceFired := silenceOK && !now.Before(silenceAt)
-		goalAt, goalOK := jm.goalHoldJobNextDueLocked(run)
-		goalFired := goalOK && !now.Before(goalAt)
-		if !silenceFired && !goalFired {
-			if run.silentRemindersSent > 0 || (jm.goalHoldActive && run.goalHoldRemindersSent > 0) {
-				if stillSilent == nil {
-					stillSilent = make(map[string]delivery.SilentReminderSnapshot)
-				}
-				stillSilent[run.rec.JobID] = delivery.SilentReminderSnapshot{
-					Rec:      run.rec.Clone(),
-					Final:    run.silentRemindersSent >= delivery.LongRunningJobMaxRemindersPerStretch,
-					GoalHold: run.silentRemindersSent == 0,
-				}
+		decision := jm.reminderRunLocked(run).Fire(now)
+		if decision.StillSilent {
+			if stillSilent == nil {
+				stillSilent = make(map[string]delivery.SilentReminderSnapshot)
 			}
+			stillSilent[run.rec.JobID] = delivery.SilentReminderSnapshot{
+				Rec:      run.rec.Clone(),
+				Final:    decision.Final,
+				GoalHold: decision.GoalHold,
+			}
+		}
+		if !decision.Fired {
 			continue
-		}
-		if silenceFired {
-			run.silentRemindersSent++
-			run.lastSilentReminderAt = now
-		}
-		if goalFired || (silenceFired && jm.goalHoldActive && runningShellGuaranteesFutureWakeLocked(run)) {
-			run.goalHoldRemindersSent++
-			run.lastGoalHoldReminderAt = now
 		}
 		due = append(due, run.rec.Clone())
-		if !silenceFired {
+		if decision.GoalHold {
 			if goalHoldJobIDs == nil {
 				goalHoldJobIDs = make(map[string]bool)
 			}
 			goalHoldJobIDs[run.rec.JobID] = true
 		}
-		if silenceFired && run.silentRemindersSent >= delivery.LongRunningJobMaxRemindersPerStretch {
+		if decision.Final {
 			finalJobIDs = append(finalJobIDs, run.rec.JobID)
 		}
 	}
@@ -216,22 +163,18 @@ func (s *Session) refreshLongRunningReminder(n delivery.JobNotification) (delive
 	var goalHoldJobIDs map[string]bool
 	for id, snap := range n.LongRunningReminder.Listed {
 		run := jm.running[id]
-		if run == nil || run.rec == nil || run.rec.Type != jobstore.JobShell || run.terminal != nil {
+		keep, final := jm.reminderRunLocked(run).Revalidate(snap)
+		if !keep {
 			continue
 		}
 		if snap.GoalHold {
-			if !jm.goalHoldActive || run.goalHoldRemindersSent == 0 {
-				continue
-			}
 			if goalHoldJobIDs == nil {
 				goalHoldJobIDs = make(map[string]bool)
 			}
 			goalHoldJobIDs[id] = true
-		} else if run.silentRemindersSent == 0 || !delivery.LongRunningJobLastOutput(run.rec).Equal(delivery.LongRunningJobLastOutput(snap.Rec)) {
-			continue
 		}
 		jobs = append(jobs, run.rec.Clone())
-		if !snap.GoalHold && run.silentRemindersSent >= delivery.LongRunningJobMaxRemindersPerStretch {
+		if final {
 			finalJobIDs = append(finalJobIDs, id)
 		}
 	}

@@ -69,7 +69,10 @@ export function expandDetailsByDefault(config: TranscriptDisplayConfigV1): boole
  * switch owns, while expandDetailsByDefault keeps tool calls and system
  * rows. */
 export function thinkingOpenByDefault(config: TranscriptDisplayConfigV1): boolean {
-  return contentVectorForConfig(config).thinkingOpenByDefault;
+  // Keep the saved expansion preference while Reasoning is off. Compact
+  // traces can still be opened explicitly by the reader.
+  const vector = contentVectorForConfig(config);
+  return vector.reasoning && vector.thinkingOpenByDefault;
 }
 
 export function summaryOpenByDefault(config: TranscriptDisplayConfigV1): boolean {

@@ -582,6 +582,7 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
 
   useLayoutEffect(() => {
     if (!host.current) return;
+    let revealFrame: number | undefined;
     const view = new EditorView(
       { mount: host.current },
       {
@@ -592,6 +593,22 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
           view.dom.dataset.empty = String(view.state.doc.content.size === 0);
           if (transaction.docChanged && !transaction.getMeta(externalSync)) {
             const serialized = serializeSkillDocument(view.state.doc);
+            // An edit that unfolds the composer can move the caret below the
+            // editor after ProseMirror's first scroll. Reveal the tail locally
+            // after layout, leaving the transcript and manual selections alone.
+            if (next.selection.empty && next.selection.head === next.doc.content.size && revealFrame === undefined) {
+              revealFrame = requestAnimationFrame(() => {
+                revealFrame = undefined;
+                if (view.isDestroyed || !view.hasFocus() || view.composing) return;
+                const { selection, doc } = view.state;
+                if (
+                  selection.empty &&
+                  selection.head === doc.content.size &&
+                  view.dom.scrollHeight > view.dom.clientHeight
+                )
+                  view.dom.scrollTop = view.dom.scrollHeight;
+              });
+            }
             let replacedRange: { start: number; end: number } | undefined;
             let splice: TextSplice | undefined;
             if (transaction.mapping.maps.length === 1) {
@@ -666,6 +683,7 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
     viewRef.current = view;
     return () => {
       viewRef.current = null;
+      if (revealFrame !== undefined) cancelAnimationFrame(revealFrame);
       view.destroy();
     };
   }, []);

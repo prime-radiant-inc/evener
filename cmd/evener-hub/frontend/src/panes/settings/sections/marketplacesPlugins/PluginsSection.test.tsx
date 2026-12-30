@@ -324,7 +324,7 @@ test("a filter query expands every fold and hides a loaded zero-match group enti
       : { name: "other-plugins", plugins: [{ name: "formatter" }] },
   );
   renderSection();
-  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "lint");
+  await user.type(screen.getByRole("searchbox"), "lint");
   await act(() => vi.advanceTimersByTimeAsync(150));
   expect(foldOpen("acme-plugins")).toBe(true);
   expect(screen.getByText("linter")).toBeTruthy();
@@ -347,7 +347,7 @@ test("clearing the filter immediately closes non-user-opened folds with no debou
     return { name: "acme-plugins", plugins: [{ name: "linter" }] };
   });
   renderSection();
-  const filter = screen.getByPlaceholderText("Filter plugins and marketplaces…");
+  const filter = screen.getByRole("searchbox");
   await user.type(filter, "x");
   // The catalog is still unsettled, so the group cannot be ruled out: its
   // fold stands open on the query alone.
@@ -372,7 +372,7 @@ test("a filter that names a marketplace keeps its group and opens its whole cata
       : { name: "other-plugins", plugins: [{ name: "formatter" }] },
   );
   renderSection();
-  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "acme");
+  await user.type(screen.getByRole("searchbox"), "acme");
   await act(() => vi.advanceTimersByTimeAsync(150));
   expect(foldOpen("acme-plugins")).toBe(true);
   expect(screen.getByText("linter")).toBeTruthy();
@@ -393,7 +393,7 @@ test("a filter query outrun by a newer one leaves the tree loading no longer tha
     return { name: "acme-plugins", plugins: [{ name: "linter" }] };
   });
   renderSection();
-  const filter = screen.getByPlaceholderText("Filter plugins and marketplaces…");
+  const filter = screen.getByRole("searchbox");
   await user.type(filter, "li");
   await act(() => vi.advanceTimersByTimeAsync(150));
   expect(screen.getByRole("status", { name: "Loading marketplaces" })).toBeTruthy();
@@ -424,7 +424,7 @@ test("clearing the query retires the in-flight settle, so typing again shows no 
     return { name: "acme-plugins", plugins: [{ name: "linter" }] };
   });
   renderSection();
-  const filter = screen.getByPlaceholderText("Filter plugins and marketplaces…");
+  const filter = screen.getByRole("searchbox");
   await user.type(filter, "li");
   await act(() => vi.advanceTimersByTimeAsync(150));
   expect(screen.getByRole("status", { name: "Loading marketplaces" })).toBeTruthy();
@@ -457,7 +457,7 @@ test("the filter waits for a catalog that was already loading when the query ran
   });
   renderSection();
   await user.click(foldSummary("acme-plugins"));
-  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "lin");
+  await user.type(screen.getByRole("searchbox"), "lin");
   await act(() => vi.advanceTimersByTimeAsync(150));
   expect(screen.getByRole("status", { name: "Loading marketplaces" })).toBeTruthy();
 
@@ -478,7 +478,7 @@ test("zero matches anywhere shows a not-found empty state quoting the query", as
   extensionsStore.setState({ marketplaces: [MARKETPLACE_A], plugins: [] });
   fake.on("evener/marketplace/browse", () => ({ name: "acme-plugins", plugins: [{ name: "linter" }] }));
   renderSection();
-  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "zzz");
+  await user.type(screen.getByRole("searchbox"), "zzz");
   await act(() => vi.advanceTimersByTimeAsync(150));
   // The not-found state, distinct from the no-marketplaces one.
   expect(showsEmptyRow()).toBe(false);
@@ -495,7 +495,7 @@ test("a filter narrows a matching group's installed rows to the matches", async 
     browseCatalogs: seededCatalogs({ "acme-plugins": [] }),
   });
   renderSection();
-  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "linter");
+  await user.type(screen.getByRole("searchbox"), "linter");
   const group = groupOf("acme-plugins");
   expect(within(group).getByRole("button", { name: /linter/ })).toBeTruthy();
   expect(within(group).queryByRole("button", { name: /formatter/ })).toBeNull();
@@ -510,7 +510,7 @@ test("a filter narrows a matching group's catalog rows and counts them in the fo
     browseCatalogs: seededCatalogs({ "acme-plugins": [{ name: "linter" }, { name: "formatter" }] }),
   });
   renderSection();
-  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "linter");
+  await user.type(screen.getByRole("searchbox"), "linter");
   const group = groupOf("acme-plugins");
   expect(within(group).getByRole("button", { name: /linter/ })).toBeTruthy();
   expect(within(group).queryByRole("button", { name: /formatter/ })).toBeNull();
@@ -526,7 +526,7 @@ test("a filter matching only installed rows hides the group's fold", async () =>
     browseCatalogs: seededCatalogs({ "acme-plugins": [{ name: "formatter" }] }),
   });
   renderSection();
-  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "linter");
+  await user.type(screen.getByRole("searchbox"), "linter");
   const group = groupOf("acme-plugins");
   expect(within(group).getByRole("button", { name: /linter/ })).toBeTruthy();
   expect(group.querySelector("summary")).toBeNull();
@@ -543,7 +543,7 @@ test("a filter that hides a user-opened fold's remaining plugins shows a no-matc
   renderSection();
   await user.click(foldSummary("acme-plugins"));
   expect(foldOpen("acme-plugins")).toBe(true);
-  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "linter");
+  await user.type(screen.getByRole("searchbox"), "linter");
   const group = groupOf("acme-plugins");
   expect(within(group).getByRole("button", { name: /linter/ })).toBeTruthy();
   expect(within(group).queryByRole("button", { name: /formatter/ })).toBeNull();
@@ -564,7 +564,7 @@ test("a query matching an installed plugin's catalog description keeps its insta
     browseCatalogs: seededCatalogs({ "acme-plugins": [{ name: "linter", description: "Checks code style" }] }),
   });
   renderSection();
-  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "style");
+  await user.type(screen.getByRole("searchbox"), "style");
   // The catalog entry's description is the only match: the group stays on
   // it, so the installed row stays visible - the fold excludes installed
   // plugins, and without the row the group would render bare.
@@ -602,7 +602,7 @@ test("a query alone does not browse before the debounce expires", async () => {
   fake.on("evener/marketplace/browse", browseSpy);
   extensionsStore.setState({ marketplaces: [MARKETPLACE_A], plugins: [] });
   renderSection();
-  await user.type(screen.getByPlaceholderText("Filter plugins and marketplaces…"), "l");
+  await user.type(screen.getByRole("searchbox"), "l");
   // The fold stands open on the query alone, but the debounced settle owns
   // its request: one keystroke sends nothing.
   expect(foldOpen("acme-plugins")).toBe(true);
@@ -632,7 +632,7 @@ test("a filter narrows orphan groups like registered ones", async () => {
     browseCatalogs: seededCatalogs({ "acme-plugins": [] }),
   });
   renderSection();
-  const filter = screen.getByPlaceholderText("Filter plugins and marketplaces…");
+  const filter = screen.getByRole("searchbox");
   await user.type(filter, "orphan");
   expect(document.querySelector('[data-marketplace="acme-plugins"]')).toBeNull();
   expect(document.querySelector('[data-marketplace="gone-market"]')).toBeTruthy();
@@ -772,7 +772,7 @@ test("a non-empty name is appended to the success toast and sent in the payload"
   renderSection();
   await user.click(screen.getByRole("button", { name: "+ Add marketplace" }));
   await user.type(screen.getByPlaceholderText("https://github.com/owner/repo.git"), "https://example.com/x.git");
-  await user.type(screen.getByPlaceholderText("defaults to the marketplace's own name"), "my-name");
+  await user.type(screen.getByRole("textbox", { name: /Name/ }), "my-name");
   await user.click(screen.getByRole("button", { name: "Add" }));
   await waitFor(() => expect(getToasts().some((t) => t.kind === "success" && t.text.includes("my-name"))).toBe(true));
 });

@@ -168,9 +168,13 @@ func TestColdDelegateRestoreLeavesTheChildToTheGenerationAWakeStarted(t *testing
 	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
 		func(llm.Request) llm.Response {
 			<-restoreDone
-			receipt, err := root.subagents.get(fixture.childID).sess.jobManager.beginDelegateShellReceipt("job")
+			jm := root.subagents.get(fixture.childID).sess.jobManager
+			run, err := jm.newDelayedShell(shellArgs{Command: "true"})
 			if err == nil {
-				receipt.abort()
+				if run.delegateShell == nil {
+					t.Error("cold shell started without a reservation")
+				}
+				jm.discardDelayedShell(run)
 			}
 			shellErr <- err
 			return agenttest.FinalResponse("attention handled")
@@ -212,10 +216,16 @@ func TestDelegateRestoreLeavesAResidentChildsBinding(t *testing.T) {
 	if _, _, err := root.restoreColdDelegateAttentionRuntime(fixture.delegateID); err != nil {
 		t.Fatalf("restore the idle delegate: %v", err)
 	}
+	// Only the generation bound before the restore can admit this shell.
+	lease := startHarnessDelegateGeneration(t, root.delegateController, rootDelegateActor(root.ID()), fixture.delegateID, sub.sess)
+	defer finishDelegateDeliveryGeneration(t, root.delegateController, lease, "complete")
 	jm := sub.sess.jobManager
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	if jm.delegateLease != started {
-		t.Fatalf("resident child's lease = %+v, want the started generation's %+v", jm.delegateLease, started)
+	run, err := jm.newDelayedShell(shellArgs{Command: "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer jm.discardDelayedShell(run)
+	if run.delegateShell == nil || run.rec.ParentDelegateID != lease.delegateID {
+		t.Fatal("resident shell started without a reservation for its parent")
 	}
 }

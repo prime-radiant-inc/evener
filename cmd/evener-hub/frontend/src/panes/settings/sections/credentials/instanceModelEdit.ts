@@ -8,7 +8,7 @@ import type {
   InstanceModelEntry,
 } from "@evener/appwire-client";
 import { EFFORT_TIERS, effortLabel, formatTokenCount, parseTokenCount, sameJsonValue } from "@evener/appwire-client";
-import type { SegmentedControlOption, SelectOption } from "../../../../widgets";
+import type { SelectOption } from "../../../../widgets";
 import { PROTOCOL_OPTIONS, SURFACE_OPTIONS } from "./instanceEdit";
 
 export const MIN_COMPACTION_THRESHOLD = 4096;
@@ -53,6 +53,8 @@ export interface ModelValidationErrors {
   compactionThreshold?: string;
   contextWindow?: string;
   maxOutputTokens?: string;
+  aliasOf?: string;
+  defaultEffort?: string;
   effortValues?: string;
   inputModalities?: string;
 }
@@ -184,12 +186,20 @@ function effectiveHardCeiling(
   return limits.length > 0 ? Math.min(...limits) : 0;
 }
 
+export function activeEffortLevels(draft: ModelDraft, detail?: InstanceModelDetailResponse | null): readonly string[] {
+  if (draft.effortValues !== null) return draft.effortValues;
+  if (detail?.authored?.effortValues !== undefined || draft.aliasOf.trim() !== (detail?.authored?.aliasOf ?? ""))
+    return [];
+  return detail?.effective.effortValues ?? [];
+}
+
 export function validateModelDraft(
   draft: ModelDraft,
   detail: InstanceModelDetailResponse | null | undefined,
   existingModels: readonly InstanceModelEntry[],
   mode: "edit" | "create",
   initial?: ModelDraft,
+  instanceName = detail?.name,
 ): ModelValidationErrors {
   const errors: ModelValidationErrors = {};
 
@@ -202,6 +212,15 @@ export function validateModelDraft(
     } else if (existingModels.some((entry) => entry.id === trimmedModel)) {
       errors.model = `Model "${trimmedModel}" already exists on this instance.`;
     }
+  }
+
+  const alias = draft.aliasOf.trim();
+  const id = draft.model.trim();
+  // The registry checks exact IDs before interpreting a slash as an instance prefix.
+  const qualifiedSelf =
+    instanceName && alias === `${instanceName}/${id}` && !existingModels.some((m) => m.id === alias);
+  if (alias && id && (alias === id || qualifiedSelf)) {
+    errors.aliasOf = "A model can’t be its own alias. Choose another model or clear this field.";
   }
 
   const rawCw = draft.contextWindow.trim();
@@ -227,6 +246,33 @@ export function validateModelDraft(
     }
   }
 
+  // An authored override being cleared will resolve again on save. Its old
+  // effective value is not the inherited one, nor is a previous alias target's.
+  const inherited = alias === (detail?.authored?.aliasOf ?? "") ? detail?.effective : undefined;
+  const reasoning = draft.reasoning ?? (detail?.authored?.reasoning === undefined ? inherited?.reasoning : undefined);
+  const levels = activeEffortLevels(draft, detail);
+  const effort =
+    draft.defaultEffort || (detail?.authored?.defaultEffort === undefined ? inherited?.defaultEffort : undefined);
+  // Existing models may rely on the runtime clamping an out-of-range default.
+  // Preserve that configuration until an edit affects effort resolution.
+  const original = initial ?? seedModelDraft(detail);
+  const effortChanged =
+    mode === "create" ||
+    original.defaultEffort !== draft.defaultEffort ||
+    original.reasoning !== draft.reasoning ||
+    original.aliasOf.trim() !== alias ||
+    !sameStringArrayOrNull(original.effortValues, draft.effortValues);
+  // Reasoning can be disabled without discarding saved effort preferences.
+  if (
+    effortChanged &&
+    reasoning !== false &&
+    effort &&
+    levels.length > 0 &&
+    !levels.includes(effort) &&
+    (draft.defaultEffort || draft.effortValues)
+  ) {
+    errors.defaultEffort = `Choose an allowed default effort or add ${effort} to the allowed levels.`;
+  }
   if (draft.effortValues !== null && draft.effortValues.length === 0) {
     errors.effortValues = "Select at least one effort level, or reset to inherited.";
   }
@@ -618,7 +664,7 @@ export function aliasOfPlaceholder(detail?: InstanceModelDetailResponse | null):
   return "None";
 }
 
-export function reasoningOptions(detail?: InstanceModelDetailResponse | null): SegmentedControlOption[] {
+export function reasoningOptions(detail?: InstanceModelDetailResponse | null): SelectOption[] {
   const stateLabel = detail?.effective.reasoning !== false ? "On" : "Off";
   const leadingLabel = inheritedOptionLabel(stateLabel, detail?.provenance.Reasoning);
   return [

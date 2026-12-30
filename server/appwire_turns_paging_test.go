@@ -234,8 +234,7 @@ func TestServerAppWireOldIdentityCannotPublishAfterReplacement(t *testing.T) {
 // subscribers are told their thread ended -- once, targeted at the OLD ref --
 // and that the new thread's subscribers are not.
 func TestServerAppWireReplacementClosesTheOldStreamOnce(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "old")
+	srv := newIdentifiedTestServer(t, "local", "old")
 	setAppIdentity(t, srv, "local", "new")
 
 	closed := srv.AppNotificationsAfter(0, "local:old")
@@ -258,8 +257,7 @@ func TestServerAppWireReplacementClosesTheOldStreamOnce(t *testing.T) {
 // identity starts with no active turn: the running execution the old session
 // published does not survive the replacement.
 func TestServerAppWireReplacementLeavesNoActiveTurn(t *testing.T) {
-	srv := NewServer(ServerConfig{})
-	setAppIdentity(t, srv, "local", "th_1")
+	srv := newIdentifiedTestServer(t, "local", "th_1")
 	srv.SetProcessingTurn("t_running")
 	if got := srv.appThread().Evener.ActiveTurnID; got != "t_running" {
 		t.Fatalf("thread.evener.activeTurnId = %q, want the running t_running", got)
@@ -461,8 +459,7 @@ func TestPreparedAppIdentityServesNoHistoryWithoutATranscript(t *testing.T) {
 // touched, rather than blanking status.SessionID.
 func TestPreparedAppIdentityRequiresAThreadID(t *testing.T) {
 	for _, threadID := range []string{"", "   "} {
-		srv := NewServer(ServerConfig{})
-		setAppIdentity(t, srv, "local", "th_1")
+		srv := newIdentifiedTestServer(t, "local", "th_1")
 		srv.UpdateSessionInfo("01SESS001", "gpt-5", "openai")
 		if _, err := PrepareAppIdentityForRef("local", threadID, "local:th_1", ""); err == nil {
 			t.Fatalf("PrepareAppIdentityForRef(%q) succeeded, want an error", threadID)
@@ -715,4 +712,68 @@ func TestAppWireTurnsListBeforeInsideACompactedRegion(t *testing.T) {
 	if got := page("summary"); len(got) != 1 || got[0] != "b" {
 		t.Fatalf("page before the summary = %v, want [b]", got)
 	}
+}
+
+func TestFlagDayDefaultThreadReadIsBoundedItems(t *testing.T) {
+	srv := seedTranscriptServer(t, 25)
+	response, err := srv.handleAppThreadRead(context.Background(), appwire.ThreadReadParams{
+		Ref:          "local:th_1",
+		IncludeTurns: true,
+	})
+	if err != nil {
+		t.Fatalf("handleAppThreadRead: %v", err)
+	}
+	items := 0
+	for _, turn := range response.Thread.Turns {
+		items += len(turn.Items)
+		for _, item := range turn.Items {
+			if item.Position == nil || item.TranscriptKey == "" {
+				t.Fatalf("item missing mandatory position/key: %+v", item)
+			}
+		}
+	}
+	if items > appwire.TranscriptItemPageLimit {
+		t.Fatalf("default thread/read returned %d items, want at most %d", items, appwire.TranscriptItemPageLimit)
+	}
+	if response.OlderCursor == "" {
+		t.Fatal("bounded default thread/read returned empty older cursor")
+	}
+}
+
+// A recorded input image is in the value every thread/read returns: the read
+// path (handleAppThreadRead -> the thread's history -> the transcript index ->
+// RegroupTurnFragments) carries the user message's image, and a later entry in
+// the same turn leaves it in place. History carries the image's description,
+// not its bytes, as every read of a transcript always has.
+func TestAppThreadReadKeepsRecordedInputImages(t *testing.T) {
+	look := llm.User("look")
+	look.Content = append(look.Content, llm.ContentPart{Kind: llm.ContentImage, Image: &llm.ImageData{MediaType: "image/png", Data: []byte{1, 2, 3}}})
+	st := newServedTranscript(t, NewServer(ServerConfig{}), "01T", schema.NewTurn(schema.TurnUserInput, look))
+
+	assertInputImage := func() {
+		t.Helper()
+		read, err := st.srv.handleAppThreadRead(context.Background(), appwire.ThreadReadParams{Ref: "local:01T", IncludeTurns: true})
+		if err != nil {
+			t.Fatalf("handleAppThreadRead: %v", err)
+		}
+		if len(read.Thread.Turns) != 1 || len(read.Thread.Turns[0].Items) == 0 {
+			t.Fatalf("turns = %+v, want one turn led by the user message", read.Thread.Turns)
+		}
+		images := read.Thread.Turns[0].Items[0].Images
+		if len(images) != 1 {
+			t.Fatalf("Images = %+v, want the recorded image", images)
+		}
+		if images[0].MediaType != "image/png" {
+			t.Fatalf("Images[0] = %+v, want mediaType image/png", images[0])
+		}
+		// The content address the hub serves the bytes back by.
+		if want := map[string]string{"sha": events.ImageSHA([]byte{1, 2, 3}), "size": "3"}; !reflect.DeepEqual(images[0].Metadata, want) {
+			t.Fatalf("Images[0].Metadata = %v, want %v", images[0].Metadata, want)
+		}
+	}
+	assertInputImage()
+
+	// A later entry of the turn says nothing about images; the read still has them.
+	st.record(t, schema.NewTurn(schema.TurnAssistant, llm.Assistant("seen")))
+	assertInputImage()
 }

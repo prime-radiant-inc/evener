@@ -145,9 +145,7 @@ test("details body keeps the wire's branch over a locally resolved one", () => {
     />,
   );
   expect(screen.getByTestId("session-details-branch").textContent).toBe("feature/wire");
-  const repo = screen.getByTestId("session-details-repo").textContent;
-  expect(repo?.trim()).toBeTruthy();
-  expect(repo).not.toBe("lookup/repo");
+  expect(screen.queryByTestId("session-details-repo")).toBeNull();
 });
 
 test.each([
@@ -172,9 +170,9 @@ test.each(["/srv/git/work.git", "file://storage.example.org/srv/git/work.git"])(
   "a file remote supplies no owner/repo label: %s",
   (originUrl) => {
     const { rerender } = render(<DetailsPanelBody model={testModel({ gitBranch: "main" })} now={0} />);
-    const unknown = screen.getByTestId("session-details-repo").textContent;
+    expect(screen.queryByTestId("session-details-repo")).toBeNull();
     rerender(<DetailsPanelBody model={testModel({ gitBranch: "main", gitOriginUrl: originUrl })} now={0} />);
-    expect(screen.getByTestId("session-details-repo").textContent).toBe(unknown);
+    expect(screen.queryByTestId("session-details-repo")).toBeNull();
     expect(screen.getByTestId("session-details-branch").textContent).toBe("main");
   },
 );
@@ -421,20 +419,22 @@ test("the model row shows the provider/model label the status row's switch shows
 });
 
 // The State row is About's shared SessionStateValue: the cadence state rides
-// one decorative StatusDot beside the wire's own status word, and no second
+// one decorative StatusDot beside the session list's status word, and no second
 // StatusDot may appear anywhere in the panel.
 test("the details body renders its state through one decorative dot matched to the cadence state", () => {
   const view = openPanel(testModel({ status: { type: "active" } }));
   const state = screen.getByTestId("session-details-state");
-  expect(state.textContent).toContain("active");
+  expect(state.textContent).toContain("Working");
   const dots = state.querySelectorAll('[aria-hidden="true"][data-state]');
   expect(dots).toHaveLength(1);
   expect(dots[0]?.getAttribute("data-state")).toBe("working");
   expect(view.container.querySelectorAll('[aria-hidden="true"][data-state]')).toHaveLength(1);
 });
 
-test("session id, cwd, and branch each render when the wire carried them", () => {
+test("session id, cwd, and branch each render when the wire carried them", async () => {
+  const user = userEvent.setup();
   openPanel(testModel({ threadId: "033uaztQj6XPP6eF7pS0OW", cwd: "/Users/jesse/evener", gitBranch: "details-empty" }));
+  await user.click(screen.getByText("Launch settings"));
   expect(screen.getByTestId("session-details-id").textContent).toContain("033uaztQj6XPP6eF7pS0OW");
   expect(screen.getByTestId("session-details-cwd").textContent).toContain("/Users/jesse/evener");
   expect(screen.getByTestId("session-details-branch").textContent).toContain("details-empty");
@@ -463,7 +463,9 @@ test("started, updated and work time share a section separate from accounting", 
   openPanel(testModel({ createdAt: created, updatedAt: updated }), Date.parse(updated) + 120_000);
   const started = screen.getByTestId("session-details-created");
   const timing = started.closest("section");
-  expect(started.textContent).toContain(new Date(created).toLocaleString());
+  expect(started.querySelector("time")?.title).toBe(new Date(created).toLocaleString());
+  expect(started.querySelector("time")?.dateTime).toBe(created);
+  expect(started.textContent).toBeTruthy();
   const lastUpdate = screen.getByTestId("session-details-updated");
   expect(timing).toBe(lastUpdate.closest("section"));
   expect(timing).toBe(screen.getByTestId("session-details-work-time").closest("section"));
@@ -599,6 +601,7 @@ test("goal is inline-editable through goal/set with explicit Save, Clear, Cancel
     </>,
   );
 
+  await user.click(screen.getByRole("button", { name: /Add a goal/i }));
   const field = screen.getByRole("textbox", { name: /goal/i }) as HTMLTextAreaElement;
   expect(field.value).toBe("");
   await user.click(field);
@@ -650,11 +653,13 @@ test("goal is inline-editable through goal/set with explicit Save, Clear, Cancel
   expect((screen.getByRole("textbox", { name: /goal/i }) as HTMLTextAreaElement).value).toBe("Keep my unsaved draft");
 });
 
-test("working directory and session id each carry a click-to-copy control", () => {
+test("working directory and session id each carry a click-to-copy control", async () => {
+  const user = userEvent.setup();
   render(
     <DetailsPanelBody model={testModel({ cwd: "/Users/jesse/evener", threadId: "033uaztQj6XPP6eF7pS0OW" })} now={0} />,
   );
   expect(screen.getByRole("button", { name: "Copy working directory" })).toBeTruthy();
+  await user.click(screen.getByText("Launch settings"));
   expect(screen.getByRole("button", { name: "Copy session ID" })).toBeTruthy();
 });
 
@@ -758,15 +763,17 @@ test("a session that loaded no plugins says so, and one whose inventory is unkno
   expect(screen.getByTestId("session-details-plugins").textContent).toBeTruthy();
   cleanup();
   render(<DetailsPanelBody model={testModel({ diagnostics: {} })} now={0} />);
-  expect(screen.queryByText("Launch settings")).toBeNull();
+  await user.click(screen.getByText("Launch settings"));
   expect(screen.queryByTestId("session-details-plugins")).toBeNull();
 });
 
-// A daemon that predates access and plugin reporting sends neither; the launch
-// disclosure is omitted rather than rendered empty.
-test("a session that reports neither access nor plugins has no launch disclosure", () => {
+test("launch settings keep the session ID even when no access or plugins were reported", async () => {
+  const user = userEvent.setup();
   render(<DetailsPanelBody model={testModel()} now={0} />);
-  expect(screen.queryByText("Launch settings")).toBeNull();
+  await user.click(screen.getByText("Launch settings"));
+  expect(screen.getByTestId("session-details-id")).toBeTruthy();
+  expect(screen.queryByTestId("session-details-sandbox")).toBeNull();
+  expect(screen.queryByTestId("session-details-plugins")).toBeNull();
   cleanup();
   render(<DetailsPanelBody model={testModel({ access: { sandbox: "off", network: true } })} now={0} />);
   expect(screen.getByText("Launch settings")).toBeTruthy();

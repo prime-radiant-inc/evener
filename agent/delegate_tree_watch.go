@@ -1,19 +1,13 @@
 package agent
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
-	"time"
 
-	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
-	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
-	"primeradiant.com/evener/agent/transcript"
 )
 
 type delegateWatchSourceBinding struct {
@@ -267,64 +261,6 @@ func (c *delegateTreeController) stopIntersectsWatchLocked(sourceID, receiverID 
 	return sourceCovered || receiverCovered
 }
 
-type stableWatchBootstrapSnapshot struct {
-	stateDir      string
-	storePaths    []string
-	receiverByID  map[string]stableWatchReceiverSnapshot
-	attentionOpen delegateAttentionWriterOpener
-	now           func() time.Time
-}
-
-type stableWatchReceiverSnapshot struct {
-	sessionID     string
-	transcriptRef string
-}
-
-type stableWatchDeliveryIdentity struct {
-	deliveryID string
-	updateSeq  uint64
-}
-
-// exactUnacknowledgedStableWatchSends reconstructs exact crash-repair
-// candidates from the existing source journal. A newer coalesced cursor does
-// not erase an older identity here: the receiver transcript separately proves
-// whether that older frame crossed its durability boundary.
-func exactUnacknowledgedStableWatchSends(events []jobstore.Event) []jobstore.WatchSendState {
-	terminal := make(map[stableWatchDeliveryIdentity]struct{})
-	pending := make(map[stableWatchDeliveryIdentity]jobstore.WatchSendState)
-	for _, event := range events {
-		state := event.WatchSend
-		if state == nil || state.DeliveryID == "" {
-			continue
-		}
-		identity := stableWatchDeliveryIdentity{deliveryID: state.DeliveryID, updateSeq: state.UpdateSeq}
-		switch event.Kind {
-		case jobstore.EventWatchSendPending:
-			if !state.StableReceiver {
-				continue
-			}
-			if _, settled := terminal[identity]; settled {
-				continue
-			}
-			pending[identity] = *state
-		case jobstore.EventWatchSendDelivered, jobstore.EventWatchSendDropped, jobstore.EventWatchSendEvicted:
-			terminal[identity] = struct{}{}
-			delete(pending, identity)
-		}
-	}
-	states := make([]jobstore.WatchSendState, 0, len(pending))
-	for _, state := range pending {
-		states = append(states, state)
-	}
-	slices.SortFunc(states, func(a, b jobstore.WatchSendState) int {
-		if c := watch.CompareState(&a, &b); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.DeliveryID, b.DeliveryID)
-	})
-	return states
-}
-
 // repairStableWatchDeliveriesForBootstrap completes source-journal handoffs
 // before the controller is published. Process receipts do not survive a crash,
 // so startup refolds each stable pending cursor, durably appends its exact
@@ -333,33 +269,17 @@ func repairStableWatchDeliveriesForBootstrap(c *delegateTreeController) error {
 	if c == nil {
 		return errors.New("stable watch bootstrap controller is nil")
 	}
-	snapshot := c.stableWatchBootstrapSnapshot()
-	for _, storePath := range snapshot.storePaths {
-		info, err := os.Stat(storePath)
-		if errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return fmt.Errorf("stat stable watch source journal: %w", err)
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("stable watch source journal %s is not a regular file", storePath)
-		}
-		if err := repairStableWatchStoreForBootstrap(snapshot, storePath); err != nil {
-			return err
-		}
-	}
-	return nil
+	return c.stableWatchBootstrapSnapshot().Repair()
 }
 
-func (c *delegateTreeController) stableWatchBootstrapSnapshot() stableWatchBootstrapSnapshot {
+func (c *delegateTreeController) stableWatchBootstrapSnapshot() watch.BootstrapSnapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	paths := map[string]struct{}{
 		filepath.Join(jobsDir(c.stateDir, c.rootSessionID), "jobs.jsonl"): {},
 	}
-	receivers := map[string]stableWatchReceiverSnapshot{
-		"": {sessionID: c.rootSessionID, transcriptRef: "local:" + c.rootSessionID},
+	receivers := map[string]watch.ReceiverSnapshot{
+		"": {SessionID: c.rootSessionID, TranscriptRef: "local:" + c.rootSessionID},
 	}
 	for id, aggregate := range c.durable {
 		if aggregate == nil {
@@ -367,9 +287,9 @@ func (c *delegateTreeController) stableWatchBootstrapSnapshot() stableWatchBoots
 		}
 		descriptor := aggregate.Descriptor
 		paths[filepath.Join(jobsDir(c.stateDir, descriptor.ChildSessionID), "jobs.jsonl")] = struct{}{}
-		receivers[id] = stableWatchReceiverSnapshot{
-			sessionID:     descriptor.ChildSessionID,
-			transcriptRef: descriptor.TranscriptRef,
+		receivers[id] = watch.ReceiverSnapshot{
+			SessionID:     descriptor.ChildSessionID,
+			TranscriptRef: descriptor.TranscriptRef,
 		}
 	}
 	storePaths := make([]string, 0, len(paths))
@@ -377,119 +297,11 @@ func (c *delegateTreeController) stableWatchBootstrapSnapshot() stableWatchBoots
 		storePaths = append(storePaths, path)
 	}
 	slices.Sort(storePaths)
-	return stableWatchBootstrapSnapshot{
-		stateDir:      c.stateDir,
-		storePaths:    storePaths,
-		receiverByID:  receivers,
-		attentionOpen: c.attentionOpen,
-		now:           c.now,
+	return watch.BootstrapSnapshot{
+		StateDir:      c.stateDir,
+		StorePaths:    storePaths,
+		ReceiverByID:  receivers,
+		AttentionOpen: c.attentionOpen,
+		Now:           c.now,
 	}
-}
-
-func repairStableWatchStoreForBootstrap(snapshot stableWatchBootstrapSnapshot, storePath string) (err error) {
-	// Read before opening: opening a store decodes its whole journal, and is
-	// needed only to acknowledge a watch send or to cut a torn tail.
-	eventsLog, diagnostics, err := jobstore.ReadEventsWhere(storePath, func(event *jobstore.Event) bool { return event.WatchSend != nil })
-	if err != nil {
-		return err
-	}
-	if len(eventsLog) == 0 && !diagnostics.TornTail {
-		return nil
-	}
-	store, err := jobstore.Open(storePath)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, store.Close()) }()
-	folded := jobstore.FoldWatchSends(eventsLog)
-	pending := make([]jobstore.WatchSendState, 0, len(folded.Pending))
-	current := make(map[stableWatchDeliveryIdentity]struct{}, len(folded.Pending))
-	for _, state := range folded.Pending {
-		if state != nil && state.StableReceiver {
-			pending = append(pending, *state)
-			current[stableWatchDeliveryIdentity{deliveryID: state.DeliveryID, updateSeq: state.UpdateSeq}] = struct{}{}
-		}
-	}
-	slices.SortFunc(pending, func(a, b jobstore.WatchSendState) int {
-		if c := cmp.Compare(a.DeliveryID, b.DeliveryID); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.UpdateSeq, b.UpdateSeq)
-	})
-	for _, state := range exactUnacknowledgedStableWatchSends(eventsLog) {
-		identity := stableWatchDeliveryIdentity{deliveryID: state.DeliveryID, updateSeq: state.UpdateSeq}
-		if _, isCurrent := current[identity]; isCurrent {
-			continue
-		}
-		receiver, ok := snapshot.receiverByID[state.ReceiverDelegateID]
-		if !ok || receiver.sessionID == "" || receiver.transcriptRef == "" || receiver.sessionID != state.ReceiverSessionID {
-			continue
-		}
-		path, sessionID, err := delegateTranscriptPathFromRef(snapshot.stateDir, receiver.transcriptRef)
-		if err != nil {
-			return err
-		}
-		if sessionID != receiver.sessionID {
-			return fmt.Errorf("stable watch receiver transcript session %q does not match %q", sessionID, receiver.sessionID)
-		}
-		fold, err := attentionfold.Read(path, sessionID)
-		if err != nil {
-			return err
-		}
-		if _, exists := fold.Content[stableWatchAttentionID(state)]; !exists {
-			continue
-		}
-		now := time.Now().UTC()
-		if snapshot.now != nil {
-			now = snapshot.now()
-		}
-		acknowledged := state
-		if err := store.Append(jobstore.Event{
-			Kind:      jobstore.EventWatchSendDelivered,
-			TS:        now,
-			WatchSend: &acknowledged,
-		}); err != nil {
-			return err
-		}
-	}
-	for _, state := range pending {
-		current, err := store.LoadWatchSends()
-		if err != nil {
-			return err
-		}
-		exact := current.Pending[state.Key]
-		if exact == nil || exact.DeliveryID != state.DeliveryID || exact.UpdateSeq != state.UpdateSeq {
-			continue
-		}
-		receiver, ok := snapshot.receiverByID[state.ReceiverDelegateID]
-		if !ok || receiver.sessionID == "" || receiver.transcriptRef == "" || receiver.sessionID != state.ReceiverSessionID {
-			return fmt.Errorf("stable watch receiver %q is unavailable", state.ReceiverDelegateID)
-		}
-		path, sessionID, err := delegateTranscriptPathFromRef(snapshot.stateDir, receiver.transcriptRef)
-		if err != nil {
-			return err
-		}
-		if sessionID != receiver.sessionID {
-			return fmt.Errorf("stable watch receiver transcript session %q does not match %q", sessionID, receiver.sessionID)
-		}
-		now := time.Now().UTC()
-		if snapshot.now != nil {
-			now = snapshot.now()
-		}
-		open := snapshot.attentionOpen
-		if open == nil {
-			open = transcript.OpenWriterForSession
-		}
-		if _, err := appendColdDelegateNotificationDurablyWithOpen(path, sessionID, stableWatchAttentionID(state), stableWatchNotificationContent(state.Frame), now, open); err != nil {
-			return err
-		}
-		if err := store.Append(jobstore.Event{
-			Kind:      jobstore.EventWatchSendDelivered,
-			TS:        now,
-			WatchSend: exact,
-		}); err != nil {
-			return err
-		}
-	}
-	return nil
 }

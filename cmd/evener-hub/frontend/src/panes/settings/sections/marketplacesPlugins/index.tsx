@@ -37,7 +37,7 @@ function LoadErrorNotice({ label, error, retrying, onRetry }: LoadErrorNoticePro
         </Button>
       }
     >
-      Failed to load {label}: {error}
+      Couldn’t load {label}.{error && error !== "Something went wrong." ? ` ${error}` : null}
     </InlineNotice>
   );
 }
@@ -199,8 +199,8 @@ function MarketplacesPluginsBody({ host }: { host: string }) {
         fullWidth
       />
       <p className={CLASS.help}>
-        Installation makes a plugin available on this host. Enabled defaults apply to new sessions using the default
-        plugin selection; custom launches choose their own plugins. Existing sessions keep their selected plugins.
+        Install plugins on this host and choose defaults for new sessions. Custom launches and existing sessions keep
+        their own plugin selections.
       </p>
       {pluginsError !== null && (
         <LoadErrorNotice

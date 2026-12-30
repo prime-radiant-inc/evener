@@ -15,15 +15,21 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// Use the real transcript writer and reload its file after losing the live
-// stream. A fresh full projection is the resync a returning Manager receives.
-func TestManagerObservationTerminalEvidence(t *testing.T) {
-	t.Parallel()
+func newManagerTranscript(t *testing.T) (string, *transcript.Writer) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
 	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: "session"})
 	if err != nil {
 		t.Fatal(err)
 	}
+	return path, writer
+}
+
+// Use the real transcript writer and reload its file after losing the live
+// stream. A fresh full projection is the resync a returning Manager receives.
+func TestManagerObservationTerminalEvidence(t *testing.T) {
+	t.Parallel()
+	path, writer := newManagerTranscript(t)
 	appendCommunicate := func(callID, reason string, known bool, causal *provenance.Causal) {
 		t.Helper()
 		turn := schema.Turn{Format: schema.TurnFormatIdentity, TurnID: "t_1", Kind: schema.TurnCommunicate,
@@ -164,4 +170,68 @@ func TestCommunicateItemStampsAwaitAnswerEndReason(t *testing.T) {
 	if item.Observation.EndReason != "await_answer" {
 		t.Fatalf("EndReason = %q, want await_answer for an entry awaiting a human answer", item.Observation.EndReason)
 	}
+}
+
+func TestManagerAnswerLinkLiveAndSaved(t *testing.T) {
+	t.Parallel()
+	for _, kind := range []schema.TurnKind{schema.TurnUserInput, schema.TurnSteering} {
+		t.Run(string(kind), func(t *testing.T) { checkAnswerLinkLiveAndSaved(t, kind) })
+	}
+}
+
+func checkAnswerLinkLiveAndSaved(t *testing.T, kind schema.TurnKind) {
+	t.Helper()
+	path, writer := newManagerTranscript(t)
+	defer writer.Close()
+	var turn schema.Turn
+	if err := json.Unmarshal([]byte(`{"format":1,"turn_id":"answer","kind":"USER_INPUT","answer_to_turn_ids":["question"],"ask_resolution":{"calls":[{"turnId":"question","callId":"call-name"}],"legacy_count":2},"message":{"role":"user","content":[{"kind":"text","text":"yes"}]}}`), &turn); err != nil {
+		t.Fatal(err)
+	}
+	turn.Kind = kind
+	if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
+		t.Fatal(err)
+	}
+	check := func(t *testing.T, items []appwire.ThreadItem) {
+		t.Helper()
+		if len(items) != 1 {
+			t.Fatalf("items=%+v", items)
+		}
+		raw, err := json.Marshal(items[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var item appwire.ThreadItem
+		if err := json.Unmarshal(raw, &item); err != nil {
+			t.Fatal(err)
+		}
+		if item.Observation == nil || item.Observation.TurnID != "answer" || !reflect.DeepEqual(item.Observation.AnswerToTurnIDs, []string{"question"}) {
+			t.Fatalf("lost recorded answer link: %s", raw)
+		}
+		// Admission's evidence rides the same observation: the named call, and
+		// the count of questions it could not name (#6323). Both clients need
+		// the count to know a composed line is unattributable.
+		if !reflect.DeepEqual(item.Observation.ResolvedAskCalls, []appwire.PendingAskCall{{TurnID: "question", CallID: "call-name"}}) || item.Observation.ResolvedAskLegacyCount != 2 {
+			t.Fatalf("lost recorded call-level evidence: %s", raw)
+		}
+	}
+	t.Run("shared live projection", func(t *testing.T) {
+		items, _ := apptranscript.ProjectEntryParts("answer", 1, turn, nil, nil, nil)
+		check(t, items)
+	})
+	t.Run("saved indexed projection", func(t *testing.T) {
+		index, err := transcriptindex.Open(path, filepath.Join(t.TempDir(), "index"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer index.Close()
+		window, err := index.Latest(40)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var items []appwire.ThreadItem
+		for _, candidate := range window.Candidates {
+			items = append(items, candidate.Item)
+		}
+		check(t, items)
+	})
 }

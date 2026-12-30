@@ -190,8 +190,6 @@ const (
 	delegationChildBigRunes = 157286
 	// delegationManifestRows is the most rows one manifest answer may list.
 	delegationManifestRows = 64
-	// delegationChildPeerRun selects the self-exec child harness peer.
-	delegationChildPeerRun = "^TestServeACPDelegationChildPeer$"
 	// delegationChildTrailingText is the text a child's tool-call reset must
 	// leave as the trailing report.
 	delegationChildTrailingText = "final-trailing-text"

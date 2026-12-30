@@ -80,14 +80,6 @@ test("summary: leads with the command, no result suffix on a clean run", () => {
   expectSummaryEndsWithCommand(d.summary(withCommand("go test ./...", { exitCode: 0 })), "go test ./...");
 });
 
-// A2: the exit code stops being the summary's headline. The row's small inline
-// exit mark (exitCode(), via the shared isExitOnly rule) announces a nonzero
-// exit; the number's one home is the real text at the tail of the expanded body
-// (the captured output's own "[exit N]" footer, per
-// agent/session_tools_shell.go's formatShellResult). The summary carries the
-// command, and only the command, never duplicated into the summary (which
-// would put a second copy of the call on an open row).
-
 test("summary: a nonzero exit is NOT in the summary text - the inline mark carries that signal", () => {
   const d = toolRendererFor("shell");
   const out = "some output\n[exit 1]";
@@ -115,10 +107,6 @@ test("exec_command and run_shell_command alias to the same descriptor as shell",
 });
 
 // --- autoExpand: none ---------------------------------------------------
-// An exit-only command does not auto-open its row: the exit earns the small
-// inline mark, and the reader opens the row to read the output. The shell
-// descriptor therefore carries no autoExpand at all.
-
 test("autoExpand: the shell descriptor never auto-opens a row, clean or failed", () => {
   const d = toolRendererFor("shell");
   expect(d.autoExpand).toBeUndefined();

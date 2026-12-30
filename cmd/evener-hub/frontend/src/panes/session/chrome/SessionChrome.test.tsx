@@ -24,9 +24,12 @@ import {
 } from "../../../shell/activitybar/activitySidebarStore";
 import { ClientProvider } from "../../../shell/clientContext";
 import { resetFocusedActivityScopeForTests } from "../../../shell/focusedSession";
+import { OverviewToggleHost } from "../../../shell/overviewToggleHost";
 import { closePalette, paletteStore } from "../../../shell/palette/paletteController";
+import { PaneDocumentContext } from "../../../shell/paneDocument";
 import { registerPaneForTests } from "../../../shell/paneRegistry";
 import { setSessionArchived } from "../../../shell/rail/actions";
+import { SinglePaneContext } from "../../../shell/singlePane";
 import { LANDSCAPE_PHONE_QUERY, resetMobileViewportForTests } from "../../../shell/useIsMobile";
 import { type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
@@ -52,7 +55,7 @@ import { settleActivityDiscovery } from "../testing/activityDiscovery";
 import { installMobileViewport } from "../testing/mobileViewport";
 import "../../sessionPanels";
 import { type SessionChromePlacement, SessionChrome as SessionChromeView } from "./SessionChrome";
-import { SessionInspectionActions } from "./SessionInspectionActions";
+import { DesktopOverviewButton, SessionInspectionActions } from "./SessionInspectionActions";
 
 const _here = dirname(fileURLToPath(import.meta.url));
 
@@ -520,25 +523,114 @@ test("Session actions offers Find as soon as the mounted menu has room for its r
   expect(asked.result.current).toBeDefined();
 });
 
-test("header Find asks the owning pane's conversation to open Find", async () => {
+test("the desktop edge owns the same Overview button across open and close", async () => {
   const user = userEvent.setup();
-  const asked = renderHook(() => useFindRequest("ref_header_find", "pane_header_find"));
-  render(<SessionInspectionActions sessionRef="ref_header_find" paneId="pane_header_find" />);
-
-  await user.click(screen.getByRole("button", { name: "Find in session" }));
-
-  expect(asked.result.current?.target).toBe("pane_header_find");
+  const host = document.createElement("div");
+  render(
+    <OverviewToggleHost.Provider value={host}>
+      <SessionInspectionActions sessionRef="ref_edge" paneId="pane_edge" />
+    </OverviewToggleHost.Provider>,
+  );
+  expect(screen.queryByRole("button", { name: "Find in session" })).toBeNull();
+  const toggle = host.querySelector("button");
+  if (!toggle) throw new Error("missing edge toggle");
+  await user.click(toggle);
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  await user.click(toggle);
+  expect(toggle.getAttribute("aria-pressed")).toBe("false");
+  expect(host.firstElementChild).toBe(toggle);
 });
 
-test("desktop header offers only the icon-only Find action", () => {
-  render(<SessionInspectionActions sessionRef="ref_header_order" paneId="pane_header_order" />);
-  const find = screen.getByRole("button", { name: "Find in session" });
+test("detached panes keep direct Find without a Sessions rail", () => {
+  render(
+    <PaneDocumentContext.Provider value={document.implementation.createHTMLDocument()}>
+      <SessionInspectionActions sessionRef="pop" paneId="pop-pane" />
+    </PaneDocumentContext.Provider>,
+  );
+  expect(screen.getByRole("button", { name: "Find in session" })).toBeTruthy();
+});
 
-  expect(screen.getAllByRole("button")).toEqual([find]);
-  expect(find.textContent).toBe("");
-  expect(find.querySelector("svg")).toBeTruthy();
-  expect(find.getAttribute("data-pane-id")).toBe("pane_header_order");
-  expect(screen.queryByRole("button", { name: "Overview" })).toBeNull();
+test("desktop shares without a Sessions rail keep direct Find", async () => {
+  const asked = renderHook(() => useFindRequest("shared", "share-pane"));
+  render(
+    <SinglePaneContext.Provider value={true}>
+      <SessionInspectionActions sessionRef="shared" paneId="share-pane" />
+    </SinglePaneContext.Provider>,
+  );
+  await userEvent.setup().click(screen.getByRole("button", { name: "Find in session" }));
+  expect(asked.result.current?.target).toBe("share-pane");
+});
+
+test("desktop header supplies only the conversation-scoped Overview toggle", () => {
+  render(<SessionInspectionActions sessionRef="ref_header_order" paneId="pane_header_order" />);
+  const overview = screen.getByRole("button", { name: "Show Overview" });
+  expect(screen.getAllByRole("button")).toEqual([overview]);
+  expect(overview.getAttribute("data-pane-id")).toBe("pane_header_order");
+  expect(overview.getAttribute("aria-pressed")).toBe("false");
+});
+
+test("the main header keeps the only desktop Overview toggle when an inspector opens", async () => {
+  const user = userEvent.setup();
+  const params: SessionZoomParams = {
+    ref: "child",
+    source: { type: "session", params: { ref: "parent" } },
+    edges: [{ ownerRef: "parent", childRef: "child", delegateId: "d1" }],
+  };
+  workspaceStore.setState({
+    focusedPaneId: "parent-pane",
+    panes: [
+      { id: "parent-pane", type: "session", params: { ref: "parent" }, slot: "main" },
+      { id: "child-pane", type: "sessionZoom", params, slot: "secondary" },
+    ],
+  });
+  render(
+    <>
+      <SessionInspectionActions sessionRef="parent" paneId="parent-pane" ownerName="Receipt audit" />
+      <DesktopOverviewButton sessionRef="child" paneId="child-pane" ownerName="round-up" />
+    </>,
+  );
+  const toggle = screen.getByRole("button", { name: "Show Overview for round-up" });
+  expect(toggle.getAttribute("data-pane-id")).toBe("parent-pane");
+  expect(toggle.textContent).toBe("");
+  expect(toggle.title).toBe("Show Overview for round-up");
+  await user.click(toggle);
+  expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "child" });
+  expect(toggle.getAttribute("aria-pressed")).toBe("true");
+  act(() => activitySidebarStore.getState().openFor("parent", "jobs", undefined, "parent-pane"));
+  expect(screen.getByRole("button", { name: "Hide Overview for Receipt audit" })).toBe(toggle);
+  await user.click(toggle);
+  expect(activitySidebarStore.getState().open).toBe(false);
+  expect(toggle.title).toBe("Show Overview for Receipt audit");
+  expect(toggle.textContent).toBe("");
+  act(() => activitySidebarStore.getState().selectOwner("child"));
+  expect(toggle.title).toBe("Show Overview for round-up");
+  expect(activitySidebarStore.getState().open).toBe(false);
+  expect(screen.queryByRole("button", { name: "Choose Overview target" })).toBeNull();
+  await user.click(toggle);
+  expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "child" });
+});
+
+test("a file covering an agent keeps its Jobs tab available from the session toggle", async () => {
+  const user = userEvent.setup();
+  const params: SessionZoomParams = {
+    ref: "child",
+    source: { type: "session", params: { ref: "parent" } },
+    edges: [{ ownerRef: "parent", childRef: "child", delegateId: "d1" }],
+  };
+  workspaceStore.setState({
+    focusedPaneId: "file",
+    panes: [
+      { id: "parent-pane", type: "session", params: { ref: "parent" }, slot: "main" },
+      { id: "child-pane", type: "sessionZoom", params, slot: "secondary" },
+      { id: "file", type: "doc", params: {}, slot: "secondary" },
+    ],
+  });
+  activitySidebarStore.getState().openFor("child", "jobs", undefined, "child-pane");
+  render(<DesktopOverviewButton sessionRef="parent" paneId="parent-pane" />);
+  const toggle = screen.getByRole("button", { name: /Hide Overview/ });
+  await user.click(toggle);
+  await user.click(toggle);
+  expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "child", tab: "jobs" });
 });
 
 test("the phone header pairs Command-K Search with Overview opening the tabbed inspector directly on About", async ({
@@ -671,7 +763,7 @@ test("landscape phone reaches the current session's goal through the header Over
   await waitFor(() => expect(document.activeElement).toBe(entry));
 });
 
-test("an ordinary session's composer leaves Find to the header and Overview to the sidebar chip but keeps Verbosity", async () => {
+test("an ordinary session's composer leaves Find and Overview to the header but keeps Conversation display", async () => {
   const user = userEvent.setup();
   const fake = connectFakeClient();
   const ref = "ref_composer_header_actions";
@@ -689,14 +781,14 @@ test("an ordinary session's composer leaves Find to the header and Overview to t
     await user.click(screen.getByRole("button", { name: "Session actions" }));
     expect(screen.queryByRole("menuitem", { name: /find/i })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: /Overview/ })).toBeNull();
-    await user.click(screen.getByRole("menuitem", { name: "Verbosity…" }));
-    expect(screen.getByRole("dialog", { name: "Verbosity" })).toBeTruthy();
+    await user.click(screen.getByRole("menuitem", { name: "Conversation display…" }));
+    expect(screen.getByRole("dialog", { name: "Conversation display" })).toBeTruthy();
   } finally {
     restoreSession();
   }
 });
 
-test("a cascade composer keeps Find and Overview through the sessionZoom pane that owns it", async () => {
+test("a cascade composer keeps Find but leaves Overview to the selected column header", async () => {
   const user = userEvent.setup();
   const fake = connectFakeClient();
   const ref = "ref_cascade_owner";
@@ -724,12 +816,12 @@ test("a cascade composer keeps Find and Overview through the sessionZoom pane th
   render(<SessionChromeView ref={ref} paneId="pane_cascade_owner" placement="composer" />);
 
   await user.click(screen.getByRole("button", { name: "Session actions" }));
-  expect(screen.getByRole("menuitem", { name: "Overview" })).toBeTruthy();
+  expect(screen.queryByRole("menuitem", { name: "Overview" })).toBeNull();
   expect(screen.getByRole("menuitem", { name: "Find in session…" })).toBeTruthy();
-  expect(screen.getByRole("menuitem", { name: "Verbosity…" })).toBeTruthy();
+  expect(screen.getByRole("menuitem", { name: "Conversation display…" })).toBeTruthy();
 });
 
-test("desktop Session actions opens the full Verbosity Dialog, persists selection, and restores trigger focus", async () => {
+test("desktop Session actions opens the full Conversation display Dialog, persists selection, and restores trigger focus", async () => {
   const user = userEvent.setup();
   const fake = connectFakeClient();
   fake.on("thread/read", () => readResponse("ref_verbosity"));
@@ -739,9 +831,9 @@ test("desktop Session actions opens the full Verbosity Dialog, persists selectio
 
   const actions = screen.getByRole("button", { name: "Session actions" });
   await user.click(actions);
-  await user.click(screen.getByRole("menuitem", { name: "Verbosity…" }));
+  await user.click(screen.getByRole("menuitem", { name: "Conversation display…" }));
 
-  const dialog = screen.getByRole("dialog", { name: "Verbosity" });
+  const dialog = screen.getByRole("dialog", { name: "Conversation display" });
   expect(dialog.getAttribute("aria-modal")).toBe("true");
   const detailEditor = within(dialog).getByRole("region", { name: "Transcript detail editor" });
   expect(within(detailEditor).getAllByRole("radio")).toHaveLength(6);
@@ -753,17 +845,17 @@ test("desktop Session actions opens the full Verbosity Dialog, persists selectio
   expect(document.activeElement).toBe(activity);
 
   await user.keyboard("{Escape}");
-  expect(screen.queryByRole("dialog", { name: "Verbosity" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Conversation display" })).toBeNull();
   expect(document.activeElement).toBe(actions);
 
   await user.click(actions);
-  await user.click(screen.getByRole("menuitem", { name: "Verbosity…" }));
+  await user.click(screen.getByRole("menuitem", { name: "Conversation display…" }));
   await user.click(screen.getByRole("button", { name: "Close" }));
-  expect(screen.queryByRole("dialog", { name: "Verbosity" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Conversation display" })).toBeNull();
   expect(document.activeElement).toBe(actions);
 });
 
-test("desktop Verbosity keeps Edit hub defaults wired to Settings Transcript", async () => {
+test("desktop Conversation display keeps Edit shared defaults wired to Settings Transcript", async () => {
   const user = userEvent.setup();
   const fake = connectFakeClient();
   fake.on("thread/read", () => readResponse("ref_verbosity_settings"));
@@ -772,33 +864,40 @@ test("desktop Verbosity keeps Edit hub defaults wired to Settings Transcript", a
 
   render(<SessionChrome ref="ref_verbosity_settings" />);
   await user.click(screen.getByRole("button", { name: "Session actions" }));
-  await user.click(screen.getByRole("menuitem", { name: "Verbosity…" }));
-  await user.click(screen.getByRole("button", { name: "Edit hub defaults" }));
+  await user.click(screen.getByRole("menuitem", { name: "Conversation display…" }));
+  await user.click(screen.getByRole("button", { name: "Edit shared defaults" }));
 
   expect(window.location.pathname).toBe("/settings/transcript");
 });
 
-test("mobile Session actions opens the full Verbosity bottom Sheet", async () => {
-  installMobileViewport();
+test("mobile Session actions opens the full Conversation display bottom Sheet", async () => {
+  const restoreViewport = installMobileViewport();
   const user = userEvent.setup();
   const fake = connectFakeClient();
   fake.on("thread/read", () => readResponse("ref_verbosity_mobile"));
   await threadsStore.getState().ensureThread("ref_verbosity_mobile");
 
-  render(<SessionChrome ref="ref_verbosity_mobile" />);
-  const actions = screen.getByRole("button", { name: "Session actions" });
-  await user.click(actions);
-  await user.click(screen.getByRole("menuitem", { name: "Verbosity…" }));
+  try {
+    render(<SessionChrome ref="ref_verbosity_mobile" />);
+    const actions = screen.getByRole("button", { name: "Session actions" });
+    await user.click(actions);
+    await user.click(screen.getByRole("menuitem", { name: "Conversation display…" }));
 
-  const sheet = screen.getByRole("dialog", { name: "Verbosity" });
-  expect(sheet.className).toContain("bottom");
-  const detailEditor = within(sheet).getByRole("region", { name: "Transcript detail editor" });
-  expect(within(detailEditor).getAllByRole("radio")).toHaveLength(6);
-  expect(detailEditor.querySelector("summary")).not.toBeNull();
+    const sheet = screen.getByRole("dialog", { name: "Conversation display" });
+    expect(sheet.className).toContain("bottom");
+    const detailEditor = within(sheet).getByRole("region", { name: "Transcript detail editor" });
+    const picker = within(detailEditor).getByRole("combobox", { name: "Transcript detail" });
+    expect(within(picker).getAllByRole("option")).toHaveLength(6);
+    await user.selectOptions(picker, "activity");
+    expect(picker).toHaveProperty("value", "activity");
+    expect(detailEditor.querySelector("summary")).not.toBeNull();
 
-  await user.keyboard("{Escape}");
-  expect(screen.queryByRole("dialog", { name: "Verbosity" })).toBeNull();
-  expect(document.activeElement).toBe(actions);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog", { name: "Conversation display" })).toBeNull();
+    expect(document.activeElement).toBe(actions);
+  } finally {
+    restoreViewport();
+  }
 });
 
 test("mobile Overview focuses and scopes a background session", async () => {
@@ -1250,11 +1349,6 @@ test("the menu marks Overview checked without exposing a pre-opened Details pane
 });
 
 test("desktop Overview toggles closed only when the sidebar is scoped to this session", async () => {
-  // The scope follows focus: focusing session B re-scopes the open sidebar to
-  // B, so B's chrome menu reads "Overview ✓" and the item toggles closed.
-  // "Open on session A while B's menu is in use" is unreachable in
-  // production (dockview unmounts an inactive pane's chrome) - the reachable
-  // contract is that Activity never closes a sidebar scoped elsewhere.
   const user = userEvent.setup();
   const fake = connectFakeClient();
   fake.on("thread/read", () => readResponse("ref_b"));
@@ -1271,12 +1365,14 @@ test("desktop Overview toggles closed only when the sidebar is scoped to this se
     activitySidebarStore.getState().openWith();
     expect(activitySidebarStore.getState().open).toBe(true);
 
-    // Focusing session B re-scopes the open sidebar to it (the scope follows
-    // focus): B's chrome shows the checked item, and selecting it closes.
+    // A fresh conversation does not inherit the open state of another root.
     act(() => {
       workspaceStore.getState().openPane("session", { ref: "ref_b" });
     });
     render(<SessionChrome ref="ref_b" />);
+    await user.click(screen.getByRole("button", { name: /session actions/i }));
+    await user.click(screen.getByRole("menuitem", { name: "Overview" }));
+    expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "ref_b" });
     await user.click(screen.getByRole("button", { name: /session actions/i }));
     await user.click(screen.getByRole("menuitem", { name: "Overview ✓" }));
     expect(activitySidebarStore.getState().open).toBe(false);

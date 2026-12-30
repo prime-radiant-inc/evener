@@ -195,7 +195,15 @@ function positionFor(
   pane: OpenPaneRecord,
   previousSlots: Map<string, PaneSlot>,
 ): { position: { referencePanel: string; direction: "left" | "right" | "within" } } | Record<string, never> {
-  const openIds = new Set(api.panels.map((p) => p.id));
+  // A focused popout must never become the destination for the opener's
+  // navigation. Anchor a replacement in the outgoing main group before
+  // reconciliation removes its old panel.
+  const docked = api.panels.filter((p) => p.group?.api?.location?.type !== "popout");
+  if (pane.slot === "main" && docked.length < api.panels.length) {
+    const outgoing = docked.find((p) => previousSlots.get(p.id) === "main");
+    if (outgoing) return { position: { referencePanel: outgoing.id, direction: "within" } };
+  }
+  const openIds = new Set(docked.map((p) => p.id));
   const others = workspaceStore.getState().panes.filter((p) => p.id !== pane.id && openIds.has(p.id));
   // A newly demoted main has not moved yet. Do not seat a new document in its
   // old group and strand that document there when slot reconciliation runs.
@@ -222,49 +230,20 @@ function ensureMainPane(): void {
   ws.openPane("welcome", {}, hasSurvivingFocus ? { keepExistingFocus: true, focusNew: false } : undefined);
 }
 
-// The MAIN group's header never shows (Jesse: "I despise having the tab bar
-// on the 'main' section of the screen") - it holds exactly one pane by rule,
-// so a tab there would only ever label something already unambiguous. Every
-// OTHER group's header always shows, whatever its pane count. dockview
-// supports this natively - each group's `header.hidden` is its own documented
-// flag, and it round-trips through toJSON/fromJSON as `hideHeader` - so this
-// needs no CSS of its own. Identity is not lost with the main tab gone: every
-// pane draws its own PaneScaffold header, carrying the same title a tab would.
-//
-// THE MAIN PANE IS REPLACEABLE, NOT CLOSEABLE - deliberate (Jesse, round 3).
-// Every per-group header affordance dockview offers (the native tab (x), the
-// "Pop out" right-header action) lives inside the container this hides, so the
-// main pane has none of them. That is the intended design, not an oversight to
-// route around: you change what the main slot shows by opening something else
-// into it (openPane's placement rule displaces a welcome placeholder; anything
-// else stacks to the right), never by closing it. Do not add a close button
-// here, and do not un-hide this header to get one back.
-// DockHost.test.tsx pins both halves ("the main pane offers no way to close
-// it") so this can't be quietly undone as a "missing button" bug fix.
-//
-// The rule used to be "hidden whenever a group holds <=1 panes" - symmetric,
-// but wrong: it hid the SECONDARY group's header too the moment it held
-// exactly one pane, taking the native tab (x) - the only close affordance
-// that group's lone pane ever had - down with it. Nothing else closes it: no
-// pane's own PaneScaffold draws a close action, and the main-group rule above
-// bars adding one there by design (that leaves the secondary group as the one
-// place a close control could live). The result was a one-way door (kata
-// 65zj): open a file "beside", or a subagent's transcript, and there was no
-// way back short of a reload or dragging the splitter to zero. The rule below
-// is keyed on GROUP IDENTITY (is this the main group) instead of a pane
-// count, which is the only thing that was ever supposed to determine it -
-// the main group's one-pane-ness is a permanent invariant of its slot, not a
-// transient count secondary happens to share sometimes. One exception keeps
-// the count check in the rule itself: a RECOVERED layout (the saved main
-// pane was skipped as unregistered) seats the store's main pane inside the
-// old secondary group, which may hold several panes - hiding that group's
-// header would strand them behind a hidden tab bar, the exact one-way door
-// this function exists to prevent. In every normal state the two rules
-// agree: the main pane's group holds it alone.
+// Docked secondary panes need the native tab as a drag handle. A lone
+// detached preview or inspector has its own close control instead.
 function syncGroupHeaders(api: DockviewApi): void {
-  const mainPaneId = workspaceStore.getState().mainPane()?.id;
+  const state = workspaceStore.getState();
+  const mainPaneId = state.mainPane()?.id;
   for (const group of api.groups) {
-    const hidden = group.panels.length === 1 && group.panels.some((p) => p.id === mainPaneId);
+    const only = group.panels.length === 1 ? group.panels[0] : undefined;
+    const detached =
+      only && group.api?.location?.type === "popout" ? state.panes.find((p) => p.id === only.id) : undefined;
+    const agent = detached?.type === "sessionZoom";
+    group.element?.toggleAttribute("data-agent-header", agent);
+    const file =
+      detached?.type === "doc" && typeof (detached.params as { path?: unknown } | undefined)?.path === "string";
+    const hidden = (!!only && only.id === mainPaneId) || agent || file;
     if (group.model.header.hidden !== hidden) group.model.header.hidden = hidden;
   }
 }
@@ -369,6 +348,7 @@ export function DockHost() {
     // Publish the ownership at the move itself, and again when the group is
     // docked back.
     const popoutAddSub = api.onDidAddPopoutGroup((popout) => {
+      syncGroupHeaders(api);
       popout.window.addEventListener("beforeunload", cancelPopoutResizeOnBeforeUnload, {
         capture: true,
         once: true,
@@ -399,6 +379,7 @@ export function DockHost() {
     // overwrite the real target before the effect finishes. See this
     // task's report for the live dockview probe that found this.
     const activeSub = api.onDidActivePanelChange((e) => {
+      syncGroupHeaders(api);
       if (!syncingSlots.current && e.origin === "user" && e.panel) {
         if (returningToOriginId !== null && e.panel.id !== returningToOriginId) return;
         workspaceStore.getState().focusPane(e.panel.id);
@@ -496,7 +477,13 @@ export function DockHost() {
           // Dockview publishes onDidLayoutChange for parameter updates too,
           // so the existing debounce persists intent as well as geometry.
           const panel = api.getPanel(pane.id);
-          if (pushed && (pushed.paneType !== pane.type || refParam(pushed.paneParams) !== refParam(pane.params))) {
+          // A mounted inspector manages its own title and cleanup. Its leaf
+          // can already have published the new title during this commit.
+          if (
+            pushed &&
+            (pushed.paneType !== pane.type ||
+              (pane.type !== "sessionZoom" && refParam(pushed.paneParams) !== refParam(pane.params)))
+          ) {
             chromeStore.getState().setPaneTitleFor(pane.id, null);
             panel?.setTitle(paneFor(pane.type).title(pane.params, bootTitleCtx));
           }

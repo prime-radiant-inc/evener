@@ -492,13 +492,13 @@ func TestLoadHistoricalStableActivity_ReturnsADelegateRow(t *testing.T) {
 }
 
 // TestLoadHistoricalStableActivityWithAttention_AttentionTranscriptError
-// covers the delegateTranscriptPathFromRef error in the WithAttention variant.
+// covers the delivery.DelegateTranscriptPathFromRef error in the WithAttention variant.
 func TestLoadHistoricalStableActivityWithAttention_AttentionTranscriptError(t *testing.T) {
 	stateDir := t.TempDir()
 	rootID := "attnreferr"
 	childID := "childattnref"
 	// Create a delegate with a bad transcript ref so
-	// delegateTranscriptPathFromRef fails.
+	// delivery.DelegateTranscriptPathFromRef fails.
 	dlgPath := filepath.Join(jobsDir(stateDir, rootID), "delegates.jsonl")
 	if err := os.MkdirAll(filepath.Dir(dlgPath), 0o755); err != nil {
 		t.Fatal(err)

@@ -3,6 +3,7 @@ package sandbox
 import (
 	"errors"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -280,6 +281,76 @@ func mustRefuse(t *testing.T, pol SandboxPolicy, host HostFacts, cwd, wantBacken
 	return ref
 }
 
+// TestResolveNamedOffNeedsNoHost: every spelling of off resolves to no policy
+// without consulting host facts.
+func TestResolveNamedOffNeedsNoHost(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"off", " off ", "OFF", ""} {
+		rp, err := ResolveNamed(name, nil, HostFacts{}, t.TempDir(), nil)
+		if err != nil || rp != nil {
+			t.Errorf("ResolveNamed(%q) = (%v, %v), want (nil, nil)", name, rp, err)
+		}
+	}
+}
+
+func TestResolveNamedRejectsAnUnknownMode(t *testing.T) {
+	t.Parallel()
+	if rp, err := ResolveNamed("not-a-mode", nil, bwrapHost(), t.TempDir(), nil); err == nil {
+		t.Fatalf("ResolveNamed accepted an unknown mode: %+v", rp)
+	}
+}
+
+// TestResolveNamedResolvesAPersistedMode: a stored mode name resolves through the
+// same resolver as a typed policy, picking the host's backend and carrying the
+// network choice.
+func TestResolveNamedResolvesAPersistedMode(t *testing.T) {
+	t.Parallel()
+	dir := clean(t.TempDir())
+	for _, tc := range []struct {
+		name    string
+		mode    Mode
+		host    HostFacts
+		backend Backend
+	}{
+		{"restricted", ModeRestricted, darwinSeatbeltHost(), BackendSeatbelt},
+		{"read-only", ModeReadOnly, bwrapHost(), BackendBwrap},
+		{"workspace-write", ModeWorkspaceWrite, bwrapHost(), BackendBwrap},
+	} {
+		rp, err := ResolveNamed(tc.name, new(false), tc.host, dir, nil)
+		if err != nil || rp == nil {
+			t.Fatalf("ResolveNamed(%q) = (%v, %v)", tc.name, rp, err)
+		}
+		if rp.Mode != tc.mode || rp.Backend != tc.backend || rp.Network {
+			t.Errorf("ResolveNamed(%q) = mode %v backend %v network %v, want %v %v false", tc.name, rp.Mode, rp.Backend, rp.Network, tc.mode, tc.backend)
+		}
+	}
+}
+
+// TestResolveRefusesARelativeHome: a home that is not absolute cannot anchor the
+// credential denylist, so every sandboxed mode refuses it.
+func TestResolveRefusesARelativeHome(t *testing.T) {
+	t.Parallel()
+	dir := clean(t.TempDir())
+	host := HostFacts{OS: "linux", Home: "relative/home", BwrapPath: "/usr/bin/bwrap", BwrapCapable: true}
+	for _, mode := range []Mode{ModeReadOnly, ModeWorkspaceWrite, ModeRestricted} {
+		mustRefuse(t, SandboxPolicy{Mode: mode, Network: new(true)}, host, dir, "")
+	}
+	if _, err := ResolveNamed("read-only", nil, host, dir, nil); err == nil {
+		t.Error("ResolveNamed resolved a sandboxed mode against a relative home")
+	}
+}
+
+// TestResolveRefusesAnUnresolvableWorkingDirectory: when the session's cwd cannot
+// be made absolute the resolver refuses rather than keep a relative root. Only
+// an unreadable process working directory fails filepath.Abs, which a test
+// cannot arrange portably, so this swaps resolveAbs.
+func TestResolveRefusesAnUnresolvableWorkingDirectory(t *testing.T) {
+	prev := resolveAbs
+	resolveAbs = func(string) (string, error) { return "", errors.New("no working directory") }
+	t.Cleanup(func() { resolveAbs = prev })
+	mustRefuse(t, SandboxPolicy{Mode: ModeReadOnly}, bwrapHost(), "relative", "")
+}
+
 // TestResolveOffIsUnconstrained: off resolves on ANY host (even windows) with no
 // backend and no containment — it is the "today's behavior" escape hatch.
 func TestResolveOffIsUnconstrained(t *testing.T) {
@@ -525,6 +596,80 @@ func TestResolveSkipsWhitespaceOnlyExtraRoots(t *testing.T) {
 		}
 		if !filepath.IsAbs(r) {
 			t.Errorf("whitespace-only extra root produced a non-absolute grant root %q", r)
+		}
+	}
+}
+
+// TestResolveDoesNotRereadPaths proves one resolution reads a directory's
+// identity, and resolves a path through symlinks, a bounded number of times
+// however many masks and content roots it judges. The same ancestors were once
+// compared or resolved with every mask and every content root, rereading each
+// of them per pair, and those reads were the larger part of what resolving a
+// policy costs, which is what the test suite's CPU budget measures.
+func TestResolveDoesNotRereadPaths(t *testing.T) {
+	home := canonicalTempDir(t)
+	cache := filepath.Join(home, ".config", "evener", "plugins", "cache")
+	skills := filepath.Join(home, ".config", "evener", "skills")
+	// A granted read root outside every mask, and a directory the user
+	// denylists: both name paths the rest of this fixture does not.
+	notes := filepath.Join(home, "notes")
+	private := filepath.Join(home, ".private")
+	for _, dir := range []string{filepath.Join(cache, "mkt", "plugin", "abc"), filepath.Join(skills, "mine"), notes, private} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	originalStat, originalLstat := identityStat, prefixLstat
+	var mu sync.Mutex
+	identities, links := map[string]int{}, map[string]int{}
+	countReads := func(tally map[string]int, read func(string) (fs.FileInfo, error)) func(string) (fs.FileInfo, error) {
+		return func(p string) (fs.FileInfo, error) {
+			mu.Lock()
+			tally[p]++
+			mu.Unlock()
+			return read(p)
+		}
+	}
+	identityStat = countReads(identities, originalStat)
+	prefixLstat = countReads(links, originalLstat)
+	t.Cleanup(func() { identityStat, prefixLstat = originalStat, originalLstat })
+
+	facts := bwrapFacts(home)
+	facts.EvenerContentRoots = []string{cache, skills}
+	facts.EvenerManagedContentRoots = []string{cache}
+	policy := SandboxPolicy{
+		Mode: ModeRestricted, Network: new(true),
+		ExtraReadRoots: []string{notes}, DenylistAdd: []string{".private"},
+	}
+	rp, err := Resolve(policy, facts, materializeWorkspace(t, MainCheckout))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(rp.FileTool.ReadRoots, notes) || !rp.Masks(filepath.Join(private, "token")) {
+		t.Fatalf("the fixture must grant the extra read root and mask the denylisted directory: reads %v", rp.FileTool.ReadRoots)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	// A path's identity is read once per resolution. Its symlinks are also
+	// resolved once per resolution: every judgment shares one walk. What
+	// remains is the walk's own shape. It reads a path before it consults what
+	// it resolved above, and a path not created yet is asked for again at its
+	// parent, so the home directory is read once more for each missing direct
+	// child of it that a mask, cache root or record names (12 here); every
+	// other path is read once or twice.
+	const mostIdentityReadsAllowed = 1
+	const mostLinkReadsAllowed = 12
+	for _, kind := range []struct {
+		name  string
+		tally map[string]int
+		most  int
+	}{{"the identity of", identities, mostIdentityReadsAllowed}, {"the symlinks above", links, mostLinkReadsAllowed}} {
+		for _, p := range slices.Sorted(maps.Keys(kind.tally)) {
+			if kind.tally[p] > kind.most {
+				t.Errorf("resolution read %s %s %d times, at most %d allowed", kind.name, p, kind.tally[p], kind.most)
+			}
 		}
 	}
 }

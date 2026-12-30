@@ -263,3 +263,73 @@ func TestSandboxOffDetachedWorkingDirectory(t *testing.T) {
 		}
 	}
 }
+
+// An absolute-path mutation is unaffected by a dead working directory.
+func TestMutations_AbsolutePathUnaffectedByDeadWorkingDir(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	env := NewLocalExecutionEnvironment(root)
+	if err := os.RemoveAll(root); err != nil {
+		t.Fatalf("remove working directory: %v", err)
+	}
+	target := filepath.Join(t.TempDir(), "abs", "file.txt")
+	if err := env.WriteFileRaw(target, []byte("payload"), 0o644); err != nil {
+		t.Fatalf("absolute WriteFileRaw under a dead working dir = %v, want success", err)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read written absolute file: %v", err)
+	}
+	if string(got) != "payload" {
+		t.Fatalf("absolute file contents = %q, want %q", got, "payload")
+	}
+	if _, statErr := os.Stat(root); !os.IsNotExist(statErr) {
+		t.Fatalf("absolute write recreated the working directory: stat err = %v", statErr)
+	}
+}
+
+// With a live working directory, a nested relative write still creates parents
+// exactly as before.
+func TestMutations_LiveWorkingDirCreatesParents(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	env := NewLocalExecutionEnvironment(root)
+	if err := env.WriteFileRaw("nested/file.txt", []byte("payload"), 0o644); err != nil {
+		t.Fatalf("relative write with a live working dir = %v, want success", err)
+	}
+	got, err := os.ReadFile(filepath.Join(root, "nested", "file.txt"))
+	if err != nil {
+		t.Fatalf("read written file: %v", err)
+	}
+	if string(got) != "payload" {
+		t.Fatalf("file contents = %q, want %q", got, "payload")
+	}
+}
+
+// TestRemovePathOffModeSurfacesRemoveFailure pins issue #2376: off-mode
+// RemovePath must report a genuine filesystem failure instead of an unconditional
+// success. A read-only wrapping is the injected boundary: Remove returns EPERM, so the call must
+// return an error and leave the target in place. A missing target stays a no-op.
+func TestRemovePathOffModeSurfacesRemoveFailure(t *testing.T) {
+	t.Parallel()
+	worktree := t.TempDir()
+	target := filepath.Join(worktree, "keep.txt")
+	if err := os.WriteFile(target, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	env := NewLocalExecutionEnvironment(worktree).SetFs(afero.NewReadOnlyFs(afero.NewOsFs()))
+
+	if err := env.RemovePath("keep.txt"); err == nil {
+		t.Fatal("RemovePath reported success on a real EPERM remove failure")
+	}
+	if _, err := os.Stat(target); err != nil {
+		t.Errorf("a failed remove must leave the file in place: %v", err)
+	}
+	// Absence stays a no-op success: an absent target is already gone. The
+	// read-only wrapping rejects every Remove with EPERM regardless of existence,
+	// so restore the real filesystem to exercise the absence contract.
+	env.SetFs(afero.NewOsFs())
+	if err := env.RemovePath("missing.txt"); err != nil {
+		t.Errorf("deleting an absent target should be a no-op: %v", err)
+	}
+}

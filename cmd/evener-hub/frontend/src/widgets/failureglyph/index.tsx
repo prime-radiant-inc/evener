@@ -16,7 +16,7 @@ const CLASS = {
 export function FailureGlyph() {
   return (
     <span role="img" aria-label="Failed" className={CLASS.glyph} data-testid="failure-glyph">
-      <X size={10} strokeWidth={ICON_STROKE} nonScalingStroke aria-hidden="true" focusable="false" />
+      <X size={13} strokeWidth={ICON_STROKE} nonScalingStroke aria-hidden="true" focusable="false" />
     </span>
   );
 }

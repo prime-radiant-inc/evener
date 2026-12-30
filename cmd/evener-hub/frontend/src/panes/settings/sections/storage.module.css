@@ -6,3 +6,13 @@
   composes: helpUi from "../../../styles/help.module.css";
 }
 
+.root [data-field=session-cache] {display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 16px;}
+.root [data-field=session-cache] dt {font-size:calc(16px * var(--font-scale));font-weight:600;color:var(--ink-hi)}
+.root [data-field=session-cache] dd:first-of-type {display:flex;align-items:center;gap:12px;text-transform:capitalize;color:var(--ink-mid);}
+.root [data-field=session-cache] dd:last-of-type {grid-column:1/-1;line-height:1.55;font-size:var(--font-size-activity);max-width:64ch;}
+.root details {border-top:1px solid var(--edge);padding-top:14px}
+.root details summary {font-size:var(--font-size-activity);font-weight:550;}
+@container settingsContent (max-width:410px) {
+ .root [data-field=session-cache] {grid-template-columns:minmax(0,1fr)}
+ .root [data-field=session-cache] dd:first-of-type {order:3;justify-content:space-between}
+}

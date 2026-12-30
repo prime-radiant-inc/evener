@@ -318,7 +318,7 @@ test("hydrates an outlined scaffold disclosure when it opens", async () => {
       items: params.positions.map((position) => ({
         ...wireBody(notes, "HYDRATED NOTES"),
         type: "systemMessage",
-        eventKind: "notes-context",
+        eventKind: "notes-context" as const,
         position,
       })),
     };
@@ -353,7 +353,7 @@ test("hydrates an outlined memory refresh when its disclosure opens", async () =
       items: params.positions.map((position) => ({
         ...wireBody(memory, "MEMORY SOURCE"),
         type: "systemMessage",
-        eventKind: "memory-context",
+        eventKind: "memory-context" as const,
         position,
         raw: { memoryContext: { scope: "project", state: "current", truncated: false, content: "HYDRATED INDEX" } },
       })),

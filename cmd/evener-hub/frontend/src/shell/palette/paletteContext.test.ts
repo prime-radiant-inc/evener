@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { presentAttentionTarget } from "../attentionPlacement";
-import { resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
+import { resetWorkspaceStoreForTests, selectAgentColumn, workspaceStore } from "../workspace";
 import { buildPaletteContext } from "./paletteContext";
 import "../../panes/session";
 import "../../panes/sessionPanels";
@@ -86,6 +86,12 @@ test("buildPaletteContext addresses a focused cascade's leaf conversation under 
   });
   expect(buildPaletteContext()).toEqual({
     sessionRef: "local:leaf",
+    sessionPaneId: "p1",
+    onPage: "session",
+  });
+  selectAgentColumn("p1", "local:parent");
+  expect(buildPaletteContext()).toEqual({
+    sessionRef: "local:parent",
     sessionPaneId: "p1",
     onPage: "session",
   });

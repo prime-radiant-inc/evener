@@ -1,3 +1,4 @@
+import { ChevronDown, ChevronRight } from "lucide-react";
 // Settings -> Input & shortcuts -> Customize shortcuts.
 // Clicking a row's chord enters capture mode (HotkeyRecorder-style: the
 // prompt shows held modifiers live, the first non-modifier press records the
@@ -33,6 +34,7 @@ import {
   isActionCustomized,
   modifierDisplayKey,
   type OverrideRule,
+  pickerKeyCode,
   serializeChord,
   storeErrorText,
 } from "@evener/appwire-client";
@@ -40,15 +42,18 @@ import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useId, useRef, use
 import { useStore } from "zustand";
 import { keybindingsRegistry } from "../../../keybindings/appRegistry";
 import { isIMECompositionKeydown } from "../../../keybindings/dispatcher";
+import { shortcutTitle } from "../../../keybindings/shortcutTitle";
 import { usePaneDocument } from "../../../shell/paneDocument";
+import { useIsMobile, useMediaQuery } from "../../../shell/useIsMobile";
 import { connectionStore } from "../../../stores/connection";
 import { type KeybindingsStoreState, keybindingsStore, useKeybindingsStore } from "../../../stores/keybindings";
 import { prefsStore, usePrefsStore } from "../../../stores/prefs";
-import { Button, Chip, InlineNotice, Input, KeyHint, Switch, useDismissOnOutsidePress } from "../../../widgets";
+import { Button, Chip, InlineNotice, Input, KeyHint, Select, Switch, useDismissOnOutsidePress } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { Diagnostics } from "./diagnostics";
 import styles from "./keybindings.module.css";
 import { SectionStatus } from "./sectionStatus";
+import { matchesShortcut } from "./shortcutSearch";
 
 const CLASS = {
   root: requireClass(styles.root, "keybindings.module.css", "root"),
@@ -69,7 +74,30 @@ const CLASS = {
 
 // The keys that are modifiers themselves: holding one updates the live
 // preview but never records a chord.
-const MODIFIER_KEYS = new Set(["Control", "Alt", "Shift", "Meta"]);
+const MODIFIERS = ["Control", "Alt", "Shift", "Meta"];
+const MODIFIER_KEYS = new Set(MODIFIERS);
+const KEY_OPTIONS = [
+  { value: "", label: "Choose a key" },
+  ...[
+    ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+    "ArrowLeft",
+    "ArrowRight",
+    "ArrowUp",
+    "ArrowDown",
+    "Space",
+    "Tab",
+    "Backspace",
+    "Delete",
+    "Enter",
+    "Escape",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    ..."/.,;[]-'=\\`",
+    ...Array.from({ length: 12 }, (_, index) => `F${index + 1}`),
+  ].map((key) => ({ value: pickerKeyCode(key), label: key })),
+];
 
 // Browser key values that collide with the tinykeys GRAMMAR need the
 // grammar's canonical, matchable spelling. The spacebar is the one case:
@@ -96,8 +124,25 @@ function eventModifiers(event: ReactKeyboardEvent): string[] {
 
 // A rejected write keeps the store's own refusal (an introduced conflict, an
 // unavailable hub) and shows any other failure in its friendly form.
-function errorMessage(error: unknown): string {
-  return storeErrorText(error);
+function errorMessage(error: unknown, mobile: boolean): string {
+  return storeErrorText(error)
+    .split("\n")
+    .map((message) => shortcutWarning(message, mobile))
+    .join("\n");
+}
+
+// Preflight errors arrive as text. Leave unfamiliar server messages intact.
+function shortcutWarning(message: string, mobile: boolean): string {
+  const conflict = /^chord "(.+)" in scope "[^"]+" is already bound by "(.+)"(?: \(.+\))?$/.exec(message);
+  if (conflict) {
+    const row = ACTION_DISPLAY_ROWS.find((item) => item.title === conflict[2]);
+    const title = row ? shortcutTitle(row, mobile) : conflict[2];
+    return `${conflict[1]?.replaceAll("Control+", "Ctrl+")} already runs “${title}”. Choose another shortcut.`;
+  }
+  if (message.startsWith('chord "') && message.includes("is reserved by the browser/OS")) {
+    return "Your browser or operating system reserves this shortcut. Choose another.";
+  }
+  return message;
 }
 
 function canWriteOverrides(state: KeybindingsStoreState): boolean {
@@ -161,6 +206,10 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
   const [error, setError] = useState<string | null>(null);
   const writable = useKeybindingsStore(canWriteOverrides);
   const boxRef = useRef<HTMLDivElement>(null);
+  const wrapRef = useRef<HTMLFieldSetElement>(null);
+  const touch = useMediaQuery("(any-pointer: coarse)");
+  const [saving, setSaving] = useState(false);
+  const [selectedModifiers, setSelectedModifiers] = useState<string[]>([]);
   // The document the box lives in: a Settings pane moved to a Dockview popout
   // keeps its own document, and the dismissal below must follow the box there.
   const ownerDocument = usePaneDocument();
@@ -177,8 +226,27 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
   const savingRef = useRef(false);
 
   useEffect(() => {
-    boxRef.current?.focus();
-  }, []);
+    const box = boxRef.current;
+    // Reopening the disclosure resumes recording. Clearing a filter must
+    // leave the caret in the search input while the user is still typing.
+    if (active && box && !box.ownerDocument.activeElement?.matches("[data-keybinding-navigation] input")) {
+      box.focus({ preventScroll: true });
+      const wrap = wrapRef.current;
+      if (!wrap) return;
+      const reveal = () => {
+        if (wrap.contains(wrap.ownerDocument.activeElement)) {
+          wrap.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+        }
+      };
+      reveal();
+      // A longer chord or conflict can grow the editor after it first opens.
+      const Observer = wrap.ownerDocument.defaultView?.ResizeObserver;
+      if (!Observer) return;
+      const observer = new Observer(reveal);
+      observer.observe(wrap);
+      return () => observer.disconnect();
+    }
+  }, [active]);
 
   // Click-away cancels even when the click target is not focusable: onBlur
   // alone only fires when focus MOVES (to another control), so clicking
@@ -210,7 +278,7 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
     // Same realm reasoning as isShortcutNavigation: `instanceof Node` is false
     // for a popout's nodes, so the box's own contents would read as outside.
     isInside: (target) =>
-      (target !== null && boxRef.current?.contains(target as Node) === true) || isShortcutNavigation(target),
+      (target !== null && wrapRef.current?.contains(target as Node) === true) || isShortcutNavigation(target),
     onDismiss: () => onCancel(false),
     // The press held this box's blur open for a click that never came (a drag,
     // a cancelled press, a scroll taking over). The browser still moved focus,
@@ -220,12 +288,37 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
     onPressSpentUnclicked: () => {
       if (!active) return;
       const focused = ownerDocument?.activeElement ?? null;
-      const box = boxRef.current;
+      const box = wrapRef.current;
       if (box !== null && focused !== null && box.contains(focused)) return;
       if (isShortcutNavigation(focused)) return;
       onCancel(false);
     },
   });
+
+  function save() {
+    if (savingRef.current || !captured || !canWriteOverrides(keybindingsStore.getState())) return;
+    savingRef.current = true;
+    setSaving(true);
+    void onSave(captured).then((saveError) => {
+      savingRef.current = false;
+      setSaving(false);
+      if (saveError !== null) setError(saveError);
+    });
+  }
+
+  const selectedKey = typeof captured?.key === "string" ? captured.key : "";
+  const selected = captured?.modifiers ?? selectedModifiers;
+  const availableKeys = selected.length
+    ? KEY_OPTIONS
+    : KEY_OPTIONS.filter(({ value }) => value !== "Escape" && value !== "Enter");
+  function chooseKey(key: string, modifiers: string[]) {
+    setError(null);
+    setSelectedModifiers(modifiers);
+    // Removing the last modifier also removes an Enter/Escape assignment:
+    // unmodified, those are the recorder's own Save and Cancel controls.
+    const allowed = key && (modifiers.length > 0 || (key !== "Escape" && key !== "Enter"));
+    setCaptured(allowed ? { key, modifiers, optionalModifiers: [] } : null);
+  }
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
     // IME composition keydowns are not presses: during composition events
@@ -250,18 +343,7 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
       return;
     }
     if (event.key === "Enter" && modifiers.length === 0) {
-      // Retaining a proposal is not write authority. A failed/uncertain save
-      // must first reconcile through a canonical read, never an automatic
-      // second mutation. Check live state, not the last render's snapshot.
-      if (captured === null || !canWriteOverrides(keybindingsStore.getState())) return;
-      savingRef.current = true;
-      const chord = captured;
-      void onSave(chord).then((saveError) => {
-        savingRef.current = false;
-        // A confirmed save closes the box; a fenced result leaves it alone.
-        // Only a failure needs the state write.
-        if (saveError !== null) setError(saveError);
-      });
+      save();
       return;
     }
     // The recorded chord stands: further non-modifier presses are consumed
@@ -288,7 +370,21 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
   }
 
   return (
-    <div className={CLASS.captureWrap}>
+    <fieldset
+      aria-label={`Edit shortcut for ${title}`}
+      ref={wrapRef}
+      className={CLASS.captureWrap}
+      onBlur={(event) => {
+        if (!active || pressInFlight.current || event.currentTarget.contains(event.relatedTarget)) return;
+        if (!isShortcutNavigation(event.relatedTarget)) onCancel(false);
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape" || isIMECompositionKeydown(event.nativeEvent)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        onCancel(true);
+      }}
+    >
       {/* Clicking away cancels: the box is modal-ish. A press outside - on a
           focusable control or on plain text - ends the capture on that press's
           COMPLETED click, and the blur it triggers is held in between. Only a
@@ -308,28 +404,66 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
         data-state={captured !== null ? "captured" : held.length > 0 ? "holding" : "idle"}
         onKeyDown={handleKeyDown}
         onKeyUp={handleKeyUp}
-        onBlur={(event) => {
-          // A focus move caused by an outside press is resolved by that
-          // press's completed click (above), so it must not collapse here. A
-          // keyboard focus move (Tab) has no press behind it and cancels now.
-          if (active && !pressInFlight.current && !isShortcutNavigation(event.relatedTarget)) onCancel(false);
-        }}
       >
         {captured !== null ? (
           <KeyHint keys={chordDisplayKeys(captured)} />
         ) : held.length > 0 ? (
           <KeyHint keys={held.map(modifierDisplayKey)} />
         ) : (
-          <span className={CLASS.capturePrompt}>Press new shortcut…</span>
+          <span className={CLASS.capturePrompt}>{touch ? "Choose a shortcut below" : "Press new shortcut…"}</span>
         )}
-        <span className={CLASS.captureHint}>
-          {writable
-            ? "Enter to save · Esc to cancel"
-            : "Shortcut retained. Saving waits for hub recovery · Esc to cancel"}
-        </span>
+        {(!touch || !writable) && (
+          <span className={CLASS.captureHint}>
+            {writable
+              ? "Enter to save · Esc to cancel"
+              : "Shortcut retained. Saving waits for hub recovery · Esc to cancel"}
+          </span>
+        )}
       </div>
+      {touch && (
+        <div className={styles.touchKeys}>
+          <fieldset aria-label="Modifiers">
+            {MODIFIERS.map((modifier) => (
+              <Button
+                key={modifier}
+                variant="secondary"
+                size="sm"
+                disabled={saving}
+                aria-pressed={selected.includes(modifier)}
+                onClick={() =>
+                  chooseKey(
+                    selectedKey,
+                    MODIFIERS.filter((m) => (m === modifier ? !selected.includes(m) : selected.includes(m))),
+                  )
+                }
+              >
+                {modifierDisplayKey(modifier)}
+              </Button>
+            ))}
+          </fieldset>
+          <Select
+            ariaLabel="Shortcut key"
+            disabled={saving}
+            value={selectedKey}
+            options={
+              selectedKey && !availableKeys.some((option) => option.value === selectedKey)
+                ? [...availableKeys, { value: selectedKey, label: selectedKey }]
+                : availableKeys
+            }
+            onChange={(event) => chooseKey(event.target.value, selected)}
+          />
+        </div>
+      )}
       {error !== null && <InlineNotice tone="danger">{error}</InlineNotice>}
-    </div>
+      <div className={styles.captureActions}>
+        <Button size="sm" variant="secondary" disabled={saving} onClick={() => onCancel(true)}>
+          Cancel
+        </Button>
+        <Button size="sm" variant="primary" disabled={saving || !captured || !writable} onClick={save}>
+          {saving ? "Saving…" : "Save"}
+        </Button>
+      </div>
+    </fieldset>
   );
 }
 
@@ -341,9 +475,18 @@ interface KeybindingRowProps {
   bindings: readonly Binding[];
   characterKeyTriggers: boolean;
   hidden: boolean;
+  mobile: boolean;
 }
 
-function KeybindingRow({ actionId, title, editable, bindings, characterKeyTriggers, hidden }: KeybindingRowProps) {
+function KeybindingRow({
+  actionId,
+  title,
+  editable,
+  bindings,
+  characterKeyTriggers,
+  hidden,
+  mobile,
+}: KeybindingRowProps) {
   const [capturing, setCapturing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A failed save leaves this row's inline error AND the store's hubError
@@ -437,7 +580,7 @@ function KeybindingRow({ actionId, title, editable, bindings, characterKeyTrigge
       // edit from another row with a stale expectedRevision and payload.
       await keybindingsStore.getState().patchOverrides(() => replacementRules(actionId, serializeChord([chord])));
     } catch (saveError) {
-      return errorMessage(saveError);
+      return errorMessage(saveError, mobile);
     }
     // Cancelled (or cancelled-and-reopened) while the PATCH was in flight:
     // the capture this save belongs to is gone; its resolution must not
@@ -460,7 +603,7 @@ function KeybindingRow({ actionId, title, editable, bindings, characterKeyTrigge
       await keybindingsStore.getState().patchOverrides(rules);
       setError(null);
     } catch (patchError) {
-      setError(errorMessage(patchError));
+      setError(errorMessage(patchError, mobile));
     }
   }
 
@@ -560,18 +703,21 @@ export function KeybindingsSection() {
   const [customizeOpen, setCustomizeOpen] = useState(false);
   const [query, setQuery] = useState("");
   const editorId = useId();
+  const mobile = useIsMobile();
   const search = query.trim().toLocaleLowerCase();
+  const bindings = useStore(keybindingsRegistry, (s) => s.bindings);
   const matchingActions = new Set(
-    ACTION_DISPLAY_ROWS.filter((row) => `${row.title} ${row.actionId}`.toLocaleLowerCase().includes(search)).map(
-      (row) => row.actionId,
-    ),
+    ACTION_DISPLAY_ROWS.filter(
+      (row) =>
+        matchesShortcut(row.actionId, shortcutTitle(row, mobile), bindings, search) ||
+        (mobile && row.title.toLocaleLowerCase().includes(search)),
+    ).map((row) => row.actionId),
   );
   const hubSupport = useKeybindingsStore((s) => s.hubSupport);
   const hubLoading = useKeybindingsStore((s) => s.hubLoading);
   const hubError = useKeybindingsStore((s) => s.hubError);
   const loaded = useKeybindingsStore((s) => s.loaded);
   const warnings = useKeybindingsStore((s) => s.warnings);
-  const bindings = useStore(keybindingsRegistry, (s) => s.bindings);
   const characterKeyTriggers = usePrefsStore((s) => s.characterKeyTriggers);
   const editable = useKeybindingsStore(canWriteOverrides);
 
@@ -611,12 +757,12 @@ export function KeybindingsSection() {
   }
 
   return (
-    <div className={CLASS.root}>
+    <div className={CLASS.root} data-switch-layout="trailing">
       <Switch
         label="Character-key shortcuts"
         checked={characterKeyTriggers}
         onChange={(value) => prefsStore.getState().setCharacterKeyTriggers(value)}
-        description="Controls the built-in ? shortcut for the desktop shortcuts list in this browser. Custom single-key shortcuts can still work when this is off."
+        description="Saved in this browser. Press ? outside text fields to show shortcuts. Turning this off leaves custom single-key shortcuts active."
       />
 
       {status !== undefined && <SectionStatus reason={status.reason}>{status.text}</SectionStatus>}
@@ -650,7 +796,7 @@ export function KeybindingsSection() {
       )}
       {warnings.length > 0 && (
         <Diagnostics
-          diagnostics={warnings}
+          diagnostics={warnings.map((warning) => ({ ...warning, message: shortcutWarning(warning.message, mobile) }))}
           title={
             warnings.some((warning) => warning.reason === "character-key-conflict")
               ? "Keybinding warnings:"
@@ -661,18 +807,19 @@ export function KeybindingsSection() {
 
       <div data-keybinding-navigation>
         <Button
-          variant="secondary"
+          variant="quiet"
           aria-expanded={customizeOpen}
           aria-controls={editorId}
           onClick={() => setCustomizeOpen((open) => !open)}
         >
           Customize shortcuts
+          {customizeOpen ? <ChevronDown size={16} aria-hidden /> : <ChevronRight size={16} aria-hidden />}
         </Button>
       </div>
       <div id={editorId} hidden={!customizeOpen}>
         <p className={CLASS.intro}>
           {editable
-            ? "Keyboard shortcuts sync to this hub. Click a shortcut to change it; Enter saves and Escape cancels."
+            ? "Shortcut changes apply to all devices paired with this hub. Select a key combination to edit it."
             : "Keyboard shortcuts use this hub's synced overrides. The shortcuts currently in effect are shown below."}
         </p>
         <div data-keybinding-navigation>
@@ -681,6 +828,12 @@ export function KeybindingsSection() {
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="Search shortcuts"
+            onKeyDown={(event) => {
+              if (event.key !== "Escape" || !query || isIMECompositionKeydown(event.nativeEvent)) return;
+              event.preventDefault();
+              event.stopPropagation();
+              setQuery("");
+            }}
           />
         </div>
         {matchingActions.size === 0 && <p role="status">No matching shortcuts.</p>}
@@ -689,7 +842,8 @@ export function KeybindingsSection() {
             <KeybindingRow
               key={row.actionId}
               actionId={row.actionId}
-              title={row.title}
+              title={shortcutTitle(row, mobile)}
+              mobile={mobile}
               editable={editable}
               bindings={bindings}
               characterKeyTriggers={characterKeyTriggers}
