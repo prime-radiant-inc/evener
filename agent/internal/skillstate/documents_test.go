@@ -12,8 +12,8 @@ func TestExtractSkillDocContent_Shapes(t *testing.T) {
 		header  = "[hdr_2273]"
 		footer  = "[ftr_9c3a]"
 		tail    = "{\"id\":1}\n{\"id\":2}"
-		cut     = "[truncated:4000]"
-		trailer = "[truncated:1]\n[Lines 3-47]"
+		cut     = "[middle truncated:4000]"
+		trailer = "[end marker truncated.]\n[Lines 3-47]"
 	)
 	for _, tc := range []struct {
 		name            string
