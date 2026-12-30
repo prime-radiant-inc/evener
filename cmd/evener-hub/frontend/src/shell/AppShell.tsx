@@ -1,3 +1,4 @@
+import { navigationSearchTriggers } from "./navigationChrome";
 // The workspace shell uses the shared browser connection lifetime, provides
 // its client via context, and hosts DockHost (dockview) on desktop; renders NotFound in its
 // place for a path urlToPane() can't resolve at all.
@@ -566,7 +567,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
       const trigger = target?.closest("[data-search-trigger]");
       if (trigger) {
         event.preventDefault();
-        openSearchPaletteFromTrigger(trigger);
+        openSearchPaletteFromTrigger(trigger, "", navigationSearchTriggers.get(trigger));
       }
     }
     document.addEventListener("click", onClick);

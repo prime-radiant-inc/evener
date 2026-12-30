@@ -15,6 +15,7 @@ import type {
   ItemModel,
   ProjectedEntry,
   ProjectedTurn,
+  TranscriptDisplayConfigV1,
   TranscriptMetadataVisibility,
   TranscriptProjection,
   TurnModel,
@@ -42,6 +43,7 @@ import {
   foldTurnEntries,
   intentGroupId,
   isSystemStep,
+  isToolStep,
   type ToolRun,
   toolRunMemberAliases,
 } from "./toolRuns";
@@ -413,8 +415,10 @@ function isActionStretchThought(entry: ProjectedEntry): boolean {
   return entry.kind !== "intent" && entry.item.type === "reasoning";
 }
 
-function isActionStretchEntry(entry: ProjectedEntry): boolean {
-  return entry.kind === "intent" || isActionStretchThought(entry) || isSystemStep(entry);
+function isActionStretchEntry(entry: ProjectedEntry, tools: boolean): boolean {
+  return (
+    (tools && isToolStep(entry)) || entry.kind === "intent" || isActionStretchThought(entry) || isSystemStep(entry)
+  );
 }
 
 /** A stretch member that renders nothing: an empty settled thought, or a call
@@ -438,6 +442,7 @@ function isIgnoredStretchEntry(entry: ProjectedEntry, turnItems: readonly ItemMo
  * renders nothing or a suppressed call neither joins nor breaks a stretch.
  */
 function intentSegments(
+  tools: boolean,
   projection: TranscriptProjection,
   displayedTurns: readonly TurnModel[],
   boundaryIndex: number,
@@ -478,25 +483,25 @@ function intentSegments(
   let cursor = 0;
   while (cursor < flat.length) {
     const first = flat[cursor];
-    if (first === undefined || !isActionStretchEntry(first.entry)) {
+    if (first === undefined || !isActionStretchEntry(first.entry, tools)) {
       cursor += 1;
       continue;
     }
     let end = cursor + 1;
     while (end < flat.length) {
       const next = flat[end];
-      if (next === undefined || !isActionStretchEntry(next.entry)) break;
+      if (next === undefined || !isActionStretchEntry(next.entry, tools)) break;
       end += 1;
     }
 
     let members: (typeof flat)[number][] = [];
-    let hasIntent = false;
+    let hasAction = false;
     const addSegment = () => {
       const run = members;
-      const runHasIntent = hasIntent;
+      const runHasAction = hasAction;
       members = [];
-      hasIntent = false;
-      if (!runHasIntent || run.length === 0) return;
+      hasAction = false;
+      if (!runHasAction || run.length === 0) return;
       const firstMember = run[0];
       if (firstMember === undefined) return;
       const entries: ProjectedEntry[] = [];
@@ -538,7 +543,7 @@ function intentSegments(
       const previous = flat[index - 1];
       if (index > cursor && previous !== undefined && shouldSplit(previous.turnIndex, current.turnIndex)) addSegment();
       if (!isIgnoredStretchEntry(current.entry, displayedFor(current).items)) {
-        if (current.entry.kind === "intent") hasIntent = true;
+        if (current.entry.kind === "intent" || isToolStep(current.entry)) hasAction = true;
         members.push(current);
       }
     }
@@ -812,6 +817,7 @@ function sameMetadata(left: TranscriptMetadataVisibility, right: TranscriptMetad
 }
 
 function planTranscriptRows(
+  tools: boolean,
   projection: TranscriptProjection,
   showSeenDividerTurnId: string | undefined,
   previousBlocks?: readonly (TurnBlockPlan | undefined)[],
@@ -829,6 +835,7 @@ function planTranscriptRows(
   });
   const { plans: quietPlans, coalescedTurns } = planQuietCoalescing(projection.turns, quietBlocks, boundaryIndex);
   const { segmentByEntry, spannedTurnIndexes, segmentEnds } = intentSegments(
+    tools,
     projection,
     displayedTurns,
     boundaryIndex,
@@ -902,9 +909,17 @@ function planTranscriptRows(
 export function createTranscriptRowPlanner(): typeof transcriptRowsForProjection {
   let previousBlocks: readonly (TurnBlockPlan | undefined)[] | undefined;
   let previousMetadata: TranscriptMetadataVisibility | undefined;
-  return (projection, showSeenDividerTurnId) => {
+  let previousTools = false;
+  return (projection, showSeenDividerTurnId, config) => {
+    const tools = config?.content.kind === "preset" && config.content.level === "tools";
     const metadataMatches = previousMetadata !== undefined && sameMetadata(previousMetadata, projection.metadata);
-    const planned = planTranscriptRows(projection, showSeenDividerTurnId, metadataMatches ? previousBlocks : undefined);
+    const planned = planTranscriptRows(
+      tools,
+      projection,
+      showSeenDividerTurnId,
+      metadataMatches && previousTools === tools ? previousBlocks : undefined,
+    );
+    previousTools = tools;
     previousBlocks = planned.blocks;
     previousMetadata = projection.metadata;
     return planned.rows;
@@ -914,8 +929,10 @@ export function createTranscriptRowPlanner(): typeof transcriptRowsForProjection
 export function transcriptRowsForProjection(
   projection: TranscriptProjection,
   showSeenDividerTurnId?: string,
+  config?: TranscriptDisplayConfigV1,
 ): readonly TranscriptBodyRow[] {
-  return planTranscriptRows(projection, showSeenDividerTurnId).rows;
+  const tools = config?.content.kind === "preset" && config.content.level === "tools";
+  return planTranscriptRows(tools, projection, showSeenDividerTurnId).rows;
 }
 
 // ---- anchors, disclosure ids, and turn indexes -----------------------------

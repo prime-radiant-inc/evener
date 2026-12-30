@@ -337,7 +337,10 @@ export function useFindInSession({
   const current = currentIndex < 0 ? null : (hits[currentIndex] ?? null);
   const historyEnded = olderPageKey === null || (olderPageKey !== undefined && find?.exhaustedBefore === olderPageKey);
   const sweepRows = useMemo(
-    () => (findWindow?.model ? transcriptRowsForProjection(projectThread(findWindow.model, config)) : rows),
+    () =>
+      findWindow?.model
+        ? transcriptRowsForProjection(projectThread(findWindow.model, config), undefined, config)
+        : rows,
     [findWindow?.model, config, rows],
   );
   const sweepRowsRef = useRef(sweepRows);

@@ -164,6 +164,24 @@ test.each(["none", "successful", "all"] as const)(
   },
 );
 
+test.each(["rate_limit", "capacity", "Summary rate limited"])(
+  "Find reveals summary warning matches for %s",
+  async (query) => {
+    const model = modelOf([
+      turn([
+        warning("warn", {
+          text: "provider rate_limit HTTP 429",
+          warning: { title: "Summary rate limited", hint: "wait for capacity" },
+        }),
+      ]),
+    ]);
+    requestFindInSession(REF, { query });
+    render(<FindRowHarness model={model} config={SHOWN} scope={SCOPE} />);
+    await waitFor(() => expect(painted("evener-find-current")).toEqual([query]));
+    expect(screen.getByTestId("warning-item").querySelector("details")?.open).toBe(query !== "Summary rate limited");
+  },
+);
+
 test("an attention warning and a turn error stay standalone and split a run", async () => {
   const attention = system("w", "disk full", {
     eventKind: "warning",

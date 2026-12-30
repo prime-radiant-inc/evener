@@ -103,7 +103,10 @@ export function FindRowHarness({
     isLayoutCurrent: () => true,
     getVisibleRange: () => null,
   });
-  const rows = useMemo(() => transcriptRowsForProjection(projectThread(model, config)), [model, config]);
+  const rows = useMemo(
+    () => transcriptRowsForProjection(projectThread(model, config), undefined, config),
+    [model, config],
+  );
   const find = useFindInSession({
     ref: REF,
     paneId: "pane_a",

@@ -18,6 +18,8 @@ import {
 } from "@evener/appwire-client";
 import { isHookFailure, SYSTEM_PROMPT_ITEM_ID } from "../transcriptVisibility";
 
+export const SUMMARY_RATE_LIMITED = "Summary rate limited";
+
 export interface SystemRun {
   items: ItemModel[];
   /** True only for the run's first member - the one that renders the

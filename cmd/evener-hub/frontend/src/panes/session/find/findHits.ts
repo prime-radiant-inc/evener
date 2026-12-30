@@ -35,7 +35,7 @@ import {
   notificationRendersBody,
   rawDisclosureId,
 } from "../transcript/messages/notificationText";
-import { shortenedApprovalPath } from "../transcript/messages/systemGrouping";
+import { SUMMARY_RATE_LIMITED, shortenedApprovalPath } from "../transcript/messages/systemGrouping";
 import { parseStreamItemType, stableEntryKey } from "../transcript/stableEntryKey";
 import { displayedIntentOf } from "../transcript/ToolCallItem";
 import { toolRendererFor } from "../transcript/toolRenderers";
@@ -543,7 +543,9 @@ export function projectedSearchTexts(
 ): Map<string, readonly string[]> {
   const version = mermaidRenderVersion();
   const shown = new Map<string, readonly string[]>();
-  for (const { entry, turn } of searchEntries(transcriptRowsForProjection(projectThread(model, config)))) {
+  for (const { entry, turn } of searchEntries(
+    transcriptRowsForProjection(projectThread(model, config), undefined, config),
+  )) {
     const texts = shownTexts(entry, turn, config, version, model.cwd);
     if (texts.length > 0) shown.set(entry.item.id, texts);
   }
@@ -608,6 +610,13 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
     // not - two matches in one card open the one disclosure that shows them.
     const cards = notificationCardsFor(entry.item, version) ?? [];
     const disclosures: string[] = [];
+    if (
+      (entry.item.type === "warning" || entry.item.type === "systemMessage") &&
+      texts[0] === SUMMARY_RATE_LIMITED &&
+      texts.slice(1).some((text) => readable(text).includes(needle))
+    ) {
+      disclosures.push(key);
+    }
     for (const card of cards) {
       if (!card.shown.some((text) => readable(text).includes(needle))) continue;
       // A static head has no disclosure to open; its words are the row.
@@ -685,6 +694,6 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
 /** The source items of `model` that hold `query` in an entry `config` shows:
  * the items a caller outside the transcript can send Find to. */
 export function findableItemIds(model: ThreadModel, config: TranscriptDisplayConfigV1, query: string): Set<string> {
-  const rows = transcriptRowsForProjection(projectThread(model, config));
+  const rows = transcriptRowsForProjection(projectThread(model, config), undefined, config);
   return new Set(findHits(rows, query, { config, cwd: model.cwd }).map((found) => found.itemId));
 }

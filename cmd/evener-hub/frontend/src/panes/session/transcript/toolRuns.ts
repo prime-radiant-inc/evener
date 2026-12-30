@@ -90,7 +90,8 @@ export interface FoldOptions {
 const MIN_RUN = 3;
 
 function foldable(entry: ProjectedEntry, opts: FoldOptions): entry is ToolItemEntry {
-  if (isSystemStep(entry)) return !opts.grouped?.has(entry);
+  if (opts.grouped?.has(entry)) return false;
+  if (isSystemStep(entry)) return true;
   if (entry.kind !== "item" || entry.item.type !== "commandExecution") return false;
   const { item } = entry;
   if (item.status !== "completed") return false;
@@ -169,7 +170,14 @@ export function intentGroupId(firstEntryId: string | undefined): string {
   return `intent-group:${firstEntryId ?? "empty"}`;
 }
 
-export type IntentGroupEntry = Extract<ProjectedEntry, { kind: "intent" }> | SystemStep;
+export type IntentGroupEntry = Extract<ProjectedEntry, { kind: "intent" }> | ToolItemEntry;
+
+// The projector keeps interactions such as questions in critical rows.
+export function isToolStep(
+  entry: ProjectedEntry,
+): entry is Extract<ProjectedEntry, { kind: "item" }> & { item: { type: "commandExecution" } } {
+  return entry.kind === "item" && entry.item.type === "commandExecution";
+}
 
 export interface ActionGroupFacts {
   readonly firstAction: IntentGroupEntry | undefined;
@@ -177,12 +185,12 @@ export interface ActionGroupFacts {
 }
 
 /** The one rule for which entry names an action group and how many actions it
- * counts: the first intent or system step in reading order, never a thought. */
+ * counts: the first intent, tool call or system step in reading order, never a thought. */
 export function actionGroupFacts(entries: readonly ProjectedEntry[]): ActionGroupFacts {
   let firstAction: IntentGroupEntry | undefined;
   let actionCount = 0;
   for (const entry of entries) {
-    if (entry.kind !== "intent" && !isSystemStep(entry)) continue;
+    if (entry.kind !== "intent" && !isSystemStep(entry) && !isToolStep(entry)) continue;
     firstAction ??= entry;
     actionCount += 1;
   }

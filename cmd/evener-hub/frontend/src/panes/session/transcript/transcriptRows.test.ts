@@ -66,6 +66,21 @@ function groupIds(row: TranscriptBodyRow | undefined): string[] {
     : [];
 }
 
+test("Tools groups live and settled calls under one stable Steps disclosure", () => {
+  const config = preset("tools");
+  const plan = createTranscriptRowPlanner();
+  const rows = (count: number, status: string) => {
+    const calls = Array.from({ length: count }, (_, i) => readCall(String(i), "t"));
+    const projection = projectThread(threadWith([turn("t", calls, { status })]), config);
+    return plan(projection, undefined, config);
+  };
+  const first = rows(2, "inProgress")[0];
+  const settled = rows(3, "completed")[0];
+  expect(groupIds(first)).toEqual(["0", "1"]);
+  expect(groupIds(settled)).toEqual(["0", "1", "2"]);
+  expect(first?.id).toBe(settled?.id);
+});
+
 let turnSequence = 0;
 function rowId(prefix: string): string {
   turnSequence += 1;

@@ -752,7 +752,9 @@ function PaletteBody({
 
   const handoffToFind = useCallback(
     (sessionRef: string, landing: { query?: string; itemId?: string }) => {
+      const { dismissNavigation } = paletteStore.getState();
       closePalette();
+      dismissNavigation?.();
       showFindIn(sessionRef, ctx.sessionPaneId, landing);
     },
     [ctx.sessionPaneId],

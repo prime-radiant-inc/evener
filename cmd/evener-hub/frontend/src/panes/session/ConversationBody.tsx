@@ -541,8 +541,8 @@ function LiveConversationBody({
   // biome-ignore lint/correctness/useExhaustiveDependencies: release the previous session's retained rows on a ref change
   const planRows = useMemo(createTranscriptRowPlanner, [ref]);
   const renderRows = useMemo(
-    () => (projection ? planRows(projection, dividerTurnId) : []),
-    [planRows, projection, dividerTurnId],
+    () => (projection ? planRows(projection, dividerTurnId, displayConfig) : []),
+    [planRows, projection, dividerTurnId, displayConfig],
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: release the previous session's retained anchors on a ref change
   const planAnchors = useMemo(createTranscriptAnchorPlanner, [ref]);

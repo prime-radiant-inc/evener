@@ -165,6 +165,7 @@ export function SessionInspectionActions({
   ownerName?: string;
 }) {
   const standalone = useContext(SinglePaneContext);
+  const detached = usePaneDocument() !== document;
   const isMobile = useIsMobile();
   if (isMobile) {
     return (
@@ -186,7 +187,7 @@ export function SessionInspectionActions({
   }
   return (
     <>
-      {standalone && <FindInSessionButton sessionRef={sessionRef} paneId={paneId} variant="quiet" />}
+      {(standalone || detached) && <FindInSessionButton sessionRef={sessionRef} paneId={paneId} variant="quiet" />}
       <DesktopOverviewButton sessionRef={sessionRef} paneId={paneId} ownerName={ownerName} />
     </>
   );

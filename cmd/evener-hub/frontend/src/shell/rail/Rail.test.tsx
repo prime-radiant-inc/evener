@@ -308,6 +308,7 @@ function catalogResource(
     key: string;
     name: string;
     session_count: number;
+    favorite?: boolean;
     default_expanded?: boolean;
     is_archived?: boolean;
     more_archived?: number;
@@ -429,9 +430,7 @@ function render(ui: ReactElement, client = new FakeClient()) {
   return renderUI(ui, { wrapper: ({ children }) => <ClientProvider client={client}>{children}</ClientProvider> });
 }
 
-/** Live has a toolbar disclosure. Other sections keep heading disclosures. */
 function sectionDisclosure(name: string | RegExp): HTMLElement {
-  if (name === "Live") return screen.getByRole("button", { name: /^(Collapse|Expand) live sessions$/ });
   const heading = screen.getByRole("heading", { name });
   return within(heading).getByRole("button", { name });
 }
@@ -804,6 +803,22 @@ describe("project session order", () => {
   });
 });
 
+test("status filters share Overview keyboard navigation and keep selection on repeat", () => {
+  installState([sectionResource("live", [summary({ state: "active", title: "Review receipts" })])]);
+  render(<Rail />);
+  const all = screen.getByRole("button", { name: "All" });
+  const working = screen.getByRole("button", { name: /^Working / });
+  fireEvent.click(working);
+  fireEvent.click(working);
+  expect(working.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.keyDown(working, { key: "Home" });
+  expect(document.activeElement).toBe(all);
+  expect(all.getAttribute("aria-pressed")).toBe("true");
+  fireEvent.keyDown(all, { key: "ArrowLeft" });
+  expect(document.activeElement?.getAttribute("aria-pressed")).toBe("true");
+  expect(document.activeElement).not.toBe(all);
+});
+
 test("reopening a drawer restores its filter, band and scroll position", () => {
   installState([sectionResource("live", [summary({ state: "active", title: "Review receipts" })])]);
   const place = { current: null };
@@ -914,7 +929,7 @@ describe("Live session order", () => {
     const live = sectionRoot("Live");
     const toolbar = screen.getByTestId("rail-header");
     const sort = within(toolbar).getByRole("button", { name: "Sort Live sessions" });
-    expect(toolbar.contains(sectionDisclosure("Live"))).toBe(true);
+    expect(within(toolbar).queryByRole("button", { name: /collapse live sessions/i })).toBeNull();
     const refs = () =>
       [...live.querySelectorAll<HTMLElement>("[data-session-ref]")].map((row) => row.getAttribute("data-session-ref"));
     expect(refs()).toEqual(["local:new", "local:old"]);
@@ -944,8 +959,8 @@ describe("resource-backed Rail", () => {
     ]);
     render(<Rail width={220} />);
     for (const label of ["Live", "Projects", "Archived sessions"]) {
-      const disclosure = within(screen.getByRole("heading", { name: new RegExp(label) })).getByRole("button");
-      expect(disclosure).toBeTruthy();
+      const heading = screen.getByRole("heading", { name: new RegExp(label) });
+      expect(!!within(heading).queryByRole("button")).toBe(label === "Archived sessions");
     }
     const authored = screen.getByRole("heading", { name });
     const disclosure = within(authored).getByRole("button", { name });
@@ -1001,7 +1016,7 @@ describe("resource-backed Rail", () => {
   function sectionFoldResources(): ResourceState[] {
     return [
       sectionResource("live", [summary({ ref: "local:live", title: "Live row" })]),
-      catalogResource([{ key: "p", name: "Proj", session_count: 1 }]),
+      catalogResource([{ key: "p", name: "Proj", favorite: true, session_count: 1 }]),
       projectResource("p", [summary({ ref: "local:proj", title: "Project row" })]),
       catalogResource([{ key: "tr", name: "Test run", session_count: 0 }], { catalog: "test_runs" }),
       catalogResource([{ key: "old", name: "Old project", session_count: 1 }], { catalog: "archived_projects" }),
@@ -1010,27 +1025,34 @@ describe("resource-backed Rail", () => {
     ];
   }
 
-  test("every section heading carries a disclosure whose chevron trails the title", () => {
+  test("All includes live rows, pins and the project tree even with legacy collapsed preferences", () => {
     installState(sectionFoldResources());
+    navigationStore.setState({
+      expanded: new Map([
+        ["section:live", false],
+        ["section:projects", false],
+      ]),
+    });
     render(<Rail />);
-
-    for (const name of ["Live", "Notes", "Projects", /Archived sessions/] as const) {
-      expect(sectionDisclosure(name)).toBeTruthy();
-    }
+    expect(within(sectionRoot("Live")).getByText("Live row")).toBeTruthy();
+    expect(within(sectionRoot("Notes")).getByText("Pinned row")).toBeTruthy();
+    expect(within(sectionRoot("Projects")).getByText("Proj")).toBeTruthy();
+    expect(within(sectionRoot("Projects")).getByTestId("favorite-star")).toBeTruthy();
+    expect(within(screen.getByRole("heading", { name: "Projects" })).queryByRole("button")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^Working / }));
+    expect(screen.queryByText("Pinned row")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Projects" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Organize by" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "All" }));
+    expect(within(sectionRoot("Notes")).getByText("Pinned row")).toBeTruthy();
+    expect(within(sectionRoot("Projects")).getByText("Proj")).toBeTruthy();
+    expect(within(sectionRoot("Projects")).getByTestId("favorite-star")).toBeTruthy();
   });
 
-  test("section folds hide their rows and remember that across a remount", () => {
+  test("pinned and archived sections retain their individual disclosures", () => {
     installState(sectionFoldResources());
     const first = render(<Rail />);
-
-    expect(sectionDisclosure("Live").getAttribute("aria-expanded")).toBe("true");
-    fireEvent.click(sectionDisclosure("Live"));
-    expect(sectionDisclosure("Live").getAttribute("aria-expanded")).toBe("false");
-    expect(within(sectionRoot("Live")).queryByText("Live row")).toBeNull();
-
-    fireEvent.click(sectionDisclosure("Projects"));
-    expect(within(sectionRoot("Projects")).queryByText("Proj")).toBeNull();
-
+    expect(sectionDisclosure("Notes")).toBeTruthy();
     // Archived starts collapsed and opens on click, like today.
     expect(sectionDisclosure(/Archived sessions/).getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(sectionDisclosure(/Archived sessions/));
@@ -1039,44 +1061,20 @@ describe("resource-backed Rail", () => {
     first.unmount();
     render(<Rail />);
 
-    expect(sectionDisclosure("Live").getAttribute("aria-expanded")).toBe("false");
-    expect(within(sectionRoot("Live")).queryByText("Live row")).toBeNull();
-    expect(within(sectionRoot("Projects")).queryByText("Proj")).toBeNull();
     expect(sectionDisclosure(/Archived sessions/).getAttribute("aria-expanded")).toBe("true");
     expect(within(sectionRoot(/Archived sessions/)).getByText("Old project")).toBeTruthy();
   });
 
-  test("a section fold reads the navigation store's expansion, not a second storage snapshot", () => {
-    localStorage.setItem(EXPANSION_STORAGE_KEY, JSON.stringify({ "section:projects": true }));
-    installState(sectionFoldResources());
-    // The store is the one owner: a value it holds wins over the stale blob.
-    navigationStore.setState({ expanded: new Map([["section:projects", false]]) });
-
-    render(<Rail />);
-
-    expect(sectionDisclosure("Projects").getAttribute("aria-expanded")).toBe("false");
-  });
-
-  test("toggling a row persists the store's whole expansion map, not a second snapshot", () => {
+  test("toggling Archived persists the whole store expansion map", () => {
     installState(sectionFoldResources());
     navigationStore.setState({ expanded: new Map([["section:projects", false]]) });
-
     render(<Rail />);
-    fireEvent.click(sectionDisclosure("Live"));
-
-    expect([...loadExpansion()]).toEqual([
-      ["section:projects", false],
-      ["section:live", false],
-    ]);
-    expect([...navigationStore.getState().expanded]).toEqual([
-      ["section:projects", false],
-      ["section:live", false],
-    ]);
+    fireEvent.click(sectionDisclosure(/Archived sessions/));
+    expect(loadExpansion()).toEqual(navigationStore.getState().expanded);
+    expect(loadExpansion().get(ARCHIVED_SECTION_KEY)).toBe(true);
   });
 
-  // A section fold must not break the /project reveal: the row it asks for can
-  // be sitting inside a section the reader folded away.
-  test("a reveal opens the Live section it lands in", async () => {
+  test("a reveal scrolls to the live session despite a stale section fold", async () => {
     const originalScroll = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollIntoView");
     if (!originalScroll) {
       Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
@@ -1093,11 +1091,9 @@ describe("resource-backed Rail", () => {
     const consumed = vi.fn();
     try {
       const view = render(<Rail />);
-      fireEvent.click(sectionDisclosure("Live"));
-      expect(within(sectionRoot("Live")).queryByText("Target row")).toBeNull();
+      act(() => navigationStore.getState().setRowExpanded("section:live", false));
       view.rerender(<Rail revealTarget="local:target" onRevealConsumed={consumed} />);
       await act(async () => undefined);
-      expect(sectionDisclosure("Live").getAttribute("aria-expanded")).toBe("true");
       expect(within(sectionRoot("Live")).getByText("Target row")).toBeTruthy();
       expect(consumed).toHaveBeenCalledTimes(1);
     } finally {
@@ -1143,7 +1139,8 @@ describe("resource-backed Rail", () => {
       try {
         render(<Rail revealTarget={revealTarget} onRevealConsumed={consumed} />);
         await act(async () => undefined);
-        expect(sectionDisclosure(expectedSection).getAttribute("aria-expanded")).toBe("true");
+        if (expectedSection !== "Projects")
+          expect(sectionDisclosure(expectedSection).getAttribute("aria-expanded")).toBe("true");
         expect(within(sectionRoot(expectedSection)).getByText(expectedRow)).toBeTruthy();
         expect(consumed).toHaveBeenCalledTimes(1);
       } finally {
@@ -1192,8 +1189,10 @@ describe("resource-backed Rail", () => {
     navigationStore.setState({ loadCatalog, loadProject });
     render(<Rail revealTarget="local:target" />);
     await act(async () => undefined);
-    expect(navigationStore.getState().expanded.get(expectedExpandedKey)).toBe(true);
-    expect(sectionDisclosure(expectedDisclosure).getAttribute("aria-expanded")).toBe("true");
+    if (expectedExpandedKey === ARCHIVED_SECTION_KEY) {
+      expect(navigationStore.getState().expanded.get(expectedExpandedKey)).toBe(true);
+      expect(sectionDisclosure(expectedDisclosure).getAttribute("aria-expanded")).toBe("true");
+    }
     expect(loadCatalog).toHaveBeenCalledWith(expectedCatalog);
     expect(loadProject).toHaveBeenCalledWith(expectedProject);
   });
@@ -1299,9 +1298,8 @@ describe("resource-backed Rail", () => {
     );
     installState([legacy()]);
     const first = render(<Rail />);
-    // The Projects fold owns the active row while the Archived fold keeps the
-    // archived one: no third fold hides either.
-    expect(document.querySelector('[data-project-key="legacy-active"]')).toBeNull();
+    // Legacy section state cannot hide active projects.
+    expect(document.querySelector('[data-project-key="legacy-active"]')).toBeTruthy();
     expect(document.querySelector('[data-project-key="legacy-archived"]')).toBeTruthy();
     first.unmount();
 
@@ -1448,10 +1446,7 @@ describe("resource-backed Rail", () => {
     navigationStore.setState({ loadCatalog });
     render(<Rail />);
     // Later rows can be active even if everything loaded so far is archived.
-    expect(screen.queryByTestId("rail-row-overflow")).toBeNull();
-    act(() => {
-      navigationStore.getState().setRowExpanded(PROJECTS_SECTION_KEY, true);
-    });
+
     fireEvent.click(screen.getByTestId("rail-row-overflow"));
     expect(loadCatalog).toHaveBeenCalledWith("test_runs", 6, 100);
   });
@@ -5448,7 +5443,7 @@ describe("archived rows come from evener/archived/list", () => {
         navigationStore.setState({ loadCatalog });
         render(<Rail />);
         act(() => navigationStore.getState().setRowExpanded(ARCHIVED_SECTION_KEY, true));
-        expect(screen.getAllByTestId("rail-row-overflow")).toHaveLength(1);
+        expect(within(sectionRoot(/Archived sessions/)).getByTestId("rail-row-overflow")).toBeTruthy();
         await act(async () => {
           RailBoundaryObserver.observers.at(-1)?.emit(true);
         });

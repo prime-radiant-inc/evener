@@ -452,8 +452,9 @@ export function TranscriptBody({
   );
   const preparedRowsMatch = preparedView !== undefined && preparedView.seenDividerTurnId === showSeenDividerTurnId;
   const rows = useMemo(
-    () => (preparedRowsMatch ? preparedView.rows : transcriptRowsForProjection(projection, showSeenDividerTurnId)),
-    [preparedView, preparedRowsMatch, projection, showSeenDividerTurnId],
+    () =>
+      preparedRowsMatch ? preparedView.rows : transcriptRowsForProjection(projection, showSeenDividerTurnId, config),
+    [preparedView, preparedRowsMatch, projection, showSeenDividerTurnId, config],
   );
   // Source item ids from the projector plus the stable keys of the
   // disclosures the rendered rows actually own, so the Full-view baseline

@@ -1,6 +1,7 @@
 import { IconButton } from "../../widgets";
 import { iPhoneHost, tellIPhoneHost } from "../iPhoneHost";
-import { useDismissNavigationChrome } from "../navigationChrome";
+import { navigationSearchTriggers, useDismissNavigationChrome } from "../navigationChrome";
+
 import { navigate } from "../routing";
 import { FINE_HOVER_POINTER_QUERY, useIsMobile, useMediaQuery } from "../useIsMobile";
 import { useWorkspaceStore } from "../workspace";
@@ -18,6 +19,7 @@ export function useOpenRailDestination() {
 }
 
 export function RailNavigationActions() {
+  const dismiss = useDismissNavigationChrome();
   const isMobile = useIsMobile();
   const fineHover = useMediaQuery(FINE_HOVER_POINTER_QUERY);
   const openRailDestination = useOpenRailDestination();
@@ -49,6 +51,9 @@ export function RailNavigationActions() {
         <IconButton
           data-testid="rail-search"
           data-search-trigger="true"
+          ref={(button) => {
+            if (button && dismiss) navigationSearchTriggers.set(button, dismiss);
+          }}
           label="Search"
           title="Search across sessions"
           icon={<SearchIcon />}

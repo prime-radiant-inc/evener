@@ -343,7 +343,16 @@ function SystemLine({ item, turn, sessionRef }: { item: ItemModel; turn: TurnMod
   // A daemon warning a human should see (not an informational one) gets the
   // warning block a type:"warning" item gets, not the quiet line (#3387).
   const attention = attentionWarningNotice(item);
-  if (attention) return <WarningBlock title={attention.title} message={attention.message} hint={attention.hint} />;
+  if (attention)
+    return (
+      <WarningBlock
+        item={item}
+        sessionRef={sessionRef}
+        title={attention.title}
+        message={attention.message}
+        hint={attention.hint}
+      />
+    );
   // A memory refresh is its own notification, never read as a generic system
   // line: the steering-style "Refreshed my memory" disclosure with a formatted
   // body and a folded literal source.

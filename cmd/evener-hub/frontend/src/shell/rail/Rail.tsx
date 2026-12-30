@@ -49,12 +49,14 @@ import {
   ConfirmDialog,
   DisclosureHeading,
   EmptyState,
+  Eyebrow,
   IconButton,
   Input,
   Menu,
   Popover,
   RadioGroup,
   Select,
+  SidebarTab,
   Skeleton,
   Tooltip,
   Tree,
@@ -94,7 +96,7 @@ import { RailCreateButton } from "./RailCreateButton";
 import { RailNavigationActions } from "./RailNavigationActions";
 import { RAIL_WIDTH_PROPERTY, RailResizeHandle } from "./RailResizeHandle";
 import { RailFlatContext, RailRow, type RailRowActions } from "./RailRow";
-import { ARCHIVED_SECTION_KEY, LIVE_SECTION_KEY, PROJECTS_SECTION_KEY } from "./railExpansion";
+import { ARCHIVED_SECTION_KEY } from "./railExpansion";
 import { countSessionNodes, createRailFilterContext, filterRailNodes } from "./railFilter";
 import { useHideRailCreateAction, useRailHeaderAction } from "./railHeaderAction";
 import { MoreIcon, SidebarIcon, TuneIcon } from "./railIcons";
@@ -167,8 +169,7 @@ interface RailSectionProps {
   inlineHeader?: boolean;
   action?: ReactNode;
   nodes: RailNode[];
-  open: boolean;
-  onToggleOpen: () => void;
+
   onToggle: (node: RailNode) => void;
   onActivate: (node: RailNode) => void;
   actions: RailRowActions;
@@ -177,6 +178,8 @@ interface RailSectionProps {
 }
 
 interface RailSectionShellProps extends Omit<RailSectionProps, "title"> {
+  open?: boolean;
+  onToggleOpen?: () => void;
   label: string;
   action?: ReactNode;
   eyebrow?: boolean;
@@ -191,7 +194,7 @@ function RailSectionShell({
   eyebrow,
   inlineHeader,
   nodes,
-  open,
+  open = true,
   onToggleOpen,
   actions,
   projectRetryCallback,
@@ -201,16 +204,22 @@ function RailSectionShell({
   const renderRow = useMemo(() => renderRailRow(actions, projectRetryCallback), [actions, projectRetryCallback]);
   return (
     <section className={CLASS.section} aria-label={inlineHeader ? label : undefined}>
-      {!inlineHeader && (
-        <DisclosureHeading
-          level={3}
-          label={label}
-          eyebrow={eyebrow}
-          action={action}
-          open={open}
-          onOpenChange={onToggleOpen}
-        />
-      )}
+      {!inlineHeader &&
+        (onToggleOpen ? (
+          <DisclosureHeading
+            level={3}
+            label={label}
+            eyebrow={eyebrow}
+            action={action}
+            open={open}
+            onOpenChange={onToggleOpen}
+          />
+        ) : (
+          <div className={styles.sectionTitle}>
+            <Eyebrow as="h3">{label}</Eyebrow>
+            {action}
+          </div>
+        ))}
       {open && <RailTree nodes={nodes} renderRow={renderRow} isSelected={isRowSelected} {...tree} />}
     </section>
   );
@@ -478,21 +487,13 @@ function RailTree(props: Omit<TreeProps<RailNode>, "releaseModifierKeys">) {
   return <Tree {...props} appearance={flat ? "flat" : undefined} releaseModifierKeys={!inDrawer} />;
 }
 
-function RailSection({ title, nodes, open, onToggleOpen, action, ...rest }: RailSectionProps) {
-  if (nodes.length === 0 && action === undefined) return null;
-  return (
-    <RailSectionShell
-      label={title}
-      eyebrow
-      nodes={nodes}
-      open={open}
-      onToggleOpen={onToggleOpen}
-      action={action}
-      {...rest}
-    />
-  );
+function RailSection({ title, ...props }: RailSectionProps) {
+  if (props.nodes.length === 0 && props.action === undefined) return null;
+  return <RailSectionShell label={title} {...props} />;
 }
 interface PinnedRailSectionProps extends Omit<RailSectionProps, "title" | "nodes"> {
+  open: boolean;
+  onToggleOpen: () => void;
   section: RailPinSection;
   nodes?: RailNode[];
   unreadOf: RailUnreadOf;
@@ -1384,6 +1385,7 @@ function NavigationRail({
     return node?.kind === "band" ? node.children.filter((child) => child.kind === "session").length : 0;
   }
   function changeBand(band: typeof bandFilter) {
+    if (band === bandFilter) return;
     setBandFilter(band);
     setFilterExpanded(new Map());
     resetResults();
@@ -1424,7 +1426,7 @@ function NavigationRail({
   // even when it was the last thing the sections supplied.
   const displayed = nonEmpty(resources) || RAIL_BAND_ORDER.some((band) => liveBands[band].length > 0);
   const organizeAction =
-    hostGrouping && !filtering ? (
+    hostGrouping && !filtering && !bandFilter ? (
       <OrganizeByControl
         mode={grouping}
         onChange={setGrouping}
@@ -1602,18 +1604,7 @@ function NavigationRail({
               />
             )}
             {displayed && !compactFilters && visibleLiveNodes.length > 0 && (
-              <>
-                <LiveSortControl order={liveSessionOrder} onChange={setLiveSessionOrder} />
-                {!filtering && (
-                  <IconButton
-                    label={sectionOpen(LIVE_SECTION_KEY, true) ? "Collapse live sessions" : "Expand live sessions"}
-                    aria-expanded={sectionOpen(LIVE_SECTION_KEY, true)}
-                    icon={<Chevron direction={sectionOpen(LIVE_SECTION_KEY, true) ? "up" : "down"} size={18} />}
-                    variant="quiet"
-                    onClick={() => toggleSection(LIVE_SECTION_KEY, true)}
-                  />
-                )}
-              </>
+              <LiveSortControl order={liveSessionOrder} onChange={setLiveSessionOrder} />
             )}
             {displayed && compactFilters && (
               <span
@@ -1640,25 +1631,21 @@ function NavigationRail({
           </div>
           {displayed && !compactFilters && (
             <fieldset aria-label="Filter live sessions" className={isMobile ? styles.mobileBands : styles.desktopBands}>
-              <Button variant="quiet" size="sm" wrap aria-pressed={!bandFilter} onClick={() => changeBand(null)}>
+              <SidebarTab aria-pressed={!bandFilter} onClick={() => changeBand(null)}>
                 All
-              </Button>
+              </SidebarTab>
               {RAIL_BAND_ORDER.map((band) => {
                 if (band === "waiting" && !liveBands.waiting.length && bandFilter !== band) return null;
                 const count = countBand(band);
                 return (
-                  <Button
-                    variant="quiet"
-                    size="sm"
-                    wrap
+                  <SidebarTab
                     key={band}
-                    data-has-sessions={count > 0 || undefined}
                     data-status={band}
                     aria-pressed={bandFilter === band}
-                    onClick={() => changeBand(bandFilter === band ? null : band)}
+                    onClick={() => changeBand(band)}
                   >
                     {labels[band]} <span>{count}</span>
-                  </Button>
+                  </SidebarTab>
                 );
               })}
             </fieldset>
@@ -1724,8 +1711,6 @@ function NavigationRail({
             title={projectsTier.title}
             action={organizeAction}
             nodes={[]}
-            open={sectionOpen(PROJECTS_SECTION_KEY, true)}
-            onToggleOpen={() => toggleSection(PROJECTS_SECTION_KEY, true)}
             onToggle={handleToggle}
             onActivate={handleActivate}
             actions={rowActions}
@@ -1753,8 +1738,6 @@ function NavigationRail({
                 )
               }
               nodes={visibleLiveNodes}
-              open={sectionOpen(LIVE_SECTION_KEY, true)}
-              onToggleOpen={() => toggleSection(LIVE_SECTION_KEY, true)}
               onToggle={handleToggle}
               onActivate={handleActivate}
               actions={rowActions}
@@ -1782,8 +1765,6 @@ function NavigationRail({
               title={projectsTier.title}
               action={organizeAction}
               nodes={visibleProjectsNodes}
-              open={sectionOpen(PROJECTS_SECTION_KEY, true)}
-              onToggleOpen={() => toggleSection(PROJECTS_SECTION_KEY, true)}
               onToggle={handleToggle}
               onActivate={handleActivate}
               actions={rowActions}

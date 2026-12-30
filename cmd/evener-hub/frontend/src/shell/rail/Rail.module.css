@@ -347,26 +347,6 @@
   .rail .filterRow input {min-height:40px;}
 }
 
-.desktopBands button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-wrap: wrap;
-  align-content: center;
-  flex: 1 1 auto;
-  gap: 2px 4px;
-  position: relative;
-  min-width: 0;
-  min-height: 38px;
-  padding: 4px 3px;
-  background: none;
-  border: 0;
-  font: 550 var(--font-size-caption)/1.35 var(--font-sans);
-  white-space: nowrap;
-  color: var(--ink-mid);
-  cursor: pointer;
-}
-
 .mobileBands {
   min-width: 0;
   border: 0;
@@ -378,16 +358,6 @@
   margin-inline: -4px;
 }
 
-.mobileBands button {
-  flex: auto;
-  flex-wrap: wrap;
-  justify-content: center;
-  align-content: center;
-  gap: 1px 5px;
-  white-space: nowrap;
-}
-
-.mobileBands button,
 .rail .resumeAgent button {
   display: flex;
   align-items: center;
@@ -401,20 +371,7 @@
   cursor: pointer;
 }
 
-.mobileBands span {
-  color: var(--ink-low);
-  font-variant-numeric: tabular-nums;
-}
 
-.mobileBands button[aria-pressed="true"] {
-  background: var(--accent-bg);
-  color: var(--accent-ink);
-  font-weight: 600;
-}
-
-.mobileBands button[aria-pressed="true"] span {
-  color: inherit;
-}
 
 .rail .newSessionRow {padding-inline:16px; bottom:var(--create-inset);}
 .rail .newSessionRow button {
@@ -445,12 +402,11 @@
 
 .rail .resumeAgent button:active { background: var(--accent-bg); }
 .rail nav.resumeAgent svg { flex: none; }
-.mobileBands button:focus-visible,
 .rail .resumeAgent button:focus-visible { outline: var(--focus-ring); }
 
 @container railheader (max-width: 329px) {
   .rail[data-mobile-list] .mobileBands button { column-gap: 3px; padding-inline: 1px; }
-  .mobileBands button { font-size: var(--font-size-caption); padding-inline: 2px; }
+
 }
 .mobileBands:has(> :nth-child(5)) button:not(:first-child) { flex-direction: column; }
 
@@ -479,22 +435,6 @@
   gap: 0;
 }
 
-.rail[data-mobile-list] .mobileBands button {
-  position: relative;
-  padding-inline: 3px;
-  background: none;
-  border-radius: 0;
-}
-
-.rail[data-mobile-list] .mobileBands button[aria-pressed="true"]::after {
-  content: "";
-  height: 3px;
-  position: absolute;
-  inset: auto 6px -1px;
-  border-radius: 3px 3px 0 0;
-  background: var(--accent);
-}
-
 .rail[data-mobile-list] .resumeAgent {
   order: -1;
 }
@@ -514,17 +454,10 @@
   box-shadow: none;
 }
 
-.rail[data-mobile-list] .mobileBands button {
-  font-size: calc(13.5px * var(--font-scale));
-  font-weight: 540;
-}
-
 .rail[data-mobile-list] .filterRow {margin-right: 0;}
 .rail[data-mobile-list] .filterRow input:focus {border-color: var(--accent);}
 .rail[data-mobile-list] .header {position: sticky; top: 0; z-index: var(--z-raised);}
-@container railheader (max-width: 325px) {
-  .rail[data-mobile-list] .mobileBands button {font-size:var(--font-size-caption);}
-}
+
 
 /* Desktop. Keep the search field, sort and count filters in reach as
    session rows move between status groups. */
@@ -588,37 +521,6 @@
   border: 0;
 }
 
-.desktopBands button span {
-  font-variant-numeric: tabular-nums;
-  color: var(--ink-low);
-  font-weight: 500;
-}
-
-.desktopBands button:hover {
-  background: var(--hover-1);
-  border-radius: 6px;
-}
-
-.desktopBands button:focus-visible {
-  outline: var(--focus-ring);
-  border-radius: 6px;
-}
-
-.desktopBands button[aria-pressed=true],
-.desktopBands button[aria-pressed=true] span {
-  color: var(--accent-ink);
-  font-weight: 650;
-}
-
-.desktopBands button[aria-pressed=true]::after {
-  content: "";
-  position: absolute;
-  inset: auto 4px -1px;
-  height: 2px;
-  background: var(--accent);
-  border-radius: 2px 2px 0 0;
-}
-
 @container railheader (max-width: 255px) {
   .desktopBands button {flex-direction: column;}
 }
@@ -646,52 +548,11 @@
   padding-inline: 8px;
 }
 
-/* Triage refinement */
-.rail :is(.desktopBands,.mobileBands) button span {
-  font-weight: 620;
-  letter-spacing: -.01em;
-  color: var(--ink-mid);
-}
-.rail :is(.desktopBands,.mobileBands) button[data-status=needsYou][data-has-sessions] span {
-  color: var(--attention-ink);
-  background: var(--attention-bg);
-  border-radius: 5px;
-  padding: 1px 5px;
-}
-.rail :is(.desktopBands,.mobileBands) button[aria-pressed=true] {
-  background: var(--accent-bg);
-  border-radius: var(--radius-control);
-}
-.rail[data-mobile-list] .mobileBands button[aria-pressed=true] {
-  font-weight: 650;
-}
-
-.rail :is(.desktopBands,.mobileBands) button[aria-pressed=true]::after {
-  display: none;
-}
-.rail .desktopBands {
-  padding-block: 2px 9px;
-}
-.rail .desktopBands button { min-height: 30px; }
-.rail .mobileBands { padding-bottom: 6px; }
-
-
-.rail :is(.desktopBands,.mobileBands) button[data-status=needsYou][aria-pressed=true][data-has-sessions] {
-  background: var(--attention-bg);
-  color: var(--attention-ink);
-}
-.rail :is(.desktopBands,.mobileBands) button[data-status=needsYou][aria-pressed=true] span {
-  padding-inline: 0;
-  background: none;
-}
 .rail :is(.desktopBands,.mobileBands) button:first-child {
   min-width: 40px;
 }
 .rail .mobileBands button:first-child {
   min-width: 44px;
-}
-.rail :is(.desktopBands,.mobileBands) button[aria-pressed=true] span {
-  color: inherit;
 }
 
 /* Selected sessions stay distinct when many unread rows are bold too. */
@@ -710,3 +571,12 @@
 .rail [role="treeitem"]:not([aria-selected="true"]) > [data-session-ref]:not(:hover):not([data-row-focused]) [data-state="working"] {
   animation-play-state: paused;
 }
+
+.sectionTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline-start: var(--space-2);
+  min-height: var(--space-6);
+}
+.sectionTitle h3 { margin: 0; }

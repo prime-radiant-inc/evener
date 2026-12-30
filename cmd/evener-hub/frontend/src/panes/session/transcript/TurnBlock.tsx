@@ -136,8 +136,9 @@ function alignedTurn<T>(turns: readonly T[], index: number, group: string): T {
 /** Whether an intent group starts expanded with nothing recorded. ProjectedIntentGroup
  * and the height estimator's disclosure default read the same rule. */
 export function intentGroupDefaultOpen(config: TranscriptDisplayConfigV1, scope: string, identity: string): boolean {
-  const namedIntent = config.content.kind === "preset" && config.content.level === "intent";
-  return namedIntent || expandDetailsByDefault(config) || disclosureDefault(scope, identity, false);
+  const openSteps =
+    config.content.kind === "preset" && (config.content.level === "intent" || config.content.level === "tools");
+  return openSteps || expandDetailsByDefault(config) || disclosureDefault(scope, identity, false);
 }
 
 export interface ProjectedIntentGroupProps {

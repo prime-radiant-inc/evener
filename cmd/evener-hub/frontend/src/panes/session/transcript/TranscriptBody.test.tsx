@@ -1444,7 +1444,12 @@ describe("trailingRow", () => {
     );
 
     const rows = screen.getAllByTestId("transcript-row");
-    expect(rows.map((row) => row.getAttribute("data-row-id"))).toEqual(["user_1", "tool_1", "agent_1", "live-edge"]);
+    expect(rows.map((row) => row.getAttribute("data-row-id"))).toEqual([
+      "user_1",
+      "intent-group:tool_1",
+      "agent_1",
+      "live-edge",
+    ]);
     const last = rows.at(-1);
     expect(last?.getAttribute("data-row-id")).toBe("live-edge");
     const sentinel = screen.getByTestId("trailing-sentinel");
@@ -1494,7 +1499,7 @@ describe("trailingRow", () => {
       ),
     );
     const rows = screen.getAllByTestId("transcript-row");
-    expect(rows.map((row) => row.getAttribute("data-row-id"))).toEqual(["user_1", "tool_1", "agent_1"]);
+    expect(rows.map((row) => row.getAttribute("data-row-id"))).toEqual(["user_1", "intent-group:tool_1", "agent_1"]);
     expect(rows.some((row) => row.getAttribute("data-row-id") === "live-edge")).toBe(false);
   });
 });
@@ -3048,8 +3053,33 @@ describe("item-level tool cards", () => {
     status: "completed",
   });
 
+  test("Tools starts open and preserves a manual collapse as live calls arrive", () => {
+    const body = (ids: string[]) => (
+      <TranscriptBody
+        model={
+          {
+            ...fixture,
+            turns: [{ id: "t", status: "inProgress", items: ids.map((id) => call(id, "t")) }],
+          } as ThreadModel
+        }
+        config={preset("tools")}
+        surface="preview"
+        disclosureScope="tools:live"
+      />
+    );
+    const view = render(body(["a", "b"]));
+    const group = () => screen.getByTestId("intent-group") as HTMLDetailsElement;
+    expect(group().open).toBe(true);
+    fireEvent.click(screen.getByText("2 steps"));
+    view.rerender(body(["a", "b", "c"]));
+    expect(group().open).toBe(false);
+    fireEvent.click(screen.getByText("3 steps"));
+    expect(group().open).toBe(true);
+    expect(group().querySelectorAll("[data-view-anchor-id]").length).toBeGreaterThanOrEqual(3);
+  });
+
   test("item rows carry their call's tool card position on both surfaces", () => {
-    // A live turn never folds, so three calls render as three item rows and
+    // In Activity a live turn never folds, so three calls render as three item rows and
     // take the card's first, middle, and last positions.
     const model = {
       ...fixture,
@@ -3061,7 +3091,7 @@ describe("item-level tool cards", () => {
         },
       ],
     } as ThreadModel;
-    const planned = transcriptRowsForProjection(appwireClient.projectThread(model, preset("tools")))
+    const planned = transcriptRowsForProjection(appwireClient.projectThread(model, preset("activity")))
       .map((row) => (row.kind === "item" ? row.toolCardPosition : undefined))
       .filter((position) => position !== undefined);
     expect(planned).toEqual(["first", "middle", "last"]);
@@ -3070,7 +3100,7 @@ describe("item-level tool cards", () => {
       const view = render(
         <TranscriptBody
           model={model}
-          config={preset("tools")}
+          config={preset("activity")}
           surface={surface}
           disclosureScope={`cards:${surface}`}
         />,
@@ -3084,7 +3114,7 @@ describe("item-level tool cards", () => {
       ...fixture,
       turns: [{ id: "turn_one", status: "completed", items: [call("only", "turn_one")] }],
     } as ThreadModel;
-    render(<TranscriptBody model={single} config={preset("tools")} surface="preview" disclosureScope="cards:one" />);
+    render(<TranscriptBody model={single} config={preset("activity")} surface="preview" disclosureScope="cards:one" />);
     expect(screen.getAllByTestId("run-content").map((node) => node.getAttribute("data-tool-card"))).toEqual(["only"]);
   });
 });
@@ -3180,7 +3210,14 @@ describe("coalesced group disclosure migration on prepend", () => {
   const cases: PrependCase[] = [
     {
       name: "a folded tool run",
-      config: preset("tools"),
+      config: makeTranscriptDisplayConfig({
+        kind: "custom",
+        toolIntent: true,
+        toolCalls: true,
+        reasoning: false,
+        expandByDefault: false,
+        thinkingOpenByDefault: false,
+      }),
       before: toolModel(["call_b", "call_c", "call_d"]),
       after: toolModel(["call_a", "call_b", "call_c", "call_d"]),
       testId: "tool-run",

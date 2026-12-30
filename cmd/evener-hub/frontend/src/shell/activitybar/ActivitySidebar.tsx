@@ -40,7 +40,7 @@ import {
 import { useSessionActivity, useSubagentCounts } from "../../stores/sessionActivity";
 import { useThreadsStore } from "../../stores/threads";
 import { EntityViewsProvider, sessionEntityViews } from "../../transcriptDisplay/entityViews";
-import { Button, FocusScope, IconButton } from "../../widgets";
+import { Button, FocusScope, IconButton, SidebarTab } from "../../widgets";
 import { DisclosurePersistenceContext } from "../../widgets/disclosure/disclosureStore";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { chromeStore } from "../chromeStore";
@@ -551,7 +551,7 @@ export function ActivitySidebar({
               {hideControl}
             </div>
             <div role="tablist" className={styles.tabs} aria-label="Overview kind" ref={strip}>
-              {ACTIVITY_TABS.map((spec, index) => {
+              {ACTIVITY_TABS.map((spec) => {
                 const Icon = sectionIcons[spec.id];
                 const counts =
                   spec.id === "agents" && rootRef && rootRef !== ref
@@ -563,8 +563,7 @@ export function ActivitySidebar({
                     : scope.counts;
                 const label = spec.chipLabel(counts);
                 return (
-                  <Button
-                    variant="quiet"
+                  <SidebarTab
                     key={spec.id}
                     role="tab"
                     title={spec.id === "agents" && !mobile ? `${label} · Alt+Shift+A` : label}
@@ -573,7 +572,6 @@ export function ActivitySidebar({
                     id={`${idPrefix}-tab-${spec.id}`}
                     aria-controls={panel}
                     aria-selected={tab === spec.id}
-                    tabIndex={tab === spec.id ? 0 : -1}
                     onClick={() => activitySidebarStore.getState().setTab(spec.id)}
                     onKeyDown={(event) => {
                       if (event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
@@ -585,19 +583,6 @@ export function ActivitySidebar({
                           return;
                         }
                       }
-                      const n = ACTIVITY_TABS.length;
-                      const next = (
-                        { Home: 0, End: n - 1, ArrowLeft: (index + n - 1) % n, ArrowRight: (index + 1) % n } as Record<
-                          string,
-                          number
-                        >
-                      )[event.key];
-                      if (next === undefined) return;
-                      const target = ACTIVITY_TABS[next];
-                      if (!target) return;
-                      event.preventDefault();
-                      activitySidebarStore.getState().setTab(target.id);
-                      strip.current?.querySelectorAll("button")[next]?.focus();
                     }}
                   >
                     <span>{spec.label}</span>
@@ -607,7 +592,7 @@ export function ActivitySidebar({
                         {counts.activeSubagents}
                       </small>
                     )}
-                  </Button>
+                  </SidebarTab>
                 );
               })}
             </div>

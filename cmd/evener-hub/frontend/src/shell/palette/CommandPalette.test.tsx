@@ -1298,6 +1298,21 @@ test("a quoted search offers the session's matching rows and hands Find the word
   expect(screen.getByTestId("find-request").getAttribute("data-item")).toBe("msg1");
 });
 
+test("a drawer stays open on Search cancellation and dismisses on a Find handoff", async () => {
+  const user = userEvent.setup();
+  const dismiss = vi.fn();
+  scriptSearch({ live: [], past: [] });
+  focusSession("ref_a", { turns: [turn([item("msg1", "the search party met")])] });
+  renderCommandPalette();
+  act(() => openSearchPalette("", dismiss));
+  await user.keyboard("{Escape}");
+  expect(dismiss).not.toHaveBeenCalled();
+  act(() => openSearchPalette("party", dismiss));
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+  await user.click(screen.getByTestId("palette-open-find"));
+  expect(dismiss).toHaveBeenCalledTimes(1);
+});
+
 test("a quoted search hands the Find in session header action the words without the quotes", async () => {
   const user = userEvent.setup();
   scriptSearch({ live: [], past: [] });

@@ -26,6 +26,7 @@ import { ClientProvider } from "../../../shell/clientContext";
 import { resetFocusedActivityScopeForTests } from "../../../shell/focusedSession";
 import { OverviewToggleHost } from "../../../shell/overviewToggleHost";
 import { closePalette, paletteStore } from "../../../shell/palette/paletteController";
+import { PaneDocumentContext } from "../../../shell/paneDocument";
 import { registerPaneForTests } from "../../../shell/paneRegistry";
 import { setSessionArchived } from "../../../shell/rail/actions";
 import { SinglePaneContext } from "../../../shell/singlePane";
@@ -538,6 +539,15 @@ test("the desktop edge owns the same Overview button across open and close", asy
   await user.click(toggle);
   expect(toggle.getAttribute("aria-pressed")).toBe("false");
   expect(host.firstElementChild).toBe(toggle);
+});
+
+test("detached panes keep direct Find without a Sessions rail", () => {
+  render(
+    <PaneDocumentContext.Provider value={document.implementation.createHTMLDocument()}>
+      <SessionInspectionActions sessionRef="pop" paneId="pop-pane" />
+    </PaneDocumentContext.Provider>,
+  );
+  expect(screen.getByRole("button", { name: "Find in session" })).toBeTruthy();
 });
 
 test("desktop shares without a Sessions rail keep direct Find", async () => {

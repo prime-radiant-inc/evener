@@ -15,7 +15,7 @@ import {
 } from "../../stores/archivedList";
 import { navigationStore } from "../../stores/navigation/store";
 import { liveBandFoldOf, type RailLiveBands } from "./liveBands";
-import { ARCHIVED_SECTION_KEY, LIVE_SECTION_KEY, PROJECTS_SECTION_KEY } from "./railExpansion";
+import { ARCHIVED_SECTION_KEY } from "./railExpansion";
 import { pinSectionDisclosureID, type RailGroupingMode, type RailProject, revealExpansionIds } from "./railNodes";
 import { useRailArchiveDay } from "./railNow";
 import type { RailResources } from "./railPending";
@@ -243,7 +243,7 @@ export function useRailReveal({
       const project = allRailProjects(resources).find((candidate) => candidate.key === key);
       const catalog = source ?? project?.catalog;
       const archived = location.tier === "archived" || catalog === "archived_projects" || project?.is_archived;
-      if (!openRevealSection(archived ? ARCHIVED_SECTION_KEY : PROJECTS_SECTION_KEY, !archived)) return;
+      if (archived && !openRevealSection(ARCHIVED_SECTION_KEY, false)) return;
       const page = catalog ?? (archived ? "archived_projects" : "projects");
       requestRevealResource(revealTarget, `catalog:${page}`, () => currentState.loadCatalog(page));
       requestRevealResource(revealTarget, `project:${key}`, () =>
@@ -304,7 +304,6 @@ export function useRailReveal({
     const section = location.tier === "needs_you" ? "needs_you" : "live";
     // A needs_you row renders in Live's Needs-you band, so the Live fold
     // hides either section's rows.
-    if (!openRevealSection(LIVE_SECTION_KEY, true)) return;
     requestRevealResource(revealTarget, `section:${section}`, () => navigationStore.getState().loadSection(section));
   }, [
     revealTarget,
