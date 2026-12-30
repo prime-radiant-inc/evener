@@ -814,7 +814,7 @@ private func removeFrameField(in lines: inout [Substring], prefix: String, conti
 
 // MARK: - Session frames
 
-/// Another session's message (agent/session_peer_message.go).
+/// Another session's message (agent/internal/admission/peer_message.go).
 private func parseSessionNotification(_ block: String) -> SteeringNotification? {
     guard let match = sessionFrame.firstMatch(in: block) else { return nil }
     let attrs = attributes(match.group(1, in: block) ?? "")

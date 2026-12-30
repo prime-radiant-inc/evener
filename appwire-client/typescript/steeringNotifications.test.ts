@@ -1228,7 +1228,7 @@ test("a subagent's report parses its name, outcome and message from the packet b
 // (agent/subagents.go): the packet's message carries the terminal
 // communicate's result text - the plain message, or the canonical
 // {"message","data","artifacts"} envelope when the delegate reported through a
-// result schema (agent/session_tools_communicate.go's resultText) - and the
+// result schema (ParseCommunicate in agent/internal/toolexec/communicate_output.go) - and the
 // schema-validated data rides a separate structured_result field with its own
 // verdict. The card renders the message as the subagent's report and the data
 // as a table, so the parser reads all three and never hands the raw envelope
@@ -1397,11 +1397,10 @@ test("a terminal_error packet carrying structured-result fields yields neither t
 });
 
 // A delegate with NO result schema reports through the default output envelope
-// (session_tools_communicate.go's default {message, data, artifacts} shape), and
-// the daemon captures that whole envelope as the structured result (the
-// communicate tool hands captureDelegateStructuredResult the raw `output`
-// argument; with no schema it stores it and marks it valid without
-// validating - agent/subagents.go). The frame then carries the caller's fields
+// ({message, data, artifacts} in agent/internal/tool/definitions.go). The
+// daemon captures the whole raw `output` as the structured result. Without a
+// schema, CaptureStructuredResult in agent/internal/supervision/children/structured_result.go
+// marks it valid without validation. The frame then carries the caller's fields
 // nested inside structured_result.data - one copy of the very envelope the
 // message field already parses - so the parser reads the data out, not
 // Message/Data/Artifacts wrappers with the message duplicated and the data

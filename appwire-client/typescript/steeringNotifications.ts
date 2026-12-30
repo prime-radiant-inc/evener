@@ -415,7 +415,7 @@ function parseTerminalPacket(body: string): TerminalPacket | null {
     description: text(metadata.description),
     // Presence, not truthiness: a validated explicit null result is a present
     // result (the daemon captures output: null as json.RawMessage("null"),
-    // session_tools_communicate.go), so it must not collapse into "absent".
+    // agent/internal/toolexec/communicate_output.go), so it must not collapse into "absent".
     structuredResult: "structured_result" in parsed ? parsed.structured_result : undefined,
     structuredResultValid:
       typeof parsed.structured_result_valid === "boolean" ? parsed.structured_result_valid : undefined,
@@ -425,7 +425,7 @@ function parseTerminalPacket(body: string): TerminalPacket | null {
 }
 
 // A reported packet's message is the terminal communicate's result text
-// (agent/session_tools_communicate.go): the plain message, or the canonical
+// (agent/internal/toolexec/communicate_output.go): the plain message, or the canonical
 // nodeOutput envelope - {"message","data","artifacts"}, plus an optional
 // decision. The envelope's message is the subagent's report; its data is
 // the schema output - the same object the packet's structured_result field
@@ -448,12 +448,12 @@ function parsePacketEnvelope(text: string): { message: string; data?: unknown } 
   return { message: parsed.message.trim(), data: parsed.data };
 }
 
-// The canonical output envelope's keys (session_tools_communicate.go's
+// The canonical output envelope's keys (agent/internal/toolexec/communicate_output.go's
 // nodeOutput json tags): decision is omitempty, the rest always marshal.
 const CANONICAL_ENVELOPE_KEYS = new Set(["message", "data", "artifacts", "decision"]);
 
 // The default communicate output envelope's keys
-// (session_tools_communicate.go's defaultEnvelopeKeys).
+// (DefCommunicateNamed in agent/internal/tool/definitions.go).
 const DEFAULT_ENVELOPE_KEYS = new Set(["message", "data", "artifacts"]);
 
 // isDefaultEnvelopeCopy recognizes a no-schema delegate's capture: without a
@@ -640,7 +640,7 @@ interface CommunicateEnvelope {
 }
 
 // A communicate tool result rides the excerpt as a JSON envelope
-// {message, data:{status, concerns, …}} (agent/session_tools_communicate.go).
+// {message, data:{status, concerns, …}} (agent/internal/toolexec/communicate_output.go).
 // Only message/status/concerns are read here - the deeper facts list
 // (commit_hashes/test_summary/artifacts) the legacy card rendered is a conscious
 // scope-out for this stream (see w8-t3-report).
@@ -1182,7 +1182,7 @@ function parseNotificationBlock(block: string): ParsedNotification | null {
   return parseJobNotification(block);
 }
 
-// A message from another session on the hub (agent/session_peer_message.go's
+// A message from another session on the hub (agent/internal/admission/peer_message.go's
 // peerMessageFrame): the body is that session's text, the attributes name it.
 function parseSessionNotification(block: string): ParsedNotification | null {
   const match = block.match(/^<agent-peer-message\s+([^>]*)>([\s\S]*)<\/agent-peer-message>$/);
