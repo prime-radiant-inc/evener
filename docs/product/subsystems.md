@@ -647,6 +647,10 @@ tools and start a child. The [live drain](../../agent/session_jobtree_drain.go)
 uses [child grace windows](../../agent/internal/supervision/children/drain.go)
 to stop waiting for a stalled run without skipping its successor.
 
+S12 [captures a child's structured result](../../agent/internal/supervision/children/structured_result.go)
+before validating it. A result within the size limit stays on the terminal
+packet even when validation fails. An explicit JSON `null` counts as a result.
+
 S12 coalesces pending [roster frames](../../agent/internal/supervision/watch/roster.go)
 by session reference. Each delta updates the entry in its original position.
 An initial snapshot or resync replaces pending entries. The roster has its own

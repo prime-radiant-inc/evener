@@ -1,13 +1,9 @@
 package agent
 
 import (
-	"errors"
-	"io"
 	"reflect"
 	"strings"
 	"testing"
-
-	"github.com/santhosh-tekuri/jsonschema/v5"
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -152,73 +148,6 @@ func TestCovStopChildren_NoJobManager(t *testing.T) {
 	}
 	if stopped != nil {
 		t.Fatal("nil job manager should return nil stopped")
-	}
-}
-
-// TestCovValidateStructuredResultWithAddResource covers
-// validateStructuredResultWithAddResource:
-// the panic recovery, marshal error, addResource error, compile error, and
-// successful validation paths.
-func TestCovValidateStructuredResultWithAddResource(t *testing.T) {
-	t.Parallel()
-	// Successful validation: a simple object schema with a required field.
-	schema := map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"name": map[string]any{"type": "string"},
-		},
-		"required": []any{"name"},
-	}
-	value := map[string]any{"name": "test"}
-
-	// Test with the real validateStructuredResult — valid value.
-	err := validateStructuredResult(value, schema)
-	if err != nil {
-		t.Fatalf("valid value should pass: %v", err)
-	}
-
-	// Invalid value (missing required field).
-	invalidValue := map[string]any{}
-	err = validateStructuredResult(invalidValue, schema)
-	if err == nil {
-		t.Fatal("missing required field should fail validation")
-	}
-
-	// Schema that causes a marshal error (channel cannot be marshaled).
-	err = validateStructuredResultWithAddResource(nil, make(chan int), nil)
-	if err == nil {
-		t.Fatal("channel schema should cause marshal error")
-	}
-
-	// addResource error — inject a failing addResource.
-	err = validateStructuredResultWithAddResource(
-		nil,
-		map[string]any{"type": "object"},
-		func(c *jsonschema.Compiler, uri string, r io.Reader) error {
-			return errors.New("addResource failed")
-		},
-	)
-	if err == nil || !strings.Contains(err.Error(), "addResource failed") {
-		t.Fatalf("addResource error should propagate: %v", err)
-	}
-}
-
-// TestCovValidateStructuredResultWithAddResource_Panic covers the panic recovery
-// path in validateStructuredResultWithAddResource.
-func TestCovValidateStructuredResultWithAddResource_Panic(t *testing.T) {
-	t.Parallel()
-	// A schema that will cause the compiler to panic during Compile.
-	// Use a circular reference schema to trigger a panic.
-	panicAddResource := func(c *jsonschema.Compiler, uri string, r io.Reader) error {
-		panic("injected panic")
-	}
-	err := validateStructuredResultWithAddResource(
-		map[string]any{},
-		map[string]any{"type": "object"},
-		panicAddResource,
-	)
-	if err == nil || !strings.Contains(err.Error(), "panicked") {
-		t.Fatalf("panic should be recovered: %v", err)
 	}
 }
 

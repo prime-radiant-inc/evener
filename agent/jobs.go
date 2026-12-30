@@ -1,13 +1,10 @@
 package agent
 
 import (
-	"bytes"
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
 	"path/filepath"
@@ -15,8 +12,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/santhosh-tekuri/jsonschema/v5"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/backoff"
@@ -31,7 +26,6 @@ import (
 	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/execsupport/fsatomic"
 	"primeradiant.com/evener/identifier"
-	"primeradiant.com/evener/llm"
 )
 
 var errJobManagerClosing = errors.New("job manager is closing")
@@ -40,13 +34,6 @@ var errJobManagerClosing = errors.New("job manager is closing")
 // programmatic callers (the jobs-panel readers) can detect a not-found
 // lookup with errors.Is instead of matching the model-facing message text.
 var errJobNotFoundSentinel = errors.New("job not found")
-
-const (
-	structuredResultReasonSchemaValidationFailed = "schema_validation_failed"
-	structuredResultReasonSchemaResultMissing    = "schema_result_missing"
-	structuredResultReasonSchemaResultTooLarge   = "schema_result_too_large"
-	structuredResultReasonSchemaCaptureFailed    = "schema_capture_failed"
-)
 
 type jobManager struct {
 	// retirementOwner is installed before publication and never rebound. Unlike
@@ -1766,35 +1753,6 @@ func (jm *jobManager) emitFinishedJob(run *runningJob, terminal *terminalJob) {
 		terminal.finishedEmitted = true
 	}
 	jm.mu.Unlock()
-}
-
-func validateStructuredResult(value any, resultSchema any) (err error) {
-	return validateStructuredResultWithAddResource(value, resultSchema, func(c *jsonschema.Compiler, uri string, r io.Reader) error {
-		return c.AddResource(uri, r)
-	})
-}
-
-func validateStructuredResultWithAddResource(value any, resultSchema any, addResource func(*jsonschema.Compiler, string, io.Reader) error) (err error) {
-	defer func() {
-		if r := recover(); r != nil {
-			err = fmt.Errorf("schema validation panicked: %v", r)
-		}
-	}()
-
-	b, err := json.Marshal(resultSchema)
-	if err != nil {
-		return err
-	}
-	c := llm.NewClosedSchemaCompiler()
-	const schemaURI = "urn:evener:delegate-result-schema"
-	if err := addResource(c, schemaURI, bytes.NewReader(b)); err != nil {
-		return err
-	}
-	compiled, err := c.Compile(schemaURI)
-	if err != nil {
-		return err
-	}
-	return compiled.Validate(value)
 }
 
 func (jm *jobManager) hasLiveRuns() bool {

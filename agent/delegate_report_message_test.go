@@ -234,7 +234,7 @@ func TestDelegateReportMessageShapes(t *testing.T) {
 				}
 				reason := ""
 				if !tc.valid {
-					reason = structuredResultReasonSchemaValidationFailed
+					reason = "schema_validation_failed"
 				}
 				if packet.StructuredResultReason != reason {
 					t.Fatalf("reason = %q, want %q", packet.StructuredResultReason, reason)

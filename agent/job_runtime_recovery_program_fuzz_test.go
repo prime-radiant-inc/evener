@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
@@ -794,33 +795,29 @@ func jrrpAssertPrunedOutputLifecycle(t *testing.T, p jrrpProgram) {
 	}
 }
 
-// jrrpAssertStructuredValidation verifies validateStructuredResult against the
-// fuzzed marker value and invalid value/schema edge cases.
 func jrrpAssertStructuredValidation(t *testing.T, p jrrpProgram) {
 	t.Helper()
-	schema := map[string]any{
-		"type": "object",
-		"properties": map[string]any{
-			"value": map[string]any{"type": "string"},
-		},
-		"required": []any{"value"},
-	}
+	const schema = `{"type":"object","properties":{"value":{"type":"string"}},"required":["value"]}`
 	value := map[string]any{"value": p.marker}
-	if err := validateStructuredResult(value, schema); err != nil {
-		t.Fatalf("valid structured result failed validation: %v", err)
-	}
-
 	for _, tc := range []struct {
-		name         string
-		value        any
-		resultSchema any
+		name, resultSchema string
+		value              any
+		reason             string
 	}{
-		{name: "invalid value", value: map[string]any{"value": 7}, resultSchema: schema},
-		{name: "invalid schema", value: value, resultSchema: map[string]any{"type": "not-a-json-schema-type"}},
+		{name: "valid marker", value: value, resultSchema: schema},
+		{name: "invalid value", value: map[string]any{"value": 7}, resultSchema: schema, reason: "schema_validation_failed"},
+		{name: "invalid schema", value: value, resultSchema: `{"type":"not-a-json-schema-type"}`, reason: "schema_validation_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := validateStructuredResult(tc.value, tc.resultSchema); err == nil {
-				t.Fatalf("validateStructuredResult(%#v, %#v) = nil, want error", tc.value, tc.resultSchema)
+			finish := delegateFinishFromRun(delegateTerminalRunInputs{
+				communicated:            true,
+				structuredResult:        tc.value,
+				structuredResultPresent: true,
+				descriptor:              delegatestore.Descriptor{ResultSchema: json.RawMessage(tc.resultSchema)},
+			})
+			packet := finish.packet
+			if packet.StructuredResultSource != "schema" || packet.StructuredResultValid == nil || *packet.StructuredResultValid != (tc.reason == "") || packet.StructuredResultReason != tc.reason {
+				t.Fatalf("structured result = %#v, want reason %q", packet, tc.reason)
 			}
 		})
 	}

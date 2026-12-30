@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -17,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -3551,7 +3551,7 @@ func delegateFinishFromRun(inputs delegateTerminalRunInputs) delegateFinish {
 		finish.disposition = delegatestore.DispositionReported
 		finish.reason = ""
 		if inputs.communicated {
-			captureDelegateStructuredResult(&packet, inputs)
+			children.CaptureStructuredResult(&packet, inputs.descriptor.ResultSchema, inputs.structuredResult, inputs.structuredResultPresent)
 		}
 	} else if exhaustion, exhausted := budgetExhaustionFromError(inputs.runErr); exhausted {
 		finish.outcome = delegatestore.OutcomeExhausted
@@ -3581,56 +3581,6 @@ func delegateFinishFromRun(inputs delegateTerminalRunInputs) delegateFinish {
 		packet.Metadata = raw
 	}
 	return finish
-}
-
-func captureDelegateStructuredResult(packet *delegatestore.TerminalPacket, inputs delegateTerminalRunInputs) {
-	if packet == nil {
-		return
-	}
-	if !inputs.structuredResultPresent {
-		if len(inputs.descriptor.ResultSchema) != 0 {
-			valid := false
-			packet.StructuredResultValid = &valid
-			packet.StructuredResultReason = structuredResultReasonSchemaResultMissing
-		}
-		return
-	}
-	raw, err := json.Marshal(inputs.structuredResult)
-	if err != nil {
-		valid := false
-		packet.StructuredResultValid = &valid
-		packet.StructuredResultReason = structuredResultReasonSchemaCaptureFailed
-		return
-	}
-	if len(raw) > delegatestore.MaxTerminalStructuredResultBytes {
-		valid := false
-		packet.StructuredResultValid = &valid
-		packet.StructuredResultReason = structuredResultReasonSchemaResultTooLarge
-		return
-	}
-	packet.StructuredResult = append(json.RawMessage(nil), raw...)
-	valid := true
-	packet.StructuredResultValid = &valid
-	// Name the capture source so a client can stop shape-matching (#3548).
-	if len(inputs.descriptor.ResultSchema) == 0 {
-		packet.StructuredResultSource = delegatestore.StructuredResultSourceDefaultEnvelope
-		return
-	}
-	packet.StructuredResultSource = delegatestore.StructuredResultSourceSchema
-	decodeExactJSON := func(data []byte, into any) error {
-		decoder := json.NewDecoder(bytes.NewReader(data))
-		decoder.UseNumber()
-		return decoder.Decode(into)
-	}
-	var schemaValue any
-	var structuredValue any
-	if err := decodeExactJSON(inputs.descriptor.ResultSchema, &schemaValue); err != nil ||
-		decodeExactJSON(raw, &structuredValue) != nil ||
-		validateStructuredResult(structuredValue, schemaValue) != nil {
-		valid = false
-		packet.StructuredResultValid = &valid
-		packet.StructuredResultReason = structuredResultReasonSchemaValidationFailed
-	}
 }
 
 func delegateTerminalMetadataFromRun(inputs delegateTerminalRunInputs) delegateTerminalPacketMetadata {

@@ -234,20 +234,3 @@ func TestReadOutputWindowNotFound(t *testing.T) {
 		t.Fatalf("missing job found=%v err=%v, want false nil", found, err)
 	}
 }
-
-// TestValidateStructuredResultSchemaValidation covers validateStructuredResult
-// with a conforming value and a value missing a required field.
-func TestValidateStructuredResultSchemaValidation(t *testing.T) {
-	t.Parallel()
-	schema := map[string]any{
-		"type":       "object",
-		"properties": map[string]any{"required_field": map[string]any{"type": "string"}},
-		"required":   []string{"required_field"},
-	}
-	if err := validateStructuredResult(map[string]any{"required_field": "ok"}, schema); err != nil {
-		t.Fatalf("conforming value failed validation: %v", err)
-	}
-	if err := validateStructuredResult(map[string]any{"wrong": "value"}, schema); err == nil {
-		t.Fatal("non-conforming value should fail validation")
-	}
-}
