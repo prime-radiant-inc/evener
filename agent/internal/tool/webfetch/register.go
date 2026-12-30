@@ -1,4 +1,4 @@
-package agent
+package webfetch
 
 import (
 	"context"
@@ -32,9 +32,10 @@ func egressDeniedByNet(env execenv.ExecutionEnvironment, toolName string) error 
 	}
 }
 
-func registerWebTools(reg *tool.Registry, deps *toolDeps) error {
-	// Web fetch.
-	if err := deps.register(reg, tool.RegisteredTool{
+// Tool returns the web_fetch registration. Its handler gates on the sandbox
+// network policy first, then fetches through deps.
+func Tool(deps Deps) tool.RegisteredTool {
+	return tool.RegisteredTool{
 		Definition: tool.DefWebFetch(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			if err := egressDeniedByNet(env, "web_fetch"); err != nil {
@@ -42,10 +43,7 @@ func registerWebTools(reg *tool.Registry, deps *toolDeps) error {
 			}
 			rawURL := fmt.Sprint(args["url"])
 			question := fmt.Sprint(args["question"])
-			return deps.web.fetch(ctx, rawURL, question)
+			return fetch(ctx, deps, rawURL, question)
 		},
-	}); err != nil {
-		return err
 	}
-	return nil
 }

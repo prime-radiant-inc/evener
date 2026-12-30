@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -234,10 +235,8 @@ type Session struct {
 	// mediaReplay owns per-call and per-model media omission and replay
 	// decisions. Guarded by mu.
 	mediaReplay mediaReplay
-	// httpClient issues the web_fetch HTTP GET. Nil means the production default
-	// (http.DefaultClient); tests set it on their own session to serve a fabricated
-	// response through an injected transport without touching the network.
-	httpClient httpDoer
+	// httpClient overrides the default transport for web_fetch and MCP discovery.
+	httpClient *http.Client
 	env        execenv.ExecutionEnvironment
 	// ownsEnv is true when this session is a child whose execution environment was
 	// built FOR it (a working-dir re-root and/or a per-delegate sandbox) rather
