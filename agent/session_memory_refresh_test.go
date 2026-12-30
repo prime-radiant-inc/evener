@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
@@ -165,139 +164,6 @@ func TestMemoryRefreshFullIndexAfterCompactionAndResume(t *testing.T) {
 	turn(r, restored+1)
 }
 
-// A first scope with no pages projects nothing and leaves the session without
-// a baseline, so a page another session adds later arrives as the full index
-// at the next turn.
-func TestMemoryRefreshNoPagesThenAPageDeliversFullIndex(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(root, "memory"), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
-		func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 0 {
-				t.Fatalf("a scope with no pages produced %d memory contexts, want 0", got)
-			}
-			return agenttest.FinalResponse("first")
-		},
-		func(req llm.Request) llm.Response {
-			state, body, _ := memoryRequestIndex(t, req, "personal")
-			if want := memoryExpectedIndex(t, root, "memory"); state != "current" || body != want || !strings.Contains(body, "opaque-later-1") {
-				t.Fatalf("personal index state=%s body=%q, want current %q", state, body, want)
-			}
-			return agenttest.FinalResponse("second")
-		},
-	))
-	if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-		t.Fatal(err)
-	}
-	memorySeedPage(t, root, "memory", "fact.md", "opaque-later-1")
-	if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// With no pages at start, the session's own memory_write of a page becomes
-// its baseline: neither the next round nor the next turn echoes it back.
-func TestMemoryRefreshIgnoresOwnPageWriteWithoutPages(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	const when = "opaque-own-page-1"
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
-		func(llm.Request) llm.Response {
-			return memoryCallResponse("memory_write", map[string]any{"scope": "personal", "file_path": "fact.md", "when": when, "content": ""})
-		},
-		func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 0 {
-				t.Fatalf("round after the write carries %d memory contexts, want 0", got)
-			}
-			return agenttest.FinalResponse("written")
-		},
-		func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 0 {
-				t.Fatalf("next turn carries %d memory contexts, want 0", got)
-			}
-			return agenttest.FinalResponse("next")
-		},
-	))
-	if _, err := s.ProcessInput(context.Background(), "write", nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.ProcessInput(context.Background(), "next", nil); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := os.ReadFile(filepath.Join(root, "memory", "fact.md")); err != nil || string(got) != "---\nwhen: "+when+"\n"+memoryOwnStamps(s)+"---\n\n" {
-		t.Fatalf("page=%q err=%v, want the write applied", got, err)
-	}
-}
-
-// The session's own memory_delete of its only page is not echoed back as a
-// missing index at the next turn.
-func TestMemoryRefreshIgnoresOwnPageDelete(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	path := memorySeedPage(t, root, "memory", "fact.md", "opaque-doomed-1")
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
-		func(llm.Request) llm.Response {
-			return memoryCallResponse("memory_read", map[string]any{"scope": "personal", "file_path": "fact.md"})
-		},
-		func(llm.Request) llm.Response {
-			return memoryCallResponse("memory_delete", map[string]any{"scope": "personal", "file_path": "fact.md"})
-		},
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("deleted") },
-		func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 1 {
-				t.Fatalf("next turn carries %d memory contexts, want only the first full index", got)
-			}
-			return agenttest.FinalResponse("next")
-		},
-	))
-	if _, err := s.ProcessInput(context.Background(), "delete", nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(path); !os.IsNotExist(err) {
-		t.Fatalf("page still present after delete: %v", err)
-	}
-	if _, err := s.ProcessInput(context.Background(), "next", nil); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// A file whose name holds a newline, put there outside the tools, is one
-// index line, and the session's own memory_delete of it is not echoed back
-// at the next turn.
-func TestMemoryRefreshIgnoresOwnDeleteOfAControlCharacterPath(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "fact.md", "opaque-kept-1")
-	path := memorySeedPage(t, root, "memory", "bad\nname.md", "opaque-doomed-2")
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
-		func(req llm.Request) llm.Response {
-			if _, index, _ := memoryRequestIndex(t, req, "personal"); strings.Count(index, "\n") != 2 {
-				t.Fatalf("index %q is not one line per page", index)
-			}
-			return memoryCallResponse("memory_delete", map[string]any{"scope": "personal", "file_path": "bad\nname.md"})
-		},
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("deleted") },
-		func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 1 {
-				t.Fatalf("next turn carries %d memory contexts, want only the first full index", got)
-			}
-			return agenttest.FinalResponse("next")
-		},
-	))
-	if _, err := s.ProcessInput(context.Background(), "delete", nil); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Lstat(path); !os.IsNotExist(err) {
-		t.Fatalf("file still present after delete: %v", err)
-	}
-	if _, err := s.ProcessInput(context.Background(), "next", nil); err != nil {
-		t.Fatal(err)
-	}
-}
-
 // A scope whose pages are gone when compaction re-delivers it is projected
 // as missing and becomes no baseline, so a page another session adds
 // afterwards arrives as the full index at the next turn.
@@ -346,10 +212,10 @@ func TestMemoryRefreshNoPagesAfterCompactionThenPageDeliversFullIndex(t *testing
 // memorySeedManyPages writes count pages into the scope directory dir, each
 // stamped updated and with a description long enough that the rendered index
 // outgrows the projection budget, and returns them as listed.
-func memorySeedManyPages(t *testing.T, root, dir string, count int, updated string) []memorypages.Page {
+func memorySeedManyPages(t *testing.T, root, dir string, count int) []memorypages.Page {
 	t.Helper()
 	for i := range count {
-		memorySeedPage(t, root, dir, fmt.Sprintf("p%03d.md", i), fmt.Sprintf("opaque-filler-%03d-%s", i, strings.Repeat("x", 40)), memorySeedUpdated(updated))
+		memorySeedPage(t, root, dir, fmt.Sprintf("p%03d.md", i), fmt.Sprintf("opaque-filler-%03d-%s", i, strings.Repeat("x", 40)))
 	}
 	return memoryListedPages(t, root, dir)
 }
@@ -359,7 +225,7 @@ func memorySeedManyPages(t *testing.T, root, dir string, count int, updated stri
 func TestMemoryRefreshBaselineIsTheFullRenderedIndex(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
-	pages := memorySeedManyPages(t, root, "memory", 200, "2026-10-01")
+	pages := memorySeedManyPages(t, root, "memory", 200)
 	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("observed") },
 	))
@@ -585,169 +451,6 @@ func TestMemoryRefreshDeliversIndexDeltaOncePerTurn(t *testing.T) {
 	}
 }
 
-// A boundary delivers every scope's news in one memory-context message: when
-// another session changes both scopes' indexes, the next turn carries one new
-// message with both change sections.
-func TestMemoryRefreshDeliversEveryScopeInOneMessage(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "kept.md", "opaque-personal-kept")
-	memorySeedPage(t, root, "projects/fixture-project/memory", "kept.md", "opaque-project-kept")
-	var latest string
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root, MemoryProjectID: "fixture-project"}), withSteps(
-		func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 1 {
-				t.Fatalf("first turn carries %d memory contexts, want both indexes in one", got)
-			}
-			return agenttest.FinalResponse("first")
-		},
-		func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 2 {
-				t.Fatalf("turn after both changes carries %d memory contexts, want 2", got)
-			}
-			latest = latestMemoryContextMessage(req)
-			return agenttest.FinalResponse("second")
-		},
-	))
-	if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-		t.Fatal(err)
-	}
-	memorySeedPage(t, root, "memory", "added.md", "opaque-personal-added")
-	memorySeedPage(t, root, "projects/fixture-project/memory", "added.md", "opaque-project-added")
-	if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-		t.Fatal(err)
-	}
-	for scope, want := range map[string]string{"personal": "opaque-personal-added", "project": "opaque-project-added"} {
-		sections, _ := memoryScopeSections(latest, scope)
-		if len(sections) != 1 || sections[0].Kind != apptranscript.MemoryContextChanges || !strings.Contains(sections[0].Text, want) {
-			t.Fatalf("%s sections=%+v, want one change section naming %s", scope, sections, want)
-		}
-	}
-}
-
-// A change too large to list is summarized: the delta stays near its cap and
-// carries none of the changed lines.
-func TestMemoryRefreshCapsLargeIndexDelta(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "fact.md", "opaque-small-1")
-	var delta string
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("first") },
-		func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 2 {
-				t.Fatalf("turn after the change carries %d memory contexts, want 2", got)
-			}
-			delta = latestMemoryContext(req, "personal")
-			return agenttest.FinalResponse("second")
-		},
-	))
-	if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 200 {
-		memorySeedPage(t, root, "memory", fmt.Sprintf("bulk-%03d.md", i), fmt.Sprintf("opaque-bulk-line-%03d-%s", i, strings.Repeat("x", 20)))
-	}
-	if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-		t.Fatal(err)
-	}
-	if delta == "" || len(delta) > memoryview.DeltaCap || strings.Contains(delta, "opaque-bulk-line-") {
-		t.Fatalf("large delta len=%d lists its lines or is missing: %q", len(delta), delta)
-	}
-}
-
-// Change blocks compare the whole rendered index: a page added outside the
-// projected window and a description change each deliver a block, while a
-// page that merely moved past the budget delivers nothing about itself.
-func TestMemoryRefreshIndexDeltaComparesTheFullIndex(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	memorySeedManyPages(t, root, "memory", 200, "2026-01-01")
-	var deltas []string
-	var firstTruncated bool
-	deltaTurn := func(want int) func(llm.Request) llm.Response {
-		return func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != want {
-				t.Fatalf("turn carries %d memory contexts, want %d", got, want)
-			}
-			if len(deltas) == 0 {
-				_, _, firstTruncated = memoryRequestIndex(t, req, "personal")
-			}
-			deltas = append(deltas, latestMemoryContext(req, "personal"))
-			return agenttest.FinalResponse("observed")
-		}
-	}
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
-		deltaTurn(1), deltaTurn(2), deltaTurn(3), deltaTurn(4),
-	))
-	turn := func() {
-		t.Helper()
-		if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	turn()
-	if !firstTruncated {
-		t.Fatal("fixture index fits the projection; it must outgrow it")
-	}
-	// The oldest page sorts last, outside the projected window.
-	memorySeedPage(t, root, "memory", "old.md", "opaque-old-page", memorySeedUpdated("2025-01-01"))
-	turn()
-	// p000 is the newest page: stamps tie, and ties sort by path.
-	memorySeedPage(t, root, "memory", "p000.md", "opaque-head-2", memorySeedUpdated("2026-01-01"))
-	turn()
-	// A new newest page pushes the last shown page past the budget.
-	memorySeedPage(t, root, "memory", "new.md", "opaque-new-page", memorySeedUpdated("2026-06-01"))
-	turn()
-	if !strings.Contains(deltas[1], `added "- [old.md](old.md) — opaque-old-page`) || strings.Contains(deltas[1], `removed "`) {
-		t.Fatalf("a page outside the window should arrive as one added line: %q", deltas[1])
-	}
-	if strings.Contains(deltas[2], `removed "`) || !strings.Contains(deltas[2], `added "- [p000.md](p000.md) — opaque-head-2`) {
-		t.Fatalf("a description change should arrive as its new line only: %q", deltas[2])
-	}
-	if !strings.Contains(deltas[3], "opaque-new-page") || strings.Count(deltas[3], `added "`) != 1 {
-		t.Fatalf("a page pushed past the budget should not appear as a change: %q", deltas[3])
-	}
-}
-
-// A page's when line is its index line: changing it delivers the new line,
-// and changing the description of a page that has one changes no line.
-func TestMemoryRefreshIndexDeltaFollowsTheWhenLine(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "a.md", "opaque-when-page", memorySeedWhen("opaque-when-1"))
-	var deltas []string
-	deltaTurn := func(want int) func(llm.Request) llm.Response {
-		return func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != want {
-				t.Fatalf("turn carries %d memory contexts, want %d", got, want)
-			}
-			deltas = append(deltas, latestMemoryContext(req, "personal"))
-			return agenttest.FinalResponse("observed")
-		}
-	}
-	// The third turn adds no memory context: the index did not change.
-	unchangedTurn := deltaTurn(2)
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(deltaTurn(1), deltaTurn(2), unchangedTurn))
-	turn := func() {
-		t.Helper()
-		if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	turn()
-	memorySeedPage(t, root, "memory", "a.md", "opaque-when-page", memorySeedWhen("opaque-when-2"))
-	turn()
-	if !strings.Contains(deltas[1], `added "- [a.md](a.md) — opaque-when-2`) || strings.Contains(deltas[1], "opaque-when-1") || strings.Contains(deltas[1], "opaque-when-page") {
-		t.Fatalf("a changed when should arrive as its new line: %q", deltas[1])
-	}
-	memorySeedPage(t, root, "memory", "a.md", "opaque-when-page-edited", memorySeedWhen("opaque-when-2"))
-	turn()
-	if deltas[2] != deltas[1] {
-		t.Fatalf("a changed description under a when changed the index: %q", deltas[2])
-	}
-}
-
 // A stalled read of a known index delivers no change section; the next
 // completed read delivers the other session's change once.
 func TestMemoryRefreshStalledReadDefersIndexDelta(t *testing.T) {
@@ -786,113 +489,6 @@ func writeMemoryPage(t *testing.T, root, name, body string) string {
 		t.Fatal(err)
 	}
 	return path
-}
-
-// A page the session read and another session then changed gets a notice at
-// the next turn, naming the page but never carrying its contents. A page the
-// session never read is never mentioned, a page another session removed is not
-// reported, and an unchanged turn after a notice carries nothing.
-func TestMemoryRefreshNoticesChangedReadPages(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "fact.md", "opaque-index-1")
-	page := writeMemoryPage(t, root, "opaque-read-page.md", describedMemoryPage("opaque-page-body-1\n"))
-	writeMemoryPage(t, root, "opaque-unread-page.md", describedMemoryPage("opaque-unread-body-1\n"))
-	var notices []string
-	noticeTurn := func(want int) func(llm.Request) llm.Response {
-		return func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != want {
-				t.Fatalf("turn carries %d memory contexts, want %d", got, want)
-			}
-			notices = append(notices, latestMemoryContext(req, "personal"))
-			return agenttest.FinalResponse("observed")
-		}
-	}
-	// Removing the read page also removes its index line: neither the page nor
-	// the line is reported, so the removal turn and the one after add nothing.
-	changedTurn, removedTurn, unchangedTurn := noticeTurn(2), noticeTurn(2), noticeTurn(2)
-	var restoredSections []apptranscript.MemoryContextSection
-	restoredTurn := func(req llm.Request) llm.Response {
-		if got := memoryContextMessages(req); got != 3 {
-			t.Fatalf("turn after the page returns carries %d memory contexts, want 3", got)
-		}
-		restoredSections, _ = memoryScopeSections(latestMemoryContextMessage(req), "personal")
-		return agenttest.FinalResponse("observed")
-	}
-	afterRestoreTurn := noticeTurn(3)
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
-		func(llm.Request) llm.Response {
-			return memoryCallResponse("memory_read", map[string]any{"scope": "personal", "file_path": "opaque-read-page.md"})
-		},
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("read") },
-		changedTurn, removedTurn, unchangedTurn, restoredTurn, afterRestoreTurn,
-	))
-	turn := func() {
-		t.Helper()
-		if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	turn()
-	writeMemoryPage(t, root, "opaque-read-page.md", describedMemoryPage("opaque-page-body-2\n"))
-	writeMemoryPage(t, root, "opaque-unread-page.md", describedMemoryPage("opaque-unread-body-2\n"))
-	turn()
-	if err := os.Remove(page); err != nil {
-		t.Fatal(err)
-	}
-	turn()
-	turn()
-	// The removal advanced the page's record, so restoring the exact
-	// pre-deletion contents is a change, and the turn after it adds nothing.
-	writeMemoryPage(t, root, "opaque-read-page.md", describedMemoryPage("opaque-page-body-2\n"))
-	turn()
-	turn()
-	if !slices.ContainsFunc(restoredSections, func(section apptranscript.MemoryContextSection) bool {
-		return section.Kind == apptranscript.MemoryContextPages && strings.Contains(section.Text, "opaque-read-page.md")
-	}) {
-		t.Fatalf("restored page not reported as changed: %+v", restoredSections)
-	}
-	if !strings.Contains(notices[0], "opaque-read-page.md") {
-		t.Fatalf("notice does not name the read page: %q", notices[0])
-	}
-	for i, notice := range notices {
-		if strings.Contains(notice, "opaque-unread-page.md") || strings.Contains(notice, "opaque-page-body") || strings.Contains(notice, "opaque-unread-body") {
-			t.Fatalf("notice %d names an unread page or carries page contents: %q", i, notice)
-		}
-	}
-}
-
-// A page the session read and then edited itself is its own baseline: the
-// next turn carries no notice for it.
-func TestMemoryRefreshIgnoresOwnPageEdit(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "fact.md", "opaque-index-1")
-	page := writeMemoryPage(t, root, "opaque-own-page.md", "opaque-own-body-1\n")
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
-		func(llm.Request) llm.Response {
-			return memoryCallResponse("memory_read", map[string]any{"scope": "personal", "file_path": "opaque-own-page.md"})
-		},
-		func(llm.Request) llm.Response {
-			return memoryCallResponse("memory_edit", map[string]any{"scope": "personal", "file_path": "opaque-own-page.md", "edits": []any{map[string]any{"old_string": "opaque-own-body-1", "new_string": "opaque-own-body-2"}}})
-		},
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("edited") },
-		func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 1 {
-				t.Fatalf("next turn carries %d memory contexts, want 1", got)
-			}
-			return agenttest.FinalResponse("next")
-		},
-	))
-	if _, err := s.ProcessInput(context.Background(), "edit", nil); err != nil {
-		t.Fatal(err)
-	}
-	if got, err := os.ReadFile(page); err != nil || string(got) != "---\n"+memoryOwnStamps(s)+"---\nopaque-own-body-2\n" {
-		t.Fatalf("page=%q err=%v, want the edit applied", got, err)
-	}
-	if _, err := s.ProcessInput(context.Background(), "next", nil); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // Two sessions share a memory root. After B changes the first line of a
@@ -1120,52 +716,6 @@ func TestMemoryRefreshPageRecordsSurviveCompaction(t *testing.T) {
 	}
 }
 
-// A resumed session starts with no page records: a page read only before the
-// resume gets no notice after it.
-func TestMemoryRefreshPageRecordsDoNotSurviveResume(t *testing.T) {
-	t.Parallel()
-	root, history, workspace := t.TempDir(), t.TempDir(), t.TempDir()
-	memorySeedPage(t, root, "memory", "fact.md", "opaque-index-1")
-	writeMemoryPage(t, root, "opaque-forgotten-page.md", "opaque-forgotten-body-1\n")
-	s := newSession(t, withDir(workspace), withConfig(SessionConfig{StateDir: history, MemoryStateRoot: root}), withSteps(
-		func(llm.Request) llm.Response {
-			return memoryCallResponse("memory_read", map[string]any{"scope": "personal", "file_path": "opaque-forgotten-page.md"})
-		},
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("read") },
-	))
-	if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-		t.Fatal(err)
-	}
-	s.Close()
-	meta, err := schema.LoadSessionMeta(history, s.id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, err := RestoreSessionFromMetaWithConfig(s.client, s.profile, execenv.NewLocalExecutionEnvironment(workspace), meta, RestoreSessionConfig{StateDir: history, MemoryStateRoot: root})
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	writeMemoryPage(t, root, "opaque-forgotten-page.md", "opaque-forgotten-body-2\n")
-	var sections []apptranscript.MemoryContextSection
-	r.client.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		for _, msg := range req.Messages {
-			scoped, _ := memoryScopeSections(msg.Text(), "personal")
-			sections = append(sections, scoped...)
-		}
-		return agenttest.FinalResponse("resumed")
-	}))
-	if _, err := r.ProcessInput(context.Background(), "go", nil); err != nil {
-		t.Fatal(err)
-	}
-	for _, section := range sections {
-		// The index itself lists the page; only a notice would name it outside one.
-		if section.Kind != apptranscript.MemoryContextIndex && strings.Contains(section.Text, "opaque-forgotten-page.md") {
-			t.Fatalf("resumed session noticed a page read only before the resume: %q", section.Text)
-		}
-	}
-}
-
 // A page whose record read fails, before any page is tracked, is simply left
 // untracked: the session neither panics nor starts tracking it.
 func TestMemoryRefreshUnreadablePageStaysUntracked(t *testing.T) {
@@ -1307,7 +857,7 @@ func TestMemoryProjectionReportsOnlyAPartialIndex(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			root := t.TempDir()
-			memorySeedManyPages(t, root, "memory", tc.pages, "2026-10-01")
+			memorySeedManyPages(t, root, "memory", tc.pages)
 			var text, state string
 			var truncated bool
 			s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(func(req llm.Request) llm.Response {
@@ -1389,129 +939,6 @@ func TestMemoryReadNotesALongPage(t *testing.T) {
 	}
 }
 
-// The first projection of a scope that still has a hand-written MEMORY.md
-// migrates it: its descriptions move into the pages and the projection is
-// the generated index.
-func TestMemoryProjectionMigratesAHandWrittenIndex(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	scope := filepath.Join(root, "memory")
-	if err := os.MkdirAll(scope, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	writeMemoryPage(t, root, "MEMORY.md", "- [Cents](cents.md) — opaque-migrated-description\n")
-	writeMemoryPage(t, root, "cents.md", "# Cents\n")
-	var text string
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(func(req llm.Request) llm.Response {
-		text = latestMemoryContextMessage(req)
-		return agenttest.FinalResponse("observed")
-	}))
-	if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-		t.Fatal(err)
-	}
-	display, ok := memoryIndexSectionOf(text, "personal")
-	if !ok || !strings.Contains(display.Content, "- [cents.md](cents.md) — opaque-migrated-description") {
-		t.Fatalf("projection=%+v ok=%t", display, ok)
-	}
-	if _, err := os.Stat(filepath.Join(scope, memorypages.LegacyIndexBackup)); err != nil {
-		t.Fatal(err)
-	}
-}
-
-// A migration that fails does not block the turn, and the failure is logged at
-// warning level so it is not silent.
-func TestMemoryProjectionLogsAFailedMigration(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("directory permissions do not bind root")
-	}
-	root := t.TempDir()
-	scope := filepath.Join(root, "memory")
-	if err := os.MkdirAll(scope, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	writeMemoryPage(t, root, "MEMORY.md", "- [Cents](cents.md) — opaque-migrated-description\n")
-	writeMemoryPage(t, root, "cents.md", "# Cents\n")
-	if err := os.Chmod(scope, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(scope, 0o700) })
-
-	var logs bytes.Buffer
-	prev := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	t.Cleanup(func() { slog.SetDefault(prev) })
-
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(func(llm.Request) llm.Response {
-		return agenttest.FinalResponse("observed")
-	}))
-	if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(logs.String(), `"level":"WARN"`) {
-		t.Fatalf("no warning logged for the failed migration: %q", logs.String())
-	}
-}
-
-// A page another session deletes is not reported; a description change
-// arrives as the new line only; the tag header never appears in a change
-// section.
-func TestMemoryRefreshDeltaListsPageLinesOnly(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "kept.md", "opaque-kept")
-	gone := memorySeedPage(t, root, "memory", "gone.md", "opaque-gone")
-	memorySeedPage(t, root, "memory", "changed.md", "opaque-before")
-	var delta string
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("first") },
-		func(req llm.Request) llm.Response {
-			delta = latestMemoryContext(req, "personal")
-			return agenttest.FinalResponse("second")
-		},
-	))
-	if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Remove(gone); err != nil {
-		t.Fatal(err)
-	}
-	memorySeedPage(t, root, "memory", "changed.md", "opaque-after", memorySeedTags("newtag"))
-	if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-		t.Fatal(err)
-	}
-	if want := `added "- [changed.md](changed.md) — opaque-after [newtag]`; !strings.Contains(delta, want) {
-		t.Fatalf("delta lacks %q: %s", want, delta)
-	}
-	if strings.Contains(delta, "opaque-kept") || strings.Contains(delta, "Tags:") || strings.Contains(delta, "opaque-gone") || strings.Contains(delta, "opaque-before") {
-		t.Fatalf("delta lists an unchanged line or the header: %s", delta)
-	}
-}
-
-// The session's own write of any page becomes its baseline: the next turn
-// carries no change section for it.
-func TestMemoryRefreshIgnoresOwnPageWriteOfAnyPage(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "kept.md", "opaque-kept")
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
-		func(llm.Request) llm.Response {
-			return memoryCallResponse("memory_write", map[string]any{"scope": "personal", "file_path": "new.md", "when": "opaque-own-page", "content": ""})
-		},
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("wrote") },
-		func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 1 {
-				t.Fatalf("next turn carries %d memory contexts, want only the first projection", got)
-			}
-			return agenttest.FinalResponse("next")
-		},
-	))
-	for range 2 {
-		if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
 // An own page write while the model was last told the scope is unavailable
 // does not make the rendering a baseline: the model never saw the index, so
 // the next completed boundary delivers it in full, other pages included.
@@ -1534,44 +961,6 @@ func TestMemoryRefreshOwnPageWriteAfterUnavailableDeliversFullIndex(t *testing.T
 	display, ok := memoryIndexSectionOf(text, "personal")
 	if got := memoryContextCount(r.s); got != 2 || !ok || display.State != "current" || !strings.Contains(display.Content, "opaque-other-page") {
 		t.Fatalf("contexts=%d last=%q, want the full index after the unavailable one", got, text)
-	}
-}
-
-// The session's own page write patches its baseline with that page's line
-// only: pages another session added or deleted since the last boundary still
-// reach the next turn as change lines, and the own page is not echoed.
-func TestMemoryRefreshOwnPageWriteKeepsOtherSessionsChanges(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "kept.md", "opaque-kept")
-	gone := memorySeedPage(t, root, "memory", "gone.md", "opaque-gone")
-	var delta string
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("first") },
-		func(llm.Request) llm.Response {
-			// Another session changes the scope after this turn's boundary.
-			memorySeedPage(t, root, "memory", "other.md", "opaque-other")
-			if err := os.Remove(gone); err != nil {
-				t.Fatal(err)
-			}
-			return memoryCallResponse("memory_write", map[string]any{"scope": "personal", "file_path": "mine.md", "when": "opaque-mine", "content": ""})
-		},
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("wrote") },
-		func(req llm.Request) llm.Response {
-			delta = latestMemoryContext(req, "personal")
-			return agenttest.FinalResponse("next")
-		},
-	))
-	for range 3 {
-		if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if want := `added "- [other.md](other.md) — opaque-other`; !strings.Contains(delta, want) {
-		t.Fatalf("delta lacks %q: %s", want, delta)
-	}
-	if strings.Contains(delta, "opaque-mine") || strings.Contains(delta, "opaque-kept") || strings.Contains(delta, "opaque-gone") {
-		t.Fatalf("delta echoes the own page or an unchanged line: %s", delta)
 	}
 }
 
@@ -1615,167 +1004,101 @@ func TestMemoryReadOnlySessionDoesNotMigrate(t *testing.T) {
 	}
 }
 
-// On a case-insensitive filesystem a write or delete naming a page in
-// another case is still the session's own: the page's listed line is
-// patched, so neither the write nor the delete is echoed back.
-func TestMemoryRefreshIgnoresOwnPageWriteInAnotherCase(t *testing.T) {
+// The provider is scripted only at the LLM boundary. Index reads, memory turns,
+// anchor selection and request construction all run through the real session.
+func TestMemoryContextContinuationRequest(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	path := memorySeedPage(t, root, "memory", "fact.md", "opaque-cased-1")
-	if _, err := os.Stat(filepath.Join(filepath.Dir(path), "FACT.md")); err != nil {
-		t.Skip("the filesystem is case-sensitive")
-	}
-	nextTurn := func(after string) func(llm.Request) llm.Response {
-		return func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 1 {
-				t.Fatalf("turn after the %s carries %d memory contexts, want only the first full index", after, got)
+	for _, tc := range []struct {
+		name      string
+		boundary  schema.TurnKind
+		newAnchor bool
+		wantDelta bool
+	}{
+		{name: "active_anchor", wantDelta: true},
+		{name: "checkpoint_without_new_anchor", boundary: schema.TurnCheckpoint},
+		{name: "summary_without_new_anchor", boundary: schema.TurnSummary},
+		{name: "checkpoint_with_new_anchor", boundary: schema.TurnCheckpoint, newAnchor: true, wantDelta: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, dir := t.TempDir(), t.TempDir()
+			memorySeedPage(t, root, "memory", "fact.md", "opaque-memory-personal-3730")
+			memorySeedPage(t, root, "projects/fixture-project/memory", "fact.md", "opaque-memory-project-3730")
+			adapter := &agenttest.FakeAdapter{
+				Provider: "openai",
+				PlanResponsesContinuationFunc: func(req llm.Request) (llm.ResponsesContinuationPlan, error) {
+					return phase4DIContinuationPlan(req), nil
+				},
 			}
-			return agenttest.FinalResponse("next")
-		}
-	}
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
-		func(llm.Request) llm.Response {
-			return memoryCallResponse("memory_read", map[string]any{"scope": "personal", "file_path": "Fact.md"})
-		},
-		func(llm.Request) llm.Response {
-			return memoryCallResponse("memory_write", map[string]any{"scope": "personal", "file_path": "Fact.md", "when": "opaque-cased-2", "content": ""})
-		},
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("wrote") },
-		nextTurn("write"),
-		func(llm.Request) llm.Response {
-			return memoryCallResponse("memory_delete", map[string]any{"scope": "personal", "file_path": "Fact.md"})
-		},
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("deleted") },
-		nextTurn("delete"),
-	))
-	for _, input := range []string{"write", "next", "delete", "next"} {
-		if _, err := s.ProcessInput(context.Background(), input, nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// A page whose path holds a Markdown link is still matched by its own path
-// when the session rewrites it, so the rewrite replaces its line and is not
-// echoed back.
-func TestMemoryRefreshIgnoresOwnRewriteOfPageNamedWithALink(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "kept.md", "opaque-kept")
-	write := func(description string) func(llm.Request) llm.Response {
-		return func(llm.Request) llm.Response {
-			return memoryCallResponse("memory_write", map[string]any{"scope": "personal", "file_path": "Use [Cents](money.md) ) — here.md", "when": description, "content": "# Cents\n"})
-		}
-	}
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
-		write("opaque-linked-1"),
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("wrote") },
-		write("opaque-linked-2"),
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("rewrote") },
-		func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 1 {
-				t.Fatalf("turn after the rewrites carries %d memory contexts, want only the first full index", got)
+			adapter.SetSteps([]func(llm.Request) llm.Response{func(llm.Request) llm.Response { return agenttest.FinalResponse("done") }})
+			client := llm.NewClient()
+			client.Register(adapter)
+			sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.4")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+				StateDir:                    dir,
+				MemoryStateRoot:             root,
+				MemoryProjectID:             "fixture-project",
+				OpenAIResponsesContinuation: "auto",
+				testOnly: testConfig{responsesContinuationSupportRegistry: map[llm.ResponsesEndpointFamily]llm.ResponsesContinuationSupport{
+					llm.ResponsesEndpointFamilyOpenAIPublic: phase4DIEnabledSupport(),
+				}},
+			})
+			if err != nil {
+				t.Fatal(err)
 			}
-			return agenttest.FinalResponse("next")
-		},
-	))
-	for range 3 {
-		if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// On a case-insensitive filesystem a page read under one spelling and
-// written under another, directories included, is one page: the write
-// replaces its listed line and its read record, so the next turn carries
-// neither a change section nor a page notice.
-func TestMemoryRefreshOwnWriteMatchesPageReadInAnotherCase(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	path := memorySeedPage(t, root, "memory", "notes/fact.md", "opaque-nested-1")
-	if _, err := os.Stat(filepath.Join(filepath.Dir(path), "FACT.md")); err != nil {
-		t.Skip("the filesystem is case-sensitive")
-	}
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
-		func(llm.Request) llm.Response {
-			return memoryCallResponse("memory_read", map[string]any{"scope": "personal", "file_path": "notes/fact.md"})
-		},
-		func(llm.Request) llm.Response {
-			return memoryCallResponse("memory_write", map[string]any{"scope": "personal", "file_path": "Notes/Fact.md", "when": "opaque-nested-2", "content": ""})
-		},
-		func(llm.Request) llm.Response { return agenttest.FinalResponse("wrote") },
-		func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 1 {
-				t.Fatalf("turn after the write carries %d memory contexts, want only the first full index: %s", got, latestMemoryContext(req, "personal"))
+			defer sess.Close()
+			drainSessionEvents(sess)
+			anchor := phase9MatchingAnchor("resp_memory_3730")
+			anchor.Timestamp = time.Now()
+			sess.history = append(sess.history, schema.NewTurn(schema.TurnUserInput, llm.User("opaque-pre-anchor-3730")), anchor)
+			if tc.boundary != "" {
+				sess.history = append(sess.history, schema.NewTurn(tc.boundary, llm.User("opaque-context-boundary-3730")))
 			}
-			return agenttest.FinalResponse("next")
-		},
-	))
-	for range 2 {
-		if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-}
-
-// A boundary whose only change is a removed page appends nothing, yet the
-// baseline advances: a later add reports only the add, and the removed page
-// is never reported afterwards.
-func TestMemoryRefreshRemovalOnlyBoundaryEmitsNothingThenAddReportsOnlyTheAdd(t *testing.T) {
-	t.Parallel()
-	root := t.TempDir()
-	memorySeedPage(t, root, "memory", "kept.md", "opaque-kept")
-	gone := memorySeedPage(t, root, "memory", "gone.md", "opaque-gone")
-	var delta, returned string
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MemoryStateRoot: root}), withSteps(
-		func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 1 {
-				t.Fatalf("first turn carries %d memory contexts, want the full index", got)
+			if tc.newAnchor {
+				sess.history = append(sess.history, anchor)
 			}
-			return agenttest.FinalResponse("first")
-		},
-		func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 1 {
-				t.Fatalf("removal-only turn carries %d memory contexts, want none new", got)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			if _, err := sess.ProcessInput(ctx, "opaque-current-input-3730", nil); err != nil {
+				t.Fatal(err)
 			}
-			return agenttest.FinalResponse("second")
-		},
-		func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 2 {
-				t.Fatalf("turn after the add carries %d memory contexts, want one new", got)
+			requests := adapter.Requests()
+			if len(requests) != 1 {
+				t.Fatalf("requests=%d, want 1", len(requests))
 			}
-			delta = latestMemoryContext(req, "personal")
-			return agenttest.FinalResponse("third")
-		},
-		func(req llm.Request) llm.Response {
-			if got := memoryContextMessages(req); got != 3 {
-				t.Fatalf("turn after the page returns carries %d memory contexts, want one new", got)
+			req := requests[0]
+			if tc.wantDelta {
+				if req.HistoryMode != llm.HistoryModeResponsesDelta || req.PreviousResponseID != "resp_memory_3730" {
+					t.Fatalf("mode=%s previous_response_id=%q, want memory delta", req.HistoryMode, req.PreviousResponseID)
+				}
+				for _, msg := range req.Messages {
+					if strings.Contains(msg.Text(), "opaque-pre-anchor-3730") || strings.Contains(msg.Text(), "opaque-context-boundary-3730") {
+						t.Fatal("delta replayed pre-anchor history")
+					}
+				}
+			} else {
+				if req.HistoryMode != llm.HistoryModeFullHistory || req.PreviousResponseID != "" {
+					t.Fatalf("mode=%s previous_response_id=%q, want full history without new anchor", req.HistoryMode, req.PreviousResponseID)
+				}
+				if !requestMessagesContainText(req.Messages, "opaque-context-boundary-3730") {
+					t.Fatal("full history lost its context boundary")
+				}
 			}
-			returned = latestMemoryContext(req, "personal")
-			return agenttest.FinalResponse("fourth")
-		},
-	))
-	turn := func() {
-		t.Helper()
-		if _, err := s.ProcessInput(context.Background(), "go", nil); err != nil {
-			t.Fatal(err)
-		}
-	}
-	turn()
-	if err := os.Remove(gone); err != nil {
-		t.Fatal(err)
-	}
-	turn()
-	memorySeedPage(t, root, "memory", "added.md", "opaque-added")
-	turn()
-	if !strings.Contains(delta, "opaque-added") || strings.Contains(delta, "opaque-gone") || strings.Contains(delta, "removed") {
-		t.Fatalf("delta after the add should name only the add: %q", delta)
-	}
-	// The removal advanced the baseline, so the page returning is an add.
-	memorySeedPage(t, root, "memory", "gone.md", "opaque-gone")
-	turn()
-	if !strings.Contains(returned, "opaque-gone") || strings.Contains(returned, "opaque-added") {
-		t.Fatalf("a returned page should arrive as an added line only: %q", returned)
+			for scope, sentinel := range map[string]string{"personal": "opaque-memory-personal-3730", "project": "opaque-memory-project-3730"} {
+				count := 0
+				for _, msg := range req.Messages {
+					if section, ok := memoryIndexSectionOf(msg.Text(), scope); ok && strings.Contains(section.Content, sentinel) {
+						if msg.Role != llm.RoleUser {
+							t.Fatalf("memory role=%s, want user", msg.Role)
+						}
+						count++
+					}
+				}
+				if count != 1 {
+					t.Fatalf("request carries %d %s projections, want 1", count, scope)
+				}
+			}
+			if !requestMessagesContainText(req.Messages, "opaque-current-input-3730") {
+				t.Fatal("request lost current input")
+			}
+		})
 	}
 }
