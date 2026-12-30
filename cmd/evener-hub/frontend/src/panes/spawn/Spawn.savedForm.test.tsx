@@ -432,6 +432,24 @@ test("returning to an earlier folder keeps its saved prompt when the shared prom
   expect(savedDrafts().map((saved) => saved.fields.prompt)).toContain("folder A saved prompt");
 });
 
+test("a timed-out start in another folder keeps its saved prompt", async () => {
+  const answer = deferred<ThreadStartResponse>();
+  const client = capableClient((fake) => fake.on("thread/start", () => answer.promise));
+  window.history.pushState({}, "", "/new?dir=/tmp/timeout-saved-a");
+  await openForm(client);
+  type("timeout saved prompt");
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+
+  await visitSpawnURL("/new?dir=/tmp/timeout-saved-b");
+  act(() => updateSpawnPrompt(draft(), ""));
+  await act(async () => answer.reject(new RequestTimeoutError("no answer")));
+
+  const saved = savedDrafts().find((record) => record.cwd === "/tmp/timeout-saved-a");
+  expect(saved?.fields.prompt).toBe("timeout saved prompt");
+  expect(saved?.pendingStart?.clientMutationId).toBe(starts(client)[0]?.clientMutationId);
+});
+
 test("starting a newer shared prompt keeps another folder's different saved prompt", async () => {
   const client = capableClient();
   window.history.pushState({}, "", "/new?dir=/tmp/kept-copy-a");

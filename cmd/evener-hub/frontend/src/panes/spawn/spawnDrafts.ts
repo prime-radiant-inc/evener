@@ -307,7 +307,12 @@ function createDraft(cwd: string) {
       fields.pendingStart !== previous.pendingStart
     )
       draft.saved.held = false;
-    saveDraft(draft);
+    if (active) {
+      saveDraft(draft);
+      return;
+    }
+    const body = inactiveDraftBody(draft);
+    if (body) saveDraft(draft, body);
   });
   const unsubscribeAttachments = draft.attachments.subscribe(() => {
     if (spawnDraftsStore.getState().current?.fields === draft.fields) saveDraft(draft);
@@ -501,18 +506,49 @@ function draftBody({ fields, attachments, saved }: DraftStores): DraftBody {
     if (checkAttachmentCaps([...kept, next].map((each) => ({ kind: each.kind, size: each.size ?? 0 }))) === undefined)
       kept.push(next);
   }
-  const { pendingStart, busy } = state;
   return {
     cwd: saved.cwd,
     fields: savedFields(state),
     attachments: kept,
-    pendingStart: pendingStart && {
+    pendingStart: savedPendingStart(state),
+    omittedForm: state.omittedForm,
+  };
+}
+
+function savedPendingStart({ pendingStart, busy }: DraftFields): SavedPendingStart | null {
+  return (
+    pendingStart && {
       clientMutationId: pendingStart.clientMutationId,
       // A page that ends while the answer is outstanding leaves it unknown.
       uncertain: pendingStart.uncertain || busy,
       form: pendingStart.form,
       launch: pendingStart.launch,
-    },
+    }
+  );
+}
+
+/** An inactive draft's launch outcome updates the stored form's own message,
+ * never the shared composition another folder is editing. */
+function inactiveDraftBody(draft: DraftStores): DraftBody | null {
+  const stored = draft.saved.id === null ? null : readSavedDraft(draft.saved.id);
+  const state = draft.fields.getState();
+  if (!stored) return null;
+  const fields: SavedSpawnFields = {
+    ...savedFields(state),
+    prompt: stored.fields.prompt,
+    pendingShares: stored.fields.pendingShares,
+    skillNames: stored.fields.skillNames,
+    commandNames: stored.fields.commandNames,
+  };
+  if (stored.fields.mentions === undefined) delete fields.mentions;
+  else fields.mentions = stored.fields.mentions;
+  if (stored.fields.stagedImageRanges === undefined) delete fields.stagedImageRanges;
+  else fields.stagedImageRanges = stored.fields.stagedImageRanges;
+  return {
+    cwd: stored.cwd,
+    fields,
+    attachments: stored.attachments,
+    pendingStart: savedPendingStart(state),
     omittedForm: state.omittedForm,
   };
 }
@@ -539,10 +575,9 @@ function isBlankBody(body: DraftBody): boolean {
 /** Writes the draft's record, or removes it when nothing is left to lose.
  * Storage that refuses leaves the draft in this page's memory, and the next
  * change tries again. */
-function saveDraft(draft: DraftStores): void {
+function saveDraft(draft: DraftStores, body: DraftBody = draftBody(draft)): void {
   const { saved } = draft;
   if (saved.held || saved.adopting) return;
-  const body = draftBody(draft);
   const encoded = JSON.stringify(body);
   if (encoded === saved.body) {
     saveNewBytes(draft, body);

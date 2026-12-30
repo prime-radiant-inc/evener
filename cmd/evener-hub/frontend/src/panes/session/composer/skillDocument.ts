@@ -471,7 +471,10 @@ export function patchSelectionText(
       serializeSkillDocument(parseSkillDocument({ ...adopted, text, skillNames, commandNames, mentions: merged })),
     );
   }
-  if (!value.mentions) return keep(serializeSkillDocument(parseSkillDocument({ ...adopted, text })));
+  if (!value.mentions) {
+    const mentions = reconcileComposerMentions(value.text, text, documentMentions(value));
+    return keep(serializeSkillDocument(parseSkillDocument({ ...adopted, text, mentions })));
+  }
   const mentions = reconcileComposerMentions(value.text, text, value.mentions);
   return keep(serializeSkillDocument(parseSkillDocument({ ...adopted, text, mentions })));
 }

@@ -792,6 +792,37 @@ test("editing the shared prompt under an ACP harness keeps native selections", a
   });
 });
 
+test("an ACP plain-text paste does not activate a second matching skill", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  const cwd = "/tmp/acp-duplicate-selection";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const draft = selectSpawnDirectory(cwd);
+  draft.fields.setState({ prompt: "😀 /review", skillNames: ["review"] });
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  await waitFor(() => expect(draft.fields.getState().harness).toBe(acp.id));
+
+  const editor = promptField();
+  selectEditorText(editor, editor.textContent?.length ?? 0);
+  await user.paste(" /review");
+
+  expect(draft.fields.getState()).toMatchObject({
+    prompt: "😀 /review /review",
+    skillNames: ["review"],
+    mentions: [{ kind: "skill", name: "review", offset: 3 }],
+  });
+  await user.selectOptions(screen.getByLabelText("Harness"), "evener");
+  await waitFor(() => expect(within(promptField()).getAllByTestId("composer-skill-chip")).toHaveLength(1));
+});
+
 test.each([
   { outcome: "success", remount: false },
   { outcome: "failure", remount: false },
