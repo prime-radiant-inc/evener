@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"os"
+	"path/filepath"
+	"sync/atomic"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -68,8 +71,7 @@ func TestWorktreeRemove_RefusalLeavesLaneBranchAndSidecar(t *testing.T) {
 			t.Parallel()
 			h, faults := newWorktreeFaultSession(t)
 			const name = "guarded"
-			path := scriptedCreate(t, h, name)
-			h.exitToRoot(t)
+			path := h.createExitedLane(t, name)
 			tc.setup(h, faults, name, path)
 
 			args := map[string]any{"operation": "remove", "name": name, "delete_branch": true}
@@ -188,8 +190,7 @@ func TestWorktreeRemove_ForceKeepsLaneWithoutSidecar(t *testing.T) {
 	t.Parallel()
 	h, _ := newWorktreeFaultSession(t)
 	const name = "sidecar-less"
-	path := scriptedCreate(t, h, name)
-	h.exitToRoot(t)
+	path := h.createExitedLane(t, name)
 	if err := worktree.DeleteSidecar(h.metaDir(), name); err != nil {
 		t.Fatalf("delete sidecar fixture: %v", err)
 	}
@@ -212,8 +213,7 @@ func TestWorktreeRemove_MergeCheckFailureKeepsBranchAndSidecar(t *testing.T) {
 	t.Parallel()
 	h, faults := newWorktreeFaultSession(t)
 	const name = "merge-error"
-	path := scriptedCreate(t, h, name)
-	h.exitToRoot(t)
+	path := h.createExitedLane(t, name)
 	h.git.entry(path).head = "tip-merge-error"
 	h.git.branches[name] = "tip-merge-error"
 	faults.mergeMode = worktreeFaultMergeError
@@ -250,8 +250,7 @@ func TestWorktreeRemove_SidecarBookkeepingFailureIsAnError(t *testing.T) {
 			t.Parallel()
 			h, _ := newWorktreeFaultSession(t)
 			const name = "bookkeeping"
-			scriptedCreate(t, h, name)
-			h.exitToRoot(t)
+			h.createExitedLane(t, name)
 			installWorktreeSeams(t, h.s, tc.seams)
 
 			if _, err := h.s.worktreeRemove(context.Background(), name, false, false, tc.deleteBranch); err == nil {
@@ -268,8 +267,7 @@ func TestWorktreeRemove_ForceDeletesUnmergedBranch(t *testing.T) {
 	h, faults := newWorktreeFaultSession(t)
 	faults.mergeMode = worktreeFaultUnmerged
 
-	kept := scriptedCreate(t, h, "unmerged")
-	h.exitToRoot(t)
+	kept := h.createExitedLane(t, "unmerged")
 	h.git.entry(kept).head = "tip-unmerged"
 	h.git.branches["unmerged"] = "tip-unmerged"
 	out, err := h.exec(map[string]any{"operation": "remove", "name": "unmerged", "delete_branch": true})
@@ -283,8 +281,7 @@ func TestWorktreeRemove_ForceDeletesUnmergedBranch(t *testing.T) {
 		t.Fatal("unmerged branch was deleted without force")
 	}
 
-	forced := scriptedCreate(t, h, "forced")
-	h.exitToRoot(t)
+	forced := h.createExitedLane(t, "forced")
 	h.git.entry(forced).head = "tip-forced"
 	h.git.branches["forced"] = "tip-forced"
 	out, err = h.exec(map[string]any{"operation": "remove", "name": "forced", "force": true, "delete_branch": true})
@@ -307,5 +304,95 @@ func TestWorktreeLiveWorkUnder_IgnoresSubagentWithoutEnvironment(t *testing.T) {
 
 	if live := h.s.liveWorkUnder(h.root); len(live) != 0 {
 		t.Fatalf("live work = %v, want none", live)
+	}
+}
+
+func removalCandidate(t *testing.T) (*scriptedLaneRepo, string) {
+	t.Helper()
+	sr := newScriptedLaneRepo(t)
+	return sr, sr.addManagedLane(t, "lane")
+}
+
+// When more than one remove guard would refuse, the earlier one wins and the
+// later ones are never consulted: the lock check precedes the live-work scan,
+// which precedes provenance, which precedes the dirtiness probe. A refusal
+// leaves the lane in place.
+
+func TestWorktreeRemove_ForeignLockIsRefusedBeforeLiveWorkIsScanned(t *testing.T) {
+	t.Parallel()
+	sr, path := removalCandidate(t)
+	r := sr.wt()
+	sr.setLaneLock(t, path, worktree.FormatSessionMarker("01FOREIGNSESSIONID0000004"))
+
+	var scans atomic.Int32
+	r.s.worktreeLiveWorkStub = func(string) []string {
+		scans.Add(1)
+		return []string{"job_abc123 (shell, running)"}
+	}
+
+	if _, err := r.removeOp(t, map[string]any{"name": "lane"}); err == nil {
+		t.Fatal("remove of a foreign-locked, busy lane was not refused")
+	}
+	if got := scans.Load(); got != 0 {
+		t.Errorf("live-work scan ran %d times after the lock already refused", got)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("lane removed despite the refusal: %v", err)
+	}
+}
+
+func TestWorktreeRemove_LiveWorkIsRefusedBeforeTheDirtinessProbe(t *testing.T) {
+	t.Parallel()
+	sr, path := removalCandidate(t)
+	r := sr.wt()
+	r.s.worktreeLiveWorkStub = func(p string) []string {
+		if p == filepath.Clean(path) {
+			return []string{"job_abc123 (shell, running)"}
+		}
+		return nil
+	}
+
+	if _, err := r.removeOp(t, map[string]any{"name": "lane"}); err == nil {
+		t.Fatal("remove of a lane with live work was not refused")
+	}
+	if sr.sawGitCommand("-C", path, "status") {
+		t.Error("dirtiness probe ran after the live-work guard already refused")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("lane removed despite the refusal: %v", err)
+	}
+}
+
+func TestWorktreeRemove_MissingProvenanceIsRefusedBeforeTheDirtinessProbe(t *testing.T) {
+	t.Parallel()
+	sr, path := removalCandidate(t)
+	r := sr.wt()
+	metaDir := r.metaDir(t, r.canonicalMain(t))
+	if err := r.s.deleteWorktreeSidecar(metaDir, "lane"); err != nil {
+		t.Fatalf("delete sidecar: %v", err)
+	}
+
+	if _, err := r.removeOp(t, map[string]any{"name": "lane"}); err == nil {
+		t.Fatal("remove of a lane with no sidecar was not refused without force")
+	}
+	if sr.sawGitCommand("-C", path, "status") {
+		t.Error("dirtiness probe ran after the provenance guard already refused")
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Errorf("lane removed despite the refusal: %v", err)
+	}
+}
+
+// The negative assertions above are only meaningful if a remove that passes
+// every guard does reach the dirtiness probe.
+func TestWorktreeRemove_ACleanRemoveReachesTheDirtinessProbe(t *testing.T) {
+	t.Parallel()
+	sr, path := removalCandidate(t)
+
+	if _, err := sr.wt().removeOp(t, map[string]any{"name": "lane"}); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if !sr.sawGitCommand("-C", path, "status") {
+		t.Error("dirtiness probe was not recorded for a remove that passed every guard")
 	}
 }

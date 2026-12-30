@@ -70,3 +70,27 @@ func TestCanonicalOrCleanExisting(t *testing.T) {
 		t.Fatalf("expected non-empty result")
 	}
 }
+
+func TestLaneWorktreePresent(t *testing.T) {
+	t.Parallel()
+	t.Run("present", func(t *testing.T) {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: /somewhere"), 0644); err != nil {
+			t.Fatalf("write .git: %v", err)
+		}
+		if !CheckoutPresent(dir) {
+			t.Fatalf("expected lane to be present")
+		}
+	})
+	t.Run("absent", func(t *testing.T) {
+		dir := t.TempDir()
+		if CheckoutPresent(dir) {
+			t.Fatalf("expected lane to be absent")
+		}
+	})
+	t.Run("nonexistent dir", func(t *testing.T) {
+		if CheckoutPresent(filepath.Join(t.TempDir(), "missing")) {
+			t.Fatalf("expected false for nonexistent path")
+		}
+	})
+}

@@ -254,15 +254,7 @@ func TestWorktreeAdopt_Refusals(t *testing.T) {
 			name: "already managed",
 			lane: "lane",
 			arrange: func(t *testing.T, r *wtRepo) string {
-				res, err := r.create(t, map[string]any{"name": "lane"})
-				if err != nil {
-					t.Fatalf("create: %v", err)
-				}
-				if _, err := r.exitOp(t); err != nil {
-					t.Fatalf("exit: %v", err)
-				}
-				path, _ := res["path"].(string)
-				return path
+				return r.createExitedLane(t)
 			},
 			want: errWorktreeAlreadyManaged,
 		},

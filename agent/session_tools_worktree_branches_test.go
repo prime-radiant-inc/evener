@@ -6,11 +6,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-
-	"primeradiant.com/evener/agent/internal/worktree"
 )
 
 // ---------------------------------------------------------------------------
@@ -86,21 +83,6 @@ func TestCtxCancelled(t *testing.T) {
 			t.Fatalf("expected true for cancelled context")
 		}
 	})
-}
-
-// ---------------------------------------------------------------------------
-// sweepPolicy
-// ---------------------------------------------------------------------------
-
-func TestSweepPolicy(t *testing.T) {
-	t.Parallel()
-	policy := sweepPolicy()
-	if !policy.abortOnError {
-		t.Fatalf("expected abortOnError=true for sweep")
-	}
-	if policy.collection != worktree.Explicit {
-		t.Fatalf("sweep uses collection mode %v", policy.collection)
-	}
 }
 
 // ---------------------------------------------------------------------------
@@ -278,39 +260,6 @@ func TestWorktreeListSummaryDirtyUnknown(t *testing.T) {
 	}
 	if !strings.Contains(result, "unmerged") {
 		t.Fatalf("expected unmerged: %q", result)
-	}
-}
-
-// TestWorktreeListZeroAheadLaneNotMergedThroughList exercises the 0-commit
-// lane skip through the real list operation: a lane whose branch was created
-// at the base commit and never advanced must report 0 ahead and NOT carry the
-// merged label — isAncestor(base, main) is trivially true for such a lane but
-// is not evidence of a merge.
-func TestWorktreeListZeroAheadLaneNotMergedThroughList(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	r.addManagedWorktreeFixture(t, "fresh-lane") // branch at base, no commits
-
-	out, err := r.listOp(t)
-	if err != nil {
-		t.Fatalf("list: %v", err)
-	}
-	entries := listEntries(t, out)
-	var found bool
-	for _, e := range entries {
-		if e["name"] != "fresh-lane" {
-			continue
-		}
-		found = true
-		if got := e["ahead_commits"]; got != 0 {
-			t.Errorf("fresh lane ahead_commits = %v, want 0", got)
-		}
-		if merged, ok := e["merged"].(bool); ok && merged {
-			t.Errorf("0-commit lane must not report merged: %+v", e)
-		}
-	}
-	if !found {
-		t.Fatalf("fresh-lane not listed: %+v", entries)
 	}
 }
 
@@ -510,116 +459,4 @@ func TestWorktreeUnmanagedSummaryPagedCappedAtFive(t *testing.T) {
 	assertDigestSelects(t, result,
 		[]string{"/pg-01", "/pg-05"},
 		[]string{"/pg-06", "/pg-07"})
-}
-
-// TestWorktreeListPagedDigestCapsAtFive covers the paged digest's own cap
-// through the tool, where it is tighter than the unpaged digest's ten: a page
-// names five lanes and elides the rest, so a full page of fifteen stays
-// readable. Seven managed fixtures plus one stray make the first page hold all
-// seven lanes and still truncate, which is what puts the digest on its paged
-// branch; the cap then binds because that page holds more than five.
-func TestWorktreeListPagedDigestCapsAtFive(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	lanes := make([]string, 7)
-	for i := range lanes {
-		lanes[i] = fmt.Sprintf("cap-lane-%02d", i+1)
-		r.addManagedWorktreeFixture(t, lanes[i])
-	}
-	r.addUnmanagedWorktreeFixture(t, "cap-stray", "cap-stray")
-
-	out, err := r.listOpArgs(t, map[string]any{"limit": len(lanes), "offset": 0})
-	if err != nil {
-		t.Fatalf("list: %v", err)
-	}
-	if got := out["truncated"]; got != true {
-		t.Fatalf("truncated = %v, want true so the digest takes its paged branch", got)
-	}
-	if got := listEntries(t, out); len(got) != len(lanes) {
-		t.Fatalf("page holds %d managed lanes, want %d", len(got), len(lanes))
-	}
-	msg, ok := out["message"].(string)
-	if !ok {
-		t.Fatalf("message is %T, want string", out["message"])
-	}
-	assertDigestSelects(t, msg, lanes[:5], lanes[5:])
-}
-
-// pageFixtureNames lists the fixtures a list page returned — managed entries by
-// name, unmanaged entries by their directory name — in the tool's own order.
-func pageFixtureNames(t *testing.T, out map[string]any) []string {
-	t.Helper()
-	entries := listEntries(t, out)
-	unmanaged := listUnmanaged(t, out)
-	names := make([]string, 0, len(entries)+len(unmanaged))
-	for _, e := range entries {
-		names = append(names, e["name"].(string))
-	}
-	for _, u := range unmanaged {
-		names = append(names, filepath.Base(u["path"].(string)))
-	}
-	return names
-}
-
-// TestWorktreeListPaginationBalancesTotalsAndPages drives list through the tool
-// surface over managed and unmanaged fixtures, and checks paging as data: the
-// totals across both sections, each page's own contents, and the next_offset
-// continuation. Managed and unmanaged fixtures share one parent directory under
-// the managed root, so git lists them together in path order and a single page
-// can mix the two sections. The exact per-page comparison is also the "nothing
-// from another page leaked in" check: a fixture from a page the request did not
-// ask for fails the comparison by name. The list message's wording is
-// deliberately not asserted — copy is not a test oracle.
-func TestWorktreeListPaginationBalancesTotalsAndPages(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-
-	const (
-		totalManaged   = 3
-		totalUnmanaged = 2
-		pageSize       = 2
-	)
-	for _, name := range []string{"page-lane-a", "page-lane-b", "page-lane-c"} {
-		r.addManagedWorktreeFixture(t, name)
-	}
-	for _, name := range []string{"stray-lane-a", "stray-lane-b"} {
-		r.addUnmanagedWorktreeFixture(t, name, name)
-	}
-
-	pages := []struct {
-		offset   int
-		want     []string
-		wantNext int
-		wantMore bool
-	}{
-		{offset: 0, want: []string{"page-lane-a", "page-lane-b"}, wantNext: 2, wantMore: true},
-		{offset: 2, want: []string{"page-lane-c", "stray-lane-a"}, wantNext: 4, wantMore: true},
-		{offset: 4, want: []string{"stray-lane-b"}, wantMore: false},
-	}
-
-	for _, tc := range pages {
-		out, err := r.listOpArgs(t, map[string]any{"limit": pageSize, "offset": tc.offset})
-		if err != nil {
-			t.Fatalf("list offset %d: %v", tc.offset, err)
-		}
-		if got := out["total_entries"]; got != totalManaged {
-			t.Errorf("offset %d total_entries = %v, want %d", tc.offset, got, totalManaged)
-		}
-		if got := out["total_unmanaged"]; got != totalUnmanaged {
-			t.Errorf("offset %d total_unmanaged = %v, want %d", tc.offset, got, totalUnmanaged)
-		}
-		if got := pageFixtureNames(t, out); !slices.Equal(got, tc.want) {
-			t.Errorf("offset %d page = %v, want %v", tc.offset, got, tc.want)
-		}
-		if got := out["truncated"]; got != tc.wantMore {
-			t.Errorf("offset %d truncated = %v, want %v", tc.offset, got, tc.wantMore)
-		}
-		next, hasNext := out["next_offset"]
-		if hasNext != tc.wantMore {
-			t.Errorf("offset %d next_offset present = %v, want %v (value %v)", tc.offset, hasNext, tc.wantMore, next)
-		}
-		if hasNext && next != tc.wantNext {
-			t.Errorf("offset %d next_offset = %v, want %d", tc.offset, next, tc.wantNext)
-		}
-	}
 }

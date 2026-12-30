@@ -28,10 +28,7 @@ func TestWorktreeRemove_DetachedHeadCommitsNeedForce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newWorktreeRepo(t)
-			lanePath := r.createExitedLane(t)
-			wtGit(t, lanePath, "checkout", "--detach")
-			commitStableLaneChange(t, lanePath)
-			tip := strings.TrimSpace(wtGit(t, lanePath, "rev-parse", "HEAD"))
+			lanePath, tip := r.commitDetachedLane(t)
 			if tc.onBranch {
 				wtGit(t, lanePath, "branch", "holder")
 			}
@@ -62,10 +59,7 @@ func TestWorktreeRemove_DetachedHeadCommitsNeedForce(t *testing.T) {
 func TestWorktreeRemove_ForceReportsDiscardedDetachedHead(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
-	lanePath := r.createExitedLane(t)
-	wtGit(t, lanePath, "checkout", "--detach")
-	commitStableLaneChange(t, lanePath)
-	tip := strings.TrimSpace(wtGit(t, lanePath, "rev-parse", "HEAD"))
+	_, tip := r.commitDetachedLane(t)
 
 	out, err := r.removeOp(t, map[string]any{"name": "lane", "force": true})
 	if err != nil {
@@ -120,6 +114,14 @@ func (r *wtRepo) createExitedLane(t *testing.T) string {
 	return created["path"].(string)
 }
 
+func (r *wtRepo) commitDetachedLane(t *testing.T) (path, tip string) {
+	t.Helper()
+	path = r.createExitedLane(t)
+	wtGit(t, path, "checkout", "--detach")
+	commitStableLaneChange(t, path)
+	return path, strings.TrimSpace(wtGit(t, path, "rev-parse", "HEAD"))
+}
+
 // With the folder moved away, the worktree record is the only thing holding the
 // commits, and removing the lane drops it.
 func TestWorktreeRemove_MissingFolderDetachedCommitsNeedForce(t *testing.T) {
@@ -135,10 +137,7 @@ func TestWorktreeRemove_MissingFolderDetachedCommitsNeedForce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newWorktreeRepo(t)
-			lanePath := r.createExitedLane(t)
-			wtGit(t, lanePath, "checkout", "--detach")
-			commitStableLaneChange(t, lanePath)
-			tip := strings.TrimSpace(wtGit(t, lanePath, "rev-parse", "HEAD"))
+			lanePath, tip := r.commitDetachedLane(t)
 			if err := os.Rename(lanePath, lanePath+".moved"); err != nil {
 				t.Fatal(err)
 			}
@@ -157,6 +156,41 @@ func TestWorktreeRemove_MissingFolderDetachedCommitsNeedForce(t *testing.T) {
 			}
 			if err == nil || !recorded {
 				t.Fatalf("remove: err=%v, record present=%t, want a refusal", err, recorded)
+			}
+		})
+	}
+}
+
+// The registry record is the only trace of a detached HEAD once the lane folder
+// is deleted, so `git worktree prune` must not drop it while it holds commits.
+func TestSweep_RegistrySweepKeepsOnlyRecordOfDetachedCommits(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		commit bool
+	}{
+		{name: "unreferenced commits", commit: true},
+		{name: "nothing to lose"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			lanePath := r.createExitedLane(t)
+			wtGit(t, lanePath, "checkout", "--detach")
+			if tc.commit {
+				commitStableLaneChange(t, lanePath)
+			}
+			if err := os.RemoveAll(lanePath); err != nil {
+				t.Fatal(err)
+			}
+
+			out, err := r.sweepOp(t)
+			if err != nil {
+				t.Fatalf("sweep: %v", err)
+			}
+
+			if got := out["registry_pruned"]; got != !tc.commit {
+				t.Errorf("registry_pruned = %v, want %t", got, !tc.commit)
 			}
 		})
 	}
