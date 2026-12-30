@@ -196,12 +196,13 @@ func (r *Runner) goTestBuild(ctx context.Context, bin string, flags ...string) e
 
 // binaryRun is what one run of the test binary showed.
 type binaryRun struct {
-	out      []byte
-	failed   []string // top-level tests reported as failed
-	exitErr  bool     // the binary exited nonzero
-	noTests  bool     // -test.run matched nothing
-	cutShort bool     // a panic, timeout or hang ended the binary, or it wrote no profile
-	profile  string   // the coverage profile it wrote, which the caller owns
+	out            []byte
+	failed         []string // top-level tests reported as failed
+	failedSubtests []string // subtests reported as failed
+	exitErr        bool     // the binary exited nonzero
+	noTests        bool     // -test.run matched nothing
+	cutShort       bool     // a panic, timeout or hang ended the binary, or it wrote no profile
+	profile        string   // the coverage profile it wrote, which the caller owns
 }
 
 // crashed reports a run that ended before its tests finished: a panic, a
@@ -216,6 +217,10 @@ var noTestsRun = []byte("testing: warning: no tests to run")
 
 // failLine matches the testing package's report of a failed top-level test.
 var failLine = regexp.MustCompile(`(?m)^--- FAIL: (\S+)`)
+
+// subFailLine matches the testing package's report of a failed subtest, which
+// is indented under its parent.
+var subFailLine = regexp.MustCompile(`(?m)^[ \t]+--- FAIL: (\S+)`)
 
 // panicLine matches the runtime's report of a panic, including the testing
 // package's -test.timeout panic.
@@ -283,7 +288,28 @@ func (r *Runner) runBinary(ctx context.Context, bin string, withProfile bool, ti
 	for _, m := range failLine.FindAllSubmatch(run.out, -1) {
 		run.failed = append(run.failed, string(m[1]))
 	}
+	for _, m := range subFailLine.FindAllSubmatch(run.out, -1) {
+		run.failedSubtests = append(run.failedSubtests, string(m[1]))
+	}
 	return run, nil
+}
+
+// failedNames lists the failed top-level tests and the failed subtests
+// reported beneath them, sorted and without duplicates. A subtest is included
+// only when a failed top-level test is a slash-delimited prefix, so an
+// unrelated near-prefix name is not attributed to it.
+func (b binaryRun) failedNames() []string {
+	names := slices.Clone(b.failed)
+	for _, sub := range b.failedSubtests {
+		for _, top := range b.failed {
+			if strings.HasPrefix(sub, top+"/") {
+				names = append(names, sub)
+				break
+			}
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
 }
 
 // profileWritten reports whether the binary wrote a coverage profile: the file
