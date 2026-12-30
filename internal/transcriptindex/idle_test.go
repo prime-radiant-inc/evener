@@ -4,6 +4,7 @@ package transcriptindex
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"strings"
 	"testing"
@@ -14,6 +15,38 @@ import (
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 )
+
+func TestIdleIndexDropsDecodedFrameOnRelease(t *testing.T) {
+	path, data := transcripttest.SeedIdle(t, t.TempDir(), "indexed", user(strings.Repeat("x", 4<<20)))
+	c := NewCache(1)
+	t.Cleanup(func() { _ = c.Close() })
+	x, err := c.Acquire(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pinned := x.transcript
+	var b [1]byte
+	if _, err := pinned.ReadAt(b[:], 0); err != nil || b[0] != data[0] {
+		t.Fatalf("warm first frame: %x, %v", b, err)
+	}
+	c.Release(x)
+
+	// A retained decoded frame would hide a short read on the same descriptor.
+	if err := os.Truncate(path, 0); err != nil {
+		t.Fatal(err)
+	}
+	again, err := c.Acquire(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Release(again)
+	if again.transcript != pinned {
+		t.Fatal("the parked handle lost its pinned transcript")
+	}
+	if n, err := again.transcript.ReadAt(b[:], 0); n != 0 || !errors.Is(err, transcript.ErrArchiveRead) {
+		t.Fatalf("read after release: %d bytes, %v", n, err)
+	}
+}
 
 func TestIdleIndexDetectsArchiveCopiedOverSameFile(t *testing.T) {
 	for _, mode := range []string{"retained", "reopened"} {

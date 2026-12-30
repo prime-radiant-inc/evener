@@ -980,7 +980,11 @@ func (x *Index) extend(length int64) error {
 		return fmt.Errorf("stat transcript: %w", err)
 	}
 	length = min(length, info.Size())
-	if x.build == "" || x.stale || !x.grownByAppends(info) {
+	grown, err := x.grownByAppends(info)
+	if err != nil {
+		return err
+	}
+	if !grown {
 		return x.rebuild(length, "")
 	}
 	if err := x.repairBuilder(length); err != nil {
@@ -1221,12 +1225,15 @@ func (x *Index) checkFileIdentity() error {
 // grownByAppends reports whether the transcript at path is still the file the
 // index covers: the same file, at least as long, with the same bytes before
 // the covered end.
-func (x *Index) grownByAppends(info os.FileInfo) bool {
+func (x *Index) grownByAppends(info os.FileInfo) (bool, error) {
+	if x.build == "" || x.stale {
+		return false, nil
+	}
 	if x.transcript == nil || x.meta.FileIdentity == "" || apptranscript.HistoryIdentity(info) != x.meta.FileIdentity || info.Size() < x.meta.Length {
-		return false
+		return false, nil
 	}
 	sum, err := x.tailSum(x.meta.Length)
-	return err == nil && sum == x.meta.TailSHA256
+	return sum == x.meta.TailSHA256, err
 }
 
 func (x *Index) tailSum(end int64) (string, error) {
@@ -1965,6 +1972,7 @@ func (x *Index) closeBuild() error {
 // operation can hold the index: the cache's Release at zero references,
 // whose lock excludes every Acquire while it runs.
 func (x *Index) releaseRecordBuffers() {
+	transcript.ReleaseArchiveBuffers(x.transcript)
 	x.items.buf, x.items.flushed = nil, 0
 	x.turns.buf, x.turns.flushed = nil, 0
 	x.strings.buf, x.strings.flushed = nil, 0

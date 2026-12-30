@@ -113,12 +113,15 @@ any of its bytes, and caches at most one decoded frame per open reader. Each
 open reader uses one single-threaded decoder (`concurrency=1`, low-memory
 mode, decoded-size cap 4 MiB, `DecodeAll` cap enabled) and reuses one input
 buffer bounded by the largest compressed length in the validated table.
-`archiveReader.resetCache` releases both buffers and the decoder under the reader lock;
-callers may reach the reader through `SectionReader.Outer()` when closing a
-derived history.
+Closing a history or returning the last index reference to the cache releases
+both buffers and the decoder under the reader lock. An idle index keeps the
+open file and verified frame table so it can decode frames again on demand.
 
 Archive format, frame read and verification failures match `ErrArchiveRead`.
 Opening the underlying file can still return an ordinary filesystem error.
+If the index cannot read the tail it covers, search reports the read failure
+and keeps the last good hits. A different file or a changed digest after a
+successful read still triggers an index rebuild.
 Never repair a failed decode as a torn plain record or cache it as empty history.
 
 ## Replacement and resume

@@ -139,9 +139,27 @@ type archivedHistory struct {
 	file *os.File
 }
 
-func (h *archivedHistory) Close() error {
+func (h *archivedHistory) reader() *archiveReader {
 	src, _, _ := h.Outer()
-	a := src.(*archiveReader)
+	return src.(*archiveReader)
+}
+
+// ReleaseArchiveBuffers drops an idle history's decoder and frame buffers
+// without closing the file or invalidating its frame table. Plain files need
+// no cleanup.
+func ReleaseArchiveBuffers(r io.ReaderAt) {
+	h, ok := r.(*archivedHistory)
+	if !ok {
+		return
+	}
+	a := h.reader()
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.resetCache()
+}
+
+func (h *archivedHistory) Close() error {
+	a := h.reader()
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.resetCache()
@@ -153,8 +171,7 @@ func (h *archivedHistory) Stat() (os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	src, _, _ := h.Outer()
-	return historyInfo{info, h.Size(), src.(*archiveReader).digest}, nil
+	return historyInfo{info, h.Size(), h.reader().digest}, nil
 }
 
 // Sys still describes the on-disk file for index and checkpoint identity.

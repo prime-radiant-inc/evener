@@ -88,6 +88,45 @@ func TestMessageSearchRejectsMisplacedArchive(t *testing.T) {
 	}
 }
 
+func TestMessageSearchReportsDamagedCoveredArchiveTail(t *testing.T) {
+	id := hubtest.SessionID(t)
+	path, _ := transcripttest.SeedIdle(t, t.TempDir(), id,
+		schema.NewTurn(schema.TurnEnvironment, llm.User(strings.Repeat("x", 4<<20))),
+		schema.NewTurn(schema.TurnUserInput, llm.User("orchard")))
+	index := openTestMessageSearch(t)
+	sessions := []MessageSearchSession{{ID: id, TranscriptPath: path}}
+	for range 2 { // build the sidecar, then index its messages
+		if failures, err := index.Refresh(t.Context(), sessions); err != nil || len(failures) != 0 {
+			t.Fatalf("initial refresh: %v, %v", failures, err)
+		}
+	}
+	checkHit := func() {
+		t.Helper()
+		if matches, err := index.Match(t.Context(), "orchard", 1); err != nil || matches[id].Count != 1 {
+			t.Fatalf("matches: %d, %v", matches[id].Count, err)
+		}
+	}
+	checkHit()
+
+	// Damage only the last frame. The header, table and inode still match.
+	archive, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	archive[len(archive)-1] ^= 1
+	if err := os.WriteFile(path, archive, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	index.SetRepairAsker(func(string, string) { t.Error("asked for sidecar repair on frame damage") })
+	for range 2 {
+		failures, err := index.Refresh(t.Context(), sessions)
+		if err != nil || len(failures) != 1 || failures[0].SessionID != id || !errors.Is(failures[0].Err, transcript.ErrArchiveRead) {
+			t.Fatalf("damaged tail refresh: %v, %v", failures, err)
+		}
+		checkHit()
+	}
+}
+
 func TestMessageSearchRevalidatesGenerationBeforePublishing(t *testing.T) {
 	id := hubtest.SessionID(t)
 	path := filepath.Join(t.TempDir(), "session.transcript.jsonl")
