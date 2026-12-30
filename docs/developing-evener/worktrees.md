@@ -25,6 +25,13 @@ branch separately. They can point to different commits, and a branch can outlive
 its checkout. Automatic cleanup accepts an unchanged tip or local ancestry.
 An explicit request can also use patch equivalence or a remote-tracking ref.
 
+The [managed Git runner](../../agent/internal/worktree/git.go) resolves a linked
+checkout through Git's registry. It disables hooks and fsmonitor for these
+commands. Truncated stdout invalidates a listing, but a completed mutation
+still counts as successful if Git's progress output was cut short.
+For a delegate, [lane preparation](../../agent/internal/worktree/lane.go) uses
+the recorded main checkout when present and otherwise probes the lane.
+
 [Session](../../agent/session_worktree_state.go) checks for live work, controls
 when a delegate can resume, and owns the sandbox grants and environment swap.
 Git evidence alone never authorizes removal. A listing belongs to one operation;

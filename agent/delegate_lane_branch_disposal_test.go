@@ -68,9 +68,9 @@ func TestDelegateLaneBranchCanary_UnresolvedBranchLeavesLaneForSweep(t *testing.
 	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
 
 	local := r.s.currentEnv().(*execenv.LocalExecutionEnvironment)
-	controlEnv, _, done, ok := r.s.laneControlEnv(local, lanePath)
+	controlEnv, _, done, ok := worktree.LaneControlEnv(local, r.s.currentStateDir(), lanePath)
 	if !ok {
-		t.Fatal("laneControlEnv failed")
+		t.Fatal("LaneControlEnv failed")
 	}
 	defer done()
 	run := r.s.newWorktreeGitRunner(context.Background(), controlEnv)
@@ -328,9 +328,9 @@ func TestDelegateLaneBranchCanary_HalfRemovedUnresolvedBranchRefuses(t *testing.
 	id, lanePath, _ := r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
 
 	local := r.s.currentEnv().(*execenv.LocalExecutionEnvironment)
-	controlEnv, _, done, ok := r.s.laneControlEnv(local, lanePath)
+	controlEnv, _, done, ok := worktree.LaneControlEnv(local, r.s.currentStateDir(), lanePath)
 	if !ok {
-		t.Fatal("laneControlEnv failed")
+		t.Fatal("LaneControlEnv failed")
 	}
 	defer done()
 	run := r.s.newWorktreeGitRunner(context.Background(), controlEnv)

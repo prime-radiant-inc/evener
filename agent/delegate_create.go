@@ -565,7 +565,7 @@ func (runtime delegateRuntime) describe(ctx context.Context, args delegateArgs, 
 		if err := s.worktreeAnchorGone(); err != nil {
 			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("delegate isolation: %w", err)
 		}
-		resolvedProject, err := resolveWorktreeProject(local, local.WorkingDirectory())
+		resolvedProject, err := worktree.ResolveProject(local, local.WorkingDirectory())
 		if err != nil {
 			return delegatestore.Descriptor{}, identifier.Project{}, fmt.Errorf("delegate isolation: resolve project: %w", err)
 		}

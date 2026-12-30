@@ -80,29 +80,6 @@ func TestCovUpdateWorktreeSidecar(t *testing.T) {
 	}
 }
 
-// TestCovProjectIsGitCheckout covers projectIsGitCheckout.
-func TestCovProjectIsGitCheckout(t *testing.T) {
-	t.Parallel()
-	// Empty canonical path — false.
-	if projectIsGitCheckout(identifier.Project{}) {
-		t.Fatal("empty project should return false")
-	}
-
-	// Non-git directory — false.
-	dir := t.TempDir()
-	if projectIsGitCheckout(identifier.Project{CanonicalPath: dir}) {
-		t.Fatal("non-git dir should return false")
-	}
-
-	// Git directory — true.
-	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if !projectIsGitCheckout(identifier.Project{CanonicalPath: dir}) {
-		t.Fatal("git dir should return true")
-	}
-}
-
 // TestCovWorktreeRootForProject covers worktreeRecordsRootForProject.
 func TestCovWorktreeRootForProject(t *testing.T) {
 	s := &Session{}

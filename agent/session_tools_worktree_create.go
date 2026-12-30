@@ -59,11 +59,11 @@ func (s *Session) worktreeCreateCore(ctx context.Context, active *execenv.LocalE
 	// Step 1: resolve the shared canonical Project through linked-worktree
 	// pointers. This is deliberately the only identity resolution in the create
 	// operation; every path below is derived from this value.
-	project, err := resolveWorktreeProject(active, activeRoot)
+	project, err := worktree.ResolveProject(active, activeRoot)
 	if err != nil {
 		return worktreeCreateCoreResult{}, fmt.Errorf("%s: resolve project: %w", errPrefix, err)
 	}
-	if !projectIsGitCheckout(project) {
+	if !worktree.ProjectIsGitCheckout(project) {
 		return worktreeCreateCoreResult{}, fmt.Errorf("%s: not in a git repository", errPrefix)
 	}
 	mr := project.CanonicalPath

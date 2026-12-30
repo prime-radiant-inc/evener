@@ -438,9 +438,9 @@ func deleteRemovedBranch(run worktree.GitRunner, result *WorktreeRemoveResult, b
 					case mr.Merged:
 						passesGate = true
 					case mr.TargetUnknown:
-						evidence = fmt.Sprintf("branch %q merge target unknown; tip %s not verified merged; re-invoke with force to delete anyway", branch, shortSHA(tipSHA))
+						evidence = fmt.Sprintf("branch %q merge target unknown; tip %s not verified merged; re-invoke with force to delete anyway", branch, worktree.ShortSHA(tipSHA))
 					default:
-						evidence = fmt.Sprintf("branch %q is not merged into %s (tip %s); neither ancestry nor patch-equivalence holds; merge first or re-invoke with force to delete anyway", branch, mr.TargetRef, shortSHA(tipSHA))
+						evidence = fmt.Sprintf("branch %q is not merged into %s (tip %s); neither ancestry nor patch-equivalence holds; merge first or re-invoke with force to delete anyway", branch, mr.TargetRef, worktree.ShortSHA(tipSHA))
 					}
 				}
 			}

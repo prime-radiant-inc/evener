@@ -250,8 +250,8 @@ func TestCreateFromAWorktreeGitDoesNotKnowSaysSo(t *testing.T) {
 	mustRename(t, sibling, moved)
 	inside := r.launchIn(t, moved)
 
-	if _, err := inside.s.worktreeCreate(ctx, "next", ""); !errors.Is(err, errNotInAWorktree) {
-		t.Errorf("create: %v, want %v", err, errNotInAWorktree)
+	if _, err := inside.s.worktreeCreate(ctx, "next", ""); !errors.Is(err, worktree.ErrNotInWorktree) {
+		t.Errorf("create: %v, want %v", err, worktree.ErrNotInWorktree)
 	}
 	wtGit(t, moved, "worktree", "repair")
 	if _, err := inside.s.worktreeCreate(ctx, "next", ""); err != nil {

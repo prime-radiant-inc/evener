@@ -249,7 +249,7 @@ var defaultCloseGrace = 5 * time.Second
 // for on its own (dispose, unlock, a rollback). It is long because each of a
 // cleanup's git commands is a separate sandboxed process, slow on a busy host,
 // and a cleanup cut off midway leaves its lane behind. Each command keeps its
-// own cap (worktreeGitTimeoutMS). A close wedged behind a tool call that cannot
+// own cap (worktree.GitTimeoutMS). A close wedged behind a tool call that cannot
 // be cancelled gives up after half of the budget.
 const defaultLaneClosePassBudget = 15 * time.Minute
 

@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/gittest"
 )
 
@@ -14,6 +15,6 @@ import (
 func TestSessionGitRunsUnderTheTestProcessGitConfig(t *testing.T) {
 	t.Parallel()
 	gittest.RequireIsolated(t, func(dir string, args ...string) (string, error) {
-		return gitRunner(t.Context(), execenv.NewLocalExecutionEnvironment(dir))(args...)
+		return worktree.NewGitRunner(t.Context(), execenv.NewLocalExecutionEnvironment(dir))(args...)
 	})
 }

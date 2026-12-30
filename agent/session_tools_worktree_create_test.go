@@ -1230,6 +1230,9 @@ func TestWorktreeCreate_WorktreeParentMkdirFailsWhenPathComponentIsAFile(t *test
 	}
 }
 
+// Git shims match the argv that reaches the executable.
+var safeWorktreeGitArgs = []string{"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"}
+
 func stripSafeWorktreeGitArgs(args []string) []string {
 	if len(args) >= len(safeWorktreeGitArgs) && slices.Equal(args[:len(safeWorktreeGitArgs)], safeWorktreeGitArgs) {
 		return args[len(safeWorktreeGitArgs):]

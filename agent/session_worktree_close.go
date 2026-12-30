@@ -137,7 +137,7 @@ func (s *Session) disposeOneDelegateLane(ctx context.Context, local *execenv.Loc
 	if _, err := os.Stat(filepath.Join(lanePath, ".git")); err != nil {
 		return "", false
 	}
-	controlEnv, _, done, ok := s.laneControlEnv(local, lanePath)
+	controlEnv, _, done, ok := worktree.LaneControlEnv(local, s.currentStateDir(), lanePath)
 	if !ok {
 		return "", false
 	}
@@ -404,7 +404,7 @@ func (s *Session) touchUnlockLaneTail(local *execenv.LocalExecutionEnvironment, 
 	if _, err := os.Stat(filepath.Join(lanePath, ".git")); err != nil {
 		return ""
 	}
-	controlEnv, _, done, ok := s.laneControlEnv(local, lanePath)
+	controlEnv, _, done, ok := worktree.LaneControlEnv(local, s.currentStateDir(), lanePath)
 	if !ok {
 		return ""
 	}

@@ -14,66 +14,6 @@ import (
 )
 
 // ---------------------------------------------------------------------------
-// shortSHA
-// ---------------------------------------------------------------------------
-
-func TestShortSHA(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		input, want string
-	}{
-		{"abcdef1234567890", "abcdef123456"},
-		{"abcdef", "abcdef"},
-		{"", ""},
-		{"abcdef123456", "abcdef123456"},  // exactly 12
-		{"abcdef1234567", "abcdef123456"}, // 13 chars
-	}
-	for _, tc := range tests {
-		if got := shortSHA(tc.input); got != tc.want {
-			t.Errorf("shortSHA(%q) = %q, want %q", tc.input, got, tc.want)
-		}
-	}
-}
-
-// ---------------------------------------------------------------------------
-// gitCmdError
-// ---------------------------------------------------------------------------
-
-func TestGitCmdError(t *testing.T) {
-	t.Parallel()
-	t.Run("with stderr", func(t *testing.T) {
-		err := &gitCmdError{code: 1, args: []string{"status"}, stderr: "not a repo"}
-		if !strings.Contains(err.Error(), "git status") {
-			t.Fatalf("expected 'git status' in error: %q", err.Error())
-		}
-		if !strings.Contains(err.Error(), "exit 1") {
-			t.Fatalf("expected exit code in error: %q", err.Error())
-		}
-		if !strings.Contains(err.Error(), "not a repo") {
-			t.Fatalf("expected stderr in error: %q", err.Error())
-		}
-	})
-	t.Run("without stderr", func(t *testing.T) {
-		err := &gitCmdError{code: 128, args: []string{"checkout"}, stderr: ""}
-		if !strings.Contains(err.Error(), "exit 128") {
-			t.Fatalf("expected exit 128: %q", err.Error())
-		}
-		if strings.Contains(err.Error(), ":") {
-			// should not have the colon-separator when stderr is empty
-			if strings.Contains(err.Error(), ":  ") {
-				t.Fatalf("should not have trailing colon for empty stderr: %q", err.Error())
-			}
-		}
-	})
-	t.Run("ExitCode method", func(t *testing.T) {
-		err := &gitCmdError{code: 42, args: []string{"log"}, stderr: ""}
-		if err.ExitCode() != 42 {
-			t.Fatalf("ExitCode = %d, want 42", err.ExitCode())
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
 // worktreeState.resolutionError
 // ---------------------------------------------------------------------------
 
