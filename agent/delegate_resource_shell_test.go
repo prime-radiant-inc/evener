@@ -117,7 +117,7 @@ func TestDelegateShell_CompletionAttentionReachesDirectOwner(t *testing.T) {
 	// manager forwards the acknowledgement. The direct owner stays live.
 	retryTree.childJM.testOnlyAfterStableAttentionArm = func(string) {
 		lease := delegateLease{delegateID: "dlg_child", generation: 1}
-		retryTree.childJM.bindDelegateParent(retryTree.controller, lease, nil, retryTree.child.stableJobBinding())
+		retryTree.childJM.bindDelegateParent(retryTree.controller, lease.delegateID, retryTree.controller.shellAdmission(lease), nil, retryTree.child.stableJobBinding())
 	}
 	finishDelegateShell(t, retryTree.childJM, jobID)
 	retryStored := loadStableShellRecord(t, retryTree.childJM, jobID)

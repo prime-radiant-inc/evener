@@ -84,7 +84,7 @@ func bindDelegateActivityToOwner(child *Session, controller *delegateTreeControl
 	jm := child.jobManager
 	child.mu.Unlock()
 	if jm != nil {
-		jm.bindDelegateParent(controller, lease, forward, child.stableJobBinding())
+		jm.bindDelegateParent(controller, lease.delegateID, controller.shellAdmission(lease), forward, child.stableJobBinding())
 	}
 }
 

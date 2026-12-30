@@ -25,7 +25,7 @@ func (jm *jobManager) createShell(opts createShellOpts) (*jobstore.JobRecord, er
 	if err != nil {
 		return nil, err
 	}
-	parentJobID, parentDelegateID := jm.currentJobParent()
+	parentJobID, parentDelegateID, _ := jm.currentJobParent()
 	jobProvenance := jm.currentCausalProvenance()
 	rec := &jobstore.JobRecord{
 		JobID:            jobID,

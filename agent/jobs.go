@@ -213,8 +213,8 @@ type jobManager struct {
 	// job to finalize before abandoning it. Seeded from defaultCloseGrace at
 	// construction so tests can shrink the graceful-shutdown window.
 	closeGrace         time.Duration
-	delegateController *delegateTreeController
-	delegateLease      delegateLease
+	delegateController *delegateTreeController // watch supervision
+	beginShell         shellAdmission
 	stableParent       *stableJobBinding
 }
 
@@ -293,21 +293,21 @@ func SetLaneClosePassBudget(d time.Duration) (restore func()) {
 	})
 }
 
-func (jm *jobManager) bindDelegateParent(controller *delegateTreeController, lease delegateLease, forward func(jobstore.Event) error, parent *stableJobBinding) {
+func (jm *jobManager) bindDelegateParent(controller *delegateTreeController, delegateID string, begin shellAdmission, forward func(jobstore.Event) error, parent *stableJobBinding) {
 	jm.mu.Lock()
 	jm.parentJobID = ""
-	jm.parentDelegateID = lease.delegateID
+	jm.parentDelegateID = delegateID
 	jm.forward = forward
 	jm.delegateController = controller
-	jm.delegateLease = lease
+	jm.beginShell = begin
 	jm.stableParent = parent
 	jm.mu.Unlock()
 }
 
-func (jm *jobManager) currentJobParent() (jobID, delegateID string) {
+func (jm *jobManager) currentJobParent() (jobID, delegateID string, begin shellAdmission) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	return jm.parentJobID, jm.parentDelegateID
+	return jm.parentJobID, jm.parentDelegateID, jm.beginShell
 }
 
 func (jm *jobManager) appendJobEvents(events []jobstore.Event) error {
@@ -447,7 +447,7 @@ type runningJob struct {
 	completion atomic.Uint32
 	// delegateShell is the exact process receipt for a shell owned by a stable
 	// delegate generation. It remains nil for root-owned shells.
-	delegateShell *delegateShellReceipt
+	delegateShell shellReceipt
 	// reminders is guarded by jm.mu along with rec.LastActivity.
 	reminders job.Reminders
 }
@@ -574,7 +574,7 @@ type jobRuntimeHandle struct {
 	done      chan struct{}
 	closeDone func()
 	output    *jobstore.OutputStore
-	shell     *delegateShellReceipt
+	shell     shellReceipt
 }
 
 // jobsDir is the session work dir the job stores, delegate journal, and
@@ -895,7 +895,9 @@ func (jm *jobManager) abandonRunningJobs() {
 		if run.output != nil {
 			_ = run.output.Close()
 		}
-		run.shell.finish()
+		if run.shell != nil {
+			run.shell.finish()
+		}
 		if run.closeDone != nil {
 			run.closeDone()
 		}
@@ -1541,7 +1543,9 @@ func (jm *jobManager) finalizeKeptSync(run *runningJob, status jobstore.Status, 
 		finished()
 	}
 	_ = run.output.Close()
-	run.delegateShell.finish()
+	if run.delegateShell != nil {
+		run.delegateShell.finish()
+	}
 	run.closeDoneDurable()
 	return nil
 }
@@ -1828,7 +1832,9 @@ func (jm *jobManager) armFinalizedJob(run *runningJob, terminal *terminalJob) er
 		ownNotices = append(ownNotices, ownNotice)
 	}
 	flushNotices()
-	run.delegateShell.finish()
+	if run.delegateShell != nil {
+		run.delegateShell.finish()
+	}
 	run.closeDoneDurable()
 	return nil
 }

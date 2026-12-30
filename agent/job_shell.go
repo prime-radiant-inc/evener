@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sync"
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -118,63 +117,12 @@ func shellStartFailure(text string) shellResult {
 	}
 }
 
-type delegateShellReceipt struct {
-	mu         sync.Mutex
-	controller *delegateTreeController
-	token      delegateWorkToken
-	jobID      string
-	committed  bool
-	resolved   bool
-}
+type shellAdmission func(jobID string) (shellReceipt, error)
 
-func (receipt *delegateShellReceipt) commit(cancel context.CancelFunc) error {
-	if receipt == nil {
-		return nil
-	}
-	receipt.mu.Lock()
-	defer receipt.mu.Unlock()
-	if receipt.resolved || receipt.committed {
-		return nil
-	}
-	cancelNow, err := receipt.controller.CommitShellWork(receipt.token, receipt.jobID, cancel)
-	if err != nil {
-		return err
-	}
-	receipt.committed = true
-	if cancelNow {
-		cancel()
-	}
-	return nil
-}
-
-func (receipt *delegateShellReceipt) abort() {
-	if receipt == nil {
-		return
-	}
-	receipt.mu.Lock()
-	defer receipt.mu.Unlock()
-	if receipt.resolved || receipt.committed {
-		return
-	}
-	_ = receipt.controller.AbortShellWork(receipt.token)
-	receipt.resolved = true
-}
-
-func (receipt *delegateShellReceipt) finish() {
-	if receipt == nil {
-		return
-	}
-	receipt.mu.Lock()
-	defer receipt.mu.Unlock()
-	if receipt.resolved {
-		return
-	}
-	if receipt.committed {
-		_, _ = receipt.controller.ReportShellFinished(receipt.token, receipt.jobID)
-	} else {
-		_ = receipt.controller.AbortShellWork(receipt.token)
-	}
-	receipt.resolved = true
+type shellReceipt interface {
+	commit(context.CancelFunc) error
+	abort()
+	finish()
 }
 
 type shellOutputWriter struct {
@@ -387,12 +335,15 @@ func (jm *jobManager) newDelayedShell(args shellArgs) (*runningJob, error) {
 	if err != nil {
 		return nil, err
 	}
-	parentJobID, parentDelegateID := jm.currentJobParent()
-	receipt, err := jm.beginDelegateShellReceipt(jobID)
-	if err != nil {
-		_ = output.Close()
-		_ = jobstore.RemoveOutputArtifacts(outputPath)
-		return nil, err
+	parentJobID, parentDelegateID, begin := jm.currentJobParent()
+	var receipt shellReceipt
+	if begin != nil {
+		receipt, err = begin(jobID)
+		if err != nil {
+			_ = output.Close()
+			_ = jobstore.RemoveOutputArtifacts(outputPath)
+			return nil, err
+		}
 	}
 	run := &runningJob{
 		rec: &jobstore.JobRecord{
@@ -423,7 +374,9 @@ func (jm *jobManager) newDelayedShell(args shellArgs) (*runningJob, error) {
 	jm.mu.Lock()
 	if jm.closing {
 		jm.mu.Unlock()
-		receipt.abort()
+		if receipt != nil {
+			receipt.abort()
+		}
 		_ = output.Close()
 		_ = jobstore.RemoveOutputArtifacts(outputPath)
 		return nil, errJobManagerClosing
@@ -438,21 +391,6 @@ func (jm *jobManager) newDelayedShell(args shellArgs) (*runningJob, error) {
 		parent.started()
 	}
 	return run, nil
-}
-
-func (jm *jobManager) beginDelegateShellReceipt(jobID string) (*delegateShellReceipt, error) {
-	jm.mu.Lock()
-	controller := jm.delegateController
-	lease := jm.delegateLease
-	jm.mu.Unlock()
-	if controller == nil || lease.delegateID == "" {
-		return nil, nil
-	}
-	token, err := controller.BeginShellWork(lease)
-	if err != nil {
-		return nil, err
-	}
-	return &delegateShellReceipt{controller: controller, token: token, jobID: jobID}, nil
 }
 
 func (jm *jobManager) setShellSignal(run *runningJob, signal func()) {
@@ -533,7 +471,9 @@ func (jm *jobManager) commitDelayedShell(run *runningJob) error {
 		if finished != nil {
 			finished()
 		}
-		run.delegateShell.abort()
+		if run.delegateShell != nil {
+			run.delegateShell.abort()
+		}
 		run.closeDone()
 		return err
 	}
@@ -542,8 +482,10 @@ func (jm *jobManager) commitDelayedShell(run *runningJob) error {
 		run.durableStarted = true
 	}
 	jm.mu.Unlock()
-	if err := run.delegateShell.commit(run.signal); err != nil {
-		return err
+	if run.delegateShell != nil {
+		if err := run.delegateShell.commit(run.signal); err != nil {
+			return err
+		}
 	}
 	jm.emitJobStarted(started, run)
 	return nil
@@ -560,7 +502,9 @@ func (jm *jobManager) discardDelayedShell(run *runningJob) {
 		finished()
 	}
 
-	run.delegateShell.abort()
+	if run.delegateShell != nil {
+		run.delegateShell.abort()
+	}
 	_ = run.output.Close()
 	_ = jobstore.RemoveOutputArtifacts(run.rec.OutputPath)
 	run.closeDone()

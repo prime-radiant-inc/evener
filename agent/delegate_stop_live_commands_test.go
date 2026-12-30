@@ -15,7 +15,8 @@ func startDelegateCommand(t *testing.T, jm *jobManager, jobID string) *runningJo
 	t.Helper()
 	jm.newJobID = func(string) (string, error) { return jobID, nil }
 	createDelegateShell(t, jm, jobID)
-	receipt, err := jm.beginDelegateShellReceipt(jobID)
+	_, _, begin := jm.currentJobParent()
+	receipt, err := begin(jobID)
 	if err != nil {
 		t.Fatalf("begin the receipt of %s: %v", jobID, err)
 	}
@@ -188,7 +189,8 @@ func TestStoppingAHelperSettlesEachCommandBelowItOnce(t *testing.T) {
 func TestStoppingAHelperWaitsForACommandThatIsStarting(t *testing.T) {
 	tree := newDelegateShellTree(t)
 	c := tree.controller
-	receipt, err := tree.grandJM.beginDelegateShellReceipt("job_starting")
+	_, _, begin := tree.grandJM.currentJobParent()
+	receipt, err := begin("job_starting")
 	if err != nil {
 		t.Fatalf("begin the receipt: %v", err)
 	}

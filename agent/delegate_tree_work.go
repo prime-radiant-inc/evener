@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"sync"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 )
@@ -14,6 +15,71 @@ type delegateShellWork struct {
 	jobID     string
 	cancel    context.CancelFunc
 	committed bool
+}
+
+// Each start keeps the generation that admitted it, even after its parent
+// binds the job manager to another generation.
+func (c *delegateTreeController) shellAdmission(owner delegateLease) shellAdmission {
+	if c == nil || owner.delegateID == "" {
+		return nil
+	}
+	return func(jobID string) (shellReceipt, error) {
+		token, err := c.BeginShellWork(owner)
+		if err != nil {
+			return nil, err
+		}
+		return &delegateShellReceipt{controller: c, token: token, jobID: jobID}, nil
+	}
+}
+
+type delegateShellReceipt struct {
+	mu         sync.Mutex
+	controller *delegateTreeController
+	token      delegateWorkToken
+	jobID      string
+	committed  bool
+	resolved   bool
+}
+
+func (receipt *delegateShellReceipt) commit(cancel context.CancelFunc) error {
+	receipt.mu.Lock()
+	defer receipt.mu.Unlock()
+	if receipt.resolved || receipt.committed {
+		return nil
+	}
+	cancelNow, err := receipt.controller.CommitShellWork(receipt.token, receipt.jobID, cancel)
+	if err != nil {
+		return err
+	}
+	receipt.committed = true
+	if cancelNow {
+		cancel()
+	}
+	return nil
+}
+
+func (receipt *delegateShellReceipt) abort() {
+	receipt.mu.Lock()
+	defer receipt.mu.Unlock()
+	if receipt.resolved || receipt.committed {
+		return
+	}
+	_ = receipt.controller.AbortShellWork(receipt.token)
+	receipt.resolved = true
+}
+
+func (receipt *delegateShellReceipt) finish() {
+	receipt.mu.Lock()
+	defer receipt.mu.Unlock()
+	if receipt.resolved {
+		return
+	}
+	if receipt.committed {
+		_, _ = receipt.controller.ReportShellFinished(receipt.token, receipt.jobID)
+	} else {
+		_ = receipt.controller.AbortShellWork(receipt.token)
+	}
+	receipt.resolved = true
 }
 
 func (c *delegateTreeController) BeginShellWork(owner delegateLease) (delegateWorkToken, error) {
