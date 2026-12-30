@@ -3,6 +3,7 @@ package agent
 import (
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
 )
@@ -44,7 +45,7 @@ func TestManagerWatchConsumesRotatedHistorySnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	watchID := res.(tool.StateResult).State.(jobWatchToolResult).WatchID
+	watchID := res.(tool.StateResult).State.(watch.ToolResult).WatchID
 	<-base.watches
 	jm := root.jobManager
 	if jm == nil {
@@ -125,7 +126,7 @@ func TestManagerWatchTruncatedHistoryEndsObservation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	watchID := res.(tool.StateResult).State.(jobWatchToolResult).WatchID
+	watchID := res.(tool.StateResult).State.(watch.ToolResult).WatchID
 	<-base.watches
 	jm := root.jobManager
 	if jm == nil {

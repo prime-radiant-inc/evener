@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -182,7 +183,7 @@ func TestDelegateResourceBootstrap_LegacyWatchFramesAreNotRestored(t *testing.T)
 					WatchID:                 "watch_" + target,
 					WatchTarget:             target,
 					ResolvedWatchedIdentity: target,
-					ResolvedSendTo:          runtimeMessageAliasCaller,
+					ResolvedSendTo:          watch.Caller,
 					WatchGeneration:         "wg_" + target,
 				},
 				DeliveryID:        deliveryID,

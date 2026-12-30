@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -382,7 +383,7 @@ func (s *Session) timerWatchIsLive(watchID string) bool {
 		return true
 	}
 	keySelf := watchKey{VisibleSessionID: jm.sessionID, Target: "self", Slot: watchID}
-	keyCaller := watchKey{VisibleSessionID: jm.sessionID, Target: runtimeMessageAliasCaller, Slot: watchID}
+	keyCaller := watchKey{VisibleSessionID: jm.sessionID, Target: watch.Caller, Slot: watchID}
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	return jm.watches[keySelf] != nil || jm.watches[keyCaller] != nil

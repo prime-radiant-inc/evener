@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -45,10 +46,10 @@ func newCallerSendWatchSession(t *testing.T, watchEvent string) *Session {
 	// self-generated kind) so driveWithWatchdog drives onSessionEvent ->
 	// recordWatchSendsAndKick -> token -> drain. This direct install mirrors exactly
 	// what configureWatch builds and installs for this shape.
-	installWatchBelowValidation(t, sess.jobManager, watchArgs{
+	installWatchBelowValidation(t, sess.jobManager, watch.Request{
 		Target: "caller",
 		Events: []string{watchEvent},
-		Send:   &watchSendArgs{To: "caller"},
+		Send:   &watch.Send{To: "caller"},
 	})
 	return sess
 }

@@ -26,6 +26,8 @@ import (
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
+
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/plugin"
@@ -1326,18 +1328,18 @@ func TestDelegateResourceSupervision_CompletionGateRecoversEveryCleanExit(t *tes
 				sub := root.subagents.get(fixture.childID)
 				jm := sub.sess.jobManager
 				receiver := root.ID()
-				installWatchBelowValidation(t, jm, watchArgs{
-					Target: runtimeMessageAliasCaller,
+				installWatchBelowValidation(t, jm, watch.Request{
+					Target: watch.Caller,
 					Events: []string{"error"},
-					Send:   &watchSendArgs{To: receiver},
+					Send:   &watch.Send{To: receiver},
 				})
-				key := watchKey{VisibleSessionID: jm.sessionID, Target: runtimeMessageAliasCaller, SendTo: receiver}
+				key := watchKey{VisibleSessionID: jm.sessionID, Target: watch.Caller, SendTo: receiver}
 				cfg := jm.watches[key]
 				state := jobstore.WatchSendState{
 					Key: jobstore.WatchSendKey{
 						VisibleSessionID:        jm.sessionID,
-						WatchTarget:             runtimeMessageAliasCaller,
-						ResolvedWatchedIdentity: runtimeMessageAliasCaller,
+						WatchTarget:             watch.Caller,
+						ResolvedWatchedIdentity: watch.Caller,
 						ResolvedSendTo:          receiver,
 						WatchGeneration:         cfg.generation,
 					},
@@ -5891,7 +5893,7 @@ func TestDelegateResourceSupervision_IdleStableDelegateTimerRoutesThroughLeasedA
 	// own manager, so its fire is the cadence's own work.
 	jm := sub.sess.jobManager
 	const timerNote = "timer-note-sentinel"
-	if _, err := jm.configureWatch(watchArgs{Operation: "create", Source: "self", Target: runtimeMessageAliasCaller, RepeatSeconds: 60, Note: timerNote}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: watch.Caller, RepeatSeconds: 60, Note: timerNote}); err != nil {
 		t.Fatalf("create the child's timer watch: %v", err)
 	}
 
@@ -6140,7 +6142,7 @@ func TestDelegateResourceSupervision_LiveWatchedCommandNoticeReachesTheFinalizin
 
 	// A watch on the delegate's OWN live background command, waiting for the
 	// readiness line the command prints from inside the park below.
-	if _, err := fixture.child.sess.jobManager.configureWatch(watchArgs{
+	if _, err := fixture.child.sess.jobManager.configureWatch(watch.Request{
 		Operation:   "create",
 		Target:      fixture.shellJobID,
 		OutputMatch: "server ready",

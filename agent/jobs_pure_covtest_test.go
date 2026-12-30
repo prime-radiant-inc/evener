@@ -334,62 +334,6 @@ func TestCovStableJobListItemMatches(t *testing.T) {
 	}
 }
 
-// TestCovFormatJobWatchList covers formatJobWatchList.
-func TestCovFormatJobWatchList(t *testing.T) {
-	t.Parallel()
-	// Empty watches.
-	if got := formatJobWatchList(jobWatchListToolResult{}); got != "no watches" {
-		t.Fatalf("empty = %q", got)
-	}
-
-	// Active watches.
-	out := jobWatchListToolResult{
-		Watches: []jobWatchInspectToolResult{
-			{WatchID: "w1", Watching: true, Source: "self"},
-			{WatchID: "w2", Watching: false, Source: "self", Condition: "output_match"},
-		},
-		RecentWatches: []jobWatchInspectToolResult{
-			{WatchID: "w3", EndReason: "cleared", Source: "self", Condition: "progress"},
-		},
-	}
-	got := formatJobWatchList(out)
-	if !strings.Contains(got, "w1") || !strings.Contains(got, "watching") || !strings.Contains(got, "pending") || !strings.Contains(got, "cleared") {
-		t.Fatalf("output missing expected parts: %q", got)
-	}
-}
-
-// TestCovFormatJobWatchEventFilter covers formatJobWatchEventFilter.
-func TestCovFormatJobWatchEventFilter(t *testing.T) {
-	t.Parallel()
-	// Nil filter.
-	if got := formatJobWatchEventFilter(nil); got != "" {
-		t.Fatalf("nil = %q", got)
-	}
-
-	// Empty filter.
-	if got := formatJobWatchEventFilter(&jobWatchToolEventFilter{}); got != "" {
-		t.Fatalf("empty = %q", got)
-	}
-
-	// ToolName only.
-	got := formatJobWatchEventFilter(&jobWatchToolEventFilter{ToolName: "exec"})
-	if !strings.Contains(got, "tool_name=exec") || !strings.HasPrefix(got, "where ") {
-		t.Fatalf("tool_name = %q", got)
-	}
-
-	// Status only.
-	got = formatJobWatchEventFilter(&jobWatchToolEventFilter{Status: "ok"})
-	if !strings.Contains(got, "status=ok") {
-		t.Fatalf("status = %q", got)
-	}
-
-	// Both.
-	got = formatJobWatchEventFilter(&jobWatchToolEventFilter{ToolName: "exec", Status: "ok"})
-	if !strings.Contains(got, "tool_name=exec") || !strings.Contains(got, "status=ok") {
-		t.Fatalf("both = %q", got)
-	}
-}
-
 // TestCovFormatJobStop covers formatJobStop.
 func TestCovFormatJobStop(t *testing.T) {
 	t.Parallel()

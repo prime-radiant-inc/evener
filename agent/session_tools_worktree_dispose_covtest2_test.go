@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // TestWatchesTargeting_SendMatch covers the cfg.send.To == id branch (lines 422-424).
@@ -12,7 +13,7 @@ func TestWatchesTargeting_SendMatch(t *testing.T) {
 	jm := &jobManager{
 		watches: map[watchKey]*watchConfig{
 			{Target: "job_1"}: {
-				send: &watchSendArgs{To: "dlg_target"},
+				send: &watch.Send{To: "dlg_target"},
 			},
 		},
 		terminalFlush: map[*watchConfig]bool{},
@@ -63,7 +64,7 @@ func TestWatchesTargeting_NoMatch(t *testing.T) {
 	jm := &jobManager{
 		watches: map[watchKey]*watchConfig{
 			{Target: "job_1"}: {
-				send: &watchSendArgs{To: "dlg_other"},
+				send: &watch.Send{To: "dlg_other"},
 				pending: map[jobstore.WatchSendKey]*jobstore.WatchSendState{
 					{ResolvedSendTo: "dlg_other"}: {},
 				},
@@ -122,7 +123,7 @@ func TestSubtreeWatchesTargeting_JobManagerMatch(t *testing.T) {
 	jm := &jobManager{
 		watches: map[watchKey]*watchConfig{
 			{Target: "job_1"}: {
-				send: &watchSendArgs{To: "dlg_target"},
+				send: &watch.Send{To: "dlg_target"},
 			},
 		},
 		terminalFlush: map[*watchConfig]bool{},
@@ -145,7 +146,7 @@ func TestWatchesTargeting_ReceiverMatch(t *testing.T) {
 	jm := &jobManager{
 		watches: map[watchKey]*watchConfig{
 			{Target: "job_1"}: {
-				send:               &watchSendArgs{To: stableWatchReceiverTarget},
+				send:               &watch.Send{To: watch.StableReceiverTarget},
 				receiverSessionID:  "child-session",
 				receiverDelegateID: "dlg_target",
 			},
@@ -165,7 +166,7 @@ func TestWatchesTargeting_ReceiverSessionMismatch(t *testing.T) {
 	jm := &jobManager{
 		watches: map[watchKey]*watchConfig{
 			{Target: "job_1"}: {
-				send:               &watchSendArgs{To: stableWatchReceiverTarget},
+				send:               &watch.Send{To: watch.StableReceiverTarget},
 				receiverSessionID:  "other-session",
 				receiverDelegateID: "dlg_target",
 			},
@@ -203,7 +204,7 @@ func TestSubtreeWatchesTargeting_ReceiverMatchInSubagent(t *testing.T) {
 	childJM := &jobManager{
 		watches: map[watchKey]*watchConfig{
 			{Target: "job_1"}: {
-				send:               &watchSendArgs{To: stableWatchReceiverTarget},
+				send:               &watch.Send{To: watch.StableReceiverTarget},
 				receiverSessionID:  "child-session",
 				receiverDelegateID: "dlg_target",
 			},

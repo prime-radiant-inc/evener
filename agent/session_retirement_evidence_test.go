@@ -25,6 +25,8 @@ import (
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
+
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
@@ -1825,7 +1827,7 @@ func TestRetirementWatchActiveRegistration(t *testing.T) {
 				root := newQueuePersistTestSession(t, t.TempDir())
 				defer root.Close()
 				c := retirementEvidenceController(t, root)
-				a := watchArgs{Target: "caller", Source: "self"}
+				a := watch.Request{Target: "caller", Source: "self"}
 				switch trigger {
 				case "event":
 					a.Events = []string{"communicate"}
@@ -2004,7 +2006,7 @@ func TestRetirementWatchFiredOneShot(t *testing.T) {
 			adapter := newFakeAdapter("openai", func(llm.Request) llm.Response { return agenttest.FinalResponse("timer acknowledged") })
 			root := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), clock: clk}), withAdapter(adapter))
 			c := retirementEvidenceController(t, root)
-			registered, err := root.jobManager.configureWatch(watchArgs{Target: "caller", Source: "self", AfterSeconds: 60, Note: "original-timer-note"})
+			registered, err := root.jobManager.configureWatch(watch.Request{Target: "caller", Source: "self", AfterSeconds: 60, Note: "original-timer-note"})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -2095,7 +2097,7 @@ func TestRetirementWatchTerminalPendingSend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	registered, err := jm.configureWatch(watchArgs{Target: rec.JobID, Source: rec.JobID, OutputMatch: "never-seen", Note: "original-send-message", Send: &watchSendArgs{To: "caller"}})
+	registered, err := jm.configureWatch(watch.Request{Target: rec.JobID, Source: rec.JobID, OutputMatch: "never-seen", Note: "original-send-message", Send: &watch.Send{To: "caller"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3287,7 +3289,7 @@ func TestRetirementSafetyColdJobWatchContent(t *testing.T) {
 	if child == nil || child.jobManager == nil {
 		t.Fatal("original idle runtime or its job manager missing")
 	}
-	registered, err := child.jobManager.configureWatch(watchArgs{Target: "caller", Source: "self", RepeatSeconds: 3600, Note: "original-cold-watch"})
+	registered, err := child.jobManager.configureWatch(watch.Request{Target: "caller", Source: "self", RepeatSeconds: 3600, Note: "original-cold-watch"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3604,7 +3606,7 @@ func TestRetirementWatchFiredRepeating(t *testing.T) {
 	)
 	root := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), clock: clk}), withAdapter(adapter))
 	c := retirementEvidenceController(t, root)
-	registered, err := root.jobManager.configureWatch(watchArgs{Target: "caller", Source: "self", RepeatSeconds: 60, Note: "repeating-timer-note"})
+	registered, err := root.jobManager.configureWatch(watch.Request{Target: "caller", Source: "self", RepeatSeconds: 60, Note: "repeating-timer-note"})
 	if err != nil {
 		t.Fatal(err)
 	}

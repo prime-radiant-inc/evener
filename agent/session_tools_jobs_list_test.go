@@ -13,6 +13,8 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
+
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -118,7 +120,7 @@ func TestJobListEnumeratesActiveWatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, s.jobManager, record.JobID) })
-	if _, err := s.jobManager.configureWatch(watchArgs{Target: record.JobID, OutputMatch: "ready"}); err != nil {
+	if _, err := s.jobManager.configureWatch(watch.Request{Target: record.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatal(err)
 	}
 	result := jobListState(t, s, nil)
@@ -134,7 +136,7 @@ func TestJobListWatchReflectsDeliveries(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	s.jobManager.enqueue = func(delivery.JobNotification) {}
-	installWatchBelowValidation(t, s.jobManager, watchArgs{Target: runtimeMessageAliasCaller, Events: []string{"communicate"}})
+	installWatchBelowValidation(t, s.jobManager, watch.Request{Target: watch.Caller, Events: []string{"communicate"}})
 	for range 3 {
 		onSessionEventKD(s.jobManager, events.EventCommunicate, nil)
 	}
@@ -165,7 +167,7 @@ func TestJobListSurfacesRecentWatches(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, s.jobManager, record.JobID) })
-	res, err := s.jobManager.configureWatch(watchArgs{Target: record.JobID, OutputMatch: "ready"})
+	res, err := s.jobManager.configureWatch(watch.Request{Target: record.JobID, OutputMatch: "ready"})
 	if err != nil {
 		t.Fatal(err)
 	}

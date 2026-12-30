@@ -1144,7 +1144,7 @@ The watch skips earlier events and [keys pending frames by
 session](../../agent/watch_fire.go). A later completion can
 replace one you haven't received yet.
 
-A [concrete shell source](../../agent/watch_config.go) rejects
+A [concrete shell source](../../agent/internal/supervision/watch/request.go) rejects
 `events`. Use `output_match` or `progress_interval_ms` for that
 job. A [Manager hub watch](#manager-observation-evidence)
 observes the session's replies and state changes. A direct
@@ -1231,7 +1231,7 @@ observer's final report with `next="send_and_end_turn"`.
 A wait on a running job uses
 `log_quietly_and_end_turn`. That note stays in the observer's history.
 
-A [communicate frame](../../agent/watch_frame.go) carries the message
+A [communicate frame](../../agent/internal/supervision/watch/frame.go) carries the message
 excerpt, `end_turn`, and the truncation flag. Treat `end_turn` as the
 sender's request. Only the Manager observation can tell you whether
 the terminal message won. A successful quiet yield produces no
@@ -1251,7 +1251,7 @@ Practical observer guidance for agents:
 - Send an update with `communicate` (`next="send_and_continue"`) only when the parent needs to know something or act: it reaches the parent and may wake it.
 - Report the observer result with `communicate` (`next="send_and_end_turn"`). That terminal communicate is the callback to the parent. The parent receives it as that observer delegate's ordinary terminal frame — a `<delegate-notification delegate_id="dlg_..." kind="report">` block carrying the result packet — which arms delegate attention and wakes the parent.
 - Name the event, the fields to read, the action to take, and when
-  to stop. A [tool frame](../../agent/watch_frame.go) can include
+  to stop. A [tool frame](../../agent/internal/supervision/watch/frame.go) can include
   `call_id`, arguments, status, and an output or error excerpt.
   [Stable delivery](../../agent/watch_send_rail.go) strips
   `delivery_id` lines. Look up delivery IDs with `evener doctor watches`

@@ -480,13 +480,6 @@ func (s *Session) runningDetachedProcessIDs() []string {
 	return ids
 }
 
-func stringArrayArg(args map[string]any, key string) ([]string, error) {
-	if args[key] == nil {
-		return nil, nil
-	}
-	return tool.StringListArg(args, key, func(s string) (string, error) { return s, nil })
-}
-
 func jobTypeArrayArg(args map[string]any, key string) ([]jobstore.JobType, error) {
 	return tool.StringListArg(args, key, func(s string) (jobstore.JobType, error) {
 		jobType := jobstore.JobType(s)

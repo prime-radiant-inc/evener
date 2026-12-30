@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // The next-fire instant is derived ONLY from data the daemon already holds: the
@@ -124,12 +125,12 @@ func TestWatchCadencesDeriveNextFireFromTheClockFireNotAnyDelivery(t *testing.T)
 	if err != nil {
 		t.Fatalf("createShell: %v", err)
 	}
-	res, err := jm.configureWatch(watchArgs{
+	res, err := jm.configureWatch(watch.Request{
 		Operation:          "create",
 		Source:             rec.JobID,
 		Target:             rec.JobID,
 		OutputMatch:        "ready",
-		ProgressIntervalMS: minWatchProgressIntervalMS,
+		ProgressIntervalMS: watch.MinProgressIntervalMS,
 	})
 	if err != nil {
 		t.Fatalf("configureWatch: %v", err)
@@ -174,7 +175,7 @@ func TestWatchCadencesDeriveNextFireFromTheClockFireNotAnyDelivery(t *testing.T)
 			got = cadence.DerivedNextFireAt
 		}
 	}
-	want := tick.Add(time.Duration(minWatchProgressIntervalMS) * time.Millisecond).Format(time.RFC3339Nano)
+	want := tick.Add(time.Duration(watch.MinProgressIntervalMS) * time.Millisecond).Format(time.RFC3339Nano)
 	if got != want {
 		t.Fatalf("progress derived next fire = %q, want %q (the tick at %v, not the match at %v)", got, want, tick, match)
 	}
@@ -282,5 +283,64 @@ func TestWatchRepeatingNextFireNeverAdvancesFromAnOlderClockFire(t *testing.T) {
 	want := fmtTime(created.Add(300 * time.Second))
 	if len(got) != 1 || got[0].DerivedNextFireAt != want {
 		t.Fatalf("derived next fire = %+v, want %q (the install instant, not the older fire)", got, want)
+	}
+}
+
+// TestJobManagerHasArmedWatch covers the armed-watch predicate over fixtures
+// seeded on a frozen-clock manager: an empty manager has nothing armed, a
+// repeating event watch and an armed timer both count, and each single
+// one-shot spent signal reads as not armed. Every row asserts through the
+// locking wrapper so the table also covers the lock discipline.
+func TestJobManagerHasArmedWatch(t *testing.T) {
+	t.Parallel()
+
+	t.Run("empty manager has no armed watch", func(t *testing.T) {
+		t.Parallel()
+		jm := newTestJM(t)
+		if jm.hasArmedWatch() {
+			t.Fatal("hasArmedWatch = true on an empty manager, want false")
+		}
+	})
+
+	t.Run("repeating event watch is armed", func(t *testing.T) {
+		t.Parallel()
+		jm := newTestJM(t)
+		if _, err := jm.configureWatch(watch.Request{Target: "*", Events: []string{"job.notification"}}); err != nil {
+			t.Fatalf("configureWatch: %v", err)
+		}
+		if !jm.hasArmedWatch() {
+			t.Fatal("hasArmedWatch = false with a repeating event watch, want true")
+		}
+	})
+
+	t.Run("armed timer is armed", func(t *testing.T) {
+		t.Parallel()
+		jm := newTestJM(t)
+		// The tool layer always sends Source: "self" with a timer; the manager's
+		// validation rejects a timer without it.
+		if _, err := jm.configureWatch(watch.Request{Target: watch.Caller, Source: "self", AfterSeconds: 3600}); err != nil {
+			t.Fatalf("configureWatch: %v", err)
+		}
+		if !jm.hasArmedWatch() {
+			t.Fatal("hasArmedWatch = false with an armed timer, want true")
+		}
+	})
+
+	oneShotSpent := map[string]*watchConfig{
+		"firedPendingEnd signal": {oneShot: true, firedPendingEnd: true},
+		"lastClockFire signal":   {oneShot: true, lastClockFire: time.Now()},
+		"deliveryTimes signal":   {oneShot: true, deliveryTimes: []time.Time{time.Now()}},
+	}
+	for name, cfg := range oneShotSpent {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			jm := newTestJM(t)
+			jm.mu.Lock()
+			jm.watches[watchKey{Target: "*"}] = cfg
+			jm.mu.Unlock()
+			if jm.hasArmedWatch() {
+				t.Fatalf("hasArmedWatch = true with a spent one-shot (%s), want false", name)
+			}
+		})
 	}
 }

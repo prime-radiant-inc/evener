@@ -25,6 +25,7 @@ import (
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
@@ -815,13 +816,13 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 
 		// 3. A 500-byte write_file call must preserve complete, valid JSON in the watch
 		// frame's arguments_json (using the 1,024-char watch bound, not the 256-byte evidence preview).
-		if _, err := sess.jobManager.configureWatch(watchArgs{
+		if _, err := sess.jobManager.configureWatch(watch.Request{
 			Operation:   "create",
 			Source:      "self",
 			Target:      "self",
 			Events:      []string{"assistant.tool"},
-			EventFilter: &watchEventFilter{ToolName: "write_file", Status: "ok"},
-			Send:        &watchSendArgs{To: "caller"},
+			EventFilter: &watch.EventFilter{ToolName: "write_file", Status: "ok"},
+			Send:        &watch.Send{To: "caller"},
 		}); err != nil {
 			t.Fatalf("configureWatch(write_file send): %v", err)
 		}

@@ -213,7 +213,7 @@ func (jm *jobManager) watchSendSnapshot(cfg *watchConfig, jobID, trigger string,
 		key:               watchKey{VisibleSessionID: jm.sessionID, Target: cfg.target, SendTo: sendTo, ReceiverSessionID: cfg.receiverSessionID, ReceiverDelegateID: cfg.receiverDelegateID},
 		generation:        cfg.generation,
 		updateSeq:         cfg.nextUpdateSeq,
-		send:              cloneWatchSendArgs(cfg.send),
+		send:              watch.CloneSend(cfg.send),
 		deliveryID:        deliveryID,
 		visibleSessionID:  jm.sessionID,
 		watchTarget:       cfg.target,
@@ -234,7 +234,7 @@ func (jm *jobManager) watchSendSnapshot(cfg *watchConfig, jobID, trigger string,
 // jm.mu. A session-target jobID (or an unknown job) has no job provenance and
 // returns nil.
 func jobProvenanceForWatch(jm *jobManager, jobID string) *provenance.Causal {
-	if jm == nil || jobID == "" || isWatchSessionTarget(jobID) {
+	if jm == nil || jobID == "" || watch.IsSessionTarget(jobID) {
 		return nil
 	}
 	jm.mu.Lock()
@@ -295,8 +295,8 @@ func (jm *jobManager) restoreWatchSendPending() error {
 		}
 		cfg := cfgs[cfgKey]
 		if cfg == nil {
-			sourcePublic := watchPublicSource(state.SourceDelegateID, key.WatchTarget)
-			if cfgKey.sourceDelegateID == "" && cfgKey.receiverSessionID != "" && key.WatchTarget == runtimeMessageAliasCaller {
+			sourcePublic := watch.PublicSource(state.SourceDelegateID, key.WatchTarget)
+			if cfgKey.sourceDelegateID == "" && cfgKey.receiverSessionID != "" && key.WatchTarget == watch.Caller {
 				sourcePublic = "parent"
 			}
 			cfg = &watchConfig{
@@ -305,7 +305,7 @@ func (jm *jobManager) restoreWatchSendPending() error {
 				receiverSessionID:  cfgKey.receiverSessionID,
 				receiverDelegateID: cfgKey.receiverDelegateID,
 				target:             key.WatchTarget,
-				send:               &watchSendArgs{To: key.ResolvedSendTo},
+				send:               &watch.Send{To: key.ResolvedSendTo},
 				generation:         key.WatchGeneration,
 				pending:            make(map[jobstore.WatchSendKey]*jobstore.WatchSendState),
 				sourceDelegateID:   cfgKey.sourceDelegateID,

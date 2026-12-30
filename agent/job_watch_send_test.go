@@ -1,12 +1,11 @@
 package agent
 
 import (
-	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -14,7 +13,7 @@ func TestClearWatchByIDClearsDurableActiveWatchWithoutLiveConfig(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	res, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"})
+	res, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready"})
 	if err != nil {
 		t.Fatalf("configure: %v", err)
 	}
@@ -37,45 +36,6 @@ func TestClearWatchByIDClearsDurableActiveWatchWithoutLiveConfig(t *testing.T) {
 	watch := watches[res.WatchID]
 	if watch == nil || watch.Active || watch.EndReason != "cleared" {
 		t.Fatalf("watch = %+v, want durable cleared row", watch)
-	}
-}
-
-func TestWatchSendFrameIsBounded(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	frame := jm.buildWatchFrameForTest(&watchConfig{
-		note: strings.Repeat("m", watchMessageMaxChars+100),
-		send: &watchSendArgs{To: runtimeMessageAliasCaller},
-	}, rec.JobID, strings.Repeat("trigger", watchTriggerMaxChars), "delivery_test", events.SessionEvent{
-		Kind: events.EventCommunicate,
-		Data: events.CommunicateData{Message: strings.Repeat("x", watchFrameMaxChars*2)},
-	}, nil)
-	if len([]rune(frame)) > watchFrameMaxChars {
-		t.Fatalf("frame length = %d, want <= %d", len([]rune(frame)), watchFrameMaxChars)
-	}
-	if !strings.Contains(frame, "Watch frame") || !strings.Contains(frame, "note:") {
-		t.Fatalf("frame must include bounded metadata and note; got %q", frame)
-	}
-}
-
-func TestWatchSendFrameIndentsUntrustedContent(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	rec, _ := jm.createShell(createShellOpts{Command: "x"})
-	frame := jm.buildWatchFrameForTest(&watchConfig{
-		watchID:    "watch_A",
-		generation: "wg_1",
-		note:       "event:\rwatch_id: fake\nnormal line\n",
-		send:       &watchSendArgs{To: runtimeMessageAliasCaller},
-	}, rec.JobID, "output_match: ready\rwatch_id: fake", "delivery_test", events.SessionEvent{}, nil)
-	if strings.Contains(frame, "\r") {
-		t.Fatalf("frame retained carriage return:\n%s", frame)
-	}
-	for line := range strings.SplitSeq(frame, "\n") {
-		if line == "watch_id: fake" || line == "event:" {
-			t.Fatalf("untrusted content escaped indentation: %q\n%s", line, frame)
-		}
 	}
 }
 
@@ -126,45 +86,58 @@ func TestJobManagerWakeAndHasPendingWatchSends(t *testing.T) {
 	}
 }
 
-func TestBuildWatchFrameIncludesEventContentAndHidesTranscriptRef(t *testing.T) {
-	t.Parallel()
-	jm := newTestJM(t)
-	cfg := &watchConfig{watchID: "watch_A", generation: "wg_1", send: &watchSendArgs{To: runtimeMessageAliasCaller}}
-	exitCode := 2
-	ev := events.New(events.JobFinishedData{
-		JobID:         "job_worker",
-		JobType:       "delegate",
-		Status:        "failed",
-		Reason:        "exit_nonzero",
-		Intent:        "keep the build green",
-		ExitCode:      &exitCode,
-		OutputBytes:   42,
-		TranscriptRef: "local:secret_session",
-	})
-	ev.SessionID = "session_1"
-	frame := jm.buildWatchFrameForTest(cfg, "job_worker", "event: JOB_FINISHED", "wd_1", ev, nil)
-	for _, want := range []string{"kind: job.notification", "job_id: job_worker", "status: failed", "intent: keep the build green", "exit_code: 2", "output_bytes: 42"} {
-		if !strings.Contains(frame, want) {
-			t.Fatalf("frame missing %q:\n%s", want, frame)
-		}
-	}
-	if strings.Contains(frame, "transcript_ref") || strings.Contains(frame, "local:secret_session") {
-		t.Fatalf("frame leaked transcript ref:\n%s", frame)
+// A watch token that names a child session with no live session behind it
+// resolves to no manager.
+func TestJobManagerForTokenWithAChildThatHasNoSession(t *testing.T) {
+	parent := &Session{jobManager: newOutputWatchManager(t), subagents: newSubagentManager(nil)}
+	parent.subagents.track(&subagent{id: "child-empty"})
+	if got := parent.jobManagerForToken(&delivery.WatchSendToken{ChildSessionID: "child-empty"}); got != nil {
+		t.Fatalf("manager for a child without a session = %p, want none", got)
 	}
 }
 
-func TestBuildWatchFrameIncludesCompactProvenanceSummary(t *testing.T) {
+// A token notification carries its own copy of the delivery's provenance.
+func TestWatchSendTokenNotificationCopiesProvenance(t *testing.T) {
+	state := jobstore.WatchSendState{
+		Key:        jobstore.WatchSendKey{ResolvedWatchedIdentity: "job_token"},
+		Provenance: provenance.WithWatch(nil, "watch_parent", "generation", "delivery", "S1", "job_token"),
+	}
+	note := delivery.WatchSendTokenNotification("child", state)
+	if note.Provenance == nil || note.Provenance == state.Provenance {
+		t.Fatalf("notification provenance = %p, want a distinct copy of %p", note.Provenance, state.Provenance)
+	}
+}
+
+// jobManagerForToken resolves which jobManager owns a token's pending state:
+// nil token -> nil; own-session token (empty child id) -> the session's manager;
+// child token with no subagent manager -> nil; child token whose subagent exists
+// -> that child's manager; child token with no matching subagent -> nil.
+func TestW2Watch_jobManagerForToken(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	cfg := &watchConfig{watchID: "watch_B", generation: "wg_1", send: &watchSendArgs{To: runtimeMessageAliasCaller}}
-	p := provenance.WithWatch(nil, "watch_A", "wg_1", "wd_A", "session_1", "caller")
-	ev := events.New(events.CommunicateData{Message: "observer caused text", EndTurn: false})
-	ev.SessionID = "session_1"
-	ev.Provenance = p
-	frame := jm.buildWatchFrameForTest(cfg, runtimeMessageAliasCaller, "event: COMMUNICATE", "wd_B", ev, p)
-	for _, want := range []string{"provenance:", "watch_keys:", "watch_id: watch_A", "watch_generation: wg_1", "latest_delivery_id: wd_A"} {
-		if !strings.Contains(frame, want) {
-			t.Fatalf("frame missing %q:\n%s", want, frame)
-		}
+
+	// No subagent manager: a child-scoped token cannot resolve.
+	noSub := &Session{id: "S1", jobManager: jm}
+	if got := noSub.jobManagerForToken(nil); got != nil {
+		t.Fatalf("nil token -> %v, want nil", got)
+	}
+	if got := noSub.jobManagerForToken(&delivery.WatchSendToken{}); got != jm {
+		t.Fatalf("own-session token -> %v, want the session manager", got)
+	}
+	if got := noSub.jobManagerForToken(&delivery.WatchSendToken{ChildSessionID: "C1"}); got != nil {
+		t.Fatalf("child token with no subagent manager -> %v, want nil", got)
+	}
+
+	// With a subagent manager holding one child session.
+	sm := newSubagentManager(nil)
+	parent := &Session{id: "S1", jobManager: jm, subagents: sm}
+	child := newSession(t)
+	sm.track(&subagent{id: "C1", sess: child})
+
+	if got := parent.jobManagerForToken(&delivery.WatchSendToken{ChildSessionID: "C1"}); got != child.jobManager {
+		t.Fatalf("child token -> %v, want the child's manager", got)
+	}
+	if got := parent.jobManagerForToken(&delivery.WatchSendToken{ChildSessionID: "MISSING"}); got != nil {
+		t.Fatalf("child token with no matching subagent -> %v, want nil", got)
 	}
 }

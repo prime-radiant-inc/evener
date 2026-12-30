@@ -766,14 +766,14 @@ func (jm *jobManager) rehydrateHistoricalWatchesFromLog() error {
 	defer jm.mu.Unlock()
 	for _, rec := range ended {
 		target := rec.Target
-		if target == runtimeMessageAliasCaller || target == "caller" {
+		if target == watch.Caller || target == "caller" {
 			target = "self"
 		}
 		source := rec.Source
 		if source == "" {
-			source = watchPublicSource(source, target)
+			source = watch.PublicSource(source, target)
 		}
-		if source == runtimeMessageAliasCaller || source == "caller" {
+		if source == watch.Caller || source == "caller" {
 			source = "self"
 		}
 		endedAt := rec.EndedAt

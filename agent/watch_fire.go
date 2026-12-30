@@ -10,8 +10,8 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
-	"primeradiant.com/evener/agent/schema"
 )
 
 func (jm *jobManager) onSessionEvent(ev events.SessionEvent) {
@@ -51,16 +51,16 @@ func (jm *jobManager) evaluateWatchesLocked(ev events.SessionEvent) (notificatio
 		if cfg.receiverSessionID != "" && ev.SessionID == cfg.receiverSessionID {
 			continue
 		}
-		dec := evaluateWatchEvent(cfg.eventSnapshot(isActiveWatchTargetLocked(jm, cfg.target)), ev)
-		cfg.eventCount = dec.eventCount
-		if !dec.matched {
+		dec := watch.EvaluateEvent(cfg.eventSnapshot(isActiveWatchTargetLocked(jm, cfg.target)), ev)
+		cfg.eventCount = dec.EventCount
+		if !dec.Matched {
 			continue
 		}
 		cfg.conditionFires++
-		if dec.send {
-			deliveries = append(deliveries, jm.conditionFireSendLocked(jm.watchSendSnapshot(cfg, dec.watchedIdentity, fmt.Sprintf("event: %s", kind), ev).withSelfInfluence(jm.classifySelfInfluenceLocked(cfg, ev.Provenance))))
+		if dec.Send {
+			deliveries = append(deliveries, jm.conditionFireSendLocked(jm.watchSendSnapshot(cfg, dec.WatchedIdentity, fmt.Sprintf("event: %s", kind), ev).withSelfInfluence(jm.classifySelfInfluenceLocked(cfg, ev.Provenance))))
 		} else {
-			n, fired := jm.conditionFireNotificationLocked(cfg, dec.notifyJobID, fmt.Sprintf("event: %s", kind), ev.Provenance)
+			n, fired := jm.conditionFireNotificationLocked(cfg, dec.NotifyJobID, fmt.Sprintf("event: %s", kind), ev.Provenance)
 			if !fired {
 				notifications = append(notifications, n...)
 				continue
@@ -68,7 +68,7 @@ func (jm *jobManager) evaluateWatchesLocked(ev events.SessionEvent) (notificatio
 			// A self/parent-target job.notification watch must deliver the
 			// concrete completed job's own identity (kata 673k), not the thin
 			// generic watch shape watchNotificationFromWatch builds by default —
-			// even though dec.notifyJobID is "" for a session-target watch (the
+			// even though dec.NotifyJobID is "" for a session-target watch (the
 			// send-coalescing key deliberately stays target-shaped; only the
 			// notify-branch frame identity is fixed here).
 			if data, ok := jobFinishedEventData(ev.Data); ok && data.JobID != "" {
@@ -99,110 +99,24 @@ func (jm *jobManager) finishWatchEvaluation(ctx context.Context, notifications [
 	}
 }
 
-// watchEventSnapshot is a read-only copy of the per-watch fields that decide
-// whether a session event fires a watch, taken under jm.mu so evaluateWatchEvent
-// can run as a pure function of (snapshot, event). eventKinds is aliased, not
-// deep-copied — the evaluator only reads it.
-type watchEventSnapshot struct {
-	target         string
-	targetActive   bool
-	wildcardEvents bool
-	eventKinds     map[events.EventKind]bool
-	eventFilter    *watchEventFilter
-	watchID        string
-	generation     string
-	triggerKind    events.EventKind
-	triggerEvery   int
-	eventCount     int
-	hasSend        bool
-	sendTo         string
-}
-
-func (cfg *watchConfig) eventSnapshot(targetActive bool) watchEventSnapshot {
-	snap := watchEventSnapshot{
-		target:         cfg.target,
-		targetActive:   targetActive,
-		wildcardEvents: cfg.wildcardEvents,
-		eventKinds:     cfg.eventKinds,
-		eventFilter:    cfg.eventFilter,
-		watchID:        cfg.watchID,
-		generation:     cfg.generation,
-		triggerKind:    cfg.triggerKind,
-		triggerEvery:   cfg.triggerEvery,
-		eventCount:     cfg.eventCount,
+func (cfg *watchConfig) eventSnapshot(targetActive bool) watch.EventSnapshot {
+	snap := watch.EventSnapshot{
+		Target:         cfg.target,
+		TargetActive:   targetActive,
+		WildcardEvents: cfg.wildcardEvents,
+		EventKinds:     cfg.eventKinds,
+		EventFilter:    cfg.eventFilter,
+		WatchID:        cfg.watchID,
+		Generation:     cfg.generation,
+		TriggerKind:    cfg.triggerKind,
+		TriggerEvery:   cfg.triggerEvery,
+		EventCount:     cfg.eventCount,
 	}
 	if cfg.send != nil {
-		snap.hasSend = true
-		snap.sendTo = cfg.send.To
+		snap.HasSend = true
+		snap.SendTo = cfg.send.To
 	}
 	return snap
-}
-
-// watchEventDecision is what evaluateWatchEvent returns for one watch: whether it
-// fires, how it routes, and the throttle counter the wrapper must store back.
-// eventCount is always the post-evaluation counter (unchanged when this watch has
-// no every-Nth throttle for the event kind), so the wrapper can assign it
-// unconditionally.
-type watchEventDecision struct {
-	matched         bool
-	send            bool
-	watchedIdentity string
-	notifyJobID     string
-	eventCount      int
-}
-
-// evaluateWatchEvent is the pure decision core lifted out of onSessionEvent: it
-// applies the target/kind/target-match/filter/throttle gates to a snapshot and
-// reports the routing decision plus the advanced throttle counter. Self-influence
-// (the event carrying this watch's own provenance key) does NOT gate matching —
-// under the inform+breaker policy the echo is delivered and classified at the
-// observation site; the runaway fuse in recordWatchSend bounds the loop.
-// It locks nothing, mutates nothing, and emits nothing; the caller performs the
-// effects (snapshot deliveries, notifications, over-budget clears).
-func evaluateWatchEvent(snap watchEventSnapshot, ev events.SessionEvent) watchEventDecision {
-	kind := ev.Kind
-	data := ev.Data
-	miss := watchEventDecision{eventCount: snap.eventCount}
-	if !snap.targetActive {
-		return miss
-	}
-	if kind == events.EventToolCallEnd {
-		if call, ok := data.(events.ToolCallEndData); ok && call.Error == "" && schema.IsQuietCommunicateState(call.ToolState) {
-			return miss
-		}
-	}
-	if snap.wildcardEvents {
-		if !isSupportedWatchEventKind(kind) {
-			return miss
-		}
-	} else if !snap.eventKinds[kind] {
-		return miss
-	}
-	if !watchEventMatchesTarget(snap.target, data) {
-		return miss
-	}
-	if !watchEventFilterMatches(snap.eventFilter, ev) {
-		return miss
-	}
-	eventCount := snap.eventCount
-	if snap.triggerEvery > 0 && snap.triggerKind == kind {
-		eventCount++
-		if eventCount%snap.triggerEvery != 0 {
-			return watchEventDecision{eventCount: eventCount}
-		}
-	}
-	watchedIdentity := watchEventWatchedIdentity(snap.target, data)
-	if snap.hasSend {
-		if snap.sendTo == runtimeMessageAliasWatched && isWatchSessionTarget(watchedIdentity) {
-			return watchEventDecision{eventCount: eventCount}
-		}
-		return watchEventDecision{matched: true, send: true, watchedIdentity: watchedIdentity, eventCount: eventCount}
-	}
-	notifyJobID := watchedIdentity
-	if isWatchSessionTarget(notifyJobID) {
-		notifyJobID = ""
-	}
-	return watchEventDecision{matched: true, watchedIdentity: watchedIdentity, notifyJobID: notifyJobID, eventCount: eventCount}
 }
 
 // selfInfluence is the breaker's read of an incoming triggering provenance for
@@ -484,69 +398,8 @@ func selfInfluenceNotice(self bool, gradientDepth int, truncated bool) string {
 	}
 }
 
-func watchEventFilterMatches(filter *watchEventFilter, ev events.SessionEvent) bool {
-	if filter == nil {
-		return true
-	}
-	if ev.Kind != events.EventToolCallEnd {
-		return false
-	}
-	var data events.ToolCallEndData
-	switch d := ev.Data.(type) {
-	case events.ToolCallEndData:
-		data = d
-	default:
-		return false
-	}
-	if filter.ToolName != "" && data.ToolName != filter.ToolName {
-		return false
-	}
-	if filter.Status != "" && toolCallStatus(data) != filter.Status {
-		return false
-	}
-	return true
-}
-
-func toolCallStatus(data events.ToolCallEndData) string {
-	if data.Error != "" {
-		return "error"
-	}
-	return "ok"
-}
-
-func watchEventWatchedIdentity(target string, data events.EventData) string {
-	if !isWatchSessionTarget(target) {
-		return target
-	}
-	if target != "*" {
-		return target
-	}
-	switch d := data.(type) {
-	case events.JobStartedData:
-		return d.JobID
-	case events.JobFinishedData:
-		return d.JobID
-	default:
-		return target
-	}
-}
-
-func watchEventMatchesTarget(target string, data events.EventData) bool {
-	if isWatchSessionTarget(target) {
-		return true
-	}
-	switch d := data.(type) {
-	case events.JobStartedData:
-		return d.JobID == target
-	case events.JobFinishedData:
-		return d.JobID == target
-	default:
-		return true
-	}
-}
-
 func isActiveWatchTargetLocked(jm *jobManager, target string) bool {
-	if isWatchSessionTarget(target) {
+	if watch.IsSessionTarget(target) {
 		return true
 	}
 	return isWatchableConcreteJobLocked(jm.running[target])
@@ -726,7 +579,7 @@ func (jm *jobManager) fireAttachScan(cfg *watchConfig, jobID string, data []byte
 // terminalFlush via rememberDetachedPendingLocked — exactly how
 // expireJobWatchesLocked parks a terminal output_match send — so drains, restore,
 // and pendingWatchSendDeliveries can see and settle it.
-func (jm *jobManager) runTerminalCatchup(a watchArgs, key watchKey, status jobstore.Status, terminalReason string) (watchResult, error) {
+func (jm *jobManager) runTerminalCatchup(a watch.Request, key watchKey, status jobstore.Status, terminalReason string) (watch.Result, error) {
 	// Build the one-shot detached config up front: it validates and compiles
 	// output_match into its matcher (wrapping a bad pattern as
 	// "invalid_request: output_match:"), and the send branch reuses it to carry
@@ -734,10 +587,10 @@ func (jm *jobManager) runTerminalCatchup(a watchArgs, key watchKey, status jobst
 	// The scan reuses the config's own matcher so output_match compiles once.
 	cfg, err := newWatchConfig(a, jm.now(), key.Slot)
 	if err != nil {
-		return watchResult{}, err
+		return watch.Result{}, err
 	}
 
-	result := watchResult{WatchID: cfg.watchID, Source: cfg.sourcePublic, Target: key.Target, Watching: false, TerminalCatchup: true, Status: string(status), Reason: terminalReason}
+	result := watch.Result{WatchID: cfg.watchID, Source: cfg.sourcePublic, Target: key.Target, Watching: false, TerminalCatchup: true, Status: string(status), Reason: terminalReason}
 
 	var last string
 	var matched bool
@@ -745,7 +598,7 @@ func (jm *jobManager) runTerminalCatchup(a watchArgs, key watchKey, status jobst
 		// maxJobOutputRetentionBytes caps retention, so it doubles as the scan budget.
 		data, _, _, err := jm.readOutput(key.Target, maxJobOutputRetentionBytes)
 		if err != nil {
-			return watchResult{}, err
+			return watch.Result{}, err
 		}
 		last, matched = cfg.outputMatcher.ScanRetained([]byte(data))
 	}
@@ -755,7 +608,7 @@ func (jm *jobManager) runTerminalCatchup(a watchArgs, key watchKey, status jobst
 			watchClearedEvent(jm, cfg, "completed", cfg.deliveries),
 		}
 		if err := jm.appendWatchRegistryEvents(registryEvents); err != nil {
-			return watchResult{}, err
+			return watch.Result{}, err
 		}
 		jm.mu.Lock()
 		jm.recordWatchEndedLocked(key, cfg, "completed")
@@ -775,7 +628,7 @@ func (jm *jobManager) runTerminalCatchup(a watchArgs, key watchKey, status jobst
 	if a.Send == nil {
 		deliveryID := jobstore.NewWatchSendDeliveryID()
 		target := cfg.target
-		if target == runtimeMessageAliasCaller {
+		if target == watch.Caller {
 			target = "self"
 		}
 		sendKey := jobstore.WatchSendKey{
@@ -813,7 +666,7 @@ func (jm *jobManager) runTerminalCatchup(a watchArgs, key watchKey, status jobst
 	}
 	registryEvents = append(registryEvents, watchClearedEvent(jm, cfg, "completed", cfg.deliveries))
 	if err := jm.appendWatchRegistryEvents(registryEvents); err != nil {
-		return watchResult{}, err
+		return watch.Result{}, err
 	}
 	jm.mu.Lock()
 	jm.recordWatchEndedLocked(key, cfg, "completed")

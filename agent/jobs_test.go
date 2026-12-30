@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // Shrink the graceful-shutdown grace so tests whose jobs never naturally
@@ -641,10 +642,10 @@ func TestJobManagerCloseContinuesAfterWatchSendCleanupFailure(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	if _, err := jm.configureWatch(watchArgs{
+	if _, err := jm.configureWatch(watch.Request{
 		Target:      rec.JobID,
 		OutputMatch: "ready",
-		Send:        &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:        &watch.Send{To: watch.Caller},
 	}); err != nil {
 		t.Fatalf("configure watch: %v", err)
 	}
@@ -652,7 +653,7 @@ func TestJobManagerCloseContinuesAfterWatchSendCleanupFailure(t *testing.T) {
 		VisibleSessionID:        jm.sessionID,
 		WatchTarget:             rec.JobID,
 		ResolvedWatchedIdentity: rec.JobID,
-		ResolvedSendTo:          runtimeMessageAliasCaller,
+		ResolvedSendTo:          watch.Caller,
 	}
 	jm.mu.Lock()
 	var cfg *watchConfig

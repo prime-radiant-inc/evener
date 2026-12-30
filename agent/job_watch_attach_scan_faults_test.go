@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // storeEventKinds returns the kinds of every event journaled in jm's store.
@@ -55,7 +55,7 @@ func TestOutputMatchWatchOnJobWithUnreadableOutputInstallsAndWarns(t *testing.T)
 		t.Fatal(err)
 	}
 
-	res, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "hit"})
+	res, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "hit"})
 	if err != nil {
 		t.Fatalf("configureWatch: %v, want the watch installed despite the unreadable output", err)
 	}
@@ -77,12 +77,12 @@ func TestTerminalCatchupFaultRegistersNoWatchAndNotifiesNoOne(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
 		name string
-		args func(jobID string) watchArgs
+		args func(jobID string) watch.Request
 		is   error
 		code string
 	}{
-		{"retained output is gone", func(jobID string) watchArgs { return watchArgs{Target: jobID, OutputMatch: "hit"} }, fs.ErrNotExist, ""},
-		{"invalid output_match pattern", func(jobID string) watchArgs { return watchArgs{Target: jobID, OutputMatch: "["} }, nil, "invalid_request:"},
+		{"retained output is gone", func(jobID string) watch.Request { return watch.Request{Target: jobID, OutputMatch: "hit"} }, fs.ErrNotExist, ""},
+		{"invalid output_match pattern", func(jobID string) watch.Request { return watch.Request{Target: jobID, OutputMatch: "["} }, nil, "invalid_request:"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -153,46 +153,6 @@ func TestCompleteExpiredJobWatchesLeavesAReplacementInstalled(t *testing.T) {
 	}
 }
 
-// A send-to-watched watch never reports the session's own events back to the
-// session it watches, but it does report a concrete job it watches.
-func TestEvaluateWatchEventSendToWatchedSkipsSessionTargets(t *testing.T) {
-	t.Parallel()
-	errorKinds := map[events.EventKind]bool{events.EventError: true}
-	cases := []struct {
-		name        string
-		snap        watchEventSnapshot
-		ev          events.SessionEvent
-		wantMatched bool
-		wantSend    bool
-	}{
-		{
-			name: "session target sent to the watched session",
-			snap: watchEventSnapshot{target: runtimeMessageAliasCaller, targetActive: true, eventKinds: errorKinds, hasSend: true, sendTo: runtimeMessageAliasWatched},
-			ev:   events.SessionEvent{Kind: events.EventError},
-		},
-		{
-			name:        "session target sent to the caller",
-			snap:        watchEventSnapshot{target: runtimeMessageAliasCaller, targetActive: true, eventKinds: errorKinds, hasSend: true, sendTo: runtimeMessageAliasCaller},
-			ev:          events.SessionEvent{Kind: events.EventError},
-			wantMatched: true, wantSend: true,
-		},
-		{
-			name:        "concrete job sent to the watched identity",
-			snap:        watchEventSnapshot{target: "job_x", targetActive: true, eventKinds: map[events.EventKind]bool{events.EventJobFinished: true}, hasSend: true, sendTo: runtimeMessageAliasWatched},
-			ev:          events.SessionEvent{Kind: events.EventJobFinished, Data: events.JobFinishedData{JobID: "job_x"}},
-			wantMatched: true, wantSend: true,
-		},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if got := evaluateWatchEvent(tc.snap, tc.ev); got.matched != tc.wantMatched || got.send != tc.wantSend {
-				t.Fatalf("decision = %+v, want matched=%v send=%v", got, tc.wantMatched, tc.wantSend)
-			}
-		})
-	}
-}
-
 // A send watch whose attach scan finds the pattern already printed counts that
 // as the watch's fire: it stays installed, and it no longer reads as a watch
 // that has yet to see its condition.
@@ -209,7 +169,7 @@ func TestAttachScanSendFireCountsAsAFireAndKeepsTheWatchLive(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready", Send: &watchSendArgs{To: runtimeMessageAliasCaller}})
+	res, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "ready", Send: &watch.Send{To: watch.Caller}})
 	if err != nil {
 		t.Fatal(err)
 	}

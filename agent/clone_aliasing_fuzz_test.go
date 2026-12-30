@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/fuzz/aliascheck"
 )
 
@@ -61,14 +62,14 @@ func FuzzAgentClonesShareNoMutableState(f *testing.F) {
 				return v, cloneDelegateTerminalPacket(v)
 			}},
 			{name: "watch event filter", run: func(d int) (any, any) {
-				var v watchEventFilter
+				var v watch.EventFilter
 				aliascheck.Populate(reflect.ValueOf(&v).Elem(), d)
-				return v, *cloneWatchEventFilter(&v)
+				return v, *watch.CloneEventFilter(&v)
 			}},
 			{name: "watch send args", run: func(d int) (any, any) {
-				var v watchSendArgs
+				var v watch.Send
 				aliascheck.Populate(reflect.ValueOf(&v).Elem(), d)
-				return v, *cloneWatchSendArgs(&v)
+				return v, *watch.CloneSend(&v)
 			}},
 			{name: "client mutation snapshot", normalizes: true, run: func(d int) (any, any) {
 				// mutationstore.CloneInput rebuilds with make(len), turning a nil

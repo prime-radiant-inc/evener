@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
@@ -1562,7 +1563,7 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 	if jm == nil {
 		t.Fatal("session has no job manager; this test would prove nothing")
 	}
-	if _, err := jm.configureWatch(watchArgs{Target: "*", Events: []string{"*"}}); err != nil {
+	if _, err := jm.configureWatch(watch.Request{Target: "*", Events: []string{"*"}}); err != nil {
 		t.Fatalf("configureWatch: %v", err)
 	}
 	jm.mu.Lock()

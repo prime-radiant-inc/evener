@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/internal/testwait"
 )
@@ -42,7 +43,7 @@ func recvNotification(t *testing.T, got chan delivery.JobNotification) delivery.
 func TestRepeatTimer_FiresEveryIntervalWithNote(t *testing.T) {
 	t.Parallel()
 	jm, clk, got := newTimerTestJM(t)
-	res, err := jm.configureWatch(watchArgs{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 60, Note: "check the deploy"})
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 60, Note: "check the deploy"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +69,7 @@ func TestRepeatTimer_FiresEveryIntervalWithNote(t *testing.T) {
 func TestOneShotTimer_FiresOnceAndEndsWithReasonFired(t *testing.T) {
 	t.Parallel()
 	jm, clk, got := newTimerTestJM(t)
-	res, err := jm.configureWatch(watchArgs{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 600, Note: "job_x should be done"})
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 600, Note: "job_x should be done"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,7 +106,7 @@ func TestOneShotTimer_FiresOnceAndEndsWithReasonFired(t *testing.T) {
 func TestOneShotTimer_ClearBeforeDeadlineLeavesNoTimer(t *testing.T) {
 	t.Parallel()
 	jm, clk, got := newTimerTestJM(t)
-	res, err := jm.configureWatch(watchArgs{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 60})
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 60})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +125,7 @@ func TestOneShotTimer_ClearBeforeDeadlineLeavesNoTimer(t *testing.T) {
 func TestPeriodicTicks_NeverEndTheWatch(t *testing.T) {
 	t.Parallel()
 	jm, clk, got := newTimerTestJM(t)
-	res, err := jm.configureWatch(watchArgs{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 60})
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", RepeatSeconds: 60})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,7 +192,7 @@ func TestOneShotTimer_FailedTeardownWarnsThroughTheSession(t *testing.T) {
 		warnings = append(warnings, w)
 		mu.Unlock()
 	}
-	res, err := jm.configureWatch(watchArgs{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 60})
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 60})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +231,7 @@ func TestOneShotTimer_FailedTeardownWarnsThroughTheSession(t *testing.T) {
 func TestOneShotTimer_FailedTeardownRetriesOnTheNextTick(t *testing.T) {
 	t.Parallel()
 	jm, clk, got := newTimerTestJM(t)
-	res, err := jm.configureWatch(watchArgs{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 60})
+	res, err := jm.configureWatch(watch.Request{Operation: "create", Source: "self", Target: "caller", AfterSeconds: 60})
 	if err != nil {
 		t.Fatal(err)
 	}

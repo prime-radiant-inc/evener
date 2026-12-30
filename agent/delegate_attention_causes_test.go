@@ -9,12 +9,12 @@ import (
 	"testing"
 
 	"github.com/spf13/afero"
-
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
@@ -186,7 +186,7 @@ func TestDelegateParentPingPongIsMarkedAndStoppedByTheRunawayGuard(t *testing.T)
 	parent := newTestJM(t)
 	const delegateSession = "child-session"
 	var toDelegate []delivery.JobNotification
-	res, err := parent.configureWatch(watchArgs{
+	res, err := parent.configureWatch(watch.Request{
 		Target: "*", Events: []string{"communicate"}, ReceiverSessionID: delegateSession,
 		ReceiverNotify: func(n delivery.JobNotification) { toDelegate = append(toDelegate, n) },
 	})
@@ -234,7 +234,7 @@ func TestCrossSessionWatchIgnoresItsReceiversOwnEvents(t *testing.T) {
 	jm := newTestJM(t)
 	const receiver = "receiver-session"
 	var woke []delivery.JobNotification
-	if _, err := jm.configureWatch(watchArgs{
+	if _, err := jm.configureWatch(watch.Request{
 		Target: "*", Events: []string{"communicate"}, ReceiverSessionID: receiver,
 		ReceiverNotify: func(n delivery.JobNotification) { woke = append(woke, n) },
 	}); err != nil {
@@ -255,10 +255,10 @@ func TestCrossSessionWatchIgnoresItsReceiversOwnEvents(t *testing.T) {
 func TestSendWatchFrameMarksAnEventCausedByTheWatchersOwnMessage(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	installWatchBelowValidation(t, jm, watchArgs{
-		Target: runtimeMessageAliasCaller,
+	installWatchBelowValidation(t, jm, watch.Request{
+		Target: watch.Caller,
 		Events: []string{"communicate"},
-		Send:   &watchSendArgs{To: runtimeMessageAliasCaller},
+		Send:   &watch.Send{To: watch.Caller},
 	})
 	cause := provenance.WithMessage(nil, jm.sessionID, "delegate:dlg_x/update/1")
 	jm.onSessionEvent(events.SessionEvent{Kind: events.EventCommunicate, SessionID: jm.sessionID, Data: events.CommunicateData{Message: "reply"}, Provenance: cause})
@@ -396,8 +396,8 @@ func TestTerminalReportsCarryTheParentLoopToTheRunawayGuard(t *testing.T) {
 		depth        int
 	}
 	var fires []frameFire
-	var res watchResult
-	res, err := root.jobManager.configureWatch(watchArgs{
+	var res watch.Result
+	res, err := root.jobManager.configureWatch(watch.Request{
 		Target:            "*",
 		Events:            []string{"communicate"},
 		ReceiverSessionID: fixture.childID,

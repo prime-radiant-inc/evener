@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 func crashJobManager(t *testing.T, jm *jobManager) {
@@ -48,7 +49,7 @@ func TestRestartEndsWatchesRuntimeLostBeforeReconcileCanSeeThem(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create shell: %v", err)
 	}
-	installed, err := original.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "(FAIL|ok  |PASS)"})
+	installed, err := original.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "(FAIL|ok  |PASS)"})
 	if err != nil {
 		t.Fatalf("install watch: %v", err)
 	}
@@ -80,7 +81,7 @@ func TestRestartSendsSystemNotificationForNoSendWatch(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create shell: %v", err)
 	}
-	if _, err := original.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "(FAIL|ok  |PASS)"}); err != nil {
+	if _, err := original.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "(FAIL|ok  |PASS)"}); err != nil {
 		t.Fatalf("install watch: %v", err)
 	}
 	crashJobManager(t, original)

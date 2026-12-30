@@ -1,6 +1,6 @@
 //go:build evenerfuzz
 
-package agent
+package watch
 
 import (
 	"testing"
@@ -9,7 +9,7 @@ import (
 	"primeradiant.com/evener/agent/provenance"
 )
 
-// FuzzWxEvaluateWatchEvent drives evaluateWatchEvent — the pure decision core
+// FuzzWxEvaluateWatchEvent drives EvaluateEvent — the pure decision core
 // lifted out of onSessionEvent — with adversarial watch snapshots and events,
 // asserting the invariants that the effectful onSessionEvent wrapper relies on.
 // Oracles (beyond never-panic):
@@ -31,36 +31,36 @@ func FuzzWxEvaluateWatchEvent(f *testing.F) {
 		triggerSel uint8, dataText string) {
 
 		kind := kinds[int(kindSel)%len(kinds)]
-		snap := watchEventSnapshot{
-			target:         target,
-			targetActive:   active,
-			wildcardEvents: wildcard,
-			eventKinds:     map[events.EventKind]bool{kind: true},
-			watchID:        watchID,
-			generation:     "g1",
-			triggerKind:    kinds[int(triggerSel)%len(kinds)],
-			triggerEvery:   triggerEvery,
-			eventCount:     eventCount,
-			hasSend:        hasSend,
-			sendTo:         sendTo,
+		snap := EventSnapshot{
+			Target:         target,
+			TargetActive:   active,
+			WildcardEvents: wildcard,
+			EventKinds:     map[events.EventKind]bool{kind: true},
+			WatchID:        watchID,
+			Generation:     "g1",
+			TriggerKind:    kinds[int(triggerSel)%len(kinds)],
+			TriggerEvery:   triggerEvery,
+			EventCount:     eventCount,
+			HasSend:        hasSend,
+			SendTo:         sendTo,
 		}
 		ev := events.SessionEvent{Kind: kind, Data: events.JobStartedData{JobID: dataText}}
 
-		dec := evaluateWatchEvent(snap, ev)
-		if dec2 := evaluateWatchEvent(snap, ev); dec != dec2 {
+		dec := EvaluateEvent(snap, ev)
+		if dec2 := EvaluateEvent(snap, ev); dec != dec2 {
 			t.Fatalf("non-deterministic: %+v vs %+v", dec, dec2)
 		}
-		if !active && (dec.matched || dec.send) {
-			t.Fatalf("inactive target must not match/send: %+v", dec)
+		if !active && (dec.Matched || dec.Send) {
+			t.Fatalf("inactive target must not match/Send: %+v", dec)
 		}
-		if dec.send && !dec.matched {
-			t.Fatalf("send implies matched: %+v", dec)
+		if dec.Send && !dec.Matched {
+			t.Fatalf("send implies Matched: %+v", dec)
 		}
-		if dec.send && !snap.hasSend {
-			t.Fatalf("send decision without a send target: %+v", dec)
+		if dec.Send && !snap.HasSend {
+			t.Fatalf("send decision without a send Target: %+v", dec)
 		}
-		if dec.eventCount < eventCount || dec.eventCount > eventCount+1 {
-			t.Fatalf("eventCount %d out of [%d,%d]", dec.eventCount, eventCount, eventCount+1)
+		if dec.EventCount < eventCount || dec.EventCount > eventCount+1 {
+			t.Fatalf("eventCount %d out of [%d,%d]", dec.EventCount, eventCount, eventCount+1)
 		}
 
 		// Inform+breaker invariant: the routing decision is provenance-
@@ -69,8 +69,8 @@ func FuzzWxEvaluateWatchEvent(f *testing.F) {
 		// is delivered and classified at the observation site, never gated
 		// here (the runaway fuse in recordWatchSend bounds the loop).
 		selfEv := ev
-		selfEv.Provenance = provenance.WithWatch(nil, snap.watchID, snap.generation, "wd_fuzz", "sess_fuzz", snap.target)
-		if selfDec := evaluateWatchEvent(snap, selfEv); selfDec != dec {
+		selfEv.Provenance = provenance.WithWatch(nil, snap.WatchID, snap.Generation, "wd_fuzz", "sess_fuzz", snap.Target)
+		if selfDec := EvaluateEvent(snap, selfEv); selfDec != dec {
 			t.Fatalf("self-influenced provenance changed the decision: %+v vs %+v", selfDec, dec)
 		}
 	})

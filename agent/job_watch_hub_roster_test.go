@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
 )
@@ -579,8 +580,8 @@ func TestHubRosterWatchLargeRecoveryFrame(t *testing.T) {
 	frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
 	got := rosterFrameEntries(t, frame)
 	frameBytes := len([]byte(frame))
-	if frameBytes <= watchFrameMaxChars || frameBytes >= 64*1024 {
-		t.Fatalf("300-entry model-visible frame is %d bytes, want above the ordinary %d-character cap and below 64 KiB", frameBytes, watchFrameMaxChars)
+	if frameBytes <= watch.FrameMaxChars || frameBytes >= 64*1024 {
+		t.Fatalf("300-entry model-visible frame is %d bytes, want above the ordinary %d-character cap and below 64 KiB", frameBytes, watch.FrameMaxChars)
 	}
 	t.Logf("300-entry model-visible frame: %d bytes", frameBytes)
 	if len(got) != len(entries) || got[0].Ref != entries[0].Ref || got[len(got)-1].Ref != entries[len(entries)-1].Ref || strings.Contains(frame, "roster_resync: true") {
@@ -650,7 +651,7 @@ func TestHubRosterWatchStreamEndReboundDeliversNoInterruptionNotice(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	watchID := res.(tool.StateResult).State.(jobWatchToolResult).WatchID
+	watchID := res.(tool.StateResult).State.(watch.ToolResult).WatchID
 	<-base.watches
 	jm := root.jobManager
 	if jm == nil {
@@ -917,7 +918,7 @@ func testHubRosterConcurrentReplacement(t *testing.T, failFirst bool) {
 		}
 		synctest.Wait()
 		jm.mu.Lock()
-		cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: hubRosterWatchKey, SendTo: runtimeMessageAliasCaller}]
+		cfg := jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: hubRosterWatchKey, SendTo: watch.Caller}]
 		live := cfg != nil
 		fresh := live && cfg.rosterBound && cfg.rosterRevision == 1 && len(cfg.rosterBaseline) == 1 && cfg.rosterBaseline["local:fresh"].Ref == "local:fresh"
 		jm.mu.Unlock()
@@ -1204,12 +1205,12 @@ func TestHubRosterWatchLateResyncJoinsBeforeReplacementWatch(t *testing.T) {
 func TestHubRosterWatchLargeSnapshotKeepsEntries(t *testing.T) {
 	t.Parallel()
 	jm, id := rosterTestWatch(t)
-	want := rosterEntry("local:"+strings.Repeat("a", watchTriggerMaxChars), "new")
+	want := rosterEntry("local:"+strings.Repeat("a", watch.TriggerMaxChars), "new")
 	if err := jm.onHubRoster(id, rosterUpdate(1, true, want)); err != nil {
 		t.Fatal(err)
 	}
 	got := rosterTestEvents(t, jm, id)
-	if len(got) != 1 || len([]rune(got[0].TriggerReason)) > watchTriggerMaxChars || len(rosterFrameEntries(t, got[0].Frame)) != 1 || rosterFrameEntries(t, got[0].Frame)[0].Ref != want.Ref {
+	if len(got) != 1 || len([]rune(got[0].TriggerReason)) > watch.TriggerMaxChars || len(rosterFrameEntries(t, got[0].Frame)) != 1 || rosterFrameEntries(t, got[0].Frame)[0].Ref != want.Ref {
 		t.Fatalf("oversized snapshot notification=%+v", got)
 	}
 }

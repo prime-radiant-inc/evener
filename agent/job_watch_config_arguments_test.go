@@ -2,12 +2,13 @@ package agent
 
 import (
 	"errors"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -15,13 +16,13 @@ import (
 // from: a caller that edits its request afterwards changes nothing about the
 // installed watch.
 func TestNewWatchConfigDoesNotAliasTheRequest(t *testing.T) {
-	args := watchArgs{
+	args := watch.Request{
 		Target:      "job_config",
 		OutputMatch: "ready",
 		Events:      []string{"assistant.tool"},
 		Every:       2,
-		EventFilter: &watchEventFilter{ToolName: "read_file", Status: "ok"},
-		Send:        &watchSendArgs{To: "dlg_config"},
+		EventFilter: &watch.EventFilter{ToolName: "read_file", Status: "ok"},
+		Send:        &watch.Send{To: "dlg_config"},
 	}
 	cfg, err := newWatchConfig(args, time.Unix(1, 0).UTC(), "")
 	if err != nil {
@@ -41,7 +42,7 @@ func TestNewWatchConfigDoesNotAliasTheRequest(t *testing.T) {
 // An output_match pattern that does not compile is refused as a bad request
 // before any watch exists.
 func TestNewWatchConfigRefusesAnOutputMatchThatDoesNotCompile(t *testing.T) {
-	_, err := newWatchConfig(watchArgs{Target: "job_config", OutputMatch: "("}, time.Unix(1, 0).UTC(), "")
+	_, err := newWatchConfig(watch.Request{Target: "job_config", OutputMatch: "("}, time.Unix(1, 0).UTC(), "")
 	if err == nil || !strings.HasPrefix(err.Error(), "invalid_request:") {
 		t.Fatalf("error = %v, want an invalid_request error", err)
 	}
@@ -52,7 +53,7 @@ func TestNewWatchConfigRefusesAnOutputMatchThatDoesNotCompile(t *testing.T) {
 func TestConfigureWatchRefusesAnOutputMatchThatDoesNotCompile(t *testing.T) {
 	jm := newOutputWatchManager(t)
 	rec := createJobWithOutput(t, jm, "output\n")
-	_, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "("})
+	_, err := jm.configureWatch(watch.Request{Target: rec.JobID, OutputMatch: "("})
 	if err == nil || !strings.HasPrefix(err.Error(), "invalid_request:") {
 		t.Fatalf("error = %v, want an invalid_request error", err)
 	}
@@ -60,52 +61,6 @@ func TestConfigureWatchRefusesAnOutputMatchThatDoesNotCompile(t *testing.T) {
 	defer jm.mu.Unlock()
 	if len(jm.watches) != 0 {
 		t.Fatalf("refused install left %d watches", len(jm.watches))
-	}
-}
-
-// The config hash is the watch's identity: spellings of one request hash
-// alike, and changing what is watched, what fires it, or who receives it changes
-// the hash.
-func TestNormalizedWatchConfigHashIdentity(t *testing.T) {
-	base := func() watchArgs {
-		return watchArgs{
-			Target:             "job_config",
-			OutputMatch:        "ready",
-			Events:             []string{"assistant.tool", "communicate"},
-			EventFilter:        &watchEventFilter{ToolName: "read_file", Status: "ok"},
-			Send:               &watchSendArgs{To: "dlg_config"},
-			ReceiverSessionID:  "receiver",
-			ReceiverDelegateID: "dlg_config",
-		}
-	}
-	want := normalizedWatchConfigHash(base())
-
-	same := base()
-	same.Events = []string{"communicate", "assistant.tool"}
-	same.ReceiverSessionID = " receiver "
-	same.ReceiverDelegateID = " dlg_config "
-	if got := normalizedWatchConfigHash(same); got != want {
-		t.Fatalf("equivalent request hashed differently: %q vs %q", got, want)
-	}
-
-	for name, edit := range map[string]func(*watchArgs){
-		"receiver session":  func(a *watchArgs) { a.ReceiverSessionID = "other" },
-		"receiver delegate": func(a *watchArgs) { a.ReceiverDelegateID = "dlg_other" },
-		"events":            func(a *watchArgs) { a.Events = []string{"communicate"} },
-		"target":            func(a *watchArgs) { a.Target = "job_other" },
-		"output match":      func(a *watchArgs) { a.OutputMatch = "done" },
-		"every":             func(a *watchArgs) { a.Every = 3 },
-		"filter tool":       func(a *watchArgs) { a.EventFilter.ToolName = "shell" },
-		"filter status":     func(a *watchArgs) { a.EventFilter.Status = "error" },
-		"send target":       func(a *watchArgs) { a.Send.To = "dlg_other" },
-	} {
-		t.Run(name, func(t *testing.T) {
-			changed := base()
-			edit(&changed)
-			if normalizedWatchConfigHash(changed) == want {
-				t.Fatalf("changing %s left the hash unchanged", name)
-			}
-		})
 	}
 }
 
@@ -169,7 +124,7 @@ func TestWatchTargetChecksReportAnUnreadableStore(t *testing.T) {
 		t.Fatalf("close store: %v", err)
 	}
 	err := jm.validateWatchTarget("job_missing")
-	if err == nil || errors.Is(err, errWatchTargetNotFound) {
+	if err == nil || errors.Is(err, watch.ErrTargetNotFound) {
 		t.Fatalf("validateWatchTarget error = %v, want the store failure", err)
 	}
 	if _, _, terminal, err := jm.terminalWatchTargetStatus("job_missing"); err == nil || terminal {
@@ -190,7 +145,7 @@ func TestJobProvenanceForWatch(t *testing.T) {
 		t.Fatalf("seed job: %v", err)
 	}
 
-	if got := jobProvenanceForWatch(jm, runtimeMessageAliasCaller); got != nil {
+	if got := jobProvenanceForWatch(jm, watch.Caller); got != nil {
 		t.Fatalf("session target provenance = %+v, want none", got)
 	}
 	got := jobProvenanceForWatch(jm, "job_provenance")
@@ -209,24 +164,66 @@ func TestJobProvenanceForWatch(t *testing.T) {
 	}
 }
 
-// A watch token that names a child session with no live session behind it
-// resolves to no manager.
-func TestJobManagerForTokenWithAChildThatHasNoSession(t *testing.T) {
-	parent := &Session{jobManager: newOutputWatchManager(t), subagents: newSubagentManager(nil)}
-	parent.subagents.track(&subagent{id: "child-empty"})
-	if got := parent.jobManagerForToken(&delivery.WatchSendToken{ChildSessionID: "child-empty"}); got != nil {
-		t.Fatalf("manager for a child without a session = %p, want none", got)
+// configureWatch rejects an empty target before any normalization.
+func TestS1Cov_configureWatch_EmptyTarget(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	if res, err := jm.configureWatch(watch.Request{Target: ""}); err == nil || res.Watching || jm.watchCount() != 0 {
+		t.Fatalf("configure empty target = (%+v, %v), live watches = %d", res, err, jm.watchCount())
 	}
 }
 
-// A token notification carries its own copy of the delivery's provenance.
-func TestWatchSendTokenNotificationCopiesProvenance(t *testing.T) {
-	state := jobstore.WatchSendState{
-		Key:        jobstore.WatchSendKey{ResolvedWatchedIdentity: "job_token"},
-		Provenance: provenance.WithWatch(nil, "watch_parent", "generation", "delivery", "S1", "job_token"),
+func TestS1Cov_validateWatchTarget_CorruptLog(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	now := jm.now()
+	if err := jm.appendEvent(jobstore.Event{
+		Kind: jobstore.EventJobStarted, TS: now, JobID: "job_seed",
+		Type: jobstore.JobShell, OwnerSessionID: jm.sessionID, StartedAt: &now,
+	}); err != nil {
+		t.Fatalf("seed: %v", err)
 	}
-	note := delivery.WatchSendTokenNotification("child", state)
-	if note.Provenance == nil || note.Provenance == state.Provenance {
-		t.Fatalf("notification provenance = %p, want a distinct copy of %p", note.Provenance, state.Provenance)
+	s1cov_corruptJobLog(t, filepath.Join(jm.dir, "jobs.jsonl"))
+	if err := jm.validateWatchTarget("job_absent"); err == nil {
+		t.Fatal("corrupt log must fail target validation")
 	}
+}
+
+func TestS1Cov_terminalWatchTargetStatus(t *testing.T) {
+	t.Parallel()
+	t.Run("session_target", func(t *testing.T) {
+		jm := newTestJM(t)
+		status, _, terminal, err := jm.terminalWatchTargetStatus(watch.Caller)
+		if err != nil || terminal || status != "" {
+			t.Fatalf("session target = %q/%v/%v, want empty/false/nil", status, terminal, err)
+		}
+	})
+	t.Run("running_store_record_not_terminal", func(t *testing.T) {
+		jm := newTestJM(t)
+		now := jm.now()
+		if err := jm.appendEvent(jobstore.Event{
+			Kind: jobstore.EventJobStarted, TS: now, JobID: "job_run",
+			Type: jobstore.JobShell, OwnerSessionID: jm.sessionID, StartedAt: &now,
+		}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		status, _, terminal, err := jm.terminalWatchTargetStatus("job_run")
+		if err != nil || terminal || status != "" {
+			t.Fatalf("running record = %q/%v/%v, want empty/false/nil", status, terminal, err)
+		}
+	})
+	t.Run("corrupt_log", func(t *testing.T) {
+		jm := newTestJM(t)
+		now := jm.now()
+		if err := jm.appendEvent(jobstore.Event{
+			Kind: jobstore.EventJobStarted, TS: now, JobID: "job_x",
+			Type: jobstore.JobShell, OwnerSessionID: jm.sessionID, StartedAt: &now,
+		}); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+		s1cov_corruptJobLog(t, filepath.Join(jm.dir, "jobs.jsonl"))
+		if _, _, _, err := jm.terminalWatchTargetStatus("job_absent"); err == nil {
+			t.Fatal("corrupt log must error")
+		}
+	})
 }

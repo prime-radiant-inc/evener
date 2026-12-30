@@ -5,6 +5,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 // TestLiveWatchStatuses_StructuredFields pins the structured projection for
@@ -21,8 +23,8 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 		{
 			name: "one-shot timer",
 			install: func(t *testing.T, jm *jobManager) (string, WatchStatusInfo) {
-				res, err := jm.configureWatch(watchArgs{
-					Operation: "create", Source: "self", Target: runtimeMessageAliasCaller,
+				res, err := jm.configureWatch(watch.Request{
+					Operation: "create", Source: "self", Target: watch.Caller,
 					AfterSeconds: 600, Note: "wake me",
 				})
 				if err != nil {
@@ -30,7 +32,7 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 				}
 				return res.WatchID, WatchStatusInfo{
 					Source: "self",
-					Target: runtimeMessageAliasCaller,
+					Target: watch.Caller,
 					Note:   "wake me",
 					Cadence: []WatchCadenceInfo{{
 						Kind: "after", Seconds: 600,
@@ -44,8 +46,8 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 		{
 			name: "repeating timer",
 			install: func(t *testing.T, jm *jobManager) (string, WatchStatusInfo) {
-				res, err := jm.configureWatch(watchArgs{
-					Operation: "create", Source: "self", Target: runtimeMessageAliasCaller,
+				res, err := jm.configureWatch(watch.Request{
+					Operation: "create", Source: "self", Target: watch.Caller,
 					RepeatSeconds: 300,
 				})
 				if err != nil {
@@ -53,7 +55,7 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 				}
 				return res.WatchID, WatchStatusInfo{
 					Source: "self",
-					Target: runtimeMessageAliasCaller,
+					Target: watch.Caller,
 					Cadence: []WatchCadenceInfo{{
 						Kind: "every", Seconds: 300,
 						DerivedNextFireAt: frozenTestTime.Add(300 * time.Second).UTC().Format(time.RFC3339Nano),
@@ -66,7 +68,7 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 			name: "output match",
 			install: func(t *testing.T, jm *jobManager) (string, WatchStatusInfo) {
 				rec, _ := jm.createShell(createShellOpts{Command: "x"})
-				res, err := jm.configureWatch(watchArgs{
+				res, err := jm.configureWatch(watch.Request{
 					Operation: "create", Target: rec.JobID, OutputMatch: "ready", Note: "deploy gate",
 				})
 				if err != nil {
@@ -85,8 +87,8 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 		{
 			name: "event watch",
 			install: func(t *testing.T, jm *jobManager) (string, WatchStatusInfo) {
-				res, err := jm.configureWatch(watchArgs{
-					Operation: "create", Source: "self", Target: runtimeMessageAliasCaller,
+				res, err := jm.configureWatch(watch.Request{
+					Operation: "create", Source: "self", Target: watch.Caller,
 					Events: []string{"assistant.tool"},
 				})
 				if err != nil {
@@ -94,7 +96,7 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 				}
 				return res.WatchID, WatchStatusInfo{
 					Source:  "self",
-					Target:  runtimeMessageAliasCaller,
+					Target:  watch.Caller,
 					Cadence: []WatchCadenceInfo{{Kind: "events"}},
 					Events:  []string{"assistant.tool"},
 					Active:  true,
@@ -133,7 +135,7 @@ func TestWatchCadencesCarryEventEveryAndFilter(t *testing.T) {
 	throttled := watchCadencesOf(&watchConfig{
 		events:       []string{"assistant.tool"},
 		triggerEvery: 3,
-		eventFilter:  &watchEventFilter{ToolName: "Bash", Status: "error"},
+		eventFilter:  &watch.EventFilter{ToolName: "Bash", Status: "error"},
 	})
 	wantThrottled := []WatchCadenceInfo{{Kind: "events", Every: 3, Filter: "tool_name=Bash, status=error"}}
 	if !reflect.DeepEqual(throttled, wantThrottled) {
@@ -144,7 +146,7 @@ func TestWatchCadencesCarryEventEveryAndFilter(t *testing.T) {
 	cfg := &watchConfig{
 		events:       []string{"assistant.tool"},
 		triggerEvery: 3,
-		eventFilter:  &watchEventFilter{ToolName: "Bash", Status: "error"},
+		eventFilter:  &watch.EventFilter{ToolName: "Bash", Status: "error"},
 	}
 	if summary := watchConditionSummary(cfg); summary != "events: [assistant.tool] every 3 where tool_name=Bash, status=error" {
 		t.Fatalf("watchConditionSummary = %q, want the prose the cadence mirrors", summary)
@@ -155,7 +157,7 @@ func TestWatchCadencesCarryEventEveryAndFilter(t *testing.T) {
 		t.Fatalf("plain event cadence = %+v, want a bare events row so old labels stay byte-identical", plain)
 	}
 
-	wildcard := watchCadencesOf(&watchConfig{wildcardEvents: true, eventFilter: &watchEventFilter{ToolName: "Bash"}})
+	wildcard := watchCadencesOf(&watchConfig{wildcardEvents: true, eventFilter: &watch.EventFilter{ToolName: "Bash"}})
 	if !reflect.DeepEqual(wildcard, []WatchCadenceInfo{{Kind: "events"}}) {
 		t.Fatalf("wildcard event cadence = %+v, want a bare events row (prose renders no count or filter)", wildcard)
 	}
@@ -185,8 +187,8 @@ func TestWatchConditionSummaryAndListUnchanged(t *testing.T) {
 	}
 
 	jm := newTestJM(t)
-	res, err := jm.configureWatch(watchArgs{
-		Operation: "create", Source: "self", Target: runtimeMessageAliasCaller,
+	res, err := jm.configureWatch(watch.Request{
+		Operation: "create", Source: "self", Target: watch.Caller,
 		AfterSeconds: 600, Note: "wake me",
 	})
 	if err != nil {
@@ -211,8 +213,8 @@ func TestWatchConditionSummaryAndListUnchanged(t *testing.T) {
 func TestSessionDetailedStatusProjectsWatches(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	if _, err := s.jobManager.configureWatch(watchArgs{
-		Operation: "create", Source: "self", Target: runtimeMessageAliasCaller,
+	if _, err := s.jobManager.configureWatch(watch.Request{
+		Operation: "create", Source: "self", Target: watch.Caller,
 		AfterSeconds: 600, Note: "wake me",
 	}); err != nil {
 		t.Fatalf("install timer watch: %v", err)
@@ -221,7 +223,7 @@ func TestSessionDetailedStatusProjectsWatches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create shell: %v", err)
 	}
-	if _, err := s.jobManager.configureWatch(watchArgs{
+	if _, err := s.jobManager.configureWatch(watch.Request{
 		Operation: "create", Target: rec.JobID, OutputMatch: "ready",
 	}); err != nil {
 		t.Fatalf("install output watch: %v", err)
@@ -268,8 +270,8 @@ func TestSessionDetailedStatusOrdersWatches(t *testing.T) {
 	s := newTestSession(t)
 	const timers = 8
 	for i := range timers {
-		if _, err := s.jobManager.configureWatch(watchArgs{
-			Operation: "create", Source: "self", Target: runtimeMessageAliasCaller,
+		if _, err := s.jobManager.configureWatch(watch.Request{
+			Operation: "create", Source: "self", Target: watch.Caller,
 			AfterSeconds: 600, Note: "wake me",
 		}); err != nil {
 			t.Fatalf("install timer watch %d: %v", i, err)
@@ -281,7 +283,7 @@ func TestSessionDetailedStatusOrdersWatches(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create shell: %v", err)
 	}
-	if _, err := s.jobManager.configureWatch(watchArgs{
+	if _, err := s.jobManager.configureWatch(watch.Request{
 		Operation: "create", Target: rec.JobID, OutputMatch: "ready",
 	}); err != nil {
 		t.Fatalf("install output watch: %v", err)
@@ -312,7 +314,7 @@ func installOutputWatchForDeliveryTimes(t *testing.T, jm *jobManager) (string, s
 	if err != nil {
 		t.Fatalf("createShell: %v", err)
 	}
-	res, err := jm.configureWatch(watchArgs{
+	res, err := jm.configureWatch(watch.Request{
 		Operation: "create", Source: rec.JobID, Target: rec.JobID, OutputMatch: "hit",
 	})
 	if err != nil {
@@ -460,7 +462,7 @@ func TestFormatWatchStatusesIsPureAndOrdersRows(t *testing.T) {
 		outputMatch: "ready", createdAt: created,
 	}
 	timerWatch := &watchConfig{
-		watchID: "watch_b", sourcePublic: "self", target: runtimeMessageAliasCaller,
+		watchID: "watch_b", sourcePublic: "self", target: watch.Caller,
 		timer: true, timerSeconds: 300, progressIntervalMS: 300000,
 		createdAt: created, deliveries: 2,
 		deliveryTimes: []time.Time{firstFire, secondFire},
@@ -476,7 +478,7 @@ func TestFormatWatchStatusesIsPureAndOrdersRows(t *testing.T) {
 			Active:      true,
 		},
 		{
-			ID: "watch_b", Source: "self", Target: runtimeMessageAliasCaller,
+			ID: "watch_b", Source: "self", Target: watch.Caller,
 			Cadence:       []WatchCadenceInfo{{Kind: "every", Seconds: 300, DerivedNextFireAt: "2024-05-06T07:13:09.123456789Z"}},
 			Deliveries:    2,
 			DeliveryTimes: []string{"2024-05-06T07:09:39.123456789Z", "2024-05-06T07:10:09.123456789Z"},
@@ -498,8 +500,8 @@ func TestLiveWatchStatusesProjectionMatchesPureFormatter(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	for i := range 3 {
-		if _, err := jm.configureWatch(watchArgs{
-			Operation: "create", Source: "self", Target: runtimeMessageAliasCaller,
+		if _, err := jm.configureWatch(watch.Request{
+			Operation: "create", Source: "self", Target: watch.Caller,
 			RepeatSeconds: 300,
 		}); err != nil {
 			t.Fatalf("install timer watch %d: %v", i, err)
@@ -512,7 +514,7 @@ func TestLiveWatchStatusesProjectionMatchesPureFormatter(t *testing.T) {
 		if err != nil {
 			t.Fatalf("create shell %d: %v", i, err)
 		}
-		if _, err := jm.configureWatch(watchArgs{
+		if _, err := jm.configureWatch(watch.Request{
 			Operation: "create", Target: rec.JobID, OutputMatch: "ready",
 		}); err != nil {
 			t.Fatalf("install output watch %d: %v", i, err)
@@ -565,13 +567,13 @@ func TestLiveWatchSummariesProjectionMatchesPureFormatter(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create shell: %v", err)
 	}
-	if _, err := jm.configureWatch(watchArgs{
-		Operation: "create", Source: "self", Target: runtimeMessageAliasCaller,
+	if _, err := jm.configureWatch(watch.Request{
+		Operation: "create", Source: "self", Target: watch.Caller,
 		AfterSeconds: 600, Note: "wake me",
 	}); err != nil {
 		t.Fatalf("install timer watch: %v", err)
 	}
-	if _, err := jm.configureWatch(watchArgs{
+	if _, err := jm.configureWatch(watch.Request{
 		Operation: "create", Target: rec.JobID, OutputMatch: "ready",
 	}); err != nil {
 		t.Fatalf("install output watch: %v", err)

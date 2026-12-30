@@ -5,9 +5,9 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/activitybound"
-
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -109,13 +109,13 @@ func (read *sessionActivityRead) watchesPage(ctx context.Context, params appwire
 }
 func projectRetainedSessionWatch(owner, receiver string, record *jobstore.WatchRecord, index *activityquery.JobIndex) appwire.SessionWatch {
 	target := record.Target
-	if target == runtimeMessageAliasCaller {
+	if target == watch.Caller {
 		target = "self"
 	}
 	cfg := &watchConfig{watchID: record.WatchID, target: target, sourcePublic: record.Source, createdAt: index.Created[record.WatchID]}
 	if snapshot := index.Configs[record.WatchID]; snapshot != nil {
 		snapTarget := snapshot.Target
-		if snapTarget == runtimeMessageAliasCaller {
+		if snapTarget == watch.Caller {
 			snapTarget = "self"
 		}
 		cfg.target = snapTarget
@@ -126,7 +126,7 @@ func projectRetainedSessionWatch(owner, receiver string, record *jobstore.WatchR
 		cfg.triggerEvery = snapshot.Every
 		cfg.wildcardEvents = slices.Contains(snapshot.Events, "*")
 		if filter := snapshot.EventFilter; filter != nil {
-			cfg.eventFilter = &watchEventFilter{ToolName: filter.ToolName, Status: filter.Status}
+			cfg.eventFilter = &watch.EventFilter{ToolName: filter.ToolName, Status: filter.Status}
 		}
 		if snapshot.AfterSeconds > 0 {
 			cfg.timer = true
@@ -154,7 +154,7 @@ func projectRetainedSessionWatch(owner, receiver string, record *jobstore.WatchR
 }
 func watchInfoFromStatus(status WatchStatusInfo) appwire.EvenerWatchInfo {
 	target := status.Target
-	if target == runtimeMessageAliasCaller {
+	if target == watch.Caller {
 		target = "self"
 	}
 	result := appwire.EvenerWatchInfo{ID: status.ID, Source: activitybound.Truncate(status.Source, activityMaxLabelRunes), Target: activitybound.Truncate(target, activityMaxLabelRunes), SendTo: activitybound.Truncate(status.SendTo, activityMaxLabelRunes), Note: activitybound.Truncate(status.Note, activityMaxDelegateProseRunes), OutputMatch: activitybound.Truncate(status.OutputMatch, activityMaxDelegateProseRunes), Events: append([]string(nil), status.Events...), WildcardEvents: status.WildcardEvents, Deliveries: status.Deliveries, DeliveryTimes: append([]string(nil), status.DeliveryTimes...), CreatedAt: status.CreatedAt, Active: status.Active, EndReason: activitybound.Truncate(status.EndReason, activityMaxDelegateProseRunes)}
