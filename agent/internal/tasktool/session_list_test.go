@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -65,12 +66,34 @@ func rejectTaskList(t *testing.T, s *agent.Session, args string) agent.ExternalT
 	return res
 }
 
-// The single-line acknowledgment carries the caller's IDs followed by
-// done, cancelled, remaining and total counts. Task detail belongs in a view.
-func checkAck(t *testing.T, output string, numbers ...string) {
+type ackProgress struct {
+	done, cancelled, remaining, total int
+}
+
+// The task card's parseProgress in taskCard.tsx reads these fields from the
+// acknowledgment. The preceding wording is free to change.
+var progressFooter = regexp.MustCompile(`\bProgress:\s*(\d+)\s+done,\s*(\d+)\s+cancelled,\s*(\d+)\s+remaining\s*\((\d+)\s+total\)\.$`)
+
+func checkAck(t *testing.T, output string, want ackProgress, numbers ...string) {
 	t.Helper()
-	got := regexp.MustCompile(`#?\d+`).FindAllString(output, -1)
-	if !slices.Equal(got, numbers) || strings.Contains(output, "\n") || strings.Count(output, ".") != 2 {
+	fields := progressFooter.FindStringSubmatch(output)
+	if fields == nil {
+		t.Fatalf("missing task-card progress footer: %q", output)
+	}
+	count := func(s string) int {
+		n, err := strconv.Atoi(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	got := ackProgress{done: count(fields[1]), cancelled: count(fields[2]), remaining: count(fields[3]), total: count(fields[4])}
+	if got != want {
+		t.Fatalf("task-card progress = %+v, want %+v: %q", got, want, output)
+	}
+	prefix := strings.TrimSuffix(output, fields[0])
+	tokens := regexp.MustCompile(`#?\d+`).FindAllString(prefix, -1)
+	if !slices.Equal(tokens, numbers) || strings.ContainsAny(output, "\r\n") || strings.Count(output, ".") != 2 {
 		t.Fatalf("want a short acknowledgment with %v, got %q", numbers, output)
 	}
 }
@@ -115,11 +138,12 @@ func TestTaskListTool_AppendViewUpdate(t *testing.T) {
 		{"type":"research","description":"Read auth code","prompt":"Read the auth module"},
 		{"type":"research","description":"Write tests","prompt":"Write tests for auth"}
 	]}`)
-	checkAck(t, add.Output, "2", "#1", "#2", "0", "0", "2", "2")
+	checkAck(t, add.Output, ackProgress{remaining: 2, total: 2}, "2", "#1", "#2")
 	if view := taskList(t, s, `{}`); strings.Count(view.Output, "[open]") != 2 {
 		t.Fatalf("view after add: %s", view.Output)
 	}
-	taskList(t, s, `{"update":[{"id":1,"status":"done"}]}`)
+	update := taskList(t, s, `{"update":[{"id":1,"status":"done"}]}`)
+	checkAck(t, update.Output, ackProgress{done: 1, remaining: 1, total: 2}, "1")
 	if view := taskList(t, s, `{}`); !strings.Contains(view.Output, "1. [done]") {
 		t.Fatalf("view after update: %s", view.Output)
 	}
@@ -149,7 +173,7 @@ func TestTaskListTool_AppendResponseIsMinimal(t *testing.T) {
 	t.Parallel()
 	s := newTaskSession(t, nil)
 	add := taskList(t, s, addDependentTasks)
-	checkAck(t, add.Output, "2", "#1", "#2", "0", "0", "2", "2")
+	checkAck(t, add.Output, ackProgress{remaining: 2, total: 2}, "2", "#1", "#2")
 	for _, detail := range []string{"Task A", "Task B", "Do A", "Do B", "in_progress"} {
 		if strings.Contains(add.Output, detail) {
 			t.Fatalf("acknowledgment contains %q: %s", detail, add.Output)
@@ -167,7 +191,7 @@ func TestTaskListTool_UpdateStaysMinimalWhenBlocked(t *testing.T) {
 	]}`)
 	taskList(t, s, `{"update":[{"id":1,"status":"in_progress"}]}`)
 	res := taskList(t, s, `{"update":[{"id":3,"status":"cancelled"}]}`)
-	checkAck(t, res.Output, "3", "0", "1", "2", "3")
+	checkAck(t, res.Output, ackProgress{cancelled: 1, remaining: 2, total: 3}, "3")
 	for _, item := range s.Tasks() {
 		if strings.Contains(res.Output, item.Description) {
 			t.Fatalf("acknowledgment leaked task %d: %s", item.ID, res.Output)

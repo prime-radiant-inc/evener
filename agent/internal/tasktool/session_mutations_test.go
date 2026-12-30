@@ -73,7 +73,7 @@ func TestTaskTool_AddReturnsAssignedIDs(t *testing.T) {
 		{"type":"research","description":"second task","prompt":"do research"},
 		{"type":"fix","description":"third task","prompt":"fix issue"}
 	]}`)
-	checkAck(t, res.FullOutput, "2", "#2", "#3", "0", "0", "3", "3")
+	checkAck(t, res.FullOutput, ackProgress{remaining: 3, total: 3}, "2", "#2", "#3")
 	tasks := s.Tasks()
 	if len(tasks) != 3 || tasks[1].Status != task.TaskOpen || tasks[2].Status != task.TaskOpen {
 		t.Fatalf("new tasks should start open: %+v", tasks)
@@ -102,7 +102,7 @@ func TestTaskTool_MixedAddAndNonTerminalUpdateCarriesProgress(t *testing.T) {
 		"add":[{"description":"new task","type":"implement","prompt":"p"}],
 		"update":[{"id":1,"status":"open","notes":"reopened with a note"}]
 	}`)
-	checkAck(t, res.Output, "1", "#2", "1", "0", "0", "2", "2")
+	checkAck(t, res.Output, ackProgress{remaining: 2, total: 2}, "1", "#2", "1")
 }
 
 func TestTaskTool_UpdateReferencesThisCallAddsRejected(t *testing.T) {

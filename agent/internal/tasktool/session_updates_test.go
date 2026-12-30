@@ -53,7 +53,7 @@ func TestTaskTool_NotesOnlyUpdateWorks(t *testing.T) {
 	s := sessionWithTask(t)
 	taskList(t, s, `{"update":[{"id":1,"status":"in_progress"}]}`)
 	res := taskList(t, s, `{"update":[{"id":1,"notes":"found the root cause"}]}`)
-	checkAck(t, res.FullOutput, "1", "0", "0", "1", "1")
+	checkAck(t, res.FullOutput, ackProgress{remaining: 1, total: 1}, "1")
 	if strings.Contains(res.FullOutput, "→") || s.Tasks()[0].Status != task.TaskInProgress {
 		t.Fatalf("notes-only update reported a status change: %s", res.FullOutput)
 	}
