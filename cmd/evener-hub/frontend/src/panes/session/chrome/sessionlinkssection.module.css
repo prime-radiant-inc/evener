@@ -109,3 +109,12 @@
 .action {
   flex: none;
 }
+
+/* Keep the destination beside its label only while navigating by keyboard. */
+.webLink:focus-visible .label[data-destination]::after {
+  content: " (" attr(data-destination) ")";
+  color: var(--ink-mid);
+  font-weight: 400;
+  unicode-bidi: isolate;
+  direction: ltr;
+}

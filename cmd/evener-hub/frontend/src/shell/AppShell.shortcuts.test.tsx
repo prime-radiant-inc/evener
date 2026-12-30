@@ -88,16 +88,20 @@ test("keyboard search keeps the temporary drawer until a destination commits", a
     matches: /^\(max-width: \d{4}px\)$/.test(query),
   }));
   const user = userEvent.setup();
-  render(<AppShell client={new FakeClient("ready")} />);
+  installNeedsYouRows();
+  render(<AppShell client={navClient()} />);
   await findShellLandmark("welcome");
   await user.keyboard("{Meta>}b{/Meta}");
   await waitFor(() => expect(document.querySelector("[data-rail-overlay]")).toBeTruthy());
   await user.keyboard("{Meta>}k{/Meta}");
-  const dismiss = paletteStore.getState().dismissNavigation;
-  expect(dismiss).toBeTypeOf("function");
+  await screen.findByRole("dialog", { name: "Command palette" });
   await user.keyboard("{Escape}");
   expect(document.querySelector("[data-rail-overlay]")).toBeTruthy();
-  act(() => dismiss?.());
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull());
+  await user.keyboard("{Meta>}k{/Meta}");
+  const choice = await screen.findByRole("option", { name: /Needs you 1/i });
+  await user.click(choice);
+  await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:ny1" }));
   await waitFor(() => expect(document.querySelector("[data-rail-overlay]")).toBeNull());
 });
 

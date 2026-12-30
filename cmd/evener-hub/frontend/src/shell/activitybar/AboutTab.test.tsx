@@ -146,6 +146,9 @@ test("About renders the explicit remote session's hydrated accounting", async ()
   expect(screen.getByText("Pull Requests")).toBeTruthy();
   expect(within(webLink).queryByText("https://example.com/pr/1")).toBeNull();
   expect(webLink.getAttribute("title")).toBe(webLink.getAttribute("href"));
+  expect(webLink.querySelector("[data-destination]")?.getAttribute("data-destination")).toBe(
+    webLink.getAttribute("href"),
+  );
   fireEvent.focus(webLink);
   fireEvent.pointerOver(webLink);
   expect(screen.queryByTestId("session-links-destination")).toBeNull();

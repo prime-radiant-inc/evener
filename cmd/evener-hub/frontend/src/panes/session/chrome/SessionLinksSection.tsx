@@ -176,7 +176,9 @@ export function SessionLinksSection({
           >
             {/* Saved links can be agent-authored. Inspecting them must stay local. */}
             <Globe size={16} aria-hidden="true" />
-            <span className={CLASS.label}>{title}</span>
+            <span className={CLASS.label} data-destination={title !== entry.url ? entry.url : undefined}>
+              {title}
+            </span>
             {timestamp}
           </a>
         </li>
