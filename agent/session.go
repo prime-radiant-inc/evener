@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
@@ -536,9 +537,9 @@ type Session struct {
 	turnBoundaries              turnBoundaries // paired history indexes tracking the in-flight turn: inFlight is the N4 replay-provenance boundary, and image is one past the opening user turn whose attachments stay in an image-blind target's projection (#7719). Both capture and adjust together except a model switch picked during a quota wait moves only inFlight. Guarded by mu.
 	turnBaselineCaptured        bool           // admission captured both boundaries before opening steering; round zero must preserve them. Cleared at each input's start. Guarded by mu.
 	turnInputCarriesImages      bool           // the input the in-flight turn accepted carried image attachments. Their bytes stay on the outbound request even for an image-blind target, so the provider can answer them with its actionable refusal; every older user image is projected out for such a target (#7629). Guarded by mu.
-	history                     turnHistory
+	history                     conversation.History
 	historyRevision             int // bumped by every publishFoldedHistory publish and every other non-append history mutation (orphaned-tool-result repair, attention-turn replace/remove — see bumpHistoryRevisionLocked), never by an ordinary append. Lets a fold snapshot detect whether a competing publish OR mutation already happened since it started, distinct from the ordinary concurrent appends publishFoldedHistory's merge-back already tolerates. Guarded by mu.
-	recorder                    turnRecorder
+	recorder                    conversation.Recorder
 	newestPublishedFoldRevision int // publication sequence (historyRevision at publish) of the newest fold publication, set inside publishFoldTransaction's s.mu window. Last-write-wins deferred effects (compaction naming, task/artifact steering) are suppressed — at flush time and again at async naming completion — for any fold with an older publication revision: suppression binds to PUBLICATION order, never flush order, so an older fold flushing while the newest is published-but-unflushed stays silent, and the newest fold's own flush can never be suppressed. Guarded by mu.
 	responsesContinuation       responsesContinuationState
 
@@ -2572,7 +2573,7 @@ func (s *Session) appendEnvironmentContextWithPlacement(publishEvent, beforeTrai
 			if beforeTrailingGoal {
 				var at int
 				var inserted bool
-				s.history, at, inserted = s.history.insertBeforeTrailingSteering(turn)
+				s.history, at, inserted = s.history.InsertBeforeTrailingSteering(turn)
 				if inserted {
 					s.bumpHistoryRevisionLocked()
 				}
@@ -2580,7 +2581,7 @@ func (s *Session) appendEnvironmentContextWithPlacement(publishEvent, beforeTrai
 				// steering turn here, whose message differs from this persisted
 				// environment turn, so its guard refuses that stamp and this one
 				// is the placement's own.
-				s.history.stampStored(at, turn.Message, s.recorder.last)
+				s.recorder.StampStored(s.history, at, turn.Message)
 				return
 			}
 			s.history = append(s.history, turn)

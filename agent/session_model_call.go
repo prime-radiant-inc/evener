@@ -724,7 +724,7 @@ func (s *Session) foldHistoryBeforeRequest(ctx context.Context, round, sysLen in
 			historyTurns := append([]schema.Turn{}, s.history...)
 			preManageLen := len(historyTurns)
 			snapRevision := s.historyRevision
-			snapAppends := s.recorder.position()
+			snapAppends := s.recorder.Position()
 			s.mu.Unlock()
 			// The summarizer reads turn bodies, so a stubbed snapshot is hydrated
 			// before it is folded. A failed read abandons this fold: the round's own

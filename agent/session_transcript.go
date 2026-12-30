@@ -56,7 +56,7 @@ func (s *Session) recordTranscriptLocked(t schema.Turn, door transcript.Door, pl
 	t.Usage = s.recordedUsage(t.Usage)
 	if door == transcript.DoorSynced {
 		s.mu.Lock()
-		ready := s.recorder.ready
+		ready := s.recorder.Ready()
 		s.mu.Unlock()
 		if !ready {
 			return transcript.Record{}, errors.New("transcript not ready: a synced write cannot be held before attach")
@@ -253,7 +253,7 @@ func (s *Session) holdTurnUntilTranscriptReady(t schema.Turn) bool {
 	served := s.servedByDaemon()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.recorder.hold(t, served)
+	return s.recorder.Hold(t, served)
 }
 
 // attachTranscript installs the session's transcript writer and releases the
@@ -281,7 +281,7 @@ func (s *Session) attachTranscriptLocked(w *transcript.Writer, existing *transcr
 	s.mu.Lock()
 	s.setTranscriptLocked(w)
 	s.announcements.seed(existing)
-	held := s.recorder.attach()
+	held := s.recorder.Attach()
 	s.mu.Unlock()
 	s.registerTranscriptFrontier()
 	for _, t := range held {
@@ -308,17 +308,17 @@ func (s *Session) createMissingTranscript() error {
 		s.attentionMu.Lock()
 		defer s.attentionMu.Unlock()
 		s.mu.Lock()
-		hdr := s.recorder.missing
+		hdr, missing := s.recorder.MissingHeader()
 		s.mu.Unlock()
-		if hdr == nil {
+		if !missing {
 			return nil
 		}
-		w, err := s.createNewTranscript(*hdr)
+		w, err := s.createNewTranscript(hdr)
 		if err != nil {
 			return fmt.Errorf("create transcript: %w", err)
 		}
 		s.mu.Lock()
-		s.recorder.missing = nil
+		s.recorder.Created()
 		s.mu.Unlock()
 		s.attachTranscriptLocked(w, nil, func(w events.WarningData) { warnings = append(warnings, w) })
 		return nil

@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -50,7 +51,7 @@ func TestTurnRecordedBeforeTranscriptWriterExistsReachesTheFile(t *testing.T) {
 	w := sess.transcript
 	sess.mu.Lock()
 	sess.transcript = nil
-	sess.recorder.ready = false
+	sess.recorder = conversation.Recorder{}
 	sess.mu.Unlock()
 
 	sess.recordTurn(
@@ -85,7 +86,7 @@ func TestDurableTurnRecordedBeforeTranscriptWriterExistsReachesTheFile(t *testin
 	w := sess.transcript
 	sess.mu.Lock()
 	sess.transcript = nil
-	sess.recorder.ready = false
+	sess.recorder = conversation.Recorder{}
 	sess.mu.Unlock()
 
 	// A non-owner durable write (recorded-or-nil): pre-attach it is held, then
@@ -131,14 +132,14 @@ func TestTurnsAreNotHeldOnceTheSessionKnowsItHasNoTranscript(t *testing.T) {
 		)
 	}
 	sess.mu.Lock()
-	held := len(sess.recorder.held)
-	ready := sess.recorder.ready
+	ready := sess.recorder.Ready()
+	held := sess.recorder.Attach()
 	sess.mu.Unlock()
 	if !ready {
 		t.Fatal("a session with no state directory never became transcript-ready; turns would accumulate for its lifetime")
 	}
-	if held != 0 {
-		t.Fatalf("held turns: got %d, want 0 — turns are being buffered for a sink that will never exist", held)
+	if len(held) != 0 {
+		t.Fatalf("held turns: got %d, want 0 — turns are being buffered for a sink that will never exist", len(held))
 	}
 }
 
@@ -151,16 +152,16 @@ func TestAttachTranscriptWithNilWriterDrainsWithoutPanic(t *testing.T) {
 	drainSessionEvents(sess)
 	sess.mu.Lock()
 	sess.transcript = nil
-	sess.recorder.ready = false
-	sess.recorder.held = []schema.Turn{schema.NewTurn(schema.TurnSteering, llm.User("orphan"))}
+	sess.recorder = conversation.Recorder{}
+	sess.recorder.Hold(schema.NewTurn(schema.TurnSteering, llm.User("orphan")), false)
 	sess.mu.Unlock()
 
 	sess.attachTranscript(nil, nil)
 
 	sess.mu.Lock()
-	held := len(sess.recorder.held)
+	held := sess.recorder.Attach()
 	sess.mu.Unlock()
-	if held != 0 {
-		t.Fatalf("held turns after attaching a nil writer: got %d, want 0", held)
+	if len(held) != 0 {
+		t.Fatalf("held turns after attaching a nil writer: got %d, want 0", len(held))
 	}
 }

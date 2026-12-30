@@ -199,7 +199,7 @@ func (s *Session) announceExecutionEnd(execution executionState, status schema.T
 // execution, and a USER_INPUT entry's index, which its USER_INPUT event
 // reports. Callers hold s.mu.
 func (s *Session) noteRecordedLocked(rec transcript.Record) {
-	s.recorder.noteRecord(rec)
+	s.recorder.NoteRecord(rec)
 	if !rec.Recorded || rec.Turn.OriginalOrdinal != nil {
 		// A fold's copy of an entry recorded earlier says nothing about the
 		// execution running when the copy is written.

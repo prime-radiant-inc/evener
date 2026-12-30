@@ -444,7 +444,7 @@ func parentSteeringTurn(message, stableTurnID string, now time.Time) schema.Turn
 
 func (s *Session) appendDelegateSteeringDurably(message, stableTurnID string, authors ...schema.TranscriptAuthor) (delegateTranscriptEntry, error) {
 	s.mu.Lock()
-	ready := s.recorder.ready && s.transcript != nil
+	ready := s.recorder.Ready() && s.transcript != nil
 	s.mu.Unlock()
 	if !ready {
 		return delegateTranscriptEntry{}, errDelegateTranscriptUnavailable
