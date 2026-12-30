@@ -7,7 +7,7 @@
 
 export type Scheme = "light" | "dark";
 
-/** Every color the web declares as a custom property in tokens.css. */
+/** Harbor color roles exposed by the shared client. */
 export interface WebPalette {
   "surface-0": string;
   "surface-canvas": string;
@@ -95,9 +95,7 @@ type BaseWebPalette = Omit<WebPalette, TintRole>;
 type Triple = [number, number, number];
 
 // sRGB <-> OKLab with Björn Ottosson's reference matrices, the same math CSS
-// color-mix(in oklab, ...) applies. Both clients derive from this function;
-// the web's token contract also uses it to reproduce the CSS mix when it
-// compares tokens.css with the values below.
+// color-mix(in oklab, ...) applies to the corresponding web tints.
 function srgbChannelToLinear(channel: number): number {
   const c = channel / 255;
   return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;

@@ -57,6 +57,13 @@
   margin: 0;
 }
 
+/* Inline-size containment in the tab strips needs a width in each theme pane. */
+.tabExample {
+  inline-size: min(24rem, 70vw);
+  display: grid;
+  gap: var(--space-3);
+}
+
 .sidebarTabs {
   border: 0;
   margin: 0;

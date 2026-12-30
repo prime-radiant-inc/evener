@@ -26,7 +26,7 @@ function loadCatalog(): Promise<ModelCatalogEnvelope> {
 }
 
 // The mobile variant: the same catalog rows in a bottom Sheet with 48px tap
-// targets and no search input (docs/web-ui/design-system.md §11). Shown the
+// targets and no search input (docs/web-ui/design-system.md#mobile-forms). Shown the
 // same open-by-default, contained-frame way the Sheet section itself is - see
 // sheet.module.css in this directory for the containing-block trick.
 function SheetDemo() {
