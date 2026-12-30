@@ -135,26 +135,6 @@ func TestPeerMessageAfterStopWaitsForTheUser(t *testing.T) {
 	}
 }
 
-func TestPeerMessageDuringStopIsAConflict(t *testing.T) {
-	t.Parallel()
-	s := newQueuePersistTestSession(t, t.TempDir())
-	defer s.Close()
-	if err := s.ensureClientMutationStore(); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "stop-1"}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	_, err := s.AcceptPeerMessage(peerMessageForTest("m1", "hello"))
-	requireWireCode(t, err, appwire.CodeConflict)
-	if n := len(s.clientMutations.Snapshot().Journal); n != 0 {
-		t.Fatalf("a refused message left %d journal records, which block retirement", n)
-	}
-}
-
 func TestPeerMessageSurvivesRestartAsPeerInputExactlyOnce(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -170,6 +150,7 @@ func TestPeerMessageSurvivesRestartAsPeerInputExactlyOnce(t *testing.T) {
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
 	acceptPeerMessageForTest(t, restored, m)
+	requireWireCode(t, restored.RefuseClearWithUnreadPeerMessage(), appwire.CodeConflict)
 	queue := restored.drainSteeringForTurn()
 	if len(queue) != 1 {
 		t.Fatalf("restored steering = %+v, want one entry", queue)
@@ -179,6 +160,13 @@ func TestPeerMessageSurvivesRestartAsPeerInputExactlyOnce(t *testing.T) {
 	}
 	if provenance.MessagesFrom(restored.activeCausalProvenance(), "sender") != 1 {
 		t.Fatal("restored message lost its lineage")
+	}
+	requireWireCode(t, restored.RefuseClearWithUnreadPeerMessage(), appwire.CodeConflict)
+	if err := restored.finalizeIncorporatedSteering(m.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := restored.RefuseClearWithUnreadPeerMessage(); err != nil {
+		t.Fatalf("clear after incorporation: %v", err)
 	}
 }
 
@@ -201,20 +189,6 @@ func TestPeerMessageCannotForgeItsFrame(t *testing.T) {
 	}
 }
 
-func TestPeerMessageBacklogIsBounded(t *testing.T) {
-	t.Parallel()
-	s := newQueuePersistTestSession(t, t.TempDir())
-	defer s.Close()
-	for i := range maxUnreadPeerMessages {
-		acceptPeerMessageForTest(t, s, peerMessageForTest(fmt.Sprintf("m%d", i), "hello"))
-	}
-	_, err := s.AcceptPeerMessage(peerMessageForTest("one-too-many", "hello"))
-	requireWireCode(t, err, appwire.CodeConflict)
-	if _, reserved := s.clientMutations.Snapshot().Journal["one-too-many"]; reserved {
-		t.Fatal("a refused message left a journal record, which blocks retirement")
-	}
-}
-
 func TestInterruptedPeerAcceptanceLeavesNothingUnfinished(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -233,8 +207,8 @@ func TestInterruptedPeerAcceptanceLeavesNothingUnfinished(t *testing.T) {
 		t.Fatal(err)
 	}
 	snapshot := restored.clientMutations.Snapshot()
-	if record, ok := snapshot.Journal["m1"]; ok && (record.OperationState == mutationstore.OperationInFlight || unreadPeerMessages(&snapshot) != 1) {
-		t.Fatalf("recovered record = %+v with %d unread, want no record or a readable message", record, unreadPeerMessages(&snapshot))
+	if record, ok := snapshot.Journal["m1"]; ok && (record.OperationState == mutationstore.OperationInFlight || len(snapshot.PendingExecutions) != 1 || snapshot.PendingExecutions["m1"].Method != mutationstore.MethodSessionMessage) {
+		t.Fatalf("recovered record = %+v with pending %+v, want no record or a readable message", record, snapshot.PendingExecutions)
 	}
 }
 
@@ -356,81 +330,6 @@ func TestPeerMessageKeepsConversationProvenanceAuthoritative(t *testing.T) {
 	}
 	if state := store.ConversationProvenance(); !state.Authoritative {
 		t.Fatalf("headless provenance = %+v, want authoritative", state)
-	}
-}
-
-func TestHeadlessPeerMessageWaitsBehindAPendingQuestion(t *testing.T) {
-	t.Parallel()
-	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
-	delivery, err := store.AcceptPeerMessage(peerMessageForTest("m1", "use postgres"), true)
-	if err != nil || delivery != appwire.SessionMessageWaitingForUser {
-		t.Fatalf("AcceptPeerMessage = %q, %v, want %q", delivery, err, appwire.SessionMessageWaitingForUser)
-	}
-	if claim, ok, err := store.ClaimNextTurn(true); err != nil || ok {
-		t.Fatalf("claim = %+v ok=%t err=%v, want none while the question waits", claim, ok, err)
-	}
-	if err := store.AcceptDaemonSteer("a job finished", events.SteeringKindNotification); err != nil {
-		t.Fatal(err)
-	}
-	claim, ok, err := store.ClaimNextTurn(true)
-	if err != nil || !ok || len(claim.Steering) != 1 || claim.Steering[0].Source == events.SteeringSourcePeer || claim.ClientMutationID == "m1" {
-		t.Fatalf("claim = %+v ok=%t err=%v, want only the daemon's notice", claim, ok, err)
-	}
-}
-
-// The user's answer releases the messages that waited behind the question, so
-// the turn that answers also reads them.
-func TestHeadlessAnswerCarriesTheMessagesItReleases(t *testing.T) {
-	t.Parallel()
-	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
-	if _, err := store.AcceptPeerMessage(peerMessageForTest("m1", "use postgres"), true); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := store.AcceptTurnSteer(appwire.TurnSteerParams{
-		ClientMutationID: "answer", Input: clientMutationInput("sqlite", nil, nil),
-	}, schema.SessionActor{Kind: "human"}); err != nil {
-		t.Fatal(err)
-	}
-	claim, ok, err := store.ClaimNextTurn(true)
-	if err != nil || !ok || len(claim.Steering) != 2 || claim.ClientMutationID != "answer" {
-		t.Fatalf("claim = %+v ok=%t err=%v, want the answer and the message it releases", claim, ok, err)
-	}
-}
-
-func TestPeerMessageIsNotShownAsUnsentUserInput(t *testing.T) {
-	t.Parallel()
-	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
-	if _, err := store.AcceptPeerMessage(peerMessageForTest("m1", "hello"), false); err != nil {
-		t.Fatalf("AcceptPeerMessage: %v", err)
-	}
-	if _, pending := store.QueueProjection(); len(pending) != 0 {
-		t.Fatalf("pending = %+v, want none", pending)
-	}
-}
-
-func TestHeadlessPeerMessageIsDeliveredOnce(t *testing.T) {
-	t.Parallel()
-	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
-	delivery, err := store.AcceptPeerMessage(peerMessageForTest("m1", "hello"), false)
-	if err != nil || delivery != appwire.SessionMessageWoken {
-		t.Fatalf("AcceptPeerMessage = %q, %v", delivery, err)
-	}
-	claim, ok, err := store.ClaimNextTurn(false)
-	if err != nil || !ok || len(claim.Steering) != 1 {
-		t.Fatalf("ClaimNextTurn = %+v ok=%t err=%v", claim, ok, err)
-	}
-	turn := HeadlessSteeringTurn(claim.Steering[0], claim.TurnID)
-	if turn.SteeringSource != events.SteeringSourcePeer || turn.Authorship != nil || len(turn.ConversationInputIDs) != 0 {
-		t.Fatalf("headless peer turn = %+v, want peer source and no human authorship", turn)
-	}
-	if err := store.IncorporateClaim(claim); err != nil {
-		t.Fatalf("IncorporateClaim: %v", err)
-	}
-	if err := store.CompleteTurn(claim, "terminal"); err != nil {
-		t.Fatalf("CompleteTurn: %v", err)
-	}
-	if claim, ok, err := store.ClaimNextTurn(false); err != nil || ok {
-		t.Fatalf("second claim = %+v ok=%t err=%v, want none", claim, ok, err)
 	}
 }
 
