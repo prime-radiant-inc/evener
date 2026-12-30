@@ -23,7 +23,8 @@ func TestRgListingCountsOnlyOverCapFiles(t *testing.T) {
 	// The listing prints the over-cap file, then a path that does not exist
 	// 65536 times: every one is delimited, so every one is stat'd and
 	// dropped.
-	script := "#!/bin/sh\nprintf '%s/big.log\\000' \"$4\"\ni=0\nwhile [ $i -lt 65536 ]; do printf 'missing/%s\\000' \"$i\"; i=$((i+1)); done\n"
+	// The search directory comes last, after any path-dependent ignore flags.
+	script := "#!/bin/sh\nfor dir in \"$@\"; do :; done\nprintf '%s/big.log\\000' \"$dir\"\ni=0\nwhile [ $i -lt 65536 ]; do printf 'missing/%s\\000' \"$i\"; i=$((i+1)); done\n"
 	if err := os.WriteFile(rg, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
