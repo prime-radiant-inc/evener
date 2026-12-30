@@ -55,6 +55,26 @@ func seedResidentAttention(t *testing.T, s *Session, attentionID, stableID, text
 	return turn
 }
 
+// newBorrowProbe builds a probe session and seeds the resident attention turn
+// its AfterAction reads.
+func newBorrowProbe(t *testing.T) (*Session, *borrowProbeStrategy, schema.Turn) {
+	t.Helper()
+	probe := &borrowProbeStrategy{entered: make(chan struct{}), proceed: make(chan struct{})}
+	sess := newBorrowProbeSession(t, probe)
+	resident := seedResidentAttention(t, sess, "a1", "s1", "attention one")
+	return sess, probe, resident
+}
+
+// parkAfterAction runs notifyStrategyAfterAction until the probe holds the
+// history snapshot it was handed.
+func parkAfterAction(t *testing.T, sess *Session, probe *borrowProbeStrategy) <-chan error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- sess.notifyStrategyAfterAction(context.Background()) }()
+	<-probe.entered
+	return done
+}
+
 // TestAfterAction_HistorySnapshot_AttentionReplacement proves the history an
 // enabled strategy reads is a private snapshot: when asynchronous attention
 // replaces a resident entry in place while AfterAction holds the slice, the
@@ -62,13 +82,8 @@ func seedResidentAttention(t *testing.T, s *Session, attentionID, stableID, text
 // slice also races the in-place write before the snapshot copy.
 func TestAfterAction_HistorySnapshot_AttentionReplacement(t *testing.T) {
 	t.Parallel()
-	probe := &borrowProbeStrategy{entered: make(chan struct{}), proceed: make(chan struct{})}
-	sess := newBorrowProbeSession(t, probe)
-	resident := seedResidentAttention(t, sess, "a1", "s1", "attention one")
-
-	done := make(chan error, 1)
-	go func() { done <- sess.notifyStrategyAfterAction(context.Background()) }()
-	<-probe.entered
+	sess, probe, resident := newBorrowProbe(t)
+	done := parkAfterAction(t, sess, probe)
 
 	// Attention delivery replaces the resident entry in place, exactly as
 	// appendDelegateAttentionMessageDurably does when the durable content
@@ -106,16 +121,12 @@ func TestAfterAction_HistorySnapshot_AttentionReplacement(t *testing.T) {
 // array shifts under mu. A snapshot must not see the shift.
 func TestAfterAction_HistorySnapshot_AttentionRemoval(t *testing.T) {
 	t.Parallel()
-	probe := &borrowProbeStrategy{entered: make(chan struct{}), proceed: make(chan struct{})}
-	sess := newBorrowProbeSession(t, probe)
-	resident := seedResidentAttention(t, sess, "a1", "s1", "attention one")
+	sess, probe, resident := newBorrowProbe(t)
 	sess.mu.Lock()
 	sess.history = append(sess.history, schema.NewTurn(schema.TurnAssistant, llm.Assistant("second")))
 	sess.mu.Unlock()
 
-	done := make(chan error, 1)
-	go func() { done <- sess.notifyStrategyAfterAction(context.Background()) }()
-	<-probe.entered
+	done := parkAfterAction(t, sess, probe)
 
 	close(probe.proceed)
 	// As in the replacement test, the mutation stays unordered with the

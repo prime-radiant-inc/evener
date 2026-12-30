@@ -4,13 +4,169 @@ import (
 	"context"
 	"errors"
 	"os"
+	"runtime"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
+
+// closeParkBudget bounds the wait for the closing goroutine to reach its first
+// lock acquisition. It is a resource bound on a failing run: the goroutine is
+// started and then does nothing but take that lock, so a healthy run converges
+// in microseconds.
+const closeParkBudget = 10 * time.Second
+
+// TestCloseWaitsForResponseSideEffectsMuWithoutHoldingSessionMu pins the lock
+// order Close takes its two flags under (session_lifecycle.go:
+// responseSideEffectsMu, THEN mu), which is what keeps a wedged emitter from
+// becoming a three-party cycle.
+//
+// The pieces, and why the order is load-bearing rather than stylistic:
+//
+//   - An emitter whose buffer is full waits inside responseSideEffectsMu — that
+//     is the deliberate shape of the tool side-effect bundle plus a lossless feed
+//     (session_events.go's sendEvent, session_tools.go's chunk loop).
+//   - The daemon's authoritative consumer samples the session on its drain
+//     goroutine, and Session.mu is the one lock that contract lets it take
+//     (session_envelope_sampling.go).
+//   - So anything that holds s.mu while WAITING on responseSideEffectsMu closes
+//     the loop: the sampler cannot get s.mu, the drain stops, the buffer stays
+//     full, and the emitter never releases responseSideEffectsMu. Close is the
+//     one function in the package that takes both, so Close is where the loop
+//     would be closed.
+//
+// With the order as written, Close waits holding NOTHING, s.mu stays available,
+// the drain keeps moving, and the emitter finishes. The test asserts exactly
+// that: while a stand-in emitter holds responseSideEffectsMu and Close is parked,
+// a sample still returns.
+func TestCloseWaitsForResponseSideEffectsMuWithoutHoldingSessionMu(t *testing.T) {
+	t.Parallel()
+	sess := newTestSession(t)
+
+	// Stand in for the wedged emitter. A real one is blocked on the channel send
+	// inside this same critical section; what matters to Close is only that the
+	// lock is held by someone who is not going to give it back yet.
+	sess.responseSideEffectsMu.Lock()
+	releaseEmitter := releaseOnce(sess.responseSideEffectsMu.Unlock)
+	defer releaseEmitter()
+
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		sess.Close()
+	}()
+
+	if !awaitParkedOnAMutexIn(t, "agent.(*Session).close") {
+		return
+	}
+
+	// Meta is the consumer's sample here because it takes s.mu and nothing else.
+	// If Close were holding s.mu while it waits, this never returns.
+	sampled := make(chan struct{}, 1)
+	go func() {
+		sess.Meta()
+		sampled <- struct{}{}
+	}()
+	select {
+	case <-sampled:
+	case <-time.After(samplerBudget):
+		t.Errorf("a sample blocked on Session.mu for %s while Close waited for "+
+			"responseSideEffectsMu: Close is holding s.mu across that wait, which makes a wedged "+
+			"emitter unrecoverable — the consumer that would drain it cannot sample, so it stops "+
+			"draining and the emitter never gets its buffer back. Take responseSideEffectsMu "+
+			"BEFORE mu in Session.close.\n\n%s", samplerBudget, goroutineDump())
+		return
+	}
+
+	releaseEmitter()
+	select {
+	case <-closed:
+	case <-time.After(closeParkBudget):
+		t.Fatalf("Close did not return within %s of the emitter releasing responseSideEffectsMu", closeParkBudget)
+	}
+}
+
+// TestSession_Close_NoRaceWithConcurrentEmit covers the PRI-1939 residual: a
+// caller-owned goroutine emitting (e.g. Enqueue's EventQueueChanged, or the
+// ProcessInput loop) concurrently with Close() closing the events channel. The
+// session cannot join caller-owned goroutines, so before the fix emit() relied
+// on a defer-recover() to swallow the resulting send-on-closed-channel — a real
+// DATA RACE the detector flags. After the fix, emit and close are mutually
+// excluded by eventStream.mu, so the send never races the close and recover() is gone.
+// This hammers emit() directly (the mechanism under test) for a reliable repro.
+func TestSession_Close_NoRaceWithConcurrentEmit(t *testing.T) {
+	if !raceDetectorEnabled {
+		t.Skip("race-detector stress test; run with -race")
+	}
+	t.Parallel()
+	for range 20 {
+		dir := t.TempDir()
+		c := llm.NewClient()
+		c.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.FinalResponse("done") }))
+		sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{})
+		if err != nil {
+			t.Fatalf("NewSession: %v", err)
+		}
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			for range 200 {
+				sess.emit(events.WarningData{Message: "concurrent"})
+			}
+		})
+		// Close concurrently with the caller-owned emits.
+		sess.Close()
+		wg.Wait()
+	}
+}
+
+// releaseOnce wraps an unlock so the deferred safety release is a no-op after
+// the test has already released.
+func releaseOnce(unlock func()) func() {
+	done := false
+	return func() {
+		if done {
+			return
+		}
+		done = true
+		unlock()
+	}
+}
+
+// awaitParkedOnAMutexIn waits until a goroutine STARTED BY THIS TEST is blocked
+// on a mutex inside the named function, and reports whether it got there.
+//
+// Matching on the test's own "created by" frame as well as the function is what
+// keeps this from reading some other test's leaked goroutine and declaring
+// victory before the interesting one has even started.
+func awaitParkedOnAMutexIn(t *testing.T, function string) bool {
+	t.Helper()
+	createdBy := "created by primeradiant.com/evener/agent." + t.Name()
+	deadline := time.Now().Add(closeParkBudget)
+	for {
+		for g := range strings.SplitSeq(goroutineDump(), "\n\ngoroutine ") {
+			if strings.Contains(g, function) &&
+				strings.Contains(g, "sync.(*Mutex).Lock") &&
+				strings.Contains(g, createdBy) {
+				return true
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Errorf("no goroutine this test started reached a mutex inside %s within %s; "+
+				"the ordering this test exists to pin was never exercised.\n\n%s",
+				function, closeParkBudget, goroutineDump())
+			return false
+		}
+		runtime.Gosched()
+	}
+}
 
 // transcriptAcceptsWrites probes the attached transcript with a synced append,
 // which reports a closed writer instead of dropping the write silently.
@@ -35,16 +191,9 @@ type releaseObservation struct {
 
 func observeRelease(t *testing.T, s *Session, options closeOptions, policy runtimeReleasePolicy) releaseObservation {
 	t.Helper()
-	collected := make(chan []events.SessionEvent, 1)
-	go func() {
-		var kinds []events.SessionEvent
-		for ev := range s.Events() {
-			kinds = append(kinds, ev)
-		}
-		collected <- kinds
-	}()
+	eventsDone := captureSessionEvents(s)
 	err := s.releaseRuntime(context.Background(), options, policy)
-	kinds := <-collected // returns only once the stream is closed
+	kinds := <-eventsDone // returns only once the stream is closed
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return releaseObservation{kinds: kinds, state: s.state, closing: s.closing, sessionEndLatched: s.sessionEndEmitted, err: err}
