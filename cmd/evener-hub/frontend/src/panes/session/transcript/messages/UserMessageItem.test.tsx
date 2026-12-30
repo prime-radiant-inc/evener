@@ -722,10 +722,10 @@ test("answer receipts distinguish a single label containing commas or quotes fro
 4. [Quoted label] → "Build, \"test\"", "verify" — note: "Say \"hi\""`;
   render(<UserMessageView item={item({ text })} />);
   expect(Array.from(screen.getByTestId("user-bubble").querySelectorAll("dd"), (node) => node.textContent)).toEqual([
+    '"Build, test"',
     "Build, test",
-    '"Build", "test"',
     String.raw`"\"Build\", \"test\""`,
-    String.raw`"Build, \"test\"", "verify"`,
+    String.raw`"Build, \"test\"", verify`,
     'Note · Say "hi"',
   ]);
 });

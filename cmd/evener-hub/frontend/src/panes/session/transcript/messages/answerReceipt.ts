@@ -10,8 +10,8 @@ function decode(text: string, choices = false): string {
           code[0] === "x" ? `\\u00${code.slice(1)}` : whole,
         ),
       );
-      // Quote each choice in a list, and any single label that could itself look like a list.
-      return choices && (quoted !== text || value.startsWith('"')) ? quoted : value;
+      // Keep the label's own delimiters distinct from the commas between choices.
+      return choices && /[,"]/.test(value) ? quoted : value;
     } catch {
       return quoted;
     }
