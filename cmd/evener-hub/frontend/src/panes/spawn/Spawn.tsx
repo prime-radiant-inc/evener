@@ -2593,16 +2593,40 @@ function SpawnForm({
     const submittedAttachments = attachments.toInputAttachments();
     // The identities of exactly the tiles `toInputAttachments` carries: a tile
     // still encoding has no bytes on the launch and cannot place its share.
-    const submittedStagedIds = new Set(stagedIdsOf(attachments.items.filter(carriesBytes)));
-    const submittedMarkers = new Set(submittedAttachments.map((item) => attachmentMarkerKey(item.kind, item.marker)));
+    const carriedTiles = attachments.items.filter(carriesBytes);
+    const attachmentStagedIds = new Set(stagedIdsOf(carriedTiles));
+    // Fixtures and pre-identity restores carry no stagedId, so they fall back to
+    // their marker key for snapshot identity.
+    const attachmentUnstagedMarkers = new Set(
+      carriedTiles
+        .filter((item) => item.stagedId === undefined)
+        .map((item) => attachmentMarkerKey(item.kind, item.marker)),
+    );
     return {
       revision: promptRevision,
       shareIds: pendingShares
-        .filter((share) => shareIsPlaced(share, prompt, submittedStagedIds))
+        .filter((share) => shareIsPlaced(share, prompt, attachmentStagedIds))
         .map((share) => share.id),
       attachments: submittedAttachments,
-      submittedMarkers,
+      attachmentStagedIds,
+      attachmentUnstagedMarkers,
     };
+  }
+
+  // The submitted tiles still present under their original staging identity.
+  // A late completion must not consume a newer tile that reused a marker number
+  // after the shared attachment store restarted at 1.
+  function survivingSubmittedAttachmentMarkers(submission: ReturnType<typeof captureLaunchPrompt>): Set<string> {
+    const markers = new Set<string>();
+    for (const item of draft.attachments.getState().items) {
+      const key = attachmentMarkerKey(item.kind, item.marker);
+      const submitted =
+        item.stagedId === undefined
+          ? submission.attachmentUnstagedMarkers.has(key)
+          : submission.attachmentStagedIds.has(item.stagedId);
+      if (submitted) markers.add(key);
+    }
+    return markers;
   }
 
   async function doSpawn(
@@ -2940,7 +2964,7 @@ function SpawnForm({
     if (draft.fields.getState().promptRevision === submission.revision) {
       updatePrompt("");
     }
-    attachments.clearSubmitted(submission.submittedMarkers);
+    attachments.clearSubmitted(survivingSubmittedAttachmentMarkers(submission));
     if (draft.fields.getState().pluginSelection === pluginSelection) {
       handlePluginSelectionChange({ mode: "default" });
     }

@@ -627,6 +627,47 @@ test("successful submitted snapshot clears only its images and preserves newer e
   expect(screen.getByRole("button", { name: "View newer.png" })).toBeTruthy();
 });
 
+test("late successful start preserves a shared attachment reusing a submitted marker", async () => {
+  installCanvasStubs();
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/marker-reuse-a");
+  const startedA = deferred<ThreadStartResponse>();
+  const fake = readyClient((f) =>
+    f.on("thread/start", ({ cwd }) =>
+      cwd === "/tmp/marker-reuse-a" ? startedA.promise : startResponse("local:marker-reuse-b"),
+    ),
+  );
+  renderSpawn(fake);
+  await fillPrompt(user, "submitted-a");
+  act(() => pastePngInto(promptField(), "first.png"));
+  await screen.findByRole("button", { name: "View first.png" });
+  expect(promptField().textContent).toBe("submitted-a[image 1]");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+
+  // Project B removes A's submitted tile and completes an empty attachment
+  // snapshot, which restarts marker numbering at 1.
+  await visitSpawnURL("/new?dir=/tmp/marker-reuse-b");
+  await user.click(screen.getByRole("button", { name: "Remove first.png" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "View first.png" })).toBeNull());
+  expect(promptField().textContent).toBe("submitted-a");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(2));
+  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Amarker-reuse-b"));
+
+  // A new tile staged after B's cleanup reuses marker 1. A's late completion
+  // owns only the tile it submitted, not this newer tile or its prompt marker.
+  await visitSpawnURL("/new?dir=/tmp/marker-reuse-b");
+  expect(promptField().textContent).toBe("");
+  act(() => pastePngInto(promptField(), "new.png"));
+  await screen.findByRole("button", { name: "View new.png" });
+  expect(promptField().textContent).toBe("[image 1]");
+
+  await act(async () => startedA.resolve(startResponse("local:marker-reuse-a")));
+  expect(promptField().textContent).toBe("[image 1]");
+  expect(screen.getByRole("button", { name: "View new.png" })).toBeTruthy();
+});
+
 test.each([false, true])(
   "submitted launch markers preserve retained command and skill identities (remount: %s)",
   async (remount) => {
