@@ -665,6 +665,23 @@ test.each(["Overview", "transcript"])(
   },
 );
 
+test("Back from Settings restores a removed job log before its owner", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  installMobileViewport();
+  window.history.pushState({}, "", "/s/local:owner");
+  installLocationForRoute("local:owner");
+  render(<AppShell client={navClient()} />);
+  await screen.findByText(/loading transcript/i);
+  act(() => openTranscript("job:run", "local:owner"));
+  act(() => navigate("/settings"));
+  await waitFor(() => expect(workspaceStore.getState().mainPane()?.type).toBe("settings"));
+  window.history.back();
+  await waitFor(() => expect(paneFor("job:run")).toBeDefined());
+  await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(paneFor("job:run")?.id));
+  window.history.back();
+  await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(paneFor("local:owner")?.id));
+});
+
 test("Back to an owner-backed job entry does not route straight through it to the session", async () => {
   vi.stubGlobal("innerWidth", 390);
   installMobileViewport();

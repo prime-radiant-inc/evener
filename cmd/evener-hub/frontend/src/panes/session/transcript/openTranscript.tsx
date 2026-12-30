@@ -70,15 +70,17 @@ function canonicalTranscriptPane(ref: string, params: { ref: string; parentRef?:
   return exact?.id;
 }
 
-function recordJobHistory(log: string, origin: string | null) {
+function recordJobHistory(log: string, origin: string | null, ref: string, parentRef: string) {
   if (!isMobileViewport() || !origin || origin === log || workspaceStore.getState().focusedPaneId !== log) return;
   // A job has no URL of its own. Reuse the sheet's entry when it opens
   // the log, or add an entry above the invoking transcript.
   const previous = window.history.state?.[OVERVIEW_HISTORY_KEY];
   const marker = `job:${log}`;
-  const state = { ...window.history.state, [OVERVIEW_HISTORY_KEY]: marker };
-  if (typeof previous === "string" && !previous.startsWith("job:")) window.history.replaceState(state, "");
-  else pushReaderOverlay(marker);
+  if (typeof previous !== "string" || previous.startsWith("job:")) pushReaderOverlay(marker);
+  window.history.replaceState(
+    { ...window.history.state, [OVERVIEW_HISTORY_KEY]: marker, __evenerJob: { marker, ref, parentRef } },
+    "",
+  );
   watchJobReturn(log, origin, marker);
 }
 
@@ -162,7 +164,7 @@ export function openTranscript(ref: string, parentRef?: string, delegateId?: str
       if (retained) {
         recordTranscriptOpenOrigin(retained, origin);
         workspaceStore.getState().focusPane(retained.id);
-        if (parentRef) recordJobHistory(retained.id, origin?.id ?? null);
+        if (parentRef) recordJobHistory(retained.id, origin?.id ?? null, ref, parentRef);
         return;
       }
     }
@@ -175,7 +177,7 @@ export function openTranscript(ref: string, parentRef?: string, delegateId?: str
     );
     if (opened) {
       recordTranscriptOpenOrigin(opened, origin);
-      if (parentRef) recordJobHistory(opened.id, origin?.id ?? null);
+      if (parentRef) recordJobHistory(opened.id, origin?.id ?? null, ref, parentRef);
     }
     return;
   }

@@ -223,6 +223,35 @@ function usePathname(interactiveNavigation: MutableRefObject<string | null>): re
           }
           return;
         }
+        const job = window.history.state?.__evenerJob;
+        if (
+          currentAttentionEntryToken() === null &&
+          job?.marker === marker &&
+          typeof job.ref === "string" &&
+          job.ref.startsWith("job:") &&
+          typeof job.parentRef === "string" &&
+          job.parentRef
+        ) {
+          // Settings can remove the log. Restore it in the existing history
+          // entry so another Back still leads to the owner.
+          openTopLevelSession(job.parentRef);
+          const origin = workspaceStore.getState().mainPane()?.id ?? null;
+          const id = workspaceStore
+            .getState()
+            .openPane("transcript", { ref: job.ref, parentRef: job.parentRef }, { slot: "secondary" });
+          const nextMarker = `job:${id}`;
+          window.history.replaceState(
+            {
+              ...window.history.state,
+              [OVERVIEW_HISTORY_KEY]: nextMarker,
+              __evenerJob: { ...job, marker: nextMarker },
+            },
+            "",
+          );
+          watchJobReturn(id, origin, nextMarker);
+          readRouteState();
+          return;
+        }
         if (jobLogOwnerRef(panes.find((pane) => pane.id === focusedPaneId))) return;
       }
       // Every route reached through history - an app navigation, the rail, a
@@ -927,6 +956,20 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
       restoredAttentionTokenRef.current = null;
       pendingSessionRef.current = null;
       placedPathnameRef.current = null;
+      return;
+    }
+    // A restored job shares its owner's URL. Keep the selected reader
+    // until Back consumes the job entry and exposes that URL on its own.
+    const jobMarker = window.history.state?.[OVERVIEW_HISTORY_KEY];
+    const active = workspaceStore.getState().focusedPaneId;
+    if (
+      active &&
+      jobMarker === `job:${active}` &&
+      jobLogOwnerRef(workspaceStore.getState().panes.find((p) => p.id === active))
+    ) {
+      restoredAttentionTokenRef.current = attentionToken;
+      pendingSessionRef.current = null;
+      placedPathnameRef.current = pathname;
       return;
     }
     if (attentionToken !== null && restoredAttentionTokenRef.current === attentionToken) {

@@ -964,12 +964,28 @@ function PaletteBody({
     inputRef.current?.focus();
   }
 
-  function finishSuccess(opts: { closeOnSuccess: boolean; rememberId: string }) {
+  function commandCompletion(closeOnSuccess: boolean, rememberId: string) {
+    const { dismissNavigation, openSeq } = paletteStore.getState();
+    const url = window.location.href;
+    const pane = workspaceStore.getState().focusedPaneId;
+    return {
+      closeOnSuccess,
+      rememberId,
+      openSeq,
+      afterNavigation: () => {
+        if (url !== window.location.href || pane !== workspaceStore.getState().focusedPaneId) dismissNavigation?.();
+      },
+    };
+  }
+
+  function finishSuccess(opts: ReturnType<typeof commandCompletion>) {
+    if (paletteStore.getState().openSeq !== opts.openSeq) return;
+    opts.afterNavigation();
     if (opts.rememberId) rememberCommand(opts.rememberId);
     if (opts.closeOnSuccess) closePalette();
   }
 
-  function handleCommandResult(result: unknown, opts: { closeOnSuccess: boolean; rememberId: string }) {
+  function handleCommandResult(result: unknown, opts: ReturnType<typeof commandCompletion>) {
     if (isBlocked(result)) {
       setError(result.message);
       return;
@@ -1043,6 +1059,7 @@ function PaletteBody({
   }
 
   function runArgless(command: Command) {
+    const completion = commandCompletion(!command.stayOpen, rememberableId(command));
     let result: unknown;
     try {
       result = command.run?.(runContext());
@@ -1051,11 +1068,12 @@ function PaletteBody({
       // (search.js:828) - a command that throws still surfaces via its
       // rejected-Promise path if it has one.
     }
-    handleCommandResult(result, { closeOnSuccess: !command.stayOpen, rememberId: rememberableId(command) });
+    handleCommandResult(result, completion);
   }
 
   function runWithArg(command: Command, arg: string | CommandArgsEnumItem) {
     if (!command.args) return;
+    const completion = commandCompletion(true, "");
     let result: unknown;
     try {
       result =
@@ -1065,7 +1083,7 @@ function PaletteBody({
     } catch {
       // Same swallow as runArgless.
     }
-    handleCommandResult(result, { closeOnSuccess: true, rememberId: "" });
+    handleCommandResult(result, completion);
   }
 
   function activateResult(item: PaletteItem, newTab: boolean) {

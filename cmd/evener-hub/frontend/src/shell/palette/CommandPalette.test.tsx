@@ -752,6 +752,20 @@ test("the empty-query view lists Commands when there are no needs-you sessions",
   expect(screen.getAllByRole("option").length).toBeGreaterThan(0);
 });
 
+test.each([
+  ["Open settings", "/settings"],
+  ["New session", "/new"],
+])("opening %s from Search dismisses the drawer", async (name, path) => {
+  const user = userEvent.setup();
+  setNeedsYouRows(null);
+  renderCommandPalette();
+  const dismiss = vi.fn();
+  act(() => openSearchPalette("", dismiss));
+  await user.click(screen.getByRole("option", { name: new RegExp(name) }));
+  await waitFor(() => expect(window.location.pathname).toBe(path));
+  expect(dismiss).toHaveBeenCalledTimes(1);
+});
+
 test("Enter on the empty-query Commands list runs the highlighted command", async () => {
   const user = userEvent.setup();
   setNeedsYouRows(null);

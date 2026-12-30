@@ -92,9 +92,11 @@ test("keyboard search keeps the temporary drawer until a destination commits", a
   render(<AppShell client={navClient()} />);
   await findShellLandmark("welcome");
   await user.keyboard("{Meta>}b{/Meta}");
-  await waitFor(() => expect(document.querySelector("[data-rail-overlay]")).toBeTruthy());
+  await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Hide sidebar"));
   await user.keyboard("{Meta>}k{/Meta}");
-  await screen.findByRole("dialog", { name: "Command palette" });
+  const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+  const input = within(dialog).getByRole("combobox");
+  await waitFor(() => expect(document.activeElement).toBe(input));
   await user.keyboard("{Escape}");
   expect(document.querySelector("[data-rail-overlay]")).toBeTruthy();
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull());
