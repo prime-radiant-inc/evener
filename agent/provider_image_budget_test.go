@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -15,24 +16,6 @@ import (
 func imageBudgetRejection(used, limit int) error {
 	body := fmt.Sprintf(`{"error":{"message":"images normalize to %d bytes, over this endpoint's %d-byte request budget"}}`, used, limit)
 	return llm.ClassifyHTTPError("messages.create", 413, nil, []byte(body), registry.Resolved{Instance: "anthropic"})
-}
-
-func TestImageByteBudgetRecognition(t *testing.T) {
-	t.Parallel()
-	wrapped := fmt.Errorf("send: %w", imageBudgetRejection(31563895, 31457280))
-	if used, limit, ok := imageByteRejection(wrapped); !ok || used != 31563895 || limit != 31457280 {
-		t.Fatalf("budget = %d/%d, recognized = %t", used, limit, ok)
-	}
-	for _, err := range []error{
-		imageBudgetRejection(100, 101), imageBudgetRejection(100, 0),
-		llm.ErrorFromHTTPStatus("test", 400, wrapped.Error(), nil, nil),
-		llm.ErrorFromHTTPStatus("test", 413, "image too large: 10000 bytes", nil, nil),
-		llm.ErrorFromHTTPStatus("test", 413, "request exceeds 10000-byte request budget", nil, nil),
-	} {
-		if _, _, ok := imageByteRejection(err); ok {
-			t.Errorf("unexpected image budget for %v", err)
-		}
-	}
 }
 
 func TestImageByteBudgetAcrossTurns(t *testing.T) {
@@ -282,7 +265,7 @@ func TestImageByteBudgetTerminalFallback(t *testing.T) {
 	batch.Content = append(batch.Content, documentToolResultMessage("pdf").Content...)
 	sess.appendTurn(schema.TurnToolResults, batch)
 	_, err := sess.ProcessInput(t.Context(), "inspect", nil)
-	if got, maxBytes, ok := imageByteRejection(err); !ok || got != used || maxBytes != limit {
+	if got, maxBytes, ok := model.ImageByteRejection(err); !ok || got != used || maxBytes != limit {
 		t.Fatalf("want the fallback's image budget rejection, got %v", err)
 	}
 	reqs := adapter.Requests()

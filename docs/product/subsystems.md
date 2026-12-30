@@ -637,12 +637,14 @@ After each turn, S11 [chooses the next action](../../agent/internal/admission/dr
 Claimed input takes priority over notifications and goal continuations.
 The loop owns queue claims and evaluates the goal when admission allows it.
 One [native run](../../agent/turn_run.go) lasts for one input. Its
-[round driver](../../agent/internal/turn/rounds.go) decides when to repeat,
-advance or end a round. The [session](../../agent/session_lifecycle.go) makes
-the model call, handles the [response](../../agent/turn_round.go) and tracks
-[tool progress](../../agent/turn_tools.go). The run checks for [repeated tool calls](../../agent/internal/turn/tool_loops.go)
-across rounds of that input. The driver counts tool rounds, server continuations
-and empty or bare-text retries separately. A
+[round driver](../../agent/internal/turn/rounds.go) tracks tool progress and
+pending previews across rounds. It times each round, records tool calls from
+the filtered reply and decides when to repeat, advance or finish. The
+[session](../../agent/session_lifecycle.go) makes the model call, handles the
+[response](../../agent/turn_round.go) and [executes tools](../../agent/turn_tools.go).
+The driver checks for [repeated tool calls](../../agent/internal/turn/tool_loops.go)
+across rounds of that input. It counts tool rounds, server continuations and
+empty or bare-text retries separately. A
 [provider attempt](../../agent/turn_attempt.go) uses the model selected for
 that attempt, so a quota retry can switch models within the same turn.
 The [prepared call](../../agent/prepared_model_call.go) carries that attempt's
@@ -653,8 +655,10 @@ preview. If the stream fails, [salvage](../../agent/internal/model/salvage.go)
 recovers text and unfinished arguments without executing the call.
 [Responses planning](../../agent/internal/model/continuation.go) chooses between
 full history and the turns after a [matching response](../../agent/internal/model/continuation_anchor.go).
-The model decides [which group runs next](../../agent/internal/model/fallback.go)
-and [how the turn handles a failed call](../../agent/internal/model/failure.go).
+The model decides [which group runs next](../../agent/internal/model/fallback.go).
+[Recovery](../../agent/internal/model/failure.go) uses [the rejected request's media](../../agent/internal/model/request_media.go)
+to select a retry. Document, content-filter and context recovery claims last
+for the input. Only the image-count retry allowance resets each round.
 The session dispatches requests, applies recovery and settles the round.
 [Replay](../../agent/internal/model/replay) projects history for the selected target.
 The session retains [media replay decisions](../../agent/internal/model/replay/media.go) and publishes the tool

@@ -1,10 +1,7 @@
 package agent
 
 import (
-	"context"
-	"time"
-
-	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/provenance"
@@ -23,8 +20,6 @@ type turnRun struct {
 	images          []ImageAttachment
 	inputProvenance *provenance.Causal
 
-	communicatePreviewCalls map[string]struct{}
-
 	skillSelection *schema.SkillInputRecord
 	skillBatch     *skillstate.Batch
 	skillRouteErr  error
@@ -37,24 +32,11 @@ type turnRun struct {
 	admittedToRounds      bool
 	runningTurnID         string
 
-	rounds     turn.Rounds
-	roundStart time.Time
-	askBefore  int
-	timings    events.RoundTimings
+	rounds turn.Rounds
 
-	contentFilterRetried     bool
-	documentRejectRetried    bool
-	localAdmissionCompacted  bool
-	providerContextRecovered bool
-	imageCapRetries          int
+	recovery model.Recovery
 
 	accepted attemptResult
-
-	lastText   string
-	loops      turn.ToolLoops
-	calls      []llm.ToolCallData
-	roundCtx   context.Context
-	progressed bool
 }
 
 // attemptResult is the accepted model attempt a round owns: the profile and
@@ -72,10 +54,9 @@ type attemptResult struct {
 
 func newTurnRun(input string, images []ImageAttachment, kind EntryKind, inputProvenance *provenance.Causal) *turnRun {
 	return &turnRun{
-		kind:                    kind,
-		input:                   input,
-		images:                  images,
-		inputProvenance:         inputProvenance,
-		communicatePreviewCalls: map[string]struct{}{},
+		kind:            kind,
+		input:           input,
+		images:          images,
+		inputProvenance: inputProvenance,
 	}
 }

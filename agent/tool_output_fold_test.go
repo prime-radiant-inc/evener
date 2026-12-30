@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -1598,8 +1599,8 @@ func TestToolOutputFold_ProviderContextLengthRetryDropsPendingPreview(t *testing
 		}
 
 		err413 := llm.ErrorFromHTTPStatus("anthropic", 413, "request_too_large: request exceeds maximum size", nil, nil)
-		if llm.Kind(err413) != llm.KindContextLength || !isDocumentPayloadSizeRejection(err413) {
-			t.Fatalf("fixture err413 kind=%v docSize=%v, want KindContextLength and document size rejection", llm.Kind(err413), isDocumentPayloadSizeRejection(err413))
+		if llm.Kind(err413) != llm.KindContextLength || !model.IsDocumentPayloadSizeRejection(err413) {
+			t.Fatalf("fixture err413 kind=%v docSize=%v, want KindContextLength and document size rejection", llm.Kind(err413), model.IsDocumentPayloadSizeRejection(err413))
 		}
 
 		c := llm.NewClient()

@@ -1084,7 +1084,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		s.mu.Unlock()
 	}()
 	defer func() {
-		for callID := range run.communicatePreviewCalls {
+		for callID := range run.rounds.CommunicatePreviews {
 			s.emit(events.CommunicatePreviewResetData{CallID: callID})
 		}
 	}()
@@ -1212,7 +1212,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	if atLimit {
 		return s.finalizeInputRounds(ctx, run)
 	}
-	return text, run.progressed, roundErr
+	return text, run.rounds.Progressed, roundErr
 }
 
 // Slash-command interception (design §10, P3). Gated on EntryUserInput so

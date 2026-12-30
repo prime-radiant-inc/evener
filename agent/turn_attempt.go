@@ -12,44 +12,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// needsPreviewContextRetry reports whether a request carrying an overlaid
-// one-turn tool preview hit a context-length or payload-size rejection and
-// should retry with the compact digest already in history.
-func (r *turnRun) needsPreviewContextRetry(err error, req llm.Request) bool {
-	return (isProviderContextLengthError(err) || isDocumentPayloadSizeRejection(err)) && req.UncachedTailMessages > 0
-}
-
-func (r *turnRun) claimLocalAdmissionCompaction(err error, haveContextMgr bool) bool {
-	if isLocalContextCompactionError(err) && !r.localAdmissionCompacted && haveContextMgr {
-		r.localAdmissionCompacted = true
-		return true
-	}
-	return false
-}
-
-// claimDocumentRetry claims the input's one document-stripped retry when the
-// caller's error predicate matches and the request carries tool-result
-// documents.
-func (r *turnRun) claimDocumentRetry(matches bool, req llm.Request) ([]string, bool) {
-	if !matches || r.documentRejectRetried {
-		return nil, false
-	}
-	ids := toolResultDocumentCallIDs(req)
-	if len(ids) == 0 {
-		return nil, false
-	}
-	r.documentRejectRetried = true
-	return ids, true
-}
-
-func (r *turnRun) claimProviderContextRecovery(err error, haveContextMgr bool) bool {
-	if !isProviderContextLengthError(err) || r.providerContextRecovered || !haveContextMgr {
-		return false
-	}
-	r.providerContextRecovered = true
-	return true
-}
-
 // beginRoundRecorder installs a fresh recorder for the round about to run. Per
 // round, not per turn: a round that fails before its own model call must never
 // settle on the previous round's salvage.
@@ -101,7 +63,7 @@ func (s *Session) beginInputRound(ctx context.Context, run *turnRun) error {
 	// round that never reaches its model call cannot settle on the previous
 	// round's partial output.
 	s.beginRoundRecorder()
-	run.startRound(now, askBefore)
+	run.rounds.Start(now, askBefore)
 
 	s.mu.Lock()
 	s.totalRounds++
@@ -150,7 +112,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		if run.kind == EntryNotification {
 			s.injectLaterJobNotifications(ctx)
 		}
-		prepared, prepareErr = s.prepareModelRequestWithError(ctx, run.rounds.Index(), &run.timings)
+		prepared, prepareErr = s.prepareModelRequestWithError(ctx, run.rounds.Index(), &run.rounds.Timings)
 		profile, sys, req = prepared.profile, prepared.systemPrompt, prepared.request
 		if prepareErr != nil {
 			break
@@ -172,32 +134,30 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		if requestSent.Load() {
 			s.settleJobNotificationsCarriedByRequest(ctx)
 		}
-		for _, callID := range modelResp.CommunicatePreviewCallIDs {
-			run.communicatePreviewCalls[callID] = struct{}{}
-		}
+		run.rounds.TrackPreviews(modelResp.CommunicatePreviewCallIDs)
 		// Recover from an unsupported-image 4xx within the same tool round
 		// so stripping the image and retrying does not spend MaxToolRoundsPerInput.
 		if err != nil {
 			// The exact request already exhausted image-only recovery. A
 			// preview, document strip or compaction cannot fix that budget.
-			if _, _, rejected := imageByteRejection(err); rejected {
-				run.timings.LLMCall = s.since(tPhaseStart)
-				return s.handleModelError(ctx, err, req, &run.contentFilterRetried, &run.documentRejectRetried, true)
+			if _, _, rejected := model.ImageByteRejection(err); rejected {
+				run.rounds.Timings.LLMCall = s.since(tPhaseStart)
+				return s.handleModelError(ctx, err, req, &run.recovery, true)
 			}
 			if imgRetry, imgCancelErr := s.recoverUnsupportedNativeImages(ctx, err, req); imgCancelErr != nil {
 				s.settleInterruptedRound()
 				return false, imgCancelErr
 			} else if imgRetry {
-				s.resetCommunicatePreviews(run.communicatePreviewCalls)
+				s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 				continue
 			}
 			// Evict the oldest tool-result image bytes (the transcript
 			// keeps them) and retry within the same tool round, so the
 			// provider's per-request image cap neither ends the session nor
 			// spends MaxToolRoundsPerInput (#8569).
-			if run.imageCapRetries < maxImageCapRecoveryRetries && s.recoverToolResultImageCap(err, req) {
-				run.imageCapRetries++
-				s.resetCommunicatePreviews(run.communicatePreviewCalls)
+			if ids := run.recovery.ClaimImageCapRetry(err, req); len(ids) > 0 {
+				s.evictToolResultImages(err, ids)
+				s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 				continue
 			}
 			// When a request carrying an overlaid one-turn tool preview hits
@@ -206,13 +166,13 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 			// before stripping documents or spending compaction recovery.
 			// Clearing pending previews guarantees req.UncachedTailMessages == 0
 			// on the retry.
-			if run.needsPreviewContextRetry(err, req) {
+			if model.NeedsPreviewContextRetry(err, req) {
 				s.mu.Lock()
 				s.clearPendingToolPreviewsLocked()
 				s.mu.Unlock()
 				s.emit(bareWarningDataFromError(
 					"Context length exceeded with one-turn tool preview — retrying with compact digest", err))
-				s.resetCommunicatePreviews(run.communicatePreviewCalls)
+				s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 				continue
 			}
 		}
@@ -232,7 +192,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		if !retry {
 			break
 		}
-		s.resetCommunicatePreviews(run.communicatePreviewCalls)
+		s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 	}
 	if prepareErr != nil {
 		// A speculative document strip this attempt never dispatched cannot
@@ -241,7 +201,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		s.mu.Lock()
 		s.mediaReplay.RollbackSpeculatedDocuments()
 		s.mu.Unlock()
-		if run.claimLocalAdmissionCompaction(prepareErr, s.contextMgr != nil) {
+		if run.recovery.ClaimLocalAdmissionCompaction(prepareErr, s.contextMgr != nil) {
 			s.emit(warningDataFromError(
 				"Local context admission failed; compacting context and retrying", prepareErr))
 			s.forceCompactForModelRecovery(ctx)
@@ -249,7 +209,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		}
 		return false, prepareErr
 	}
-	run.timings.LLMCall = s.since(tPhaseStart)
+	run.rounds.Timings.LLMCall = s.since(tPhaseStart)
 
 	if err == nil {
 		// A speculative document strip whose retry succeeded was the fix:
@@ -269,20 +229,20 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		s.mu.Lock()
 		s.mediaReplay.RollbackSpeculatedDocuments()
 		s.mu.Unlock()
-		if run.claimLocalAdmissionCompaction(err, s.contextMgr != nil) {
+		if run.recovery.ClaimLocalAdmissionCompaction(err, s.contextMgr != nil) {
 			s.emit(warningDataFromError(
 				"Local context admission failed; compacting context and retrying", err))
 			s.forceCompactForModelRecovery(ctx)
 			return true, nil
 		}
-		if isLocalContextBudgetError(err) {
+		if model.IsLocalContextBudgetError(err) {
 			return false, err
 		}
 		// A request-size rejection (413) on a request carrying tool-result
 		// documents is bounded document recovery, not context pressure:
 		// compaction preserves the newest tool results, so the oversized
 		// payload would survive it and fail again (#4465).
-		if ids, retry := run.claimDocumentRetry(isDocumentPayloadSizeRejection(err), req); retry {
+		if ids, retry := run.recovery.ClaimDocumentRetry(model.IsDocumentPayloadSizeRejection(err), req); retry {
 			s.mu.Lock()
 			s.clearPendingToolPreviewsLocked()
 			s.mu.Unlock()
@@ -291,10 +251,10 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 			s.mu.Unlock()
 			s.emit(bareWarningDataFromError(
 				"Provider rejected the request size for a tool-result document — retrying without the document payload", err))
-			s.resetCommunicatePreviews(run.communicatePreviewCalls)
+			s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 			return true, nil
 		}
-		if run.claimProviderContextRecovery(err, s.contextMgr != nil) {
+		if run.recovery.ClaimProviderContextRecovery(err, s.contextMgr != nil) {
 			failedProvider, failedModel := strings.TrimSpace(req.Provider), strings.TrimSpace(req.Model)
 			if failedProvider == "" {
 				failedProvider = profile.ID()
@@ -317,7 +277,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		// rejection caused by a document batch survives it. After the one
 		// bounded compaction, retry once with the documents stripped and
 		// annotated (#4465).
-		if ids, retry := run.claimDocumentRetry(isProviderContextLengthError(err), req); retry {
+		if ids, retry := run.recovery.ClaimDocumentRetry(model.IsProviderContextLengthError(err), req); retry {
 			s.mu.Lock()
 			s.clearPendingToolPreviewsLocked()
 			s.mu.Unlock()
@@ -326,12 +286,12 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 			s.mu.Unlock()
 			s.emit(bareWarningDataFromError(
 				"Context length exceeded with tool-result documents — retrying without the document payload", err))
-			s.resetCommunicatePreviews(run.communicatePreviewCalls)
+			s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 			return true, nil
 		}
-		retry, ferr := s.handleModelError(ctx, err, req, &run.contentFilterRetried, &run.documentRejectRetried, run.providerContextRecovered)
+		retry, ferr := s.handleModelError(ctx, err, req, &run.recovery, false)
 		if retry {
-			s.resetCommunicatePreviews(run.communicatePreviewCalls)
+			s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 			return true, nil
 		}
 		return false, ferr

@@ -21,12 +21,13 @@ func (r *turnRun) dispatchProfile() *provider.Profile {
 	return r.accepted.profile
 }
 
-func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) turn.RoundResult {
+func (s *Session) executeRoundTools(ctx, roundCtx context.Context, run *turnRun) turn.RoundResult {
 	run.rounds.NoteToolCalls()
+	calls := run.rounds.Calls
 
 	if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 		if ctx.Err() != nil && !s.isClosingOrClosed() {
-			s.appendCanceledToolResults(run.calls, nil, abortErr)
+			s.appendCanceledToolResults(calls, nil, abortErr)
 		}
 		return turn.End("", abortErr)
 	}
@@ -47,7 +48,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) turn.Roun
 	if s.isCodeModeOnlySurface() || (s.cfg.CodeMode && s.effectiveToolMode() == ToolModeDirect) {
 		admitted = toolcatalog.SnapshotAdmitted(run.accepted.request.Tools, dispatchNameMap)
 	}
-	results, execErr := s.execToolBatchWithAdmitted(run.roundCtx, run.calls, dispatchProfile, run.accepted.reply.Finish.Reason, admitted)
+	results, execErr := s.execToolBatchWithAdmitted(roundCtx, calls, dispatchProfile, run.accepted.reply.Finish.Reason, admitted)
 	execErr = errors.Join(execErr, sessionLifecycleFault(ctx, "exec_tools"))
 	if execErr != nil {
 		return turn.End("", execErr)
@@ -60,21 +61,21 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) turn.Roun
 	// result. Credited from the executed results, not the proposed calls,
 	// so an unknown name or a rejected write never resets the no-progress
 	// streak. Accumulated as a turn-level OR across the turn's rounds.
-	if s.toolResultsMadeProgress(results) {
-		run.progressed = true
+	progressed := s.toolResultsMadeProgress(results)
+	if progressed {
 		s.hasMutated.Store(true)
 	}
 
-	run.timings.ToolExec = s.since(tPhaseStart)
+	run.rounds.RecordToolExecution(s.since(tPhaseStart), progressed)
 
 	// --- Phase: Persistence ---
 	tPhaseStart = s.sclock().Now()
 
-	if persistErr := s.persistToolResults(ctx, run.calls, results); persistErr != nil {
+	if persistErr := s.persistToolResults(ctx, calls, results); persistErr != nil {
 		return turn.End("", persistErr)
 	}
 
-	run.timings.Persistence = s.since(tPhaseStart)
+	run.rounds.Timings.Persistence = s.since(tPhaseStart)
 
 	// PostToolBatch hooks, fired before injectPostToolSteering so their
 	// additionalContext is queued when that function's injectDrainedSteering
@@ -100,9 +101,9 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) turn.Roun
 	// A session whose plugins register no PostToolBatch hook skips building
 	// and parsing every call this round; the gate is the same one the
 	// dispatch would apply, in front of the work it needs.
-	if s.hookRunner != nil && s.hookRunner.Has(plugin.HookPostToolBatch) && len(run.calls) > 0 {
+	if s.hookRunner != nil && s.hookRunner.Has(plugin.HookPostToolBatch) && len(calls) > 0 {
 		hi := s.hookInput(plugin.HookPostToolBatch)
-		hi.ToolCalls = s.batchToolCalls(run.calls, results)
+		hi.ToolCalls = s.batchToolCalls(calls, results)
 		batchRes := s.hookRunner.RunPostToolBatch(s.apiLogContext(ctx), hi)
 		for _, m := range batchRes.ModelContext {
 			if err := s.deliverHookContext(m); err != nil {
@@ -128,7 +129,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) turn.Roun
 		return turn.End("", afterErr)
 	}
 
-	run.timings.AfterAction = s.since(tPhaseStart)
+	run.rounds.Timings.AfterAction = s.since(tPhaseStart)
 
 	// Evaluate post-tool context usage (including persisted tool outputs and
 	// any completed task_list seam in this batch) before injectPostToolSteering
@@ -140,7 +141,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) turn.Roun
 		taskSeam:   taskResultsCompletedWithRemaining(results),
 	})
 
-	yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, run.calls, results, &run.loops)
+	yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, calls, results, &run.rounds.Loops)
 	if steerErr != nil {
 		return turn.End("", steerErr)
 	}
@@ -151,12 +152,12 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) turn.Roun
 	s.applyPendingForceCompact(ctx)
 
 	// Emit round timings before checking result delivery.
-	s.emit(run.finishRoundTimings(s.since(run.roundStart), true))
+	s.emit(run.rounds.FinishTimings(s.sclock().Now(), true))
 
 	// communicate sets the flag, or this round posted question(s) (spec
 	// §5.1) — either ends the turn; deliverIfCommunicated decides the
 	// boundary state and composes them.
-	askedThisRound := s.askPendingCount() > run.askBefore
+	askedThisRound := run.rounds.Asked(s.askPendingCount())
 	if batchBlocked {
 		// A post-tool hook stopped this round: stop automatic goal
 		// re-arming for this input so no further model call runs behind
@@ -171,7 +172,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) turn.Roun
 			s.clearQuietBoundaryForBatchStop()
 		}
 	}
-	done, text, deliverErr := s.deliverIfCommunicated(run.roundCtx, askedThisRound)
+	done, text, deliverErr := s.deliverIfCommunicated(roundCtx, askedThisRound)
 	if deliverErr != nil {
 		return turn.End("", deliverErr)
 	}
