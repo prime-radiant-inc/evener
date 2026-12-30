@@ -763,25 +763,28 @@ test("watched file follows its popout's visibility after moving from the opener"
   await readSettled(3);
 });
 
-test("unchanged remote previews poll metadata and back off without version support", async () => {
-  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  const file = bound("implementation.py");
-  const version = vi.fn(async (): Promise<string | null> => "one");
-  const remote = { ...port, version };
-  const view = renderHook(() => useDocumentRead(session, file, 0, true, remote, true));
-  await readSettled(1);
-  await act(async () => vi.advanceTimersByTimeAsync(9000));
-  expect(requests).toHaveLength(1);
-  expect(version).toHaveBeenCalledTimes(4);
-  recover();
-  version.mockResolvedValue("two");
-  await act(async () => vi.advanceTimersByTimeAsync(3000));
-  await readSettled(2);
-  expect(view.result.current.content?.text).toBe("recovered bytes");
-  version.mockResolvedValue(null);
-  await act(async () => vi.advanceTimersByTimeAsync(3000));
-  await readSettled(3);
-  await act(async () => vi.advanceTimersByTimeAsync(59000));
-  expect(requests).toHaveLength(3);
-  view.unmount();
-});
+test.each([session, session.replace("remote:", "local:")])(
+  "unchanged previews poll metadata and back off without version support for %s",
+  async (ref) => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const file = bound("implementation.py");
+    const version = vi.fn(async (): Promise<string | null> => "one");
+    const versioned = { ...port, version };
+    const view = renderHook(() => useDocumentRead(ref, file, 0, true, versioned, true));
+    await readSettled(1);
+    await act(async () => vi.advanceTimersByTimeAsync(9000));
+    expect(requests).toHaveLength(1);
+    expect(version).toHaveBeenCalledTimes(4);
+    recover();
+    version.mockResolvedValue("two");
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    await readSettled(2);
+    expect(view.result.current.content?.text).toBe("recovered bytes");
+    version.mockResolvedValue(null);
+    await act(async () => vi.advanceTimersByTimeAsync(3000));
+    await readSettled(3);
+    await act(async () => vi.advanceTimersByTimeAsync(59000));
+    expect(requests).toHaveLength(3);
+    view.unmount();
+  },
+);

@@ -459,6 +459,9 @@ func (s *WebServer) writeDocDownload(w http.ResponseWriter, r *http.Request, cwd
 		return
 	}
 	defer f.Close() //nolint:errcheck // read-only file; close error is not actionable
+	if r.Method == http.MethodHead {
+		w.Header().Set("X-Doc-Version", imageSha([]byte(docFileVersion(info))))
+	}
 	writeDocAttachment(w, r, filepath.Base(abs), docDownloadName(r, abs), info.ModTime(), f)
 }
 

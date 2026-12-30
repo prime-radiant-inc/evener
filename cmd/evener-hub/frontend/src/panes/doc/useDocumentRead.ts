@@ -1,4 +1,3 @@
-import { hostIdOf, LOCAL_HOST } from "@evener/appwire-client";
 import {
   createDocumentReadDemand,
   DOC_IMAGE_MAX_BYTES,
@@ -84,7 +83,7 @@ export function useDocumentRead(
       const target = captured.reference;
       const mutable =
         watchChanges && !isImagePath(target.path) && target.expectedSha === undefined && target.root !== "attached";
-      const probeRemote = mutable && hostIdOf(captured.session) !== LOCAL_HOST && !!captured.port.version;
+      const probeVersion = mutable && !!captured.port.version;
       const version = async () => {
         try {
           return await captured.port.version?.(captured.session, target.readTarget);
@@ -102,14 +101,14 @@ export function useDocumentRead(
             }
             if (canPublish()) owner.refresh();
           },
-          probeRemote && !baseline ? 60000 : 3000,
+          probeVersion && !baseline ? 60000 : 3000,
         );
       };
       const readRawFile = async (): Promise<RawRead> => {
         try {
           // Read metadata first so a write racing the preview cannot be
           // mistaken for a version whose bytes we already have.
-          const baseline = probeRemote ? await version() : undefined;
+          const baseline = probeVersion ? await version() : undefined;
           if (!canPublish()) return { outcome: "success" };
           const content = await readDocFile(captured.session, captured.reference.readTarget, captured.port, {
             expectedSha: captured.reference.expectedSha,
