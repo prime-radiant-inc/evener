@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
@@ -915,8 +916,8 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 				}, nil
 			}),
 		}
-		if _, err := searchRetainedOutput(sSrc, retainedSearchOptions{Ctx: sCtx, Regexp: regexp.MustCompile("ABSENT")}); !errors.Is(err, context.Canceled) {
-			t.Fatalf("searchRetainedOutput mid-scan cancel err = %v (reads=%d), want context.Canceled", err, sReads)
+		if _, err := retainedoutput.Search(sSrc, retainedoutput.SearchOptions{Ctx: sCtx, Regexp: regexp.MustCompile("ABSENT")}); !errors.Is(err, context.Canceled) {
+			t.Fatalf("retainedoutput.Search mid-scan cancel err = %v (reads=%d), want context.Canceled", err, sReads)
 		}
 
 		cCtx, cCancel := context.WithCancel(tripwireCtx(t))

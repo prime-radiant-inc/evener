@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/execsupport/shellquote"
 	"primeradiant.com/evener/llm"
@@ -245,9 +246,9 @@ func TestRecoverableRunningJobEndToEnd(t *testing.T) {
 	appendRelease := filepath.Join(dir, "append-release")
 	exitRelease := filepath.Join(dir, "exit-release")
 	const priorMatch = "needle complete\n"
-	initial := priorMatch + strings.Repeat("x", retainedOutputPageBytes-len(priorMatch)) + "before\nneedle"
+	initial := priorMatch + strings.Repeat("x", retainedoutput.PageBytes-len(priorMatch)) + "before\nneedle"
 	const appended = " complete\n"
-	partialLineStart := int64(retainedOutputPageBytes + len("before\n"))
+	partialLineStart := int64(retainedoutput.PageBytes + len("before\n"))
 	if err := os.WriteFile(initialPath, []byte(initial), 0o600); err != nil {
 		t.Fatalf("write initial output: %v", err)
 	}
@@ -274,7 +275,7 @@ func TestRecoverableRunningJobEndToEnd(t *testing.T) {
 		"transcript_ref": ref,
 		"offset_bytes":   0,
 	}))
-	if first.JobStatus != "running" || first.Page.Data != initial[:retainedOutputPageBytes] || first.Continuation == nil || first.Continuation.OffsetBytes != retainedOutputPageBytes {
+	if first.JobStatus != "running" || first.Page.Data != initial[:retainedoutput.PageBytes] || first.Continuation == nil || first.Continuation.OffsetBytes != retainedoutput.PageBytes {
 		t.Fatalf("first running page = %+v", first)
 	}
 	continuation := first.Continuation.OffsetBytes

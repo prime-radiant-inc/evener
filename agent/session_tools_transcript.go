@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
@@ -277,28 +278,28 @@ type retainedPageBody struct {
 }
 
 type retainedPageEnvelope struct {
-	TranscriptRef     string                `json:"transcript_ref"`
-	Representation    string                `json:"representation"`
-	ContentType       string                `json:"content_type"`
-	Page              retainedPageBody      `json:"page"`
-	RetainedStartByte int64                 `json:"retained_start_bytes"`
-	JobStatus         string                `json:"job_status,omitempty"`
-	Continuation      *retainedContinuation `json:"continuation,omitempty"`
+	TranscriptRef     string                       `json:"transcript_ref"`
+	Representation    string                       `json:"representation"`
+	ContentType       string                       `json:"content_type"`
+	Page              retainedPageBody             `json:"page"`
+	RetainedStartByte int64                        `json:"retained_start_bytes"`
+	JobStatus         string                       `json:"job_status,omitempty"`
+	Continuation      *retainedoutput.Continuation `json:"continuation,omitempty"`
 }
 
 type retainedSearchResult struct {
-	TranscriptRef         string                      `json:"transcript_ref"`
-	OutputMatch           string                      `json:"output_match"`
-	ContextLines          int                         `json:"context_lines"`
-	OffsetBytes           int64                       `json:"offset_bytes"`
-	RetainedStartBytes    int64                       `json:"retained_start_bytes"`
-	TotalBytes            int64                       `json:"total_bytes"`
-	JobStatus             string                      `json:"job_status,omitempty"`
-	SearchComplete        bool                        `json:"search_complete"`
-	SkippedPartialPrefix  bool                        `json:"skipped_partial_prefix"`
-	Matches               []retainedSearchMatch       `json:"matches"`
-	SkippedOversizedLines []retainedSearchSkippedLine `json:"skipped_oversized_lines,omitempty"`
-	Continuation          *retainedContinuation       `json:"continuation,omitempty"`
+	TranscriptRef         string                       `json:"transcript_ref"`
+	OutputMatch           string                       `json:"output_match"`
+	ContextLines          int                          `json:"context_lines"`
+	OffsetBytes           int64                        `json:"offset_bytes"`
+	RetainedStartBytes    int64                        `json:"retained_start_bytes"`
+	TotalBytes            int64                        `json:"total_bytes"`
+	JobStatus             string                       `json:"job_status,omitempty"`
+	SearchComplete        bool                         `json:"search_complete"`
+	SkippedPartialPrefix  bool                         `json:"skipped_partial_prefix"`
+	Matches               []retainedoutput.Match       `json:"matches"`
+	SkippedOversizedLines []retainedoutput.SkippedLine `json:"skipped_oversized_lines,omitempty"`
+	Continuation          *retainedoutput.Continuation `json:"continuation,omitempty"`
 }
 
 func execReadTranscript(ctx context.Context, deps *toolDeps, args map[string]any) (any, error) {
@@ -525,9 +526,9 @@ func pageArtifactTranscript(deps *toolDeps, args retainedReadArgs) (any, error) 
 	}
 	defer func() { _ = reader.Close() }()
 	offset := args.OffsetBytes
-	page, err := readRetainedPage(reader, 0, total, offset)
+	page, err := retainedoutput.ReadPage(reader, 0, total, offset)
 	if err != nil {
-		if errors.Is(err, errRetainedOffsetOutOfRange) {
+		if errors.Is(err, retainedoutput.ErrOffsetOutOfRange) {
 			return nil, fmt.Errorf("invalid_request: offset_bytes %d is beyond EOF %d; valid byte interval is [0,%d]", offset, total, total)
 		}
 		return nil, errors.New(artifactUnavailableReadError)
@@ -580,7 +581,7 @@ func searchArtifactTranscript(deps *toolDeps, args retainedReadArgs) (any, error
 	if args.OffsetBytes > total {
 		return nil, fmt.Errorf("invalid_request: offset_bytes %d is beyond EOF %d; valid byte interval is [0,%d]", args.OffsetBytes, total, total)
 	}
-	result, err := searchRetainedOutput(artifactSearchSource{reader: reader, total: total}, retainedSearchOptions{
+	result, err := retainedoutput.Search(artifactSearchSource{reader: reader, total: total}, retainedoutput.SearchOptions{
 		Regexp:       compiled,
 		StartOffset:  args.OffsetBytes,
 		ContextLines: args.ContextLines,
@@ -660,11 +661,11 @@ func pageJobTranscript(deps *toolDeps, args retainedReadArgs) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := (localJobSearchSource{target: target}).ReadWindow(args.OffsetBytes, retainedOutputPageBytes)
+	snapshot, err := (localJobSearchSource{target: target}).ReadWindow(args.OffsetBytes, retainedoutput.PageBytes)
 	if err != nil {
 		return nil, err
 	}
-	page, err := readRetainedPage(bytes.NewReader(snapshot.Content), snapshot.Start, snapshot.TotalBytes, args.OffsetBytes)
+	page, err := retainedoutput.ReadPage(bytes.NewReader(snapshot.Content), snapshot.Start, snapshot.TotalBytes, args.OffsetBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -707,7 +708,7 @@ func searchJobTranscript(deps *toolDeps, args retainedReadArgs) (any, error) {
 			offset, metadata.TotalBytes, metadata.RetainedStart, metadata.TotalBytes, localJobEnvelopeStatus(target.Record),
 		)
 	}
-	result, err := searchRetainedOutput(localJobSearchSource{target: target}, retainedSearchOptions{
+	result, err := retainedoutput.Search(localJobSearchSource{target: target}, retainedoutput.SearchOptions{
 		Regexp:            compiled,
 		StartOffset:       offset,
 		ContextLines:      args.ContextLines,
@@ -729,7 +730,7 @@ func parseJobTranscriptID(ref string) (string, error) {
 	return jobID, nil
 }
 
-func retainedPageResult(ref string, retainedStart int64, jobStatus string, page retainedPage) retainedPageEnvelope {
+func retainedPageResult(ref string, retainedStart int64, jobStatus string, page retainedoutput.Page) retainedPageEnvelope {
 	return retainedPageEnvelope{
 		TranscriptRef:  ref,
 		Representation: "raw_bytes",
@@ -747,7 +748,7 @@ func retainedPageResult(ref string, retainedStart int64, jobStatus string, page 
 	}
 }
 
-func retainedSearchResultFor(args retainedReadArgs, jobStatus string, result retainedSearchEnvelope) retainedSearchResult {
+func retainedSearchResultFor(args retainedReadArgs, jobStatus string, result retainedoutput.SearchEnvelope) retainedSearchResult {
 	for i := range result.Matches {
 		if result.Matches[i].Before == nil {
 			result.Matches[i].Before = make([]string, 0)
@@ -772,7 +773,7 @@ func retainedSearchResultFor(args retainedReadArgs, jobStatus string, result ret
 	}
 }
 
-func boundedRetainedSearchResult(args retainedReadArgs, jobStatus string, result retainedSearchEnvelope) (retainedSearchResult, error) {
+func boundedRetainedSearchResult(args retainedReadArgs, jobStatus string, result retainedoutput.SearchEnvelope) (retainedSearchResult, error) {
 	response := retainedSearchResultFor(args, jobStatus, result)
 	encoded, err := json.Marshal(response)
 	if err != nil {

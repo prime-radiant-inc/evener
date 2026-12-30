@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/identifier"
@@ -325,13 +326,13 @@ func TestReadTranscriptJobRawPageRunningAppendContinuation(t *testing.T) {
 	stateDir := t.TempDir()
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
-	initial := strings.Repeat("x", retainedOutputPageBytes) + "before"
+	initial := strings.Repeat("x", retainedoutput.PageBytes) + "before"
 	seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", initial, maxJobOutputRetentionBytes, false, 0, nil)
 	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
 
 	first := execRead(t, deps, map[string]any{"transcript_ref": "job:" + jobID, "offset_bytes": float64(0)})
 	requireExactKeys(t, first, "transcript_ref", "representation", "content_type", "page", "retained_start_bytes", "job_status", "continuation")
-	requirePage(t, first, 0, initial[:retainedOutputPageBytes])
+	requirePage(t, first, 0, initial[:retainedoutput.PageBytes])
 	if first["job_status"] != "running" || first["retained_start_bytes"] != float64(0) {
 		t.Fatalf("running page metadata = %#v", first)
 	}
@@ -343,7 +344,7 @@ func TestReadTranscriptJobRawPageRunningAppendContinuation(t *testing.T) {
 
 	appendLocalJobOutputForTranscriptTest(t, stateDir, owner, jobID, maxJobOutputRetentionBytes, "-after")
 	second := execRead(t, deps, map[string]any{"transcript_ref": "job:" + jobID, "offset_bytes": continuation})
-	requirePage(t, second, retainedOutputPageBytes, "before-after")
+	requirePage(t, second, retainedoutput.PageBytes, "before-after")
 	if second["job_status"] != "running" || second["page"].(map[string]any)["total_bytes"] != float64(len(initial)+len("-after")) {
 		t.Fatalf("continued running snapshot = %#v", second)
 	}

@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -280,13 +281,13 @@ func TestParseJobTranscriptID(t *testing.T) {
 
 func TestRetainedPageResult(t *testing.T) {
 	t.Parallel()
-	page := retainedPage{
+	page := retainedoutput.Page{
 		OffsetBytes:   10,
 		BytesReturned: 5,
 		TotalBytes:    100,
 		Encoding:      "utf8",
 		Data:          "hello",
-		Continuation:  &retainedContinuation{OffsetBytes: 15},
+		Continuation:  &retainedoutput.Continuation{OffsetBytes: 15},
 	}
 	env := retainedPageResult("job:abc", 5, "completed", page)
 	if env.TranscriptRef != "job:abc" {
@@ -314,7 +315,7 @@ func TestRetainedPageResult(t *testing.T) {
 
 func TestRetainedPageResultNoContinuation(t *testing.T) {
 	t.Parallel()
-	page := retainedPage{
+	page := retainedoutput.Page{
 		OffsetBytes:   0,
 		BytesReturned: 5,
 		TotalBytes:    5,
@@ -334,8 +335,8 @@ func TestRetainedPageResultNoContinuation(t *testing.T) {
 func TestRetainedSearchResultFor(t *testing.T) {
 	t.Parallel()
 	t.Run("nil before/after get initialized", func(t *testing.T) {
-		result := retainedSearchEnvelope{
-			Matches: []retainedSearchMatch{
+		result := retainedoutput.SearchEnvelope{
+			Matches: []retainedoutput.Match{
 				{Line: "match1", Before: nil, After: nil},
 			},
 		}
@@ -358,8 +359,8 @@ func TestRetainedSearchResultFor(t *testing.T) {
 		}
 	})
 	t.Run("with before/after preserved", func(t *testing.T) {
-		result := retainedSearchEnvelope{
-			Matches: []retainedSearchMatch{
+		result := retainedoutput.SearchEnvelope{
+			Matches: []retainedoutput.Match{
 				{Line: "match1", Before: []string{"ctx1"}, After: []string{"ctx2"}},
 			},
 		}
@@ -381,8 +382,8 @@ func TestRetainedSearchResultFor(t *testing.T) {
 func TestBoundedRetainedSearchResult(t *testing.T) {
 	t.Parallel()
 	t.Run("within limit", func(t *testing.T) {
-		result := retainedSearchEnvelope{
-			Matches: []retainedSearchMatch{
+		result := retainedoutput.SearchEnvelope{
+			Matches: []retainedoutput.Match{
 				{Line: "small match", Before: []string{}, After: []string{}},
 			},
 		}
@@ -397,8 +398,8 @@ func TestBoundedRetainedSearchResult(t *testing.T) {
 	})
 	t.Run("over limit", func(t *testing.T) {
 		huge := strings.Repeat("x", transcriptToolMaxChars+1)
-		result := retainedSearchEnvelope{
-			Matches: []retainedSearchMatch{
+		result := retainedoutput.SearchEnvelope{
+			Matches: []retainedoutput.Match{
 				{Line: huge, Before: []string{}, After: []string{}},
 			},
 		}
@@ -1369,7 +1370,7 @@ func TestRetainedPageEnvelopeJSON(t *testing.T) {
 		Page:              retainedPageBody{Data: "x"},
 		RetainedStartByte: 5,
 		JobStatus:         "completed",
-		Continuation:      &retainedContinuation{OffsetBytes: 10},
+		Continuation:      &retainedoutput.Continuation{OffsetBytes: 10},
 	}
 	data, err := json.Marshal(env)
 	if err != nil {
@@ -1398,8 +1399,8 @@ func TestRetainedSearchResultJSON(t *testing.T) {
 		TotalBytes:         100,
 		JobStatus:          "running",
 		SearchComplete:     true,
-		Matches:            []retainedSearchMatch{{Line: "ERR here", Before: []string{}, After: []string{}}},
-		Continuation:       &retainedContinuation{OffsetBytes: 50},
+		Matches:            []retainedoutput.Match{{Line: "ERR here", Before: []string{}, After: []string{}}},
+		Continuation:       &retainedoutput.Continuation{OffsetBytes: 50},
 	}
 	data, err := json.Marshal(result)
 	if err != nil {
@@ -1562,23 +1563,6 @@ func TestAPILogBodyContinuationType(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// compileOutputMatch / retainedSearchOptions (integration)
-// ---------------------------------------------------------------------------
-
-func TestRetainedSearchOptions(t *testing.T) {
-	t.Parallel()
-	// Verify type usage
-	opts := retainedSearchOptions{
-		Regexp:       nil,
-		StartOffset:  0,
-		ContextLines: 2,
-	}
-	if opts.ContextLines != 2 {
-		t.Fatalf("context_lines = %d", opts.ContextLines)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // helper: io interface compliance
 // ---------------------------------------------------------------------------
 
@@ -1721,54 +1705,6 @@ func TestParseReadSessionTranscriptArgsExpandTurnValid(t *testing.T) {
 		t.Fatalf("expand_turn = %v, want 2", parsed.ExpandTurn)
 	}
 	_ = expand
-}
-
-// ---------------------------------------------------------------------------
-// retainedPage structure - continuation field
-// ---------------------------------------------------------------------------
-
-func TestRetainedPageWithContinuation(t *testing.T) {
-	t.Parallel()
-	page := retainedPage{
-		OffsetBytes:   0,
-		BytesReturned: 5,
-		TotalBytes:    100,
-		Encoding:      "utf8",
-		Data:          "hello",
-		Continuation:  &retainedContinuation{OffsetBytes: 5},
-	}
-	if page.Continuation == nil || page.Continuation.OffsetBytes != 5 {
-		t.Fatalf("continuation = %v", page.Continuation)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// retainedSearchEnvelope / retainedSearchMatch / retainedSearchSkippedLine
-// ---------------------------------------------------------------------------
-
-func TestRetainedSearchEnvelope(t *testing.T) {
-	t.Parallel()
-	env := retainedSearchEnvelope{
-		OffsetBytes:          10,
-		RetainedStartBytes:   0,
-		TotalBytes:           100,
-		SearchComplete:       true,
-		SkippedPartialPrefix: true,
-		Matches: []retainedSearchMatch{
-			{Line: "match", Before: []string{"before"}, After: []string{"after"}},
-		},
-		SkippedOversized: []retainedSearchSkippedLine{{StartByte: 20, EndByte: 50000}},
-		Continuation:     &retainedContinuation{OffsetBytes: 50},
-	}
-	if len(env.Matches) != 1 {
-		t.Fatalf("expected 1 match")
-	}
-	if env.Matches[0].Line != "match" {
-		t.Fatalf("line = %q", env.Matches[0].Line)
-	}
-	if len(env.SkippedOversized) != 1 {
-		t.Fatalf("expected 1 skipped line")
-	}
 }
 
 // ---------------------------------------------------------------------------

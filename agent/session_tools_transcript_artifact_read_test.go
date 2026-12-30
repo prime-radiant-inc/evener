@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/artifactstore"
+	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/llm"
 )
 
@@ -124,18 +125,18 @@ func TestReadTranscriptArtifactPageAndSearch(t *testing.T) {
 }
 
 func TestReadTranscriptArtifactPageContinuationAndFixedEncoding(t *testing.T) {
-	output := strings.Repeat("a", retainedOutputPageBytes) + "tail"
+	output := strings.Repeat("a", retainedoutput.PageBytes) + "tail"
 	deps, ref := artifactTranscriptFixture(t, output)
 	first := execRead(t, deps, map[string]any{"transcript_ref": ref})
 	requireExactKeys(t, first, "transcript_ref", "representation", "content_type", "page", "retained_start_bytes", "continuation")
-	requirePage(t, first, 0, output[:retainedOutputPageBytes])
+	requirePage(t, first, 0, output[:retainedoutput.PageBytes])
 	continuation := first["continuation"].(map[string]any)
 	requireExactKeys(t, continuation, "offset_bytes")
-	if continuation["offset_bytes"] != float64(retainedOutputPageBytes) {
+	if continuation["offset_bytes"] != float64(retainedoutput.PageBytes) {
 		t.Fatalf("continuation = %#v", continuation)
 	}
 	second := execRead(t, deps, map[string]any{"transcript_ref": ref, "offset_bytes": continuation["offset_bytes"]})
-	requirePage(t, second, retainedOutputPageBytes, "tail")
+	requirePage(t, second, retainedoutput.PageBytes, "tail")
 }
 
 func TestReadTranscriptRetainedValidation(t *testing.T) {
