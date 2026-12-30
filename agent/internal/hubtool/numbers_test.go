@@ -17,6 +17,40 @@ func managerPrevalidationFields(path string, value any) map[string]any {
 	return map[string]any{"hub": map[string]any{path[len("hub."):]: value}}
 }
 
+func FuzzQueueAskRevision(f *testing.F) {
+	for _, token := range []string{"0", "9007199254740993", "18446744073709551615", "18446744073709551616", "-1", "1.0", "1e400"} {
+		f.Add(token)
+	}
+	validate := QuestionPrevalidator(nil)
+	f.Fuzz(func(t *testing.T, token string) {
+		// Restrict the input to a single JSON number, including numbers outside float64.
+		if _, err := json.Marshal(json.Number(token)); token == "" || err != nil {
+			return
+		}
+		raw := `{"to":"local:worker","input_mode":"queue","content":"answer","expected_ask_boot_generation":"boot","expected_ask_revision":` + token + `}`
+		var args map[string]any
+		if err := UnmarshalQuestionArguments([]byte(raw), &args); err != nil {
+			t.Fatal(err)
+		}
+		want, parseErr := strconv.ParseUint(token, 10, 64)
+		err := validate(args)
+		if parseErr != nil {
+			var wire appwire.WireError
+			if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidParams {
+				t.Fatalf("invalid ask revision %q: got %v", token, err)
+			}
+			return
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		request, err := DecodeInput(args)
+		if err != nil || request.Queue == nil || request.Queue.ExpectedAskRevision == nil || *request.Queue.ExpectedAskRevision != want {
+			t.Fatalf("queue lost ask revision %d: %+v, %v", want, request.Queue, err)
+		}
+	})
+}
+
 func TestManagerQuestionPrevalidationNumbers(t *testing.T) {
 	t.Parallel()
 	validate := QuestionPrevalidator(nil)

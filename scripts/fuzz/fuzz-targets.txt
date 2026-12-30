@@ -160,6 +160,7 @@ native:agent:./internal/tool/repair:FuzzRepairArgs
 native:agent:./internal/tool/repair:FuzzRepairDiagnostics
 native:agent:./internal/tool/repair:FuzzRepairSuggestions
 native:agent:./internal/toolexec:FuzzStringifiedCommunicateOutput
+native:agent:./internal/hubtool:FuzzQueueAskRevision
 native:agent:./internal/toolname:FuzzToolNameTranslations
 native:agent:./mcpprobe:FuzzProbe
 native:agent:./execenv:FuzzSecurePathResolve
