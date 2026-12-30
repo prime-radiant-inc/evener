@@ -140,20 +140,8 @@ func TestManagerCreationReturnsPersistedMutationIdentity(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			var out struct {
-				Created struct {
-					Status     string `json:"status"`
-					Ref        string `json:"ref"`
-					InstanceID string `json:"instanceId"`
-				} `json:"created"`
-				Watch struct {
-					Status string `json:"status"`
-				} `json:"watch"`
-				Input struct {
-					Status           string `json:"status"`
-					ClientMutationID string `json:"clientMutationId"`
-				} `json:"input"`
-			}
+			// Struct decoding would also accept differently cased identity keys.
+			var out map[string]map[string]string
 			found := false
 			for _, entry := range data.Entries {
 				for _, part := range entry.Turn.Message.Content {
@@ -182,18 +170,19 @@ func TestManagerCreationReturnsPersistedMutationIdentity(t *testing.T) {
 			if stage == "watchFailed" || stage == "createFailed" {
 				wantInput = "notSubmitted"
 			}
-			if out.Input.Status != wantInput {
-				t.Fatalf("input status=%q want %q", out.Input.Status, wantInput)
+			created, watch, input := out["created"], out["watch"], out["input"]
+			if input["status"] != wantInput {
+				t.Fatalf("input status=%q want %q", input["status"], wantInput)
 			}
-			clientMutationID := out.Input.ClientMutationID
+			clientMutationID := input["clientMutationId"]
 			if len(client.starts) == 0 {
 				if clientMutationID != "" {
 					t.Fatal("returned mutation ID before generation")
 				}
-				if stage == "watchFailed" && (out.Created.Ref == "" || out.Watch.Status != "failed") {
+				if stage == "watchFailed" && (created["ref"] == "" || watch["status"] != "failed") {
 					t.Fatalf("lost watch failure stage: %+v", out)
 				}
-				if stage == "createFailed" && out.Created.Status != "notAccepted" {
+				if stage == "createFailed" && created["status"] != "notAccepted" {
 					t.Fatalf("lost creation failure: %+v", out)
 				}
 				return
@@ -201,11 +190,11 @@ func TestManagerCreationReturnsPersistedMutationIdentity(t *testing.T) {
 			if clientMutationID == "" || clientMutationID != client.starts[0].ClientMutationID {
 				t.Fatalf("persisted mutation ID=%q, submitted=%q", clientMutationID, client.starts[0].ClientMutationID)
 			}
-			if out.Created.Ref == "" || out.Created.InstanceID != client.worker.ID() || out.Watch.Status != "attached" {
+			if created["ref"] == "" || created["instanceId"] != client.worker.ID() || watch["status"] != "attached" {
 				t.Fatalf("lost recovery identity: %+v", out)
 			}
 			if stage == "unknown" || stage == "missingReceipt" {
-				value, err := root.invokeHubInput(t.Context(), map[string]any{"to": out.Created.Ref, "input_mode": "start", "content": "worker-input", "client_mutation_id": clientMutationID, "expected_instance_id": out.Created.InstanceID})
+				value, err := root.invokeHubInput(t.Context(), map[string]any{"to": created["ref"], "input_mode": "start", "content": "worker-input", "client_mutation_id": clientMutationID, "expected_instance_id": created["instanceId"]})
 				if err != nil {
 					t.Fatal(err)
 				}

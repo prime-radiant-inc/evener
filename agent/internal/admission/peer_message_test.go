@@ -48,14 +48,14 @@ func TestPeerMessageDuringStopIsAConflict(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	message := PeerMessage{ID: "m1", PeerMessagePayload: mutationstore.PeerMessagePayload{FromRef: "local:sender", Text: "hello"}}
+	message := PeerMessage{ID: "m1", FromRef: "local:sender", Text: "hello"}
 	requirePeerRefusal(t, store, message, appwire.ErrorConflict)
 }
 
 func TestPeerMessageBacklogIsBounded(t *testing.T) {
 	t.Parallel()
 	store := peerStore(t)
-	message := PeerMessage{PeerMessagePayload: mutationstore.PeerMessagePayload{FromRef: "local:sender", Text: "hello"}}
+	message := PeerMessage{FromRef: "local:sender", Text: "hello"}
 	for i := range maxUnreadPeerMessages {
 		message.ID = fmt.Sprintf("m%d", i)
 		if delivery, err := AcceptPeerMessage(store, message, PeerReceiverState{Working: true}); err != nil || delivery != appwire.SessionMessageNextStep {
@@ -76,9 +76,9 @@ func TestPeerMessageRejectsMissingIDAndIgnoresInvalidLineage(t *testing.T) {
 	if wire, ok := errors.AsType[appwire.WireError](err); !ok || wire.Code != appwire.CodeInvalidParams || len(store.Snapshot().Journal) != 0 {
 		t.Fatalf("missing ID: %v, journal = %+v", err, store.Snapshot().Journal)
 	}
-	message := PeerMessage{ID: "m1", PeerMessagePayload: mutationstore.PeerMessagePayload{
+	message := PeerMessage{ID: "m1",
 		FromRef: "local:sender", Text: "hello", Provenance: provenance.WithSessionMessage(nil, "local:sender", "m1"),
-	}}
+	}
 	if _, err := AcceptPeerMessage(store, message, PeerReceiverState{}); err != nil {
 		t.Fatal(err)
 	}

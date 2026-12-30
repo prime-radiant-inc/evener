@@ -53,9 +53,7 @@ func (s *HeadlessClientMutationStore) AcceptPeerMessage(m PeerMessage, askPendin
 func (m PeerMessage) accept(store *mutationstore.Store, receiver admission.PeerReceiverState) (appwire.SessionMessageDelivery, error) {
 	delivery, err := admission.AcceptPeerMessage(store, admission.PeerMessage{
 		ID: m.ID, FromName: m.FromName, FromProject: m.FromProject,
-		PeerMessagePayload: mutationstore.PeerMessagePayload{
-			FromRef: m.FromRef, Text: m.Text, Provenance: m.Provenance,
-		},
+		FromRef: m.FromRef, Text: m.Text, Provenance: m.Provenance,
 	}, receiver)
 	return delivery, NormalizeClientMutationError(m.ID, err)
 }

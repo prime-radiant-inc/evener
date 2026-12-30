@@ -262,7 +262,7 @@ linters:
         linters:
           - tagliatelle
       # Manager read/partial-outcome schemas retain their existing AppWire fields.
-      - path: ^agent/session_tools_hub\.go$
+      - path: ^agent/internal/hubtool/creation\.go$
         source: 'json:"(instanceId|clientMutationId),omitempty"'
         linters:
           - tagliatelle

@@ -213,7 +213,7 @@ func readInstruction(path string, limit int, skipBlank bool) (string, int, bool)
 	if err != nil {
 		return "", 0, false
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	var r io.Reader = f
 	if limit >= 0 {
 		r = io.LimitReader(f, int64(limit)+1)
