@@ -837,7 +837,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			continue
 		}
 
-		canDriveGoal := !awaiting && !awaitingAnswer && !hookStoppedInput && !steeringParked
+		canHoldQuietYield := !awaiting && !awaitingAnswer && !hookStoppedInput && !steeringParked
 
 		// News for a delegate takes no turn of this session, so it goes out here
 		// rather than through a notification input: that one waits behind a goal
@@ -876,7 +876,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			if _, ok := s.armGoalContinuation(progressed, ranKind.isContinuation()); ok {
 				haveDeferredCont = true
 			}
-		} else if canDriveGoal && s.holdGoalForQuietYield() {
+		} else if canHoldQuietYield && s.holdGoalForQuietYield() {
 			// A skipped-gate turn (such as an EntryNotification turn) explicitly
 			// yielded quietly while wake-pending dependents run: drop any stale
 			// deferred continuation and let settleGoalOnIdle park on the armed hold.
@@ -895,28 +895,11 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			nextKind = EntryNotification
 			continue
 		}
-		// Run the deferred continuation INLINE (via continue, not the idle kick) so
-		// the goal advances even when kickFunc==nil (e.g. one-shot `evener run` with a
-		// restored active goal whose model spawned a subagent).
-		//
-		// Gated on !awaiting (spec §5.3): haveDeferredCont can still be true here
-		// even though THIS turn rests awaiting — it was set at an EARLIER turn's
-		// tail (this turn's own fold above is skipped by skipGoalGate, which does
-		// not clear an already-deferred flag), when a pending notification
-		// interleaved ahead of the deferred continuation and that notification's
-		// own turn is the one that just asked. Running the continuation here would
-		// drive it straight past that unanswered question. Held, haveDeferredCont
-		// is simply left set-then-abandoned (this call is about to fall through to
-		// settleGoalOnIdle and return; the goal itself is untouched in the store)
-		// — the normal resume fold picks the still-active goal up again once the
-		// reply resolves the ask.
-		// Held, not dropped, while steering is parked (inbox.steeringParked):
-		// the continuation's acceptance drains steering, and the parked steer
-		// belongs to the carrier the next external wake runs; the goal is
-		// untouched in the store and the settle after that carrier kicks it.
-		// Held as well while a start is next: the person's message goes first, and
-		// the goal resumes at the tail of its turn.
-		if canDriveGoal && !startWaiting && haveDeferredCont {
+		// Admission can hold a continuation deferred before a notification asked
+		// a question. Conversely, the fold or a quiet yield can leave no work
+		// even when admission allows it. Run inline so one-shot callers without
+		// an idle kick can advance the goal.
+		if haveDeferredCont && (action == admission.ArmGoalGate || action == admission.RunDeferredContInline) {
 			haveDeferredCont = false
 			// Re-validate against the goal store before running: the user may have
 			// cleared (/goal clear) or retargeted (/goal <new>) the goal during the

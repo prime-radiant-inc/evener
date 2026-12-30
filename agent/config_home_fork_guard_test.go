@@ -37,7 +37,7 @@ func TestMainPreservesCallerConfigWhenHomeCreationFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	mode := filepath.Join(dir, "go", "telemetry", "mode")
-	const sentinel = "preserve-caller\n"
+	const sentinel = "local\n"
 	testfs.WriteFile(t, mode, sentinel)
 
 	// The child can inherit host-temp but cannot create a home beside it.
@@ -69,6 +69,10 @@ func TestMainPreservesCallerConfigWhenHomeCreationFails(t *testing.T) {
 	}
 	if got, err := os.ReadFile(mode); err != nil || string(got) != sentinel {
 		t.Fatalf("caller telemetry mode = %q (err=%v), want %q", got, err, sentinel)
+	}
+	entries, err := os.ReadDir(filepath.Dir(mode))
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("caller telemetry files = %v (err=%v), want only the original mode file", entries, err)
 	}
 }
 

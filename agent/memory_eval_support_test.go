@@ -38,11 +38,12 @@ type memoryEvalStage struct {
 var memoryRecallStages = []memoryEvalStage{{"A", 8}, {"B", 10}}
 var memoryCorrectionStages = []memoryEvalStage{{"A", 8}, {"B", 12}, {"C", 10}}
 
-// Capture before TestMain replaces HOME. Trimpath removes the compiled-in root,
-// and a directly launched installed Go does not export GOROOT to its tests.
-// Let Go resolve the exact compiling version offline; the fallback serves the
-// module cache so an ambient Go older than the pin can select it without a fetch.
-var memoryEvalToolchainRoot, memoryEvalToolchainError = memoryEvalCaptureToolchain()
+// TestMain pins the caller's caches and isolates Go telemetry before resolving
+// the compiling toolchain. No test may change the environment before this probe.
+var (
+	memoryEvalToolchainRoot  string
+	memoryEvalToolchainError error
+)
 
 func memoryEvalCaptureToolchain() (string, error) {
 	root := runtime.GOROOT() //nolint:staticcheck // SA1019: this local verifier intentionally selects its compiling Go installation, not a relocated binary's PATH toolchain.
