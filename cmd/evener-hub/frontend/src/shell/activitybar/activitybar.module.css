@@ -208,6 +208,7 @@ details[open] > .watchSummary:not(:hover) {
  * ListRow label slot's own truncate rule is one-line, so the clamp restates
  * the whitespace and overflow rules for the box. */
 .rowIntent {
+  font-weight: var(--font-weight-regular);
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -358,10 +359,6 @@ button[data-overview-dismiss]:hover:not(:disabled):not([aria-disabled="true"]) {
     scroll-margin-block: 8px;
   }
 
-  .sidebarMobile [data-agent-tree] [data-agent-name] {
-    font-weight: 550;
-  }
-
   .sidebarMobile [data-agent-tree] [data-activity-meta] {
     font-size: var(--font-size-ui);
     line-height: calc(1.38 * var(--density-scale, 1));
@@ -379,9 +376,6 @@ button[data-overview-dismiss]:hover:not(:disabled):not([aria-disabled="true"]) {
     background: var(--accent-bg);
   }
 
-  .sidebarMobile [data-agent-tree] button[aria-current] [data-agent-name] {
-    font-weight: 650;
-  }
 }
 
 .focusBody { container: overview / inline-size; }

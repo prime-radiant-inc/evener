@@ -54,6 +54,7 @@
  * above stays the one-line tab label; this band is where the whole intent
  * reads). */
 .joblogIntent {
+  font-weight: var(--font-weight-regular);
   padding: var(--space-2) var(--space-3) 0;
   color: var(--ink-hi);
   overflow-wrap: anywhere;

@@ -44,6 +44,7 @@
 }
 
 .intent {
+  font-weight: var(--font-weight-regular);
   color: var(--ink-mid);
   overflow-wrap: anywhere;
 }

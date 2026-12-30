@@ -606,7 +606,7 @@ function RailWhyLine({ session, state, showQuestionText, now }: RailWhyProps & {
   const line = whyLine({ row: session, state }, read?.activity, read?.msSinceRead ?? 0, now);
   // A pending question's own words, or the last message an awaited answer
   // stopped on, are the row's useful second line on the flat layout and the
-  // compact phone/tablet rail. They read in ordinary ink; the dot names the
+  // compact phone/tablet rail. They read in attention ink; the section names the
   // state. With no usable text, the shared state word is the available
   // attention cue.
   const ownWords =
@@ -1067,8 +1067,13 @@ function SessionRow({ node, info, actions }: { node: SessionRailNode; info: Tree
   const compactLive = node.live !== undefined && !flat;
   const metaProject = compactLive ? undefined : project;
   const hasMetadata = hasAge || Boolean(metaProject) || host !== undefined;
-  const signalByIntent = node.live !== undefined && hasSignal;
-  const signalInMeta = threeLine && hasSignal && !signalByIntent;
+  // Use the actual section. During a menu interaction a row can stay in
+  // its previous section while the session changes state.
+  const repeatsBand =
+    (node.liveBand === "needsYou" && signalState === "needs-you") ||
+    (node.liveBand === "working" && signalState === "working");
+  const signalByIntent = node.live !== undefined && hasSignal && !repeatsBand;
+  const signalInMeta = threeLine && hasSignal && node.live === undefined;
   const metadata =
     threeLine && (hasMetadata || signalInMeta) ? (
       <span className={`${CLASS.meta} ${CLASS.flatMeta}`} data-signal-only={!hasMetadata || undefined}>

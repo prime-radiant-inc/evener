@@ -206,6 +206,7 @@ export function liveBandNodes(
       return liveSessionNode(
         session,
         state,
+        band,
         unseen,
         namesHost ? { label: label(session.host_id), online: !hostOffline } : undefined,
       );

@@ -339,25 +339,14 @@
   border: 0;
   background: none;
   font-family: inherit;
-  font-weight: inherit;
+  font-weight: var(--font-weight-medium);
   line-height: inherit;
   text-align: left;
 }
 
-/* Unread is carried by the title's own weight, one rung above the row's
- * baseline; the row has no unread glyph. Flat rows and the phone/tablet rail
- * set every title semibold, so there unread steps to bold and the delta still
- * names it. */
+/* Selection uses the row background. Weight distinguishes unread titles in every layout. */
 .sessionTitleButton[data-unread="true"] {
   font-weight: var(--font-weight-semibold);
-}
-
-/* A selected row already prints semibold, so an unread title inside one steps
- * to bold: with no dot carrying unread, that extra rung is what keeps selected
- * unread apart from selected read. Only the wide non-flat rail needs it - flat
- * rows and the phone/tablet rail already print unread at bold. */
-:is([aria-selected="true"], [aria-current]:not([aria-current="false"])) .sessionTitleButton[data-unread="true"] {
-  font-weight: var(--font-weight-bold);
 }
 
 /* The drawn host glyph a host group row leads with (RailRow's HostGlyph):
@@ -386,6 +375,7 @@
  * one line; the Live row's metadata line follows below. Only the word naming
  * a Needs-you row's attention takes a hue, matching the row's own dot. */
 .why {
+  font-weight: var(--font-weight-regular);
   composes: truncate from "../../styles/text.module.css";
   color: var(--ink-mid);
   font-size: var(--font-size-caption);
@@ -522,7 +512,6 @@
   row-gap: calc(var(--space-1) / 2);
   padding-block: var(--space-3);
   font-size: var(--font-size-activity);
-  font-weight: var(--font-weight-semibold);
   line-height: var(--line-height-ui);
 }
 
@@ -541,10 +530,6 @@
 
 .flatSession .sessionTitleButton .label {
   font-size: inherit;
-}
-
-.flatSession .sessionTitleButton[data-unread="true"] {
-  font-weight: var(--font-weight-bold);
 }
 
 .flatStatus,
@@ -777,12 +762,7 @@
     display: flex;
     flex-direction: column;
     justify-content: center;
-    font-weight: var(--font-weight-semibold);
     line-height: var(--line-height-ui);
-  }
-
-  .railRow .sessionTitleButton[data-unread="true"] {
-    font-weight: var(--font-weight-bold);
   }
 
   .bandLabel {
@@ -915,9 +895,6 @@
   clip-path: inset(50%);
 }
 
-[data-desktop-list] .railRow[data-live-compact] .sessionTitleButton:not([data-unread="true"]) {
-  font-weight: var(--font-weight-semibold);
-}
 [data-desktop-list] .railRow[data-live-compact] .sessionTitleButton {
   padding-block: 6px;
   row-gap: 2px;
@@ -947,7 +924,6 @@
 /* Align questions down the left edge and projects below the age. */
 .railRow:is([data-live-state=question], [data-live-state=awaitingAnswer]) .statusContent .why {
   color: var(--attention-ink);
-  font-weight: var(--font-weight-medium);
   white-space: nowrap;
 }
 .railRow[data-live-compact] .statusLine:is(:has(.signal), :not(:has([data-routine]))) .compactProject {
@@ -993,7 +969,7 @@
   font-weight: var(--font-weight-regular);
 }
 .railRow[data-project-key] .titleLine > .label {
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-medium);
 }
 
 /* Let the host shrink before its offline indicator. */

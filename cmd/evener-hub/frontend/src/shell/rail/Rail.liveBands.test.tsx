@@ -307,7 +307,14 @@ test("every Live row keeps its status second line, naming its attention or work 
   for (const ref of refsIn(document)) {
     expect(why(ref)?.textContent).toBeTruthy();
   }
-  // Needs you: which kind of attention, in the hue of the row's own dot.
+  for (const ref of ["local:asking", "local:approving", "local:working"]) {
+    expect(within(rowFor(ref)).queryByTestId("rail-row-signal")).toBeNull();
+  }
+  expect(
+    within(whyFor("local:failed").closest('[data-testid="rail-row-status"]') as HTMLElement).getByTestId(
+      "rail-row-signal",
+    ),
+  ).toBeTruthy();
   expect(why("local:failed")?.dataset.hue).toBe("danger");
   expect(why("local:asking")?.dataset.hue).toBe("attention");
   expect(why("local:approving")?.dataset.hue).toBe("attention");

@@ -145,7 +145,7 @@ export function AgentRow({
       </span>
     ),
     label: (
-      <span data-agent-name="" title={`${name} · ${status}`}>
+      <span data-agent-name="" data-intent-label={!sub.name?.trim() || undefined} title={`${name} · ${status}`}>
         <RowStatus wireStatus={sub.status} />
         {name}
       </span>

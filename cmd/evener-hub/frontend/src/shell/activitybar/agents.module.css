@@ -13,10 +13,6 @@
 }
 [data-agent-tree] [data-agent-depth="0"] [data-agent-name] {
   font-size: var(--font-size-activity);
-  font-weight: 650;
-}
-.tree div[data-agent-depth] [data-agent-name] {
-  font-weight: 600;
 }
 @media (min-width: 900px) {
   [data-agent-tree],
@@ -39,8 +35,12 @@
     height: max(var(--tap-min), 32px);
   }
 }
-[data-agent-tree] button[data-agent-depth] [data-agent-name] {
-  font-weight: 500;
+[data-agent-tree] [data-agent-name] {
+  font-weight: var(--font-weight-medium);
+}
+[data-agent-tree] [data-agent-name][data-intent-label],
+[data-agent-tree] [data-activity-meta] {
+  font-weight: var(--font-weight-regular);
 }
 [data-agent-tree] button[aria-expanded] {
   color: var(--ink-mid);
@@ -51,7 +51,6 @@
 }
 [data-agent-tree] button[aria-current] [data-agent-name] {
   color: var(--accent-ink);
-  font-weight: 650;
 }
 [data-agent-tree] button[aria-current] {
   border-radius: var(--radius-control);
@@ -61,12 +60,8 @@
   border-radius: var(--radius-control);
   scroll-margin-block: 12px;
 }
-[data-agent-tree] button[aria-current] [data-activity-meta] {
-  font-weight: 400;
-}
 [data-agent-tree] [data-agent-depth] [data-activity-meta][data-current-inside] {
   color: var(--accent-ink);
-  font-weight: 550;
 }
 
 /* Let a long identifier wrap without pushing disclosure controls off-screen. */

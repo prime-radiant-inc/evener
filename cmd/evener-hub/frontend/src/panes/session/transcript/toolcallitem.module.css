@@ -129,7 +129,7 @@
   min-width: 0;
   font: var(--font-transcript-activity);
   color: var(--ink-mid);
-  font-weight: 400;
+  font-weight: var(--font-weight-regular);
   overflow-wrap: anywhere;
 }
 

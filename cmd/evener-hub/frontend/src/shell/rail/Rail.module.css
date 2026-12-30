@@ -547,17 +547,13 @@
   min-width: 44px;
 }
 
-/* Selected sessions stay distinct when many unread rows are bold too. */
+/* Selection uses the surface so unread weight remains independent. */
 .rail[data-sidebar-rail] .body [role=treeitem][aria-selected=true]:has([data-live-state]) {
   background: var(--accent-bg);
   box-shadow: none;
 }
-.rail[data-sidebar-rail] .body [role=treeitem][aria-selected=true] [data-live-state] [data-testid=rail-row-title] {
-  font-weight: var(--font-weight-semibold);
-}
 
-
-/* Keep the working ring visible across the list. Only the active row
+/* Pause working rings outside the Working group. Only the active row
    animates until the reader points to or focuses another one. */
 .rail [data-project-key] [data-state="working"],
 .rail [role="treeitem"]:not([aria-selected="true"]) > [data-session-ref]:not(:hover):not([data-row-focused]) [data-state="working"] {
