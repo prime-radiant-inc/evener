@@ -2519,10 +2519,11 @@ test("a display change that keeps an expanded run open clears the restore", asyn
   expect(captureTranscriptView("open-change")).toMatchObject({ anchorId: "run:a", anchorOffset: -1200 });
 });
 
-test("real display store transition retains the selected run at the old width", async () => {
+test.each(["tools", "chat"] as const)("display store reveals the %s summary before reflow", async (level) => {
   resetTranscriptDisplayStoreForTests();
   const full = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
-  const tools = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
+  const target = makeTranscriptDisplayConfig({ kind: "preset", level });
+  const anchorId = level === "tools" ? "run:a" : "intent:a";
   transcriptDisplayStore.getState().setLocal("desktop", full);
   function useDisplayConfig() {
     return useStore(transcriptDisplayStore, (state) => state.local.desktop ?? full);
@@ -2560,24 +2561,20 @@ test("real display store transition retains the selected run at the old width", 
     });
     expect(captureTranscriptView("store-reflow")).toMatchObject({ anchorId: "run:a", anchorOffset: -900 });
     await act(async () => {
-      transcriptDisplayStore.getState().setLocal("desktop", tools);
+      transcriptDisplayStore.getState().setLocal("desktop", target);
     });
     geometry.rowHeights = [80, 2000, 100];
     await act(async () => mounted.notify());
-    const closed = port.querySelector<HTMLDetailsElement>('details[data-testid="tool-run"]');
+    const closed = port.querySelector<HTMLDetailsElement>(`[data-view-anchor-id="${anchorId}"] > details`);
     expect(closed?.open).toBe(false);
     await waitFor(() => expect(port.scrollTop).toBe(0));
     expect(closed?.querySelector("summary")?.getBoundingClientRect().top).toBe(0);
-    await waitFor(() =>
-      expect(captureTranscriptView("store-reflow")).toMatchObject({ anchorId: "run:a", anchorOffset: 0 }),
-    );
+    await waitFor(() => expect(captureTranscriptView("store-reflow")).toMatchObject({ anchorId, anchorOffset: 0 }));
     geometry.width = 352;
     await act(async () => mounted.notify());
     await act(async () => mounted.notify());
     await waitFor(() => expect(port.scrollTop).toBe(0));
-    await waitFor(() =>
-      expect(captureTranscriptView("store-reflow")).toMatchObject({ anchorId: "run:a", anchorOffset: 0 }),
-    );
+    await waitFor(() => expect(captureTranscriptView("store-reflow")).toMatchObject({ anchorId, anchorOffset: 0 }));
     await act(async () => {
       port.scrollTop = 900;
       fireEvent.scroll(port);

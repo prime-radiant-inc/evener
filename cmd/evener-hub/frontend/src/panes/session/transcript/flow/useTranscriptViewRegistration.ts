@@ -317,7 +317,7 @@ export function useTranscriptViewRegistration(
           // keep the captured offset whenever the member itself is mounted.
           const resolvedAnchor =
             anchor === undefined ? undefined : positionForAnchor(anchor, candidates, currentOptions.settlement);
-          const mountedSummary = current.id !== restored.id;
+          const mountedSummary = current.closedSummary === true || current.id !== restored.id;
           const fellBackToGroup =
             mountedMember === undefined &&
             !capturedOnSummary &&
