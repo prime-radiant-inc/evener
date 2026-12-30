@@ -288,7 +288,7 @@ function combinedDraftFields(
 function createDraft(cwd: string) {
   const draft = blankDraft(cwd);
   draft.fields.subscribe((fields, previous) => {
-    const active = spawnDraftsStore.getState().current === draft;
+    const active = spawnDraftsStore.getState().current?.fields === draft.fields;
     const launchChanged = (Object.keys(fields) as (keyof DraftFields)[]).some(
       (key) => !isPromptCompositionKey(key) && fields[key] !== previous[key],
     );
@@ -302,7 +302,7 @@ function createDraft(cwd: string) {
     saveDraft(draft);
   });
   draft.attachments.subscribe(() => {
-    if (spawnDraftsStore.getState().current === draft) saveDraft(draft);
+    if (spawnDraftsStore.getState().current?.fields === draft.fields) saveDraft(draft);
   });
   return draft;
 }
@@ -431,12 +431,35 @@ function bodyFormKey(body: SavedSpawnBody): string {
 
 /** What the person would lose with a record: the words, the attachments and the
  * identity of an unanswered Start. */
+function messageParts(
+  fields: Pick<DraftFields, "prompt" | "skillNames" | "commandNames">,
+  stagedIds: readonly string[],
+): readonly unknown[] {
+  return [fields.prompt, fields.skillNames, fields.commandNames, stagedIds];
+}
+
+/** The shared message a launch carried, for clearing every folder's saved copy
+ * once the hub has accepted it. */
+export function spawnMessageKey(
+  fields: Pick<DraftFields, "prompt" | "skillNames" | "commandNames">,
+  stagedIds: readonly string[],
+): string {
+  return JSON.stringify(messageParts(fields, stagedIds));
+}
+
+function messageKey(body: SavedSpawnBody): string {
+  return spawnMessageKey(
+    body.fields,
+    body.attachments.map((item) => item.stagedId),
+  );
+}
+
 function compositionKey(body: SavedSpawnBody): string {
   return JSON.stringify([
-    body.fields.prompt,
-    body.fields.skillNames,
-    body.fields.commandNames,
-    body.attachments.map((item) => item.stagedId),
+    ...messageParts(
+      body.fields,
+      body.attachments.map((item) => item.stagedId),
+    ),
     body.pendingStart?.clientMutationId,
   ]);
 }
@@ -597,7 +620,8 @@ function restoreDraft(record: SavedSpawnDraft): SpawnDraft {
     if (attachments.length > 0) void loadAttachments(draft);
   } else {
     // The composition belongs to the page, not to this folder: only the
-    // folder's launch settings and pending start come back with it.
+    // folder's launch settings and pending start come back with it. Its record
+    // stays bound to what storage holds, not to this page's shared composition.
     const {
       prompt: _prompt,
       pendingShares: _pendingShares,
@@ -612,8 +636,9 @@ function restoreDraft(record: SavedSpawnDraft): SpawnDraft {
       pendingStart: restoredPendingStart,
       omittedForm: record.omittedForm ?? null,
     });
+    rememberOpenDraft(id);
   }
-  Object.assign(draft.saved, { id, revision, url });
+  if (freshComposition) Object.assign(draft.saved, { id, revision, url });
   finishAdopting(draft);
   return draft;
 }
@@ -682,13 +707,39 @@ export function resumeDraftSaving(draft: SpawnDraft): void {
   saveDraft(draft);
 }
 
+function forgetSavedForm(record: SavedSpawnDraft): void {
+  removeSavedDraft(record);
+  for (const draft of spawnDraftsStore.getState().drafts.values()) {
+    if (draft.saved.id !== record.id) continue;
+    Object.assign(draft.saved, {
+      id: null,
+      revision: null,
+      composition: "",
+      body: "",
+      url: null,
+      storedBytes: new Set(),
+    });
+  }
+}
+
 /** Removes every record that still holds exactly the form the hub has now
  * answered for: another tab, or a link that replaced the text, may have kept
  * one under its own id. */
 function forgetStartedForm(clientMutationId: string): void {
   for (const record of savedDrafts()) {
     if (record.pendingStart?.clientMutationId !== clientMutationId) continue;
-    if (record.pendingStart.form === (record.omittedForm ?? bodyFormKey(record))) removeSavedDraft(record);
+    if (record.pendingStart.form === (record.omittedForm ?? bodyFormKey(record))) forgetSavedForm(record);
+  }
+}
+
+/** Removes other folders' copies of the sent shared message. A record with a
+ * different message is independent work, and one whose Start still has no
+ * answer keeps that key until its own outcome settles it. */
+function forgetSavedCopiesOfMessage(submittedMessage: string): void {
+  for (const record of savedDrafts()) {
+    if (record.pendingStart !== null) continue;
+    if (messageKey(record) !== submittedMessage) continue;
+    forgetSavedForm(record);
   }
 }
 
@@ -696,8 +747,14 @@ function forgetStartedForm(clientMutationId: string): void {
  * draft. Storage gets only the outcome, because another tab takes a record with
  * part of the sent message left in it for a different one and saves the sent
  * message again. */
-export function settleStartedForm(draft: SpawnDraft, clientMutationId: string | undefined, clear: () => void): void {
+export function settleStartedForm(
+  draft: SpawnDraft,
+  clientMutationId: string | undefined,
+  submittedMessage: string,
+  clear: () => void,
+): void {
   if (clientMutationId) forgetStartedForm(clientMutationId);
+  forgetSavedCopiesOfMessage(submittedMessage);
   draft.saved.adopting = true;
   try {
     clear();

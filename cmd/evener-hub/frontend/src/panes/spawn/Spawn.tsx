@@ -163,6 +163,7 @@ import {
   settleStartedForm,
   shareIsPlaced,
   spawnDraftsStore,
+  spawnMessageKey,
   startFormKey,
   updateSpawnPrompt,
   useDraftField,
@@ -2564,7 +2565,7 @@ function SpawnForm({
   const sessionModelExcluded = usesEvenerModels && (modelDecision.excluded || modelDecision.secondaryExcluded);
 
   function captureLaunchPrompt() {
-    const { promptRevision, pendingShares } = draft.fields.getState();
+    const { prompt, promptRevision, pendingShares, skillNames, commandNames } = draft.fields.getState();
     // Snapshot settled attachments and their tile keys together with the prompt
     // before directory preflight or creation awaits, so anything staged during
     // the wait stays in the draft rather than riding the earlier launch.
@@ -2573,21 +2574,14 @@ function SpawnForm({
     // still encoding has no bytes on the launch and cannot place its share.
     const carriedTiles = attachments.items.filter(carriesBytes);
     const attachmentStagedIds = new Set(stagedIdsOf(carriedTiles));
-    // Fixtures and pre-identity restores carry no stagedId, so they fall back to
-    // their marker key for snapshot identity.
-    const attachmentUnstagedMarkers = new Set(
-      carriedTiles
-        .filter((item) => item.stagedId === undefined)
-        .map((item) => attachmentMarkerKey(item.kind, item.marker)),
-    );
     return {
       revision: promptRevision,
+      message: spawnMessageKey({ prompt, skillNames, commandNames }, [...attachmentStagedIds]),
       shareIds: pendingShares
         .filter((share) => shareIsPlaced(share, prompt, attachmentStagedIds))
         .map((share) => share.id),
       attachments: submittedAttachments,
       attachmentStagedIds,
-      attachmentUnstagedMarkers,
     };
   }
 
@@ -2597,12 +2591,8 @@ function SpawnForm({
   function survivingSubmittedAttachmentMarkers(submission: ReturnType<typeof captureLaunchPrompt>): Set<string> {
     const markers = new Set<string>();
     for (const item of draft.attachments.getState().items) {
-      const key = attachmentMarkerKey(item.kind, item.marker);
-      const submitted =
-        item.stagedId === undefined
-          ? submission.attachmentUnstagedMarkers.has(key)
-          : submission.attachmentStagedIds.has(item.stagedId);
-      if (submitted) markers.add(key);
+      if (item.stagedId === undefined || !submission.attachmentStagedIds.has(item.stagedId)) continue;
+      markers.add(attachmentMarkerKey(item.kind, item.marker));
     }
     return markers;
   }
@@ -2934,7 +2924,7 @@ function SpawnForm({
     // user returns to it. Sticky defaults (harness/model/cwd/access
     // mode, floor §1.9-§1.10) are deliberately left untouched - only the
     // one-shot prompt/attachments reset.
-    settleStartedForm(draft, clientMutationId, () => {
+    settleStartedForm(draft, clientMutationId, submission.message, () => {
       // Availability is one-shot. A newer change made while start was pending
       // belongs to the next launch and must survive this one's cleanup.
       if (draft.fields.getState().sessionInstances === latestSessionInstances) {
@@ -3399,7 +3389,7 @@ function SpawnForm({
                   }
                   onChange={(value: SkillEditorValue, caret, meta) => {
                     textRef.current = value.text;
-                    updateSpawnPrompt(draft, value, meta?.replacedRange);
+                    updateSpawnPrompt(draft, nativeSettings ? value : value.text, meta?.replacedRange);
                     const masked = maskSkillAtoms(value);
                     const tokens = resolveCompletionTokens(
                       masked,

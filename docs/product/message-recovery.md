@@ -271,6 +271,8 @@ hold credentials. Nothing starts by itself: the form opens again and the person 
 - While the page is open, the prompt, its selections and attachments are one
   shared composition: switching project or host keeps them. Each folder's record
   still saves its own form, so a reload or new tab opens that folder's saved form.
+  A successful Start clears saved copies of the sent shared message in every
+  folder, keeping different prompts and unanswered Starts.
 - A link that brings its own text replaces the text on screen. The saved form it
   replaces keeps its record and opens in a later page.
 - A form whose Start has no answer yet keeps the host and the folder of that start

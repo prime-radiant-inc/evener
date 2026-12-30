@@ -751,6 +751,47 @@ test.each([false, true])(
   },
 );
 
+test("editing the shared prompt under an ACP harness keeps native selections", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  const cwd = "/tmp/acp-shared-selections";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const draft = selectSpawnDirectory(cwd);
+  draft.fields.setState({
+    prompt: "😀 /same /same",
+    skillNames: ["same"],
+    commandNames: ["same"],
+    mentions: [
+      { kind: "skill", name: "same", offset: 3 },
+      { kind: "command", name: "same", offset: 9 },
+    ],
+  });
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  await waitFor(() => expect(draft.fields.getState().harness).toBe(acp.id));
+
+  const editor = promptField();
+  selectEditorText(editor, editor.textContent?.length ?? 0);
+  await user.paste(" later");
+
+  expect(draft.fields.getState()).toMatchObject({
+    prompt: "😀 /same /same later",
+    skillNames: ["same"],
+    commandNames: ["same"],
+    mentions: [
+      { kind: "skill", name: "same", offset: 3 },
+      { kind: "command", name: "same", offset: 9 },
+    ],
+  });
+});
+
 test.each([
   { outcome: "success", remount: false },
   { outcome: "failure", remount: false },

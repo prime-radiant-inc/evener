@@ -194,6 +194,41 @@ test("switching folders in one page keeps the shared prompt over another folder'
   expect(draft().fields.getState().prompt).toBe("first folder prompt");
 });
 
+test("choosing a folder in the shared page leaves its hidden saved prompt in storage", async () => {
+  seedSources(HOSTS);
+  const client = capableClient();
+  await openForm(client);
+  await chooseHost("buildbox");
+  type("hidden saved prompt");
+  expect(savedDrafts().map((saved) => saved.fields.prompt)).toContain("hidden saved prompt");
+
+  await openInNewTab(client, "/new?dir=/tmp/blank-shared-page");
+  await visitSpawnURL(`/new?dir=${CWD}`);
+  expect(draft().fields.getState().prompt).toBe("");
+  await chooseHost("Local");
+
+  const hidden = savedDrafts().find((saved) => saved.fields.prompt === "hidden saved prompt");
+  expect(hidden?.fields.source).toBe("buildbox");
+});
+
+test("an unscoped form saves edits made after its first directory is assigned", async () => {
+  const user = setupUser();
+  const client = capableClient();
+  window.history.pushState({}, "", "/new");
+  await openForm(client);
+  await setWorkingDir(user, "/tmp/first-directory-saves");
+  type("typed after folder assignment");
+  await pastePicture();
+
+  expect(savedDrafts()).toMatchObject([
+    {
+      cwd: "/tmp/first-directory-saves",
+      fields: { prompt: expect.stringContaining("typed after folder assignment") },
+      attachments: [expect.objectContaining({ stagedId: expect.any(String) })],
+    },
+  ]);
+});
+
 test("a page that dies before the answer starts the same session on the next press", async () => {
   const dying = capableClient((fake) => {
     fake.on("evener/launch/resolve", () => ({
@@ -346,6 +381,58 @@ test("an emptied form leaves nothing", async () => {
   expect(savedDrafts()).toHaveLength(1);
   act(() => updateSpawnPrompt(draft(), ""));
   expect(savedDrafts()).toEqual([]);
+});
+
+test("starting a shared prompt clears saved copies in other folders", async () => {
+  const client = capableClient();
+  window.history.pushState({}, "", "/new?dir=/tmp/shared-copy-a");
+  await openForm(client);
+  type("sent from the shared composer");
+  await pastePicture();
+  await waitFor(async () => expect(await storedBytes()).toBe(1));
+  const prompt = draft().fields.getState().prompt;
+
+  await visitSpawnURL("/new?dir=/tmp/shared-copy-b");
+  expect(draft().fields.getState().prompt).toBe(prompt);
+  await pressStart();
+  await waitFor(() => expect(savedDrafts()).toEqual([]));
+  await waitFor(async () => expect(await storedBytes()).toBe(0));
+
+  await openInNewTab(client, "/new?dir=/tmp/shared-copy-a");
+  expect(draft().fields.getState().prompt).toBe("");
+});
+
+test("starting a newer shared prompt keeps another folder's different saved prompt", async () => {
+  const client = capableClient();
+  window.history.pushState({}, "", "/new?dir=/tmp/kept-copy-a");
+  await openForm(client);
+  type("older folder prompt");
+
+  await visitSpawnURL("/new?dir=/tmp/kept-copy-b");
+  type("newer shared prompt");
+  await pressStart();
+  await waitFor(() => expect(savedDrafts().map((saved) => saved.fields.prompt)).toEqual(["older folder prompt"]));
+});
+
+test("starting one folder leaves another folder's unanswered start saved", async () => {
+  const first = deferred<ThreadStartResponse>();
+  const client = capableClient((fake) =>
+    fake.on("thread/start", ({ cwd }) =>
+      cwd === "/tmp/unanswered-copy-a" ? first.promise : startResponse("local:answered-b"),
+    ),
+  );
+  window.history.pushState({}, "", "/new?dir=/tmp/unanswered-copy-a");
+  await openForm(client);
+  type("same shared prompt");
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+
+  await visitSpawnURL("/new?dir=/tmp/unanswered-copy-b");
+  await pressStart();
+  await waitFor(() => expect(savedDrafts().map((saved) => saved.cwd)).toEqual(["/tmp/unanswered-copy-a"]));
+  expect(savedDrafts()[0]?.pendingStart?.clientMutationId).toBe(starts(client)[0]?.clientMutationId);
+  await act(async () => first.resolve(startResponse("local:answered-a")));
+  await waitFor(() => expect(savedDrafts()).toEqual([]));
 });
 
 test("refused storage leaves the form working and startable", async () => {

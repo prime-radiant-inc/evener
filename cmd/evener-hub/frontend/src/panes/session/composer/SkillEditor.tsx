@@ -672,6 +672,13 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
       const atoms = skillAtomOffsets(view.state.doc);
       const prefixAtom = interiorAtomKindAt(atoms, prefix);
       const endAtom = interiorAtomKindAt(atoms, end);
+      // A value that names different active selections is a different document
+      // even when its text still spells the same token, as a plain-text ACP
+      // composer drops chips the shared prompt retains.
+      const identityChanged =
+        !sameStrings(current.skillNames, props.value.skillNames) ||
+        !sameStrings(current.commandNames ?? [], props.value.commandNames ?? []) ||
+        !sameMentions(current.mentions ?? [], props.value.mentions ?? []);
       // A boundary strictly inside an atom cannot be mapped to a surgical
       // position. A skill, command, or file atom needs the authoritative
       // rebuild its mention identity comes from - so does a restore or a
@@ -686,7 +693,7 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
       const splitsIdentityAtom =
         (prefixAtom !== undefined && prefixAtom !== "attachment") ||
         (endAtom !== undefined && endAtom !== "attachment");
-      if (authoritative || splitsIdentityAtom || (prefix === 0 && end === current.text.length)) {
+      if (authoritative || identityChanged || splitsIdentityAtom || (prefix === 0 && end === current.text.length)) {
         const replacement = parseSkillDocument(props.value);
         if (!replacement.eq(view.state.doc)) {
           const { doc, selection } = view.state;
