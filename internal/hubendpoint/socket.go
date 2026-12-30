@@ -24,7 +24,7 @@ func ListenSocket(ctx context.Context, stateRoot string) (net.Listener, error) {
 	link := socketPath(stateRoot)
 	// A predecessor that crashed or was replaced in place left its socket.
 	replaced, err := os.Readlink(link)
-	if err != nil || filepath.Base(replaced) != userdirs.HubSocketFileName {
+	if err != nil || !filepath.IsAbs(replaced) || filepath.Base(replaced) != userdirs.HubSocketFileName {
 		replaced = ""
 	}
 	var config net.ListenConfig
@@ -32,10 +32,8 @@ func ListenSocket(ctx context.Context, stateRoot string) (net.Listener, error) {
 	if err != nil {
 		return nil, err
 	}
-	if replaced != "" {
-		// The directory holds only the socket, so a non-empty one is not ours.
-		_ = os.Remove(replaced)
-		_ = os.Remove(filepath.Dir(replaced))
+	if replaced != "" && !samePathOrFile(replaced, listener.Addr().String()) {
+		daemonprocess.RemovePrivateSocket(replaced)
 	}
 	if listener.Addr().String() == link {
 		return listener, nil
@@ -48,6 +46,15 @@ func ListenSocket(ctx context.Context, stateRoot string) (net.Listener, error) {
 	return &linkedListener{Listener: listener, closeAll: sync.OnceValue(func() error {
 		return errors.Join(os.Remove(link), listener.Close())
 	})}, nil
+}
+
+func samePathOrFile(a, b string) bool {
+	if filepath.Clean(a) == filepath.Clean(b) {
+		return true
+	}
+	ia, errA := os.Lstat(a)
+	ib, errB := os.Lstat(b)
+	return errA == nil && errB == nil && os.SameFile(ia, ib)
 }
 
 // linkedListener is a Unix listener with a symlink to its socket. It closes
