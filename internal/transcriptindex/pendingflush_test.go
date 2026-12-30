@@ -1,10 +1,12 @@
 package transcriptindex
 
 import (
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/internal/appitempaging"
 )
 
 // commTestHeader is a plain header (no system prompt), for tests that build
@@ -130,5 +132,132 @@ func TestRepeatedCatchUpWithNoGrowthDoesNotRebuildWhilePending(t *testing.T) {
 	}
 	if x.rebuilds != before {
 		t.Fatalf("rebuilds = %d, want %d: repeated no-growth CatchUp rebuilt while pending", x.rebuilds, before)
+	}
+}
+
+// TestPagedReadFlushesTrailingZeroItemGroupCommunicate is ported from
+// internal/apptranscript's turn_index_zero_item_group_test.go (deleted from
+// that package on this branch; see git show origin/main:internal/apptranscript/
+// for the original), which guarded the bounded turn-paged reader's own
+// group-skipping: it skipped a zero-item legacy group without projecting it,
+// so a deferred communicate call the group's only entry issued never seeded
+// CommRawArgs, and the tail flush that should render it saw nothing. That
+// bounded reader is gone (this package's Index replaces it), but the shape it
+// guards against — a trailing legacy group with no items of its own, holding
+// only an unpaired communicate call — is still real, so this test exercises
+// it against the index's own paged reads (Latest/Before) instead.
+func trailingZeroItemGroupCommunicateFixture() []fixtureLine {
+	return []fixtureLine{
+		// Leading standalone turn: SUMMARY with text produces a
+		// systemMessage item, so its group has items and gets a slot,
+		// closing before the next entry opens its own group.
+		entryLine(standalone(schema.TurnSummary, "compaction summary")),
+		// Trailing text-less assistant turn with only a communicate call.
+		// The SUMMARY closed its group, so this ASSISTANT starts its own
+		// group with no items of its own (the communicate is deferred, no
+		// text). No result turn follows: the communicate is unpaired, so
+		// the transcript ends on it.
+		entryLine(assistant(call("call_trailing_zero", "communicate", `{"content":"delivered at the tail"}`))),
+	}
+}
+
+func TestPagedReadFlushesTrailingZeroItemGroupCommunicate(t *testing.T) {
+	fx := fixture{header: transcript.Header{SessionID: "th_trailing_zero_item_group"}, lines: trailingZeroItemGroupCommunicateFixture()}
+	path := writeFixture(t, fx)
+	x := openIndex(t, path, t.TempDir())
+
+	want := referenceCandidates(t, path)
+	flushed := false
+	for _, c := range want {
+		if c.Item.Type == "agentMessage" && c.Item.CallID == "call_trailing_zero" {
+			flushed = true
+			if c.Item.Text != "delivered at the tail" {
+				t.Fatalf("reference flushed Text = %q, want %q", c.Item.Text, "delivered at the tail")
+			}
+		}
+	}
+	if !flushed {
+		t.Fatalf("reference produced no flushed communicate item; candidates: %s", dump(want))
+	}
+
+	window, err := x.Latest(40)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertWindow(t, "latest flushes the trailing zero-item group's communicate", window, want, len(want), 40)
+
+	// The same must hold on a bounded page that only reaches the tail via
+	// Before: a paged (not full) read must see the identical flush.
+	if len(want) < 2 {
+		t.Fatalf("fixture too small to page: %d candidates", len(want))
+	}
+	before, err := x.Before(want[len(want)-1].Position, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertWindow(t, "before the last candidate", before, want, len(want)-1, 1)
+}
+
+// A message whose result a crash took stays where it was shown, ahead of the
+// input that goes on, whatever wrote that input and however the index came to
+// cover it.
+func TestAnUnpairedMessageKeepsItsPlaceWhenTheSessionGoesOn(t *testing.T) {
+	keys := func(window Window) []string {
+		var out []string
+		for _, c := range window.Candidates {
+			out = append(out, c.Item.TranscriptKey)
+		}
+		return out
+	}
+	for name, next := range map[string][]schema.Turn{
+		"legacy input": {user("next")},
+		"new-format input": {
+			opens("turn_g1", schema.TurnSpanGap, standalone(schema.TurnEnvironment, "env")),
+			opens("turn_m2", schema.TurnSpanExecution, user("next")),
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path := writeFixture(t, fixture{header: commTestHeader(), lines: []fixtureLine{
+				entryLine(user("question")),
+				entryLine(assistant(call("c1", "shell", `{"command":"true"}`))),
+				entryLine(results(result("c1", "shell", "ok"))),
+				entryLine(assistant(call("k1", "communicate", `{"message":"the answer"}`))),
+			}})
+			x := openIndex(t, path, t.TempDir())
+			held, err := x.Latest(40)
+			if err != nil {
+				t.Fatal(err)
+			}
+			answer := held.Candidates[len(held.Candidates)-1]
+			if answer.Item.Text != "the answer" {
+				t.Fatalf("the transcript shows %s last, want the unpaired message", dump(answer))
+			}
+			for i, turn := range next {
+				appendBytes(t, path, encodeEntry(t, 5+i, turn))
+			}
+			catchUp(t, x)
+			for name, x := range map[string]*Index{"extended": x, "built anew": openIndex(t, path, t.TempDir())} {
+				now, err := x.Latest(40)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := keys(now); len(got) <= len(held.Candidates) || !slices.Equal(got[:len(held.Candidates)], keys(held)) {
+					t.Fatalf("%s: items %v, want what was shown first: %v", name, got, keys(held))
+				}
+				at := now.Candidates[len(held.Candidates)-1]
+				if at.Item.Text != answer.Item.Text || at.TurnID != answer.TurnID || at.HasLaterItems {
+					t.Fatalf("%s: the message reads %s, was %s", name, dump(at), dump(answer))
+				}
+			}
+			changes, err := x.ChangedSince(held.Length)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.ContainsFunc(changes.Items, func(c appitempaging.TranscriptItemCandidate) bool {
+				return c.Item.TranscriptKey == answer.Item.TranscriptKey
+			}) {
+				t.Fatalf("a reader that held the message is not told it is recorded now: %s", dump(changes))
+			}
+		})
 	}
 }

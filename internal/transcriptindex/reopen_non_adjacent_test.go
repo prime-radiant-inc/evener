@@ -40,23 +40,7 @@ import (
 // (see flushProjection's fix in reference_test.go and this package's
 // TestPagedReadFlushesTrailingZeroItemGroupCommunicate).
 func TestWindowPaginationGroupsANonAdjacentlyRevisitedTurn(t *testing.T) {
-	fx := fixture{header: transcript.Header{SessionID: "th_reopen_non_adjacent"}, lines: []fixtureLine{
-		// turn_ra opens, gets one item, and closes (failed).
-		entryLine(opens("turn_ra", schema.TurnSpanExecution, user("first attempt"))),
-		entryLine(inTurn("turn_ra", assistant(text("first try")))),
-		entryLine(completion("turn_ra", schema.TurnFailed, 1, 10)),
-		// turn_rb runs to completion in between, physically adjacent to
-		// turn_ra's items on both sides.
-		entryLine(opens("turn_rb", schema.TurnSpanExecution, user("unrelated turn"))),
-		entryLine(inTurn("turn_rb", assistant(text("rb's own answer")))),
-		entryLine(completion("turn_rb", schema.TurnCompleted, 2, 10)),
-		// The user regenerates: recovery reclaims turn_ra under its old,
-		// already-closed id and finishes it.
-		entryLine(reopen("turn_ra")),
-		entryLine(inTurn("turn_ra", assistant(text("second try")))),
-		entryLine(completion("turn_ra", schema.TurnCompleted, 3, 20)),
-	}}
-	path := writeFixture(t, fx)
+	path := writeFixture(t, nonAdjacentReopen("th_reopen_non_adjacent"))
 	x := openIndex(t, path, t.TempDir())
 
 	want := referenceCandidates(t, path)
@@ -168,4 +152,77 @@ func TestLatestWindowMarksAReopenedTurnsLaterFragmentAsIncomplete(t *testing.T) 
 	}
 	assertWindow(t, "latest", window, want, len(want), appwire.TranscriptItemPageLimit)
 	assertAllWindows(t, x, path)
+}
+
+// TestResolveTurnWindowGroupsANonAdjacentlyReopenedTurn pins the turn-addressed
+// read against a turn whose items are not physically adjacent: a reopen under an
+// already-closed id lands its later fragment after another turn's items, so the
+// window's item span must cover the reopened turn's last entry rather than its
+// first run's neighbourhood. The whole-file projection is the oracle.
+func TestResolveTurnWindowGroupsANonAdjacentlyReopenedTurn(t *testing.T) {
+	path := writeFixture(t, nonAdjacentReopen("th_turn_window_reopen"))
+	x := openIndex(t, path, t.TempDir())
+	t.Cleanup(func() { _ = x.Close() })
+
+	for _, tc := range []struct {
+		name     string
+		selector appwire.ThreadTurnWindow
+		wantIDs  []string
+		want     []string
+	}{
+		{
+			name:     "the reopened turn returns both fragments in order",
+			selector: appwire.ThreadTurnWindow{Turn: "turn_ra"},
+			wantIDs:  []string{"turn_ra"},
+			want:     []string{"first attempt", "first try", "second try"},
+		},
+		{
+			name:     "the intervening turn returns only its own items",
+			selector: appwire.ThreadTurnWindow{Turn: "turn_rb"},
+			wantIDs:  []string{"turn_rb"},
+			want:     []string{"unrelated turn", "rb's own answer"},
+		},
+		{
+			name:     "a latest window spanning both returns every item once",
+			selector: appwire.ThreadTurnWindow{Latest: 2},
+			wantIDs:  []string{"turn_ra", "turn_rb"},
+			want:     []string{"first attempt", "first try", "unrelated turn", "rb's own answer", "second try"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := x.ResolveTurnWindow(tc.selector)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if fmt.Sprint(got.TurnIDs) != fmt.Sprint(tc.wantIDs) {
+				t.Fatalf("turn ids = %v, want %v", got.TurnIDs, tc.wantIDs)
+			}
+			texts := make([]string, len(got.Candidates))
+			for i := range got.Candidates {
+				texts[i] = got.Candidates[i].Item.Text
+			}
+			if fmt.Sprint(texts) != fmt.Sprint(tc.want) {
+				t.Fatalf("candidate texts = %v, want %v", texts, tc.want)
+			}
+		})
+	}
+}
+
+func nonAdjacentReopen(sessionID string) fixture {
+	return fixture{header: transcript.Header{SessionID: sessionID}, lines: []fixtureLine{
+		// turn_ra opens, gets one item, and closes (failed).
+		entryLine(opens("turn_ra", schema.TurnSpanExecution, user("first attempt"))),
+		entryLine(inTurn("turn_ra", assistant(text("first try")))),
+		entryLine(completion("turn_ra", schema.TurnFailed, 1, 10)),
+		// turn_rb runs to completion in between, physically adjacent to
+		// turn_ra's items on both sides.
+		entryLine(opens("turn_rb", schema.TurnSpanExecution, user("unrelated turn"))),
+		entryLine(inTurn("turn_rb", assistant(text("rb's own answer")))),
+		entryLine(completion("turn_rb", schema.TurnCompleted, 2, 10)),
+		// The user regenerates: recovery reclaims turn_ra under its old,
+		// already-closed id and finishes it.
+		entryLine(reopen("turn_ra")),
+		entryLine(inTurn("turn_ra", assistant(text("second try")))),
+		entryLine(completion("turn_ra", schema.TurnCompleted, 3, 20)),
+	}}
 }
