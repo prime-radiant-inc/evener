@@ -257,7 +257,7 @@ func TestFinalizeEnqueuesNotificationBeforeDoneCloses(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	done, ok := jobDone(jm, rec.JobID)
+	done, ok := jm.jobDone(rec.JobID)
 	if !ok {
 		t.Fatalf("jobDone(%q) not found", rec.JobID)
 	}
@@ -289,7 +289,7 @@ func TestAbandonRunningJobsClosesCapturedDoneChannels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create: %v", err)
 	}
-	done, ok := jobDone(jm, rec.JobID)
+	done, ok := jm.jobDone(rec.JobID)
 	if !ok {
 		t.Fatalf("jobDone(%q) not found", rec.JobID)
 	}
@@ -301,7 +301,7 @@ func TestAbandonRunningJobsClosesCapturedDoneChannels(t *testing.T) {
 	case <-time.After(30 * time.Second):
 		t.Fatal("captured done channel did not close after abandon")
 	}
-	if _, ok := jobDone(jm, rec.JobID); ok {
+	if _, ok := jm.jobDone(rec.JobID); ok {
 		t.Fatalf("job %q still has a running done channel after abandon", rec.JobID)
 	}
 }

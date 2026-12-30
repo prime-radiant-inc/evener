@@ -219,9 +219,7 @@ func (s *Session) discardRestoredCandidate() {
 		s.stopLaneResidueSweepTimer()
 		s.stopLaneReLockRetryTimer()
 
-		if s.jobManager != nil && s.jobManager.store != nil {
-			_ = s.jobManager.store.Close()
-		}
+		_ = s.jobManager.closeStoreOnly()
 		for _, sub := range subs {
 			sub.sess.discardRestoredCandidate()
 		}

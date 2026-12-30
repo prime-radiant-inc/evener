@@ -355,7 +355,7 @@ func jrrpAssertForegroundPromotion(t *testing.T, p jrrpProgram) {
 	if !foundLiveWork {
 		t.Fatalf("live work handles = %+v, want promoted shell %q", jm.liveShellHandles(), res.JobID)
 	}
-	done, ok := jobDone(jm, res.JobID)
+	done, ok := jm.jobDone(res.JobID)
 	if !ok {
 		t.Fatalf("promoted job %q has no done channel", res.JobID)
 	}
@@ -386,7 +386,7 @@ func jrrpAssertForegroundPromotion(t *testing.T, p jrrpProgram) {
 	default:
 		t.Fatal("abandoned delayed shell left its done channel open")
 	}
-	if _, ok := jobDone(jm, delayed.rec.JobID); ok {
+	if _, ok := jm.jobDone(delayed.rec.JobID); ok {
 		t.Fatalf("abandoned delayed shell %q is still running", delayed.rec.JobID)
 	}
 }
@@ -640,7 +640,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		if finishFailures != job.FinalizeAttempts {
 			t.Fatalf("runtime finalizer failures = %d, want %d", finishFailures, job.FinalizeAttempts)
 		}
-		if done, ok := jobDone(jm, res.JobID); ok {
+		if done, ok := jm.jobDone(res.JobID); ok {
 			<-done
 		}
 		recs, err := jm.store.Load()

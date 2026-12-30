@@ -307,7 +307,7 @@ func (s *Session) filterDeliverableJobNotifications(raw []delivery.JobNotificati
 			continue
 		}
 		if n.IsWatch() {
-			if n.WatchID != "" && !n.Terminal && !s.timerWatchIsLive(n.WatchID) {
+			if n.WatchID != "" && !n.Terminal && !s.jobManager.timerWatchIsLive(n.WatchID) {
 				continue // the timer was cleared after this tick was built
 			}
 			if n.IsLongRunningJobsReminder() {
@@ -328,11 +328,7 @@ func (s *Session) filterDeliverableJobNotifications(raw []delivery.JobNotificati
 	if s.jobManager == nil {
 		return survivors, durableRaw, nil
 	}
-	named := make(map[string]bool, len(durableRaw))
-	for _, n := range durableRaw {
-		named[n.JobID] = true
-	}
-	recs, err := s.jobManager.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool { return named[rec.JobID] })
+	recs, err := s.jobManager.loadNotificationJobRecords(durableRaw)
 	if err != nil {
 		return survivors, durableRaw, nil
 	}
@@ -351,13 +347,22 @@ func (s *Session) filterDeliverableJobNotifications(raw []delivery.JobNotificati
 	return survivors, nil, injected
 }
 
+// loadNotificationJobRecords reads the durable job records named by the
+// drained completion notifications. Delivery policy remains with the caller.
+func (jm *jobManager) loadNotificationJobRecords(notifs []delivery.JobNotification) (map[string]*jobstore.JobRecord, error) {
+	named := make(map[string]bool, len(notifs))
+	for _, n := range notifs {
+		named[n.JobID] = true
+	}
+	return jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool { return named[rec.JobID] })
+}
+
 // timerWatchIsLive reports whether the timer with this id is still installed.
 // A timer's key is reconstructible from its id because its slot is the id, so
 // this is one map lookup under jm.mu, taken with pendingJobNotifsMu released.
-// With no manager to ask it fails OPEN: this answer only ever decides a drop,
-// and delivering a tick whose timer cannot be checked beats losing it.
-func (s *Session) timerWatchIsLive(watchID string) bool {
-	jm := s.jobManager
+// With a nil manager it fails OPEN: this answer only ever decides a drop, and
+// delivering a tick whose timer cannot be checked beats losing it.
+func (jm *jobManager) timerWatchIsLive(watchID string) bool {
 	if jm == nil {
 		return true
 	}
@@ -425,33 +430,50 @@ func (s *Session) markJobNotificationsDelivered(notifs []deliverableJobNotificat
 		if n.TerminalGen == "" {
 			continue
 		}
-		if err := s.jobManager.appendEvent(jobstore.Event{
-			Kind:        jobstore.EventJobNotificationDelivered,
-			TS:          s.jobManager.now(),
-			JobID:       n.Notification.JobID,
-			TerminalGen: n.TerminalGen,
-		}); err != nil {
-			s.emit(events.WarningData{Message: fmt.Sprintf("job notification delivery mark failed: %v", err)})
+		markErr, forwardErr := s.jobManager.markJobNotificationDelivered(n.Notification.JobID, n.TerminalGen)
+		if markErr != nil {
+			s.emit(events.WarningData{Message: fmt.Sprintf("job notification delivery mark failed: %v", markErr)})
 			failed = append(failed, n.Notification)
 			continue
 		}
-		// Forward the settle up so the parent's forwarded COPY of a child-owned job
-		// settles too (spec §3): the child forwards only the Pending up, so without
-		// this the parent's copy stays NotifyPending after the child self-delivers
-		// and is later falsely escalated as "child unreachable:". Best-effort and
-		// no-op for root sessions and non-forwarded terminals (forwardSnapshot
-		// guards on the configured parent resource); the parent intake (forwardEvent) settles
-		// the copy without enqueueing, so no spurious render.
-		if ferr := s.jobManager.forwardSnapshot(jobstore.Event{
-			Kind:        jobstore.EventJobNotificationDelivered,
-			TS:          s.jobManager.now(),
-			JobID:       n.Notification.JobID,
-			TerminalGen: n.TerminalGen,
-		}); ferr != nil {
-			s.emit(events.WarningData{Message: fmt.Sprintf("job notification delivery forward failed: %v", ferr)})
+		if forwardErr != nil {
+			s.emit(events.WarningData{Message: fmt.Sprintf("job notification delivery forward failed: %v", forwardErr)})
 		}
 	}
 	return failed
+}
+
+// markJobNotificationDelivered journals a terminal notification's delivery and
+// forwards the settle up so the parent's forwarded copy of a child-owned job
+// settles too: the child forwards only the Pending up, so without this the
+// parent's copy stays NotifyPending after the child self-delivers and
+// is later falsely escalated as "child unreachable:". The forward is best-effort
+// and no-op for root sessions and non-forwarded terminals (forwardSnapshot
+// guards on the configured parent resource); the parent intake (forwardEvent)
+// settles the copy without enqueueing, so no spurious render. The local mark and
+// forward take independent timestamps; a failed mark returns before forwarding,
+// and a failed forward does not undo the mark.
+func (jm *jobManager) markJobNotificationDelivered(jobID, terminalGen string) (markErr, forwardErr error) {
+	if err := jm.appendJobNotificationDelivered(jobID, terminalGen); err != nil {
+		return err, nil
+	}
+	return nil, jm.forwardSnapshot(jobstore.Event{
+		Kind:        jobstore.EventJobNotificationDelivered,
+		TS:          jm.now(),
+		JobID:       jobID,
+		TerminalGen: terminalGen,
+	})
+}
+
+// appendJobNotificationDelivered journals one delivered record for a terminal
+// notification without forwarding it.
+func (jm *jobManager) appendJobNotificationDelivered(jobID, terminalGen string) error {
+	return jm.appendEvent(jobstore.Event{
+		Kind:        jobstore.EventJobNotificationDelivered,
+		TS:          jm.now(),
+		JobID:       jobID,
+		TerminalGen: terminalGen,
+	})
 }
 
 // formatJobNotificationReminder renders notification blocks for a notification

@@ -1128,7 +1128,7 @@ func TestArtifactsLastShellExposesRawOutput(t *testing.T) {
 			t.Fatalf("background shell ToolState missing job_id: err=%v state=%s", err, string(bgRes.ToolState))
 		}
 		testwait.Until(t, "background shell job to complete", func() bool {
-			rec, err := findJobRecord(sess.jobManager, bgState.JobID)
+			rec, err := sess.jobManager.findJobRecord(bgState.JobID)
 			return err == nil && rec != nil && rec.Status.IsTerminal()
 		})
 
@@ -1208,7 +1208,7 @@ func TestArtifactsLastShellExposesRawOutput(t *testing.T) {
 			t.Fatalf("background shell ToolState missing job_id: err=%v state=%s", err, string(bgRes.ToolState))
 		}
 		testwait.Until(t, "background shell job to complete", func() bool {
-			rec, err := findJobRecord(sess.jobManager, bgState.JobID)
+			rec, err := sess.jobManager.findJobRecord(bgState.JobID)
 			return err == nil && rec != nil && rec.Status.IsTerminal()
 		})
 

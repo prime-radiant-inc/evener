@@ -68,24 +68,17 @@ func (read *sessionActivityRead) watchesPage(ctx context.Context, params appwire
 		}
 		row := projectRetainedSessionWatch(sourceOwner, receiver, record, source)
 		if runtime := read.runtime(sourceOwner); runtime != nil && runtime.jobManager != nil {
-			jm := runtime.jobManager
-			jm.mu.Lock()
-			for _, cfg := range jm.watches {
-				if cfg != nil && cfg.watchID == key.ID {
-					row.Watch = watchInfoFromStatus(watchStatusInfoFromConfig(cfg))
-					row.State = appwire.WatchState(row.Watch.Active)
-					break
-				}
+			live, history := runtime.jobManager.observeWatchByID(key.ID)
+			if live != nil {
+				row.Watch = watchInfoFromStatus(watchStatusInfo(live))
+				row.State = appwire.WatchState(row.Watch.Active)
 			}
-			for _, history := range jm.watchHistory {
-				if history.id == key.ID {
-					row.Watch.Deliveries = max(row.Watch.Deliveries, history.deliveries)
-					row.Watch.EndReason = activitybound.Truncate(history.endReason, activityMaxDelegateProseRunes)
-					row.Watch.Active = false
-					row.State = appwire.SessionWatchStateEnded
-				}
+			for i := range history {
+				row.Watch.Deliveries = max(row.Watch.Deliveries, history[i].Deliveries)
+				row.Watch.EndReason = activitybound.Truncate(history[i].EndReason, activityMaxDelegateProseRunes)
+				row.Watch.Active = false
+				row.State = appwire.SessionWatchStateEnded
 			}
-			jm.mu.Unlock()
 		}
 		result.Watches = append(result.Watches, row)
 		if !pageBudget.Fits(row, result) {
@@ -112,32 +105,39 @@ func projectRetainedSessionWatch(owner, receiver string, record *jobstore.WatchR
 	if target == watch.Caller {
 		target = "self"
 	}
-	cfg := &watchConfig{watchID: record.WatchID, target: target, sourcePublic: record.Source, createdAt: index.Created[record.WatchID]}
+	condition := watch.Condition{}
 	if snapshot := index.Configs[record.WatchID]; snapshot != nil {
 		snapTarget := snapshot.Target
 		if snapTarget == watch.Caller {
 			snapTarget = "self"
 		}
-		cfg.target = snapTarget
-		cfg.outputMatch = activitybound.Truncate(snapshot.OutputMatch, activityMaxDelegateProseRunes)
-		cfg.progressIntervalMS = snapshot.ProgressIntervalMS
-		cfg.note = activitybound.Truncate(snapshot.Note, activityMaxDelegateProseRunes)
-		cfg.events = snapshot.Events
-		cfg.triggerEvery = snapshot.Every
-		cfg.wildcardEvents = slices.Contains(snapshot.Events, "*")
+		target = snapTarget
+		condition.OutputMatch = activitybound.Truncate(snapshot.OutputMatch, activityMaxDelegateProseRunes)
+		condition.ProgressIntervalMS = snapshot.ProgressIntervalMS
+		condition.Note = activitybound.Truncate(snapshot.Note, activityMaxDelegateProseRunes)
+		condition.Events = snapshot.Events
+		condition.TriggerEvery = snapshot.Every
+		condition.WildcardEvents = slices.Contains(snapshot.Events, "*")
 		if filter := snapshot.EventFilter; filter != nil {
-			cfg.eventFilter = &watch.EventFilter{ToolName: filter.ToolName, Status: filter.Status}
+			condition.EventFilter = &watch.EventFilter{ToolName: filter.ToolName, Status: filter.Status}
 		}
 		if snapshot.AfterSeconds > 0 {
-			cfg.timer = true
-			cfg.oneShot = true
-			cfg.timerSeconds = snapshot.AfterSeconds
+			condition.Timer = true
+			condition.OneShot = true
+			condition.TimerSeconds = snapshot.AfterSeconds
 		} else if snapshot.RepeatSeconds > 0 {
-			cfg.timer = true
-			cfg.timerSeconds = snapshot.RepeatSeconds
+			condition.Timer = true
+			condition.TimerSeconds = snapshot.RepeatSeconds
 		}
 	}
-	info := watchInfoFromStatus(watchStatusInfoFromConfig(cfg))
+	retained := watch.Snapshot{
+		Condition: condition,
+		ID:        record.WatchID,
+		Source:    record.Source,
+		Target:    target,
+		CreatedAt: index.Created[record.WatchID],
+	}
+	info := watchInfoFromStatus(watchStatusInfo(&retained))
 	info.SendTo = activitybound.Truncate(record.SendTo, activityMaxLabelRunes)
 	info.Active = false
 	info.EndReason = activitybound.Truncate(record.EndReason, activityMaxDelegateProseRunes)

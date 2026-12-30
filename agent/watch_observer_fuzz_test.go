@@ -18,7 +18,7 @@ import (
 
 // This file fuzzes the watch/observer machinery that the
 // existing job_watch_delegate lane leaves partly dark: the model-facing frame
-// renderer (buildWatchFrame), the durable pending-watch-send reconstructor
+// renderer (watch.SendFrame), the durable pending-watch-send reconstructor
 // (restoreWatchSendPending), the session-target/receiver remainder of
 // configureWatch. Each target is driven from a real *Session / *jobManager
 // built with the package's own newSession / newTestJM helpers, so
@@ -84,7 +84,7 @@ func (r *wobs_reader) str() string {
 }
 
 // ==========================================================================
-// Target 1: buildWatchFrame
+// Target 1: watch.SendFrame
 // ==========================================================================
 
 // wobs_drawEvent synthesizes a SessionEvent whose Data is one of the payload
@@ -148,12 +148,8 @@ func FuzzWobsBuildWatchFrame(f *testing.F) {
 			feedJob(jm, shell.JobID, []byte(fmt.Sprintf("output-%s-%d", r.str(), b)))
 		}
 
-		cfg := &watchConfig{
-			watchID: r.str(),
-			send: &watch.Send{
-				To: r.pick([]string{"caller", "dlg_obs", ""}),
-			},
-		}
+		watchID := r.str()
+		sendTo := r.pick([]string{"caller", "dlg_obs", ""})
 		jobIDs := []string{shell.JobID, "caller", "*", "", "job_missing"}
 		jobID := jobIDs[r.intn(len(jobIDs))]
 		trigger := r.str()
@@ -162,7 +158,20 @@ func FuzzWobsBuildWatchFrame(f *testing.F) {
 		p := wobs_drawProvenance(r)
 
 		build := func(struct{}) string {
-			return jm.buildWatchFrame(cfg, jobID, trigger, deliveryID, ev, p, nil)
+			return watch.SendFrame{
+				State: jobstore.WatchSendState{
+					Key: jobstore.WatchSendKey{
+						WatchID:                 watchID,
+						ResolvedWatchedIdentity: jobID,
+						ResolvedSendTo:          sendTo,
+					},
+					DeliveryID:      deliveryID,
+					TriggerIdentity: jobID,
+					TriggerReason:   trigger,
+				},
+				TriggerProvenance: p,
+				Event:             ev,
+			}.Render()
 		}
 		oracle.Deterministic(t, build, struct{}{}, func(a, b string) bool { return a == b })
 

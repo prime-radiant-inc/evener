@@ -1,12 +1,74 @@
 package watch
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
+
+func TestSendFrameRendersFrameAndClonesStateProvenance(t *testing.T) {
+	t.Parallel()
+	p := provenance.WithWatch(
+		provenance.WithWatch(nil, "watch_parent", "gen_parent", "wd_parent", "session_parent", "job_parent"),
+		"watch_self", "gen_self", "wd_self", "session_visible", "job_resolved",
+	)
+	ev := events.New(events.CommunicateData{Message: "hello", EndTurn: true})
+	base := SendFrame{
+		State: jobstore.WatchSendState{
+			Key: jobstore.WatchSendKey{
+				VisibleSessionID:        "session_visible",
+				WatchID:                 "watch_self",
+				WatchTarget:             "job_target",
+				ResolvedWatchedIdentity: "job_resolved",
+				ResolvedSendTo:          "stable_watch_receiver",
+				WatchGeneration:         "gen_self",
+			},
+			DeliveryID:               "wd_self",
+			UpdateSeq:                7,
+			TriggerIdentity:          "job_resolved",
+			TriggerReason:            "event: communicate",
+			Provenance:               p,
+			ReceiverSessionID:        "session_receiver",
+			ReceiverDelegateID:       "dlg_receiver",
+			SourceDelegateID:         "dlg_source",
+			SourceDelegateGeneration: 4,
+			StableReceiver:           true,
+			SelfInfluenceDepth:       2,
+			EndNotice:                true,
+		},
+		Note:              "note text",
+		TriggerProvenance: p,
+		Event:             ev,
+	}
+	if got, want := base.Render(), Frame("watch_self", "note text", "job_resolved", "event: communicate", "wd_self", ev, p, nil); got != want {
+		t.Fatalf("Render() = %q, want Frame output %q", got, want)
+	}
+	observation := &HubObservation{Event: "status", PreviousStatus: "busy", Closed: true, Method: "thread/closed"}
+	withObservation := base
+	withObservation.Observation = observation
+	if got, want := withObservation.Render(), Frame("watch_self", "note text", "job_resolved", "event: communicate", "wd_self", ev, p, observation); got != want {
+		t.Fatalf("Render() with observation = %q, want Frame output %q", got, want)
+	}
+
+	const rendered = "decorated frame"
+	got := base.WithFrame(rendered)
+	want := base.State
+	want.Frame = rendered
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("WithFrame() = %#v, want %#v", got, want)
+	}
+	if got.Provenance == base.State.Provenance {
+		t.Fatal("WithFrame() reused the source provenance pointer, want a clone")
+	}
+	base.State.Provenance.WatchKeys[0].WatchID = "mutated"
+	if got.Provenance.WatchKeys[0].WatchID == "mutated" {
+		t.Fatal("WithFrame() state provenance changed with its source")
+	}
+}
 
 // TestBoundedToolEndRendersTheSameFrame is the cold-reader guard for the bounded
 // TOOL_CALL_END payload: the frame a watch renders from a bounded event must be

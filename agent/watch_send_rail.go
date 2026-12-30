@@ -24,24 +24,7 @@ func (jm *jobManager) snapshotWatchSendFrame(d watchSendDelivery) watchSendDeliv
 	if d.send == nil {
 		return d
 	}
-	watchID := ""
-	generation := ""
-	note := ""
-	if d.cfg != nil {
-		watchID = d.cfg.watchID
-		generation = d.cfg.generation
-		note = d.cfg.note
-	}
-	d.frame = jm.buildWatchFrame(&watchConfig{
-		watchID:    watchID,
-		generation: generation,
-		note:       note,
-		send:       d.send,
-	}, d.watchedIdentity, d.trigger, d.deliveryID, events.SessionEvent{
-		Kind:      d.eventKind,
-		SessionID: jm.sessionID,
-		Data:      d.eventData,
-	}, d.triggerProvenance, d.hubObservation)
+	d.frame = d.sendFrame(jm.sessionID, "").Render()
 	d.frame += d.rosterPayload
 	if notice := selfInfluenceNotice(d.selfInfluence, d.gradientDepth, d.truncated); notice != "" {
 		d.frame = notice + "\n" + d.frame
@@ -201,34 +184,60 @@ func (jm *jobManager) recordWatchSends(deliveries []watchSendDelivery) (tokens [
 	return tokens, recorded, err
 }
 
-func (jm *jobManager) watchSendState(d watchSendDelivery, resolvedSendTo string) jobstore.WatchSendState {
-	deliveryID := d.deliveryID
-	if deliveryID == "" {
-		deliveryID = jobstore.NewWatchSendDeliveryID()
+func (d watchSendDelivery) sendFrame(eventSessionID, resolvedSendTo string) watch.SendFrame {
+	watchID := ""
+	note := ""
+	var receiverSessionID, receiverDelegateID, sourceDelegateID string
+	var sourceDelegateGeneration uint64
+	stableReceiver := false
+	if d.cfg != nil {
+		watchID = d.cfg.watchID
+		note = d.cfg.note
+		receiverSessionID = d.cfg.receiverSessionID
+		receiverDelegateID = d.cfg.receiverDelegateID
+		sourceDelegateID = d.cfg.sourceDelegateID
+		sourceDelegateGeneration = d.cfg.sourceGeneration
+		stableReceiver = d.cfg.stableReceiver
 	}
-	return jobstore.WatchSendState{
-		Key: jobstore.WatchSendKey{
-			VisibleSessionID:        d.visibleSessionID,
-			WatchID:                 d.cfg.watchID,
-			WatchTarget:             d.watchTarget,
-			ResolvedWatchedIdentity: d.watchedIdentity,
-			ResolvedSendTo:          resolvedSendTo,
-			WatchGeneration:         d.generation,
+	return watch.SendFrame{
+		State: jobstore.WatchSendState{
+			Key: jobstore.WatchSendKey{
+				VisibleSessionID:        d.visibleSessionID,
+				WatchID:                 watchID,
+				WatchTarget:             d.watchTarget,
+				ResolvedWatchedIdentity: d.watchedIdentity,
+				ResolvedSendTo:          resolvedSendTo,
+				WatchGeneration:         d.generation,
+			},
+			DeliveryID:               d.deliveryID,
+			UpdateSeq:                d.updateSeq,
+			TriggerIdentity:          d.watchedIdentity,
+			TriggerReason:            d.trigger,
+			Provenance:               d.provenance,
+			ReceiverSessionID:        receiverSessionID,
+			ReceiverDelegateID:       receiverDelegateID,
+			SourceDelegateID:         sourceDelegateID,
+			SourceDelegateGeneration: sourceDelegateGeneration,
+			StableReceiver:           stableReceiver,
+			SelfInfluenceDepth:       d.fuseDepth,
+			EndNotice:                d.endNotice,
 		},
-		DeliveryID:               deliveryID,
-		UpdateSeq:                d.updateSeq,
-		Frame:                    d.frame,
-		TriggerIdentity:          d.watchedIdentity,
-		TriggerReason:            d.trigger,
-		Provenance:               provenance.Clone(d.provenance),
-		ReceiverSessionID:        d.cfg.receiverSessionID,
-		ReceiverDelegateID:       d.cfg.receiverDelegateID,
-		SourceDelegateID:         d.cfg.sourceDelegateID,
-		SourceDelegateGeneration: d.cfg.sourceGeneration,
-		StableReceiver:           d.cfg.stableReceiver,
-		SelfInfluenceDepth:       d.fuseDepth,
-		EndNotice:                d.endNotice,
+		Note:              note,
+		TriggerProvenance: d.triggerProvenance,
+		Event: events.SessionEvent{
+			Kind:      d.eventKind,
+			SessionID: eventSessionID,
+			Data:      d.eventData,
+		},
+		Observation: d.hubObservation,
 	}
+}
+
+func (jm *jobManager) watchSendState(d watchSendDelivery, resolvedSendTo string) jobstore.WatchSendState {
+	if d.deliveryID == "" {
+		d.deliveryID = jobstore.NewWatchSendDeliveryID()
+	}
+	return d.sendFrame(d.visibleSessionID, resolvedSendTo).WithFrame(d.frame)
 }
 
 // jobFinishedEventData extracts the EventJobFinished payload off a session

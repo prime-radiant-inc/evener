@@ -631,6 +631,14 @@ func TestFilterDeliverableJobNotificationsWithoutAJobManager(t *testing.T) {
 	if len(survivors) != 1 || len(retry) != 0 || len(injected) != 0 {
 		t.Fatalf("watch-only filtering = (%d,%d,%d), want (1,0,0)", len(survivors), len(retry), len(injected))
 	}
+	survivors, retry, injected = s.filterDeliverableJobNotifications([]delivery.JobNotification{{
+		Kind:    delivery.JobNotificationKindWatch,
+		Status:  delivery.JobNotificationEventWatch,
+		WatchID: "uncheckable-timer",
+	}})
+	if len(survivors) != 1 || len(retry) != 0 || len(injected) != 0 {
+		t.Fatalf("uncheckable timer filtering = (%d,%d,%d), want fail-open (1,0,0)", len(survivors), len(retry), len(injected))
+	}
 }
 
 // Only a completion notice for the job acknowledges its delivery. A watch
@@ -666,31 +674,49 @@ func TestJobNotificationAlreadyInjectedReadsOnlyCompletionHeaders(t *testing.T) 
 func TestMarkJobNotificationsDeliveredReportsOnlyFailedAppends(t *testing.T) {
 	t.Parallel()
 	var appended []string
+	var calls []string
+	var callTimes []time.Time
+	tick := 0
 	appendFails := true
 	jm := &jobManager{
 		appendEvent: func(ev jobstore.Event) error {
+			calls = append(calls, "append:"+ev.JobID)
+			callTimes = append(callTimes, ev.TS)
 			if appendFails {
 				return errors.New("append failed")
 			}
 			appended = append(appended, ev.JobID)
 			return nil
 		},
-		forward:     func(jobstore.Event) error { return errors.New("forward failed") },
+		forward: func(ev jobstore.Event) error {
+			calls = append(calls, "forward:"+ev.JobID)
+			callTimes = append(callTimes, ev.TS)
+			return errors.New("forward failed")
+		},
 		parentJobID: "parent",
-		now:         func() time.Time { return time.Unix(1, 0) },
+		now: func() time.Time {
+			tick++
+			return time.Unix(int64(tick), 0)
+		},
 	}
 	s := &Session{jobManager: jm}
 
-	if failed := s.markJobNotificationsDelivered([]deliverableJobNotification{{Notification: delivery.JobNotification{JobID: "nonterminal"}}}); len(failed) != 0 || len(appended) != 0 {
-		t.Fatalf("nonterminal mark = %d retries, appended %v, want neither", len(failed), appended)
+	if failed := s.markJobNotificationsDelivered([]deliverableJobNotification{{Notification: delivery.JobNotification{JobID: "nonterminal"}}}); len(failed) != 0 || len(appended) != 0 || len(calls) != 0 {
+		t.Fatalf("nonterminal mark = %d retries, appended %v, calls %v, want none", len(failed), appended, calls)
 	}
 	terminal := []deliverableJobNotification{{Notification: delivery.JobNotification{JobID: "job"}, TerminalGen: "gen"}}
-	if failed := s.markJobNotificationsDelivered(terminal); len(failed) != 1 || failed[0].JobID != "job" {
-		t.Fatalf("append failure returned %+v, want the one notification for retry", failed)
+	if failed := s.markJobNotificationsDelivered(terminal); len(failed) != 1 || failed[0].JobID != "job" || len(calls) != 1 || calls[0] != "append:job" {
+		t.Fatalf("append failure returned %+v, calls %v, want the one notification for retry and no forward", failed, calls)
 	}
 	appendFails = false
 	if failed := s.markJobNotificationsDelivered(terminal); len(failed) != 0 || len(appended) != 1 || appended[0] != "job" {
 		t.Fatalf("forward-only failure = %d retries, appended %v, want none retried and the job appended", len(failed), appended)
+	}
+	if len(calls) != 3 || calls[1] != "append:job" || calls[2] != "forward:job" {
+		t.Fatalf("journal calls = %v, want the append attempt then the delivered append before its forward", calls)
+	}
+	if !callTimes[1].Equal(time.Unix(2, 0)) || !callTimes[2].Equal(time.Unix(3, 0)) {
+		t.Fatalf("settlement timestamps = %v, want independent local and forward timestamps", callTimes)
 	}
 }
 

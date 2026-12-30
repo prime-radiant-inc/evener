@@ -458,25 +458,15 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 			}
 			proven := false
 			if runtime := read.runtime(owner); runtime != nil && runtime.jobManager != nil {
-				jm := runtime.jobManager
-				jm.mu.Lock()
-				for _, cfg := range jm.watches {
-					if cfg != nil && cfg.watchID == id {
-						proven = true
-						if watchOneShotHasFired(cfg) {
-							result.Watches.Completed++
-						} else {
-							result.Watches.Active++
-						}
-						break
+				var completed bool
+				proven, completed = runtime.jobManager.observeWatchCount(id)
+				if proven {
+					if completed {
+						result.Watches.Completed++
+					} else {
+						result.Watches.Active++
 					}
 				}
-				// A timer that ended in memory can still owe its end record.
-				if !proven && slices.ContainsFunc(jm.watchHistory, func(h watchHistoryEntry) bool { return h.id == id }) {
-					proven = true
-					result.Watches.Completed++
-				}
-				jm.mu.Unlock()
 			}
 			if !proven {
 				result.Watches.Known = false

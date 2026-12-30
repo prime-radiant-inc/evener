@@ -132,7 +132,7 @@ func TestManagerStopExhaustedDelegateWithRunningShell(t *testing.T) {
 		}
 		jobID = id
 	}
-	done, found := jobDone(jm, jobID)
+	done, found := jm.jobDone(jobID)
 	if !found {
 		t.Fatal("SETUP: no live shell completion handle")
 	}

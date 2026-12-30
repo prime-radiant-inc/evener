@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/internal/testwait"
 )
 
 func TestSessionActivityBackgroundEligibilityMatchesPagesAndCounts(t *testing.T) {
@@ -94,7 +95,7 @@ func TestSessionActivityJobsDescriptionSurvivesRefresh(t *testing.T) {
 	}))
 	jm := s.jobManager
 	result := runShell(context.Background(), jm, s.env.(execenv.StreamingExecutor), shelltool.Request{
-		Command: "sleep 2", Description: "hold the door", Background: true,
+		Command: "echo held; sleep 2", Description: "hold the door", Background: true,
 	})
 	if result.JobID == "" || !result.RunningInBackground {
 		t.Fatalf("background start = %+v", result)
@@ -120,6 +121,18 @@ func TestSessionActivityJobsDescriptionSurvivesRefresh(t *testing.T) {
 	second := readRow(2)
 	if second.Description != first.Description {
 		t.Fatalf("refresh changed the description: first=%q second=%q", first.Description, second.Description)
+	}
+	var withOutput appwire.JobActivityJob
+	testwait.Until(t, "live job output to reach the activity row", func() bool {
+		withOutput = readRow(3)
+		return withOutput.HasOutput && withOutput.OutputBytes > 0
+	})
+	if got, want := withOutput.OutputBytes, int64(len("held\n")); got != want {
+		t.Fatalf("live output bytes = %d, want %d", got, want)
+	}
+	refreshed := readRow(4)
+	if refreshed.Description != first.Description || refreshed.HasOutput != withOutput.HasOutput || refreshed.OutputBytes != withOutput.OutputBytes {
+		t.Fatalf("refresh changed live description or output: first=%+v output=%+v refreshed=%+v", first, withOutput, refreshed)
 	}
 	waitForShellDone(t, jm, result.JobID)
 }

@@ -1174,6 +1174,37 @@ func (jm *jobManager) recordForRead(jobID string) (run *runningJob, rec *jobstor
 	return nil, rec, err
 }
 
+// findJobRecord resolves one job's current record: the live snapshot while the
+// job is still running, else the store's folded record.
+func (jm *jobManager) findJobRecord(jobID string) (*jobstore.JobRecord, error) {
+	rec, err := jm.store.LoadJob(jobID)
+	if err != nil {
+		return nil, err
+	}
+	// Read after the store: a live job's start is already durable, so a job the
+	// store knows cannot be missed for having started in between.
+	if live := jm.liveJobRecords()[jobID]; live != nil {
+		return live, nil
+	}
+	if rec == nil {
+		return nil, jobview.NotFound(jobID)
+	}
+	return rec, nil
+}
+
+// flushLiveJobOutput flushes the output store of one job this manager is still
+// running, if it has one. The run is captured under jm.mu and flushed after the
+// lock is released.
+func (jm *jobManager) flushLiveJobOutput(jobID string) error {
+	jm.mu.Lock()
+	run := jm.running[jobID]
+	jm.mu.Unlock()
+	if run == nil || run.output == nil {
+		return nil
+	}
+	return run.output.Flush()
+}
+
 func (jm *jobManager) appendJobOutput(jobID string, output *jobstore.OutputStore, b []byte) (int, error) {
 	return jm.appendJobOutputWithProvenance(jobID, output, b, nil)
 }
@@ -1366,6 +1397,38 @@ func (jm *jobManager) runningJobIDs() []string {
 		}
 	}
 	return ids
+}
+
+// jobDone returns the completion channel of jobID's running job. The channel
+// is captured under jm.mu so a later finish or abandonment cannot replace the
+// handle before the caller waits on it.
+func (jm *jobManager) jobDone(jobID string) (<-chan struct{}, bool) {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	run := jm.running[jobID]
+	if run == nil {
+		return nil, false
+	}
+	return run.done, true
+}
+
+// waitForJobDone waits up to timeout for jobID's captured completion channel.
+// A job with no running run has already completed.
+func (jm *jobManager) waitForJobDone(ctx context.Context, jobID string, timeout time.Duration) bool {
+	done, ok := jm.jobDone(jobID)
+	if !ok {
+		return true
+	}
+	timer := jm.clock.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-done:
+		return true
+	case <-timer.C():
+		return false
+	case <-ctx.Done():
+		return false
+	}
 }
 
 // jobStopReceipt is the exact process-local completion boundary for the run

@@ -455,7 +455,7 @@ func TestSessionActivitySummaryFailedShellAndUnknownRetainedWatch(t *testing.T) 
 	if err = store.AppendBatch([]jobstore.Event{
 		{Kind: jobstore.EventJobStarted, JobID: "job_failed", Type: jobstore.JobShell, Background: true, OwnerSessionID: id, TS: at, StartedAt: &at},
 		{Kind: jobstore.EventJobFinished, JobID: "job_failed", Status: jobstore.StatusCommandExitedNonzero, ExitCode: &exit, TerminalGen: "failure", TS: at},
-		{Kind: jobstore.EventWatchRegistered, WatchID: "watch_unknown", TS: at, Watch: &jobstore.WatchEvent{Generation: "g", OwnerSessionID: id, VisibleSessionID: id, Target: "job_failed", ConfigHash: "hash", Config: &jobstore.WatchConfigSnapshot{Target: "job_failed", Events: []string{"job.notification"}}}},
+		{Kind: jobstore.EventWatchRegistered, WatchID: "watch_unknown", TS: at, Watch: &jobstore.WatchEvent{Generation: "g", OwnerSessionID: id, VisibleSessionID: id, Target: "self", ConfigHash: "hash", Config: &jobstore.WatchConfigSnapshot{Target: "self", AfterSeconds: 600, Note: "wake"}}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -469,6 +469,10 @@ func TestSessionActivitySummaryFailedShellAndUnknownRetainedWatch(t *testing.T) 
 	}
 	if len(watches.Watches) != 1 || watches.Watches[0].State != appwire.SessionWatchStateUnknown {
 		t.Fatalf("retained registration falsely armed: %+v", watches)
+	}
+	if watch := watches.Watches[0].Watch; watch.Note != "wake" || len(watch.Cadence) != 1 ||
+		watch.Cadence[0].Kind != "after" || watch.Cadence[0].Seconds != 600 || watch.Cadence[0].DerivedNextFireAt != "" {
+		t.Fatalf("retained one-shot condition lost: watch=%+v", watch)
 	}
 	summary, err := LoadSessionActivitySummary(t.Context(), stateDir, id, appwire.SessionActivityReadParams{Ref: params.Ref})
 	if err != nil {

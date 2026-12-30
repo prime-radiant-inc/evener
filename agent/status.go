@@ -683,6 +683,32 @@ func delegateUpdatedDataFromStatus(info DelegateStatusInfo) events.DelegateUpdat
 	return out
 }
 
+// runningJobActivity is the detached view of a durably started running job
+// used by activity rows: a record copy plus the live output state.
+type runningJobActivity struct {
+	record      *jobstore.JobRecord
+	liveOutput  bool
+	outputBytes int64
+}
+
+// observeRunningJob copies one durably started running job's record and reads
+// its output length under jm.mu, so the activity projection runs after the lock
+// is released. A run before its durable start is not observable.
+func (jm *jobManager) observeRunningJob(jobID string) (runningJobActivity, bool) {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	run := jm.running[jobID]
+	if run == nil || !run.durableStarted {
+		return runningJobActivity{}, false
+	}
+	observed := runningJobActivity{record: run.rec.Clone()}
+	if run.output != nil {
+		observed.liveOutput = true
+		observed.outputBytes = run.output.Len()
+	}
+	return observed, true
+}
+
 // statusJobs returns the job rows a status snapshot shows, preserving live
 // running jobs from memory when the store cannot be read.
 func (jm *jobManager) statusJobs() []*jobstore.JobRecord {

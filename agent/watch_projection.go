@@ -59,6 +59,65 @@ func (jm *jobManager) visibleWatchHistorySnapshots(sessionID string) []watch.His
 	return watchHistorySnapshotsLocked(jm.watchHistory, watch.VisibleTo(sessionID))
 }
 
+// observeWatchByID copies the live watch carrying watchID, if any, and every
+// matching history entry in ring order, while holding jm.mu. The copies are
+// detached for projection after the lock is released.
+func (jm *jobManager) observeWatchByID(watchID string) (*watch.Snapshot, []watch.History) {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	var live *watch.Snapshot
+	for _, cfg := range jm.watches {
+		if cfg == nil || cfg.watchID != watchID {
+			continue
+		}
+		snapshot := snapshotWatchConfigForProjection(cfg)
+		live = &snapshot
+		break
+	}
+	var history []watch.History
+	for i := range jm.watchHistory {
+		if jm.watchHistory[i].id == watchID {
+			history = append(history, jm.watchHistory[i].snapshot())
+		}
+	}
+	return live, history
+}
+
+// observeWatchCount proves whether the manager holds watchID live or in its
+// history ring, and whether a proved live one-shot has already fired. History
+// still proves a timer that ended in memory and can owe its end record. It
+// reads only the registry and history under jm.mu for the activity count path.
+func (jm *jobManager) observeWatchCount(watchID string) (proven, completed bool) {
+	jm.mu.Lock()
+	defer jm.mu.Unlock()
+	for _, cfg := range jm.watches {
+		if cfg == nil || cfg.watchID != watchID {
+			continue
+		}
+		return true, watchOneShotHasFired(cfg)
+	}
+	for i := range jm.watchHistory {
+		if jm.watchHistory[i].id == watchID {
+			return true, true
+		}
+	}
+	return false, false
+}
+
+// claimReleasedWatchReceivers notes every receiver this manager's watches
+// belong to, releases jm.mu, and claims the manager's pending activity
+// receivers.
+func (jm *jobManager) claimReleasedWatchReceivers() map[string]struct{} {
+	jm.mu.Lock()
+	for _, cfg := range jm.watches {
+		if cfg != nil {
+			jm.noteWatchActivity(cfg.receiverSessionID)
+		}
+	}
+	jm.mu.Unlock()
+	return jm.takeWatchActivity()
+}
+
 func (h *watchHistoryEntry) receiver() watch.Receiver {
 	return watch.Receiver{SessionID: h.receiverSessionID, DelegateID: h.receiverDelegateID}
 }
@@ -395,16 +454,6 @@ func (jm *jobManager) appendWatchStatusesByRow(rows map[string][]WatchStatusInfo
 	for i := range pending {
 		rows[pending[i].row] = append(rows[pending[i].row], watchStatusInfo(&pending[i].cfg))
 	}
-}
-
-// watchStatusInfoFromConfig projects one live config into its structured
-// status row. It reads only config fields and never mutates them.
-func watchStatusInfoFromConfig(cfg *watchConfig) WatchStatusInfo {
-	if cfg == nil {
-		return WatchStatusInfo{}
-	}
-	snapshot := watchProjection(cfg, cfg.accounting)
-	return watchStatusInfo(&snapshot)
 }
 
 func watchStatusInfo(s *watch.Snapshot) WatchStatusInfo {

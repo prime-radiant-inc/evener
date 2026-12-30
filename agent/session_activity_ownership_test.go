@@ -238,8 +238,12 @@ func TestSessionActivityWatchesPreserveEqualKeysAcrossReceivers(t *testing.T) {
 	for i := range 2 {
 		ownerID, store := newSessionActivityChildJournal(t, s, fmt.Sprintf("dlg_watch_owner_%d", i), at)
 		if err := store.Append(jobstore.Event{Kind: jobstore.EventWatchRegistered, WatchID: "watch_equal", TS: at, Watch: &jobstore.WatchEvent{
-			Generation: "g", OwnerSessionID: ownerID, VisibleSessionID: ownerID, Target: "timer", ConfigHash: "hash",
-			Config: &jobstore.WatchConfigSnapshot{Target: "timer", ReceiverSessionID: ownerID},
+			Generation: "g", OwnerSessionID: ownerID, VisibleSessionID: ownerID, Target: "self", ConfigHash: "hash",
+			Config: &jobstore.WatchConfigSnapshot{
+				Target: "self", ReceiverSessionID: ownerID, Note: "event watch",
+				Events: []string{"assistant.tool"}, Every: 2,
+				EventFilter: &jobstore.WatchEventFilterSnapshot{ToolName: "shell", Status: "ok"},
+			},
 		}}); err != nil {
 			t.Fatal(err)
 		}
@@ -249,6 +253,14 @@ func TestSessionActivityWatchesPreserveEqualKeysAcrossReceivers(t *testing.T) {
 		direct, err := s.ListActivityWatches(t.Context(), appwire.SessionActivityListParams{Ref: receiver})
 		if err != nil || len(direct.Watches) != 1 || direct.Watches[0].ReceiverRef != receiver || direct.Watches[0].Watch.ID != "watch_equal" {
 			t.Errorf("selected receiver %s lost its own watch: rows=%+v error=%v", receiver, direct.Watches, err)
+		}
+		if err == nil && len(direct.Watches) == 1 {
+			watch := direct.Watches[0].Watch
+			if watch.Note != "event watch" || watch.WildcardEvents || len(watch.Events) != 1 || watch.Events[0] != "assistant.tool" ||
+				len(watch.Cadence) != 1 || watch.Cadence[0].Kind != "events" || watch.Cadence[0].Every != 2 ||
+				watch.Cadence[0].Filter != "tool_name=shell, status=ok" || watch.Active || watch.CreatedAt == "" {
+				t.Errorf("selected receiver %s lost retained watch condition: watch=%+v", receiver, watch)
+			}
 		}
 	}
 	ref := encodeRef("", s.ID())
@@ -327,7 +339,10 @@ func TestSessionActivityWatchSourceRemainsPhysicalWithParentReceiver(t *testing.
 	sourceID, store := newSessionActivityChildJournal(t, s, "dlg_watch_source", at)
 	if err := store.Append(jobstore.Event{Kind: jobstore.EventWatchRegistered, WatchID: "watch_source", TS: at, Watch: &jobstore.WatchEvent{
 		Generation: "g", OwnerSessionID: sourceID, VisibleSessionID: s.ID(), Target: "job_equal", ConfigHash: "hash",
-		Config: &jobstore.WatchConfigSnapshot{Target: "job_equal", ReceiverSessionID: s.ID(), OutputMatch: "ready"},
+		Config: &jobstore.WatchConfigSnapshot{
+			Target: "job_equal", ReceiverSessionID: s.ID(), OutputMatch: "ready",
+			ProgressIntervalMS: 45000, Note: "deploy gate",
+		},
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -361,6 +376,13 @@ func TestSessionActivityWatchSourceRemainsPhysicalWithParentReceiver(t *testing.
 		}
 		if source != encodeRef("", sourceID) || row.OwnerRef != params.Ref || row.ReceiverRef != params.Ref || row.Watch.Target != "job_equal" {
 			t.Fatalf("source/receiver authority lost: source=%s row=%+v", source, row)
+		}
+		watch := row.Watch
+		if watch.OutputMatch != "ready" || watch.Note != "deploy gate" || len(watch.Cadence) != 2 ||
+			watch.Cadence[0].Kind != "output" || watch.Cadence[1].Kind != "progress" ||
+			watch.Cadence[1].Seconds != 45 || watch.Cadence[1].DerivedNextFireAt != "" ||
+			watch.Active || watch.CreatedAt == "" {
+			t.Fatalf("retained condition lost: watch=%+v", watch)
 		}
 	}
 }

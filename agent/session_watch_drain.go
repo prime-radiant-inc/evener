@@ -177,10 +177,7 @@ func (s *Session) renderUnreachableChildPendings(live map[string]bool) {
 		return
 	}
 	jm := s.jobManager
-	loadJobs := func() (map[string]*jobstore.JobRecord, error) {
-		return jm.store.LoadJobsWhere(jm.owesDescendantNotification)
-	}
-	s.renderUnreachableChildPendingsWithLoaders(live, loadJobs, jm.store.LoadWatchSends)
+	s.renderUnreachableChildPendingsWithLoaders(live, jm.loadDescendantPendingJobRecords, jm.loadPendingWatchSends)
 }
 
 // owesDescendantNotification reports whether rec is a descendant's finished job
@@ -191,6 +188,45 @@ func (jm *jobManager) owesDescendantNotification(rec *jobstore.JobRecord) bool {
 		rec.VisibleToSession == jm.sessionID &&
 		rec.TerminalGen != "" &&
 		rec.NotifyState == jobstore.NotifyPending
+}
+
+// loadDescendantPendingJobRecords reads the durable finished jobs whose pending
+// notification this session shows on behalf of a descendant. The caller decides
+// which child sessions are live, resumable, or driven.
+func (jm *jobManager) loadDescendantPendingJobRecords() (map[string]*jobstore.JobRecord, error) {
+	return jm.store.LoadJobsWhere(jm.owesDescendantNotification)
+}
+
+// loadDrivenChildForwardedPendingJobRecords reads the parent's forwarded pending
+// job copies owned by the child just handed a drive turn.
+func (jm *jobManager) loadDrivenChildForwardedPendingJobRecords(childSessionID string) (map[string]*jobstore.JobRecord, error) {
+	return jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
+		return rec.OwnerSessionID == childSessionID && jm.owesDescendantNotification(rec)
+	})
+}
+
+// loadPendingWatchSends reads the durable pending watch sends the parent store
+// holds, including forwarded child sends the runtime does not track.
+func (jm *jobManager) loadPendingWatchSends() (jobstore.WatchSendRecord, error) {
+	return jm.store.LoadWatchSends()
+}
+
+// dropUnreachableChildWatchSend journals a forwarded child watch send as
+// dropped with its diagnostic reason and clears its runtime pending copy. It
+// does not enqueue a diagnostic of its own: the caller owns the parent's
+// fallback notice.
+func (jm *jobManager) dropUnreachableChildWatchSend(state jobstore.WatchSendState, diagnosticReason string) error {
+	dropped := state
+	dropped.DiagnosticReason = diagnosticReason
+	if err := jm.appendWatchSendEvents([]jobstore.Event{{
+		Kind:      jobstore.EventWatchSendDropped,
+		TS:        jm.now(),
+		WatchSend: &dropped,
+	}}); err != nil {
+		return err
+	}
+	jm.removeRuntimePendingWatchSend(dropped)
+	return nil
 }
 
 func (s *Session) renderUnreachableChildPendingsWithLoaders(
@@ -232,18 +268,12 @@ func (s *Session) renderUnreachableChildPendingsWithLoaders(
 		if s.childResumable(childSessionID) {
 			continue // resumable but idle: left for its own future drive/resume turn
 		}
-		dropped := *state
-		dropped.DiagnosticReason = delivery.LimitWatchText("child unreachable: "+state.TriggerReason, watchReadErrorMaxChars)
-		if err := jm.appendWatchSendEvents([]jobstore.Event{{
-			Kind:      jobstore.EventWatchSendDropped,
-			TS:        jm.now(),
-			WatchSend: &dropped,
-		}}); err != nil {
+		diagnosticReason := delivery.LimitWatchText("child unreachable: "+state.TriggerReason, watchReadErrorMaxChars)
+		if err := jm.dropUnreachableChildWatchSend(*state, diagnosticReason); err != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("watch-send fallback drop failed: %v", err)})
 			continue
 		}
-		jm.removeRuntimePendingWatchSend(dropped)
-		n := watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, dropped.DiagnosticReason)
+		n := watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, diagnosticReason)
 		n.Provenance = provenance.Clone(state.Provenance)
 		s.enqueueJobNotification(n)
 	}
@@ -356,19 +386,12 @@ func (s *Session) settleDrivenChildForwardedPendings(childSessionID string) {
 		return
 	}
 	jm := s.jobManager
-	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
-		return rec.OwnerSessionID == childSessionID && jm.owesDescendantNotification(rec)
-	})
+	recs, err := jm.loadDrivenChildForwardedPendingJobRecords(childSessionID)
 	if err != nil {
 		return
 	}
 	for _, rec := range recs {
-		if err := jm.appendEvent(jobstore.Event{
-			Kind:        jobstore.EventJobNotificationDelivered,
-			TS:          jm.now(),
-			JobID:       rec.JobID,
-			TerminalGen: rec.TerminalGen,
-		}); err != nil {
+		if err := jm.appendJobNotificationDelivered(rec.JobID, rec.TerminalGen); err != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("drive settle mark failed: %v", err)})
 		}
 	}

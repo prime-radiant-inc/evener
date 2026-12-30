@@ -304,10 +304,10 @@ func (s *Session) nestedOrLocalJobManager(jobID string) (*jobManager, *jobstore.
 		if forwarded != nil {
 			return local, forwarded, nil
 		}
-		rec, err := findJobRecord(local, jobID)
+		rec, err := local.findJobRecord(jobID)
 		return local, rec, err
 	}
-	rec, err := findJobRecord(owner, jobID)
+	rec, err := owner.findJobRecord(jobID)
 	if err != nil {
 		if errors.Is(err, jobstore.ErrStoreClosed) && forwarded != nil {
 			return local, forwarded, nil
@@ -344,7 +344,7 @@ func (s *Session) resolveDescendantJobOwner(jobID string) (*jobManager, *Session
 		// parent is therefore child.
 		if owner, rec := child.ownerJobManagerFor(jobID); owner != nil {
 			ownerSess := liveSubagentSession(child.subagents, rec.OwnerSessionID)
-			if found, err := findJobRecord(owner, jobID); err == nil && ownerSess != nil {
+			if found, err := owner.findJobRecord(jobID); err == nil && ownerSess != nil {
 				return owner, ownerSess, child, found, true
 			}
 		}

@@ -294,16 +294,13 @@ func (read *sessionActivityRead) jobsPage(ctx context.Context, params appwire.Se
 		// forwarded copy is its holder; OwnerSessionID names who ran the job.
 		row := projectActivityJob(record, encodeRef("", owner))
 		if runtime := read.runtime(owner); runtime != nil && runtime.jobManager != nil {
-			jm := runtime.jobManager
-			jm.mu.Lock()
-			if running := jm.running[key.ID]; running != nil && running.durableStarted {
-				row = projectActivityJob(running.rec, encodeRef("", owner))
-				if running.output != nil {
-					row.OutputBytes = running.output.Len()
+			if running, ok := runtime.jobManager.observeRunningJob(key.ID); ok {
+				row = projectActivityJob(running.record, encodeRef("", owner))
+				if running.liveOutput {
+					row.OutputBytes = running.outputBytes
 					row.HasOutput = row.OutputBytes > 0 || row.HasOutput
 				}
 			}
-			jm.mu.Unlock()
 		}
 		row.OwnerSessionID = cmp.Or(row.OwnerSessionID, owner)
 		row.Description = activitybound.Truncate(row.Description, activityMaxDelegateProseRunes)

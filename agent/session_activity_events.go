@@ -185,13 +185,7 @@ func (s *Session) publishReleasedWatchActivity(released ...*Session) {
 		if runtime == nil || runtime.jobManager == nil {
 			continue
 		}
-		jm := runtime.jobManager
-		jm.mu.Lock()
-		for _, cfg := range jm.watches {
-			jm.noteWatchActivity(cfg.receiverSessionID)
-		}
-		jm.mu.Unlock()
-		maps.Copy(receivers, jm.takeWatchActivity())
+		maps.Copy(receivers, runtime.jobManager.claimReleasedWatchReceivers())
 	}
 	for receiver := range receivers {
 		s.emitSessionActivityChanged(receiver, appwire.SessionActivityResourceWatches)

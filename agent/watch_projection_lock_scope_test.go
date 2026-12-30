@@ -1,9 +1,11 @@
 package agent
 
 import (
+	"path/filepath"
 	"reflect"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
@@ -198,4 +200,112 @@ func TestVisibleWatchHistorySnapshotsCollectsUnderTheLock(t *testing.T) {
 	if live := jm.recentWatchSummaries(); !reflect.DeepEqual(live, want) {
 		t.Fatalf("recentWatchSummaries = %+v, want the pure formatter's %+v", live, want)
 	}
+}
+
+// TestActivityObservationsCollectUnderTheLock pins the manager-owned reads
+// activity queries use for a row, a summary count, a released receiver set and
+// one running job: each copies under jm.mu and returns with the lock free.
+func TestActivityObservationsCollectUnderTheLock(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	seedWatchProjectionState(jm)
+	jm.mu.Lock()
+	jm.watches[watchKey{Target: "job_spent"}] = &watchConfig{
+		watchID: "watch-spent", oneShot: true, accounting: watchAccounting(0, frozenTestTime),
+		createdAt: frozenTestTime,
+	}
+	jm.watchHistory = append(jm.watchHistory,
+		watchHistoryEntry{id: "watch-one", deliveries: 4, endReason: "first"},
+		watchHistoryEntry{id: "watch-one", deliveries: 5, endReason: "last"},
+	)
+	jm.mu.Unlock()
+	assertUnlocked := func(method string) {
+		t.Helper()
+		if !jm.mu.TryLock() {
+			t.Fatalf("%s returned with jm.mu held", method)
+		}
+		jm.mu.Unlock()
+	}
+
+	live, history := jm.observeWatchByID("watch-one")
+	assertUnlocked("observeWatchByID")
+	if live == nil || live.ID != "watch-one" || len(history) != 2 ||
+		history[0].Deliveries != 4 || history[0].EndReason != "first" ||
+		history[1].Deliveries != 5 || history[1].EndReason != "last" {
+		t.Fatalf("observeWatchByID = %+v, %+v, want the detached live watch and ring-ordered history", live, history)
+	}
+	checkFrozenWatchTimeline(t, jm, live)
+	if missing, absent := jm.observeWatchByID("missing"); missing != nil || absent != nil {
+		t.Fatalf("observeWatchByID(missing) = %+v, %+v, want no observation", missing, absent)
+	}
+	assertUnlocked("observeWatchByID(missing)")
+
+	for _, tc := range []struct {
+		id        string
+		proven    bool
+		completed bool
+	}{
+		{id: "watch-one", proven: true},
+		{id: "watch-spent", proven: true, completed: true},
+		{id: "watch-old", proven: true, completed: true},
+		{id: "missing"},
+	} {
+		proven, completed := jm.observeWatchCount(tc.id)
+		if proven != tc.proven || completed != tc.completed {
+			t.Fatalf("observeWatchCount(%q) = %t, %t, want %t, %t", tc.id, proven, completed, tc.proven, tc.completed)
+		}
+		assertUnlocked("observeWatchCount")
+	}
+
+	receivers := jm.claimReleasedWatchReceivers()
+	assertUnlocked("claimReleasedWatchReceivers")
+	if len(receivers) != 2 {
+		t.Fatalf("claimReleasedWatchReceivers = %v, want the manager and receiver sessions", receivers)
+	}
+	for _, receiver := range []string{jm.sessionID, "RS"} {
+		if _, ok := receivers[receiver]; !ok {
+			t.Fatalf("claimReleasedWatchReceivers = %v, missing %q", receivers, receiver)
+		}
+	}
+	if again := jm.claimReleasedWatchReceivers(); !reflect.DeepEqual(again, receivers) {
+		t.Fatalf("second claimReleasedWatchReceivers = %v, want %v", again, receivers)
+	}
+	assertUnlocked("claimReleasedWatchReceivers(second)")
+
+	nonDurable := &jobstore.JobRecord{JobID: "job_pending", Status: jobstore.StatusRunning, Command: "pending"}
+	durable := &jobstore.JobRecord{JobID: "job_live", Status: jobstore.StatusRunning, Command: "live"}
+	out, err := jobstore.OpenOutputNoSync(filepath.Join(t.TempDir(), "job_live.log"), 4096)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := out.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	if _, err := out.Append([]byte("held\n")); err != nil {
+		t.Fatal(err)
+	}
+	jm.mu.Lock()
+	jm.running["job_pending"] = &runningJob{rec: nonDurable}
+	jm.running["job_live"] = &runningJob{rec: durable, output: out, durableStarted: true}
+	jm.mu.Unlock()
+
+	running, ok := jm.observeRunningJob("job_live")
+	assertUnlocked("observeRunningJob")
+	if !ok || running.record == nil || running.record.Command != "live" || !running.liveOutput || running.outputBytes != 5 {
+		t.Fatalf("observeRunningJob(job_live) = %+v, %t, want live record and 5 output bytes", running, ok)
+	}
+	durable.Command = "mutated"
+	if running.record.Command != "live" {
+		t.Fatal("observeRunningJob returned the live record instead of a detached copy")
+	}
+	if _, ok := jm.observeRunningJob("job_pending"); ok {
+		t.Fatal("observeRunningJob observed a run before its durable start")
+	}
+	assertUnlocked("observeRunningJob(job_pending)")
+	if _, ok := jm.observeRunningJob("missing"); ok {
+		t.Fatal("observeRunningJob observed a missing job")
+	}
+	assertUnlocked("observeRunningJob(missing)")
 }
