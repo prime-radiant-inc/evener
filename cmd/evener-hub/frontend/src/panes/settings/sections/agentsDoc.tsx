@@ -76,10 +76,9 @@ export function AgentsDocSection({ host = LOCAL_HOST }: AgentsDocSectionProps) {
   // adopts it as the baseline while the reset empties the draft, arming Save
   // over an empty body. Keyed on the store rather than on `doc`, so a `changed`
   // broadcast mid-edit is still not a reason to drop what is being typed.
-  const owner = memory ?? store;
-  const [editorStore, setEditorStore] = useState(owner);
-  if (editorStore !== owner) {
-    setEditorStore(owner);
+  const [editorStore, setEditorStore] = useState(store);
+  if (editorStore !== store) {
+    setEditorStore(store);
     setDraft(cached?.text ?? "");
     setBaseline(cached?.baseline ?? null);
     setStale(false);
@@ -113,7 +112,7 @@ export function AgentsDocSection({ host = LOCAL_HOST }: AgentsDocSectionProps) {
       return;
     }
     if (doc.content !== baseline && doc.content !== draft) setStale(true);
-  }, [doc, owner]);
+  }, [doc, store]);
 
   const dirty = baseline !== null && draft !== baseline;
 

@@ -147,7 +147,7 @@ export function LaunchConfigForm({
     baseline: LaunchFormState;
   }>(() => {
     const baseline = buildFormState(supportedOptions, current);
-    return { owner: drafts ?? draftOwner ?? host, current, baseline };
+    return { owner: draftOwner ?? host, current, baseline };
   });
   const [state, setState] = useState<LaunchFormState>(cached?.state ?? seed.baseline);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -174,7 +174,7 @@ export function LaunchConfigForm({
   // what is being typed. The host NAME alone is not the owner either - it is
   // unchanged across a re-registration - so a caller that has the instance hands
   // it over, and one that does not keeps today's name-keyed behavior.
-  const owner: object | string | undefined = drafts ?? draftOwner ?? host;
+  const owner: object | string | undefined = draftOwner ?? host;
   const [status, setSaveStatus] = useState<SaveStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const clearTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
