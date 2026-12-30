@@ -192,7 +192,6 @@ func writeOnlyArtifact(t *testing.T, data string) (*Sources, string) {
 func TestReadTranscriptArtifactPostOpenReadErrorsArePathFree(t *testing.T) {
 	t.Parallel()
 	ref := "artifact:" + strings.Repeat("a", 32)
-	deps, path := writeOnlyArtifact(t, "retained bytes\n")
 	for _, tc := range []struct {
 		name string
 		args map[string]any
@@ -201,6 +200,7 @@ func TestReadTranscriptArtifactPostOpenReadErrorsArePathFree(t *testing.T) {
 		{name: "search", args: map[string]any{"transcript_ref": ref, "output_match": "needle"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			deps, path := writeOnlyArtifact(t, "retained bytes\n")
 			_, err := execReadTranscript(context.Background(), deps, tc.args)
 			if err == nil || !strings.HasPrefix(err.Error(), "artifact_unavailable:") || errors.As(err, new(*os.PathError)) {
 				t.Fatalf("error = %v, want stable artifact_unavailable read error", err)
@@ -209,6 +209,13 @@ func TestReadTranscriptArtifactPostOpenReadErrorsArePathFree(t *testing.T) {
 				if strings.Contains(err.Error(), forbidden) {
 					t.Fatalf("error leaked %q: %v", forbidden, err)
 				}
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			_, openErr := execReadTranscript(t.Context(), deps, tc.args)
+			if openErr == nil || openErr.Error() == err.Error() {
+				t.Fatalf("open and read failures must be distinguishable: open=%v read=%v", openErr, err)
 			}
 		})
 	}

@@ -429,7 +429,8 @@ func TestReadTranscriptJobPageAndSearchRetainedFailuresArePathFree(t *testing.T)
 			jobID := identifier.MustNewJobID(owner)
 			jobtest.Seed(t, stateDir, owner, jobID, "/decoy", "ready\n", true)
 			deps := &Sources{JobOutputBytes: jobOutputBytes, StateDir: stateDir, SessionID: owner}
-			path := filepath.Join(schema.SessionWorkDir(stateDir, owner), "jobs", jobID+".log")
+			output := filepath.Join(schema.SessionWorkDir(stateDir, owner), "jobs", jobID+".log")
+			path := output
 			if fault != "deleted output" {
 				path += ".meta.json"
 			}
@@ -446,13 +447,31 @@ func TestReadTranscriptJobPageAndSearchRetainedFailuresArePathFree(t *testing.T)
 					t.Fatal(err)
 				}
 			}
-			for _, args := range []map[string]any{
+			requests := []map[string]any{
 				{"transcript_ref": "job:" + jobID, "offset_bytes": float64(0)},
 				{"transcript_ref": "job:" + jobID, "output_match": "ready"},
-			} {
-				_, err := execReadTranscript(context.Background(), deps, args)
+			}
+			failure := func(args map[string]any) string {
+				t.Helper()
+				_, err := execReadTranscript(t.Context(), deps, args)
 				if err == nil || !strings.HasPrefix(err.Error(), "output_unavailable:") || !strings.Contains(err.Error(), jobID) || strings.Contains(err.Error(), stateDir) {
 					t.Fatalf("%v: want path-free retained output failure, got %v", args, err)
+				}
+				return err.Error()
+			}
+			var reasons []string
+			for _, args := range requests {
+				reasons = append(reasons, failure(args))
+			}
+			if fault == "deleted output" {
+				return
+			}
+			if err := os.Remove(output); err != nil {
+				t.Fatal(err)
+			}
+			for i, args := range requests {
+				if failure(args) == reasons[i] {
+					t.Errorf("%v: unreadable output reported as deleted: %s", args, reasons[i])
 				}
 			}
 		})
