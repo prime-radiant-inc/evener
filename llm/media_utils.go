@@ -314,16 +314,9 @@ func NormalizeOpenAIImageInput(data []byte, claimedMediaType string) ([]byte, st
 }
 
 // normalizeImageForProtocol normalizes an image payload for protocol's wire.
-// The Responses path passes undecodable bytes with an accepted claimed media
-// type through unchanged, matching what the wire accepts.
 func normalizeImageForProtocol(protocol string, data []byte, claimedMediaType string) ([]byte, string, error) {
 	switch protocol {
 	case registry.ProtocolOpenAIResponses:
-		if mt := ImageBlockMediaType(claimedMediaType); mt != "" {
-			if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
-				return data, mt, nil
-			}
-		}
 		return NormalizeOpenAIImageInput(data, claimedMediaType)
 	case registry.ProtocolGoogle:
 		return NormalizeImageForWire(data, claimedMediaType, GoogleInlineImageMediaType, "unencodable google image")
@@ -337,6 +330,11 @@ func normalizeImageForProtocol(protocol string, data []byte, claimedMediaType st
 func ToolResultImageEncodable(protocol string, data []byte, claimedMediaType string) bool {
 	if len(data) == 0 {
 		return false
+	}
+	if protocol == registry.ProtocolOpenAIResponses && ImageBlockMediaType(claimedMediaType) != "" {
+		if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
+			return true
+		}
 	}
 	_, _, err := normalizeImageForProtocol(protocol, data, claimedMediaType)
 	return err == nil
