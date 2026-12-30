@@ -2,14 +2,16 @@ import { parseAskAnswerLine } from "@evener/appwire-client";
 
 // Decode only quoted payloads, never the surrounding user prose. The
 // composer also uses Go's two-digit escapes for control characters.
-function decode(text: string): string {
+function decode(text: string, choices = false): string {
   return text.replace(/"(?:[^"\\]|\\.)*"/g, (quoted) => {
     try {
-      return JSON.parse(
+      const value: string = JSON.parse(
         quoted.replace(/\\(\\|x[\da-f]{2})/gi, (whole, code: string) =>
           code[0] === "x" ? `\\u00${code.slice(1)}` : whole,
         ),
       );
+      // Keep the label's own delimiters distinct from the commas between choices.
+      return choices && /[,"]/.test(value) ? quoted : value;
     } catch {
       return quoted;
     }
@@ -25,7 +27,7 @@ export function answerReceiptLines(text: string) {
     if (!entry?.header || entry.ordinal !== entries.length + 1) return null;
     const parts = /^(.*?)(?: — note: ("(?:[^"\\]|\\.)*"))?$/.exec(entry.rest);
     if (!parts?.[1]) return null;
-    const answer = decode(parts[1].replace(/^free text: (?=")/, ""));
+    const answer = decode(parts[1].replace(/^free text: (?=")/, ""), parts[1].startsWith('"'));
     entries.push({
       ordinal: entry.ordinal,
       header: entry.header,

@@ -540,6 +540,11 @@ test("Find searches the displayed free answer without its wire prefix", () => {
   expect(findHits(rows, "free text:")).toHaveLength(0);
 });
 
+test("Find matches the displayed list of selected answers", () => {
+  const rows = turnRows("t", [message("u", '[answers]\n1. [Actions] → "Build", "test"', "userMessage")]);
+  expect(findHits(rows, "Build, test")).toHaveLength(1);
+});
+
 test("tool search indexes the original query and definitions behind the names", () => {
   const rows = turnRows("t", [
     toolCallEntry("lookup", {

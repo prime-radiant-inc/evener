@@ -714,6 +714,22 @@ test("answer receipts pair each choice with its question and preserve notes", ()
   ]);
 });
 
+test("answer receipts distinguish a single label containing commas or quotes from separate choices", () => {
+  const text = String.raw`[answers]
+1. [Single] → "Build, test"
+2. [Multiple] → "Build", "test"
+3. [Literal list] → "\"Build\", \"test\""
+4. [Quoted label] → "Build, \"test\"", "verify" — note: "Say \"hi\""`;
+  render(<UserMessageView item={item({ text })} />);
+  expect(Array.from(screen.getByTestId("user-bubble").querySelectorAll("dd"), (node) => node.textContent)).toEqual([
+    '"Build, test"',
+    "Build, test",
+    String.raw`"\"Build\", \"test\""`,
+    String.raw`"Build, \"test\"", verify`,
+    'Note · Say "hi"',
+  ]);
+});
+
 test("an answer followed by commentary keeps the whole message in the transcript", () => {
   const text = '[answers]\n1. [Timing] → "Keep"\nCheck this with the owner.';
   render(<UserMessageView item={item({ text })} />);
