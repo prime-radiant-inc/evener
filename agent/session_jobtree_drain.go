@@ -130,9 +130,9 @@ func (jm *jobManager) outstandingDrainJobIDs() ([]string, error) {
 // running-map snapshot so the two lists can never disagree.
 func (jm *jobManager) outstandingDrainJobIDsByBackground() (all, background []string, err error) {
 	jm.mu.Lock()
-	stableOwner := jm.stableOwner
+	parent := jm.stableParent
 	var parentDelegateID string
-	if stableOwner != nil {
+	if parent != nil {
 		parentDelegateID = jm.parentDelegateID
 	}
 	drain, err := job.LoadDrain(jm.store, jm.sessionID, parentDelegateID, func(id string) bool {
@@ -158,13 +158,12 @@ func (jm *jobManager) outstandingDrainJobIDsByBackground() (all, background []st
 	// drain recheck can also present an uncommitted row queued by
 	// appendDelegateNotificationDurably before the arm commits, so active-turn
 	// coverage of that attention ID already hands the completion off too.
-	if stableOwner != nil && len(finalizing) > 0 {
+	if parent != nil && len(finalizing) > 0 {
 		kept := ids[:0]
 		for _, id := range ids {
 			if generation, ok := finalizing[id]; ok {
 				attentionID := stableShellAttentionID(id, generation)
-				if stableOwner.delegateController.delegateAttentionCommittedOrResolved(parentDelegateID, attentionID) ||
-					stableOwner.hasPresentedAttentionInActiveTurn(attentionID) {
+				if parent.coversShellAttention(parentDelegateID, attentionID) {
 					continue
 				}
 			}

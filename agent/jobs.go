@@ -217,7 +217,7 @@ type jobManager struct {
 	closeGrace         time.Duration
 	delegateController *delegateTreeController
 	delegateLease      delegateLease
-	stableOwner        *Session
+	stableParent       *stableJobBinding
 }
 
 // defaultCloseGrace is the graceful-shutdown window closeRuntimeState gives a
@@ -295,14 +295,14 @@ func SetLaneClosePassBudget(d time.Duration) (restore func()) {
 	})
 }
 
-func (jm *jobManager) bindDelegateParent(controller *delegateTreeController, lease delegateLease, forward func(jobstore.Event) error, owner *Session) {
+func (jm *jobManager) bindDelegateParent(controller *delegateTreeController, lease delegateLease, forward func(jobstore.Event) error, parent *stableJobBinding) {
 	jm.mu.Lock()
 	jm.parentJobID = ""
 	jm.parentDelegateID = lease.delegateID
 	jm.forward = forward
 	jm.delegateController = controller
 	jm.delegateLease = lease
-	jm.stableOwner = owner
+	jm.stableParent = parent
 	jm.mu.Unlock()
 }
 
@@ -1530,12 +1530,16 @@ func (jm *jobManager) stopWithReceipt(jobID string) (*jobstore.JobRecord, *jobSt
 // leaveRunningLocked removes a run whose caller still has to close its output,
 // tell its owner and signal done, and records that work for closeRuntimeState.
 // The run leaves first because the owner's activity report counts the running
-// map and whoever wakes on done expects the run to be out of it. Callers must
-// hold jm.mu.
-func (jm *jobManager) leaveRunningLocked(run *runningJob) {
+// map and whoever wakes on done expects the run to be out of it. Callers hold
+// jm.mu and invoke the returned accounting callback only after unlocking.
+func (jm *jobManager) leaveRunningLocked(run *runningJob) func() {
 	delete(jm.running, run.rec.JobID)
 	jm.finishing = slices.DeleteFunc(jm.finishing, func(done chan struct{}) bool { return channelClosed(done) })
 	jm.finishing = append(jm.finishing, run.done)
+	if jm.stableParent != nil {
+		return jm.stableParent.finished
+	}
+	return nil
 }
 
 func (jm *jobManager) finalize(jobID string, status jobstore.Status, reason string, exitCode *int) error {
@@ -1583,15 +1587,13 @@ func (jm *jobManager) finalizeKeptSync(run *runningJob, status jobstore.Status, 
 	// jobs completed before the tool returned (spec §6.4d).
 
 	jm.mu.Lock()
-	leavingRunning := false
+	var finished func()
 	if jm.running[run.rec.JobID] == run && run.terminal == terminal {
-		jm.leaveRunningLocked(run)
-		leavingRunning = true
+		finished = jm.leaveRunningLocked(run)
 	}
-	owner := jm.stableOwner
 	jm.mu.Unlock()
-	if leavingRunning && owner != nil {
-		owner.managedJobFinished()
+	if finished != nil {
+		finished()
 	}
 	_ = run.output.Close()
 	run.delegateShell.finish()
@@ -1840,29 +1842,27 @@ func (jm *jobManager) armFinalizedJob(run *runningJob, terminal *terminalJob) er
 		flushNotices()
 		return err
 	}
-	_, stableOwner, err := jm.persistStableShellAttention(run.rec.JobID)
+	stable, err := jm.persistStableShellAttention(run.rec.JobID)
 	if err != nil {
 		flushNotices()
 		return err
 	}
 
 	jm.mu.Lock()
-	if jm.running[run.rec.JobID] == run {
-		jm.leaveRunningLocked(run)
-	} else {
+	if jm.running[run.rec.JobID] != run {
 		jm.mu.Unlock()
 		flushNotices()
 		return nil
 	}
-	owner := jm.stableOwner
+	finished := jm.leaveRunningLocked(run)
 	jm.mu.Unlock()
-	if owner != nil {
-		owner.managedJobFinished()
+	if finished != nil {
+		finished()
 	}
 
 	_ = run.output.Close()
 
-	if stableOwner == nil {
+	if !stable {
 		// Enqueue the terminal owner notification BEFORE closing done: anything that
 		// wakes on done (blocked reads, boundary checks) must find the notification
 		// already queued, or a notification turn driven right after the wake drains
@@ -1892,34 +1892,31 @@ func stableShellAttentionID(jobID, terminalGeneration string) string {
 	return "shell:" + jobID + ":" + terminalGeneration
 }
 
-func (jm *jobManager) persistStableShellAttention(jobID string) (string, *Session, error) {
+// persistStableShellAttention reports whether the sampled parent owns the
+// notification. Later changes to event forwarding cannot reroute that wake.
+func (jm *jobManager) persistStableShellAttention(jobID string) (bool, error) {
 	jm.mu.Lock()
-	owner := jm.stableOwner
+	parent := jm.stableParent
 	parentDelegateID := jm.parentDelegateID
 	jm.mu.Unlock()
-	if owner == nil || parentDelegateID == "" {
-		return "", nil, nil
+	if parent == nil || parentDelegateID == "" {
+		return false, nil
 	}
 	record, err := jm.store.LoadJob(jobID)
 	if err != nil {
-		return "", owner, err
+		return true, err
 	}
 	if record == nil || record.Type != jobstore.JobShell || record.ParentDelegateID != parentDelegateID || record.TerminalGen == "" || !record.Status.IsTerminal() {
-		return "", owner, errors.New("stable shell attention source is incomplete")
+		return true, errors.New("stable shell attention source is incomplete")
 	}
 	attentionID := stableShellAttentionID(record.JobID, record.TerminalGen)
-	notification := delivery.FromRecord(record)
-	content := owner.formatJobNotificationReminder([]deliverableJobNotification{{Notification: notification, TerminalGen: record.TerminalGen}})
-	if _, err := owner.appendDelegateNotificationDurably(attentionID, content); err != nil {
-		return "", owner, err
-	}
 	// Arm before acknowledging delivery: a failed arm must leave the record
 	// NotifyPending so retry and recovery know the wake did not publish. Once
 	// the arm returns, the receiver can wake and ask whether this job is still
 	// drainable work; outstandingDrainJobIDsByBackground reads the committed
 	// attention row rather than waiting for the acknowledgement below.
-	if err := owner.armDelegateAttention(attentionID); err != nil {
-		return "", owner, err
+	if err := parent.armShellAttention(attentionID, delivery.FromRecord(record)); err != nil {
+		return true, err
 	}
 	if hook := jm.testOnlyAfterStableAttentionArm; hook != nil {
 		hook(record.JobID)
@@ -1932,13 +1929,13 @@ func (jm *jobManager) persistStableShellAttention(jobID string) (string, *Sessio
 			TerminalGen: record.TerminalGen,
 		}
 		if err := jm.appendEvent(delivered); err != nil {
-			return "", owner, err
+			return true, err
 		}
 		if err := jm.forwardSnapshot(delivered); err != nil {
-			owner.emit(warningDataFromError("forward stable shell attention acknowledgement", err))
+			parent.warnForwardFailure(err)
 		}
 	}
-	return attentionID, owner, nil
+	return true, nil
 }
 
 func (jm *jobManager) forwardPendingJobNotification(run *runningJob, terminal *terminalJob) error {
@@ -2010,11 +2007,11 @@ func (jm *jobManager) armPendingTerminalNotifications() error {
 				return err
 			}
 		}
-		_, owner, err := jm.persistStableShellAttention(rec.JobID)
+		stable, err := jm.persistStableShellAttention(rec.JobID)
 		if err != nil {
 			return err
 		}
-		if owner != nil {
+		if stable {
 			continue
 		}
 		if jm.enqueue != nil {

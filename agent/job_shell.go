@@ -429,13 +429,13 @@ func (jm *jobManager) newDelayedShell(args shellArgs) (*runningJob, error) {
 		return nil, errJobManagerClosing
 	}
 	jm.running[jobID] = run
-	owner := jm.stableOwner
+	parent := jm.stableParent
 	jm.mu.Unlock()
 	// A managed job on a delegate child holds the lane-marker parent's
 	// activity evidence from its start until the last running job ends —
 	// the child may settle with this job still live.
-	if owner != nil {
-		owner.managedJobStarted()
+	if parent != nil {
+		parent.started()
 	}
 	return run, nil
 }
@@ -525,15 +525,13 @@ func (jm *jobManager) commitDelayedShell(run *runningJob) error {
 			return errors.Join(errDelayedShellStartForwardTerminalFailed, err, terminalErr)
 		}
 		err = errors.Join(errDelayedShellStartForwardFailed, err)
-		leavingRunning := false
+		var finished func()
 		if jm.running[run.rec.JobID] == run {
-			jm.leaveRunningLocked(run)
-			leavingRunning = true
+			finished = jm.leaveRunningLocked(run)
 		}
-		owner := jm.stableOwner
 		jm.mu.Unlock()
-		if leavingRunning && owner != nil {
-			owner.managedJobFinished()
+		if finished != nil {
+			finished()
 		}
 		run.delegateShell.abort()
 		run.closeDone()
@@ -553,15 +551,13 @@ func (jm *jobManager) commitDelayedShell(run *runningJob) error {
 
 func (jm *jobManager) discardDelayedShell(run *runningJob) {
 	jm.mu.Lock()
-	leavingRunning := false
+	var finished func()
 	if jm.running[run.rec.JobID] == run {
-		jm.leaveRunningLocked(run)
-		leavingRunning = true
+		finished = jm.leaveRunningLocked(run)
 	}
-	owner := jm.stableOwner
 	jm.mu.Unlock()
-	if leavingRunning && owner != nil {
-		owner.managedJobFinished()
+	if finished != nil {
+		finished()
 	}
 
 	run.delegateShell.abort()
