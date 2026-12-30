@@ -9,7 +9,12 @@ import styles from "./session.module.css";
 // The conversation stays mounted while the virtual list recycles the card.
 // A late failure can only update the request that initiated it.
 export function useACPPermissionCard(sessionRef: string, card: ACPPermission | undefined) {
-  const [decision, setDecision] = useState<{ sessionRef: string; requestId: string; sent: boolean; error: string }>();
+  const [decision, setDecision] = useState<{
+    sessionRef: string;
+    requestId: string;
+    sent: string | undefined;
+    error: string;
+  }>();
   if (!card) return null;
   const current = decision?.sessionRef === sessionRef && decision.requestId === card.requestId ? decision : undefined;
   return (
@@ -17,13 +22,13 @@ export function useACPPermissionCard(sessionRef: string, card: ACPPermission | u
       key={card.requestId}
       sessionRef={sessionRef}
       card={card}
-      sent={current?.sent ?? false}
+      sent={current?.sent}
       error={current?.error}
-      onSend={() => setDecision({ sessionRef, requestId: card.requestId, sent: true, error: "" })}
+      onSend={(optionId) => setDecision({ sessionRef, requestId: card.requestId, sent: optionId, error: "" })}
       onError={(error) =>
         setDecision((prior) =>
           prior?.sessionRef === sessionRef && prior.requestId === card.requestId
-            ? { ...prior, sent: false, error }
+            ? { ...prior, sent: undefined, error }
             : prior,
         )
       }
@@ -41,16 +46,16 @@ function ACPPermissionCard({
 }: {
   sessionRef: string;
   card: ACPPermission;
-  sent: boolean;
+  sent: string | undefined;
   error: string | undefined;
-  onSend(): void;
+  onSend(optionId: string): void;
   onError(error: string): void;
 }) {
   const client = useClient();
   const ready = useConnectionStore((state) => state.state === "ready");
   async function select(optionId: string) {
-    if (!ready || sent) return;
-    onSend();
+    if (!ready || sent !== undefined) return;
+    onSend(optionId);
     try {
       await client.request("evener/acp/permission/resolve", { ref: sessionRef, requestId: card.requestId, optionId });
     } catch (err) {
@@ -59,15 +64,27 @@ function ACPPermissionCard({
   }
   return (
     <section className={styles.permission} aria-label="ACP permission">
-      <div className={styles.permissionLabel}>ACP permission</div>
+      <div className={styles.permissionLabel} role="status">
+        {!ready
+          ? "Waiting for connection"
+          : sent !== undefined
+            ? `Sending ${card.options.find((o) => o.optionId === sent)?.name ?? "choice"}…`
+            : "Permission requested"}
+      </div>
       <h3>{card.title}</h3>
       <div className={styles.permissionChoices}>
         {card.options.map((option) => (
-          <Button key={option.optionId} wrap disabled={!ready || sent} onClick={() => void select(option.optionId)}>
+          <Button
+            key={option.optionId}
+            variant={sent === option.optionId ? "primary" : "secondary"}
+            wrap
+            disabled={!ready || sent !== undefined}
+            onClick={() => void select(option.optionId)}
+          >
             {option.name}
           </Button>
         ))}
-        <SkipDecision disabled={sent} />
+        <SkipDecision disabled={sent !== undefined} />
       </div>
       {error && (
         <InlineNotice tone="danger" live="alert">

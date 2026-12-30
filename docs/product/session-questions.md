@@ -232,12 +232,15 @@ only the live form has answer controls.
    hides the note and can still send it with the answer.
 3. Use **Next question** to reach the last tab and **Send answers** to
    submit the group. Check the count and read back what you entered.
-   A preselection counts as an answer. So does selecting **Something
-   else…** with an empty field.
+   A preselection counts as an answer. **Something else…** needs text.
 
 With several questions, the last tab guides you back to any earlier
 gap. Send stays disabled if only the last question lacks an answer.
-With one question, sending without a selection reports it as skipped.
+With one question and no selection the action explicitly skips the question.
+A blank or whitespace-only custom reply cannot be sent. Each question keeps
+its custom draft in memory when switching choices. Only the current selection
+and the optional note are sent. A recommendation starts selected and remains
+a proposal until submission.
 A note alone leaves the selection empty unless an option was already
 checked.
 

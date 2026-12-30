@@ -1905,10 +1905,7 @@ test("clicking Open beside does not toggle the row open (the summary's own toggl
   );
 });
 
-// read_file's openBesideInline: the summary quotes the path verbatim between
-// the verb and the line range, so the control rides INLINE between the file
-// name and the range it opens - not off at the end of the line.
-test("a read_file card's Open beside control rides inline between the file name and the line range", () => {
+test("a read_file card places Open beside after the complete range", () => {
   const source = seedSourceThread("ref_a", "/home/proj");
   // At activity level the body auto-expands (no head/tail split); use tools
   // level to test the collapsed summary's trailingAfter placement.
@@ -1927,15 +1924,7 @@ test("a read_file card's Open beside control rides inline between the file name 
     source,
   );
   const button = screen.getByRole("button", { name: /open beside/i });
-  const meta = screen.getByTestId("tool-row-summary-meta");
-  expect(meta.textContent).toBe(" · lines 1-3");
-  // The control precedes the line-range meta and follows the path text.
-  expect(button.compareDocumentPosition(meta) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  const head = screen.getByTestId("tool-row-summary-head");
   const tail = screen.getByTestId("tool-row-summary-tail");
-  // The truncation cut may land inside the path, so the path's visible text
-  // is head+tail together - and the control sits right after it.
-  expect((head.textContent ?? "") + (tail.textContent ?? "")).toBe("Read /home/proj/src/widgets/sheet/sheet.test.tsx");
   expect(tail.compareDocumentPosition(button) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   fireEvent.click(button);
   expectOpenedDocument(

@@ -128,9 +128,15 @@ export function DiffBlock({ unified, namedPath }: DiffBlockProps) {
         // free here, unlike a content-based key would be.
         // biome-ignore lint/suspicious/noArrayIndexKey: positionally sequential, content can repeat, see above
         <div key={i} className={`${CLASS.line} ${KIND_CLASS[line.kind]}`}>
-          <span className={CLASS.marker} aria-hidden="true">
-            {line.marker}
-          </span>
+          {line.kind === "add" || line.kind === "del" ? (
+            <span className={CLASS.marker} role="img" aria-label={line.kind === "add" ? "Added" : "Removed"}>
+              {line.marker}
+            </span>
+          ) : (
+            <span className={CLASS.marker} aria-hidden="true">
+              {line.marker}
+            </span>
+          )}
           <span className={CLASS.content}>{line.content}</span>
         </div>
       ))}

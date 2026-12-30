@@ -91,7 +91,7 @@ export type {
   AskDockThreadsSnapshot,
   SendBatchOutcome,
 } from "./askDock";
-export { createAskDockStore, nextUnansweredKey } from "./askDock";
+export { askAnswerReady, createAskDockStore, nextUnansweredKey } from "./askDock";
 export type { AskUserOption, AskUserQuestion } from "./askShared";
 export { answeredAskUserReply, answeredAskUserSuffix, parseAskAnswerLine, parseAskUserQuestions } from "./askShared";
 export type { AttachmentBudget, AttachmentKind, AttachmentRejection, RejectableFile } from "./attachmentLimits";

@@ -118,6 +118,9 @@ test("keeps add/remove markers as an explicit meaning channel", () => {
   const { container } = render(<DiffBlock unified={"-old\n+new"} />);
   const markers = lineElements(container).map((line) => line.querySelector(`.${styles.marker}`)?.textContent);
   expect(markers).toEqual(["-", "+"]);
+  const labels = lineElements(container).map((line) => line.querySelector('[role="img"]')?.getAttribute("aria-label"));
+  expect(labels.every(Boolean)).toBe(true);
+  expect(new Set(labels).size).toBe(2);
 });
 
 // The classic unified-diff ambiguity: once inside a hunk (past the first

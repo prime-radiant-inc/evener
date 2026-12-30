@@ -32,6 +32,10 @@
   opacity: 0;
 }
 
+@media (hover: none), (any-pointer: coarse) {
+  .actions { opacity: 1; }
+}
+
 .message:hover .actions,
 .message:focus-within .actions {
   opacity: 1;
@@ -56,7 +60,6 @@
 
 .message[data-speaker="user"]:not(.provisional) .body {
   position: relative;
-  --prose-font-size: calc(16px * var(--font-scale));
   color: var(--ink-hi);
   letter-spacing: -0.008em;
   --markdown-heading-size: 1.13em;
@@ -157,7 +160,6 @@
   padding-block: 13px 14px;
   margin-bottom: 14px;
   row-gap: 6px;
-  --font-size-prose: calc(16px * var(--font-scale));
   --line-height-prose: calc(1.52 * var(--density-scale, 1));
 }
 

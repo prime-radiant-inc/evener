@@ -1,54 +1,21 @@
-/* Anchored-float listbox for inline @file mention completion, opening upward
- * above the composer card by default, or downward below .promptAnchor in
- * top-anchored forms like Spawn. */
 .listbox {
-  composes: panel from "../../../styles/floatingSurface.module.css";
-  position: absolute;
-  bottom: calc(100% + 6px);
-  left: 0;
-  right: 0;
-  z-index: var(--z-menu);
-  max-height: min(288px, 40dvh);
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 0;
-  padding: var(--space-1);
-  scroll-padding: var(--space-1);
-  overscroll-behavior: contain;
+  composes: menu from "./completion.module.css";
 }
 
-.below {
+.listbox.below {
   top: calc(100% + var(--space-half));
   bottom: auto;
 }
 
 .option {
-  composes: choice from "../../../styles/floatingSurface.module.css";
+  composes: option from "./completion.module.css";
   display: flex;
-  align-items: center;
-  flex: none;
-  min-height: var(--choice-height);
   gap: var(--space-2);
-  width: 100%;
-  box-sizing: border-box;
-  padding: 6px var(--choice-pad);
-  border-radius: var(--radius-control);
-  background: transparent;
   color: var(--ink-hi);
-  font-family: var(--font-sans);
-  font-size: var(--font-size-ui);
-  text-align: left;
-  cursor: pointer;
   min-width: 0;
 }
-
-.option:hover {
-  background: var(--hover-1);
-}
-
 .optionActive {
-  background: color-mix(in srgb, var(--accent) 9%, var(--paper));
+  composes: optionActive from "./completion.module.css";
 }
 
 .basename {
@@ -89,13 +56,6 @@
   padding: var(--space-1) var(--space-2);
   color: var(--ink-mid);
   font-size: var(--font-size-caption);
-}
-
-@media (max-width: 899px), (any-pointer: coarse) {
-  .option {
-    min-height: 44px;
-    align-items: center;
-  }
 }
 
 .option svg {

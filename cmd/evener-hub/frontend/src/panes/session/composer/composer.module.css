@@ -15,10 +15,32 @@
   font-size: var(--font-size-caption);
 }
 
-/* Positions SlashCompletionMenu (an absolutely-positioned child) above the
- * form it wraps, without affecting this element's own layout - see that
- * component's own slashcompletionmenu.module.css header comment for the
- * anchored-float recipe. */
+.queueHint {
+  display: none;
+}
+
+@media (max-width: 899px), (any-pointer: coarse) {
+  .queueHint {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-1) var(--space-3);
+    margin-block-end: var(--space-1);
+    color: var(--ink-mid);
+    font-size: var(--font-size-caption);
+  }
+  .queueHint span {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-1);
+  }
+  .queueHint svg {
+    width: 1em;
+    height: 1em;
+  }
+}
+
+/* Positions the completion menus above the form. */
 .formAnchor {
   position: relative;
 }
@@ -130,29 +152,6 @@
   background: var(--surface-1);
   color: var(--ink-mid);
   text-align: center;
-}
-
-.fileExt {
-  font-family: var(--font-mono);
-  font-size: var(--font-size-caption);
-  font-weight: var(--font-weight-semibold);
-  line-height: var(--line-height-ui);
-  color: var(--ink-hi);
-}
-
-.fileName {
-  max-width: 100%;
-  overflow: hidden;
-  font-size: var(--font-size-caption);
-  line-height: var(--line-height-ui);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.fileSize {
-  font-size: var(--font-size-caption);
-  line-height: var(--line-height-ui);
-  color: var(--ink-low);
 }
 
 .filePending {
@@ -356,26 +355,6 @@
   gap: 2px 6px;
   text-align: left;
   padding: 7px 46px 7px 12px;
-}
-.imageTile .fileName {
-  grid-column: 1 / -1;
-  grid-row: 1;
-  font-size: var(--font-size-activity);
-  font-weight: 550;
-  color: var(--ink-hi);
-  white-space: normal;
-  overflow-wrap: anywhere;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-}
-.imageTile .fileExt {
-  font: 500 var(--font-size-caption) var(--font-sans);
-  color: var(--ink-mid);
-}
-.imageTile .fileSize {
-  color: var(--ink-mid);
-  font-size: var(--font-size-caption);
 }
 .imageTile .filePending {
   position: absolute;

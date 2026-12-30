@@ -69,8 +69,8 @@ const ROW_ICON_SIZE = 14;
 //     flex:0 1 auto + max-width reservation (toolcallitem.module.css) - never
 //     sprung to the line's far end. The one
 //     exception: a descriptor whose summary quotes its target verbatim
-//     (read_file's openBesideInline) anchors the control mid-summary via
-//     trailingAfter - between the file name and the line range it opens.
+//     (delegate_send's openTranscriptInline) anchors the control mid-summary via
+//     trailingAfter - between the delegate id and the status.
 //
 // A row with no intent is a single line: summary, then affordances, then
 // the chevron if there is something to expand.
@@ -163,8 +163,7 @@ export interface ToolRowProps {
   /** Trailing controls (e.g. the "Open beside" button). */
   trailing?: ReactNode;
   /** The COMPLETE PREFIX of `summary` after which `trailing` rides INLINE
-   * (the one case today: read_file's "open beside" control lands between the
-   * file name and the "· lines N-M" meta - descriptor openBesideInline).
+   * (the delegate id, before the status).
    * Verified with `summary.startsWith(trailingAfter)`, never searched: a
    * bare substring search (indexOf or lastIndexOf) is ambiguous whenever the
    * anchor text also occurs elsewhere in `summary`, in EITHER direction

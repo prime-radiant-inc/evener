@@ -89,7 +89,6 @@ test.each(descriptors)(
     expect(descriptor.icon).toBe("memory");
     expect(descriptor.fold).toBe(expected.fold);
     expect(descriptor.openBesidePath).toBeUndefined();
-    expect(descriptor.openBesideInline).toBeUndefined();
   },
 );
 

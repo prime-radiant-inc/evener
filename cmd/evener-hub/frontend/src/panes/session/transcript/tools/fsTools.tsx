@@ -46,7 +46,7 @@ function ReadFileOutputBody({ item, live }: ToolRenderProps) {
   const match = BINARY_PAYLOAD_HEADER.exec(output);
   if (match === null) return <TailFoldedOutputBody item={item} live={live} />;
   if (isImageRead(item)) return null;
-  return <CodeBlock text={match[0].replace(", base64 data follows]", "]")} copyLabel="Copy output" />;
+  return <CodeBlock text={match[0].replace(", base64 data follows]", "]")} copyLabel="Copy file summary" />;
 }
 
 registerToolRenderer({
@@ -68,15 +68,6 @@ registerToolRenderer({
   // beside" affordance. grep/list_dir/glob below reference a directory or
   // pattern, not a single file, so they opt OUT (no openBesidePath).
   openBesidePath: filePathArg,
-  // The summary quotes the path verbatim between the verb and the line range
-  // ("Read <path> · lines N-M"), so the "open beside" control rides INLINE
-  // between the file name and the range it opens (toolRenderers.ts's
-  // openBesideInline contract) - the complete "Read <path>" prefix, matching
-  // summary()'s own text exactly, so ToolRow can verify it with startsWith
-  // rather than search for it. A bare substring search would be ambiguous
-  // whenever the path recurs elsewhere in the summary, e.g. a file literally
-  // named "lines" (kata ledger #97).
-  openBesideInline: (item) => `Read ${filePathArg(item) ?? ""}`,
 });
 
 const grepDescriptor: ToolRendererDescriptor = {

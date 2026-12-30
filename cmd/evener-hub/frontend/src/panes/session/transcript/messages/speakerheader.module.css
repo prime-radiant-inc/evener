@@ -9,7 +9,7 @@
   gap:2px 10px;
 }
 .name {
-  font: 680 calc(14px * var(--font-scale)) / 1.4 var(--font-sans);
+  font: var(--font-weight-semibold) var(--font-size-activity) / 1.4 var(--font-sans);
   letter-spacing:-.012em;
   color:var(--ink-hi);
   overflow-wrap:anywhere;
@@ -17,7 +17,7 @@
 .meta {
   min-width:0;
   color:var(--ink-low);
-  font: 400 calc(12.5px * var(--font-scale)) / 1.45 var(--font-sans);
+  font: 400 var(--font-size-caption) / 1.45 var(--font-sans);
   font-variant-numeric:tabular-nums;
   overflow-wrap:anywhere;
 }

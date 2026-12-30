@@ -156,20 +156,6 @@ export interface ToolRendererDescriptor {
   // ToolCallItem turns a non-undefined path into an "open beside" affordance
   // (relativized against the session cwd, out-of-cwd gated - fileOpenBeside.tsx).
   openBesidePath?(item: ItemModel): string | undefined;
-  // openBesideInline moves the "open beside" control from the END of the
-  // summary to INLINE, right after the target text inside it - the one case
-  // today is read_file, whose summary quotes the path verbatim ("Read <path>
-  // · lines N-M"), so the control lands between the file name and the line
-  // range it opens. Returns the COMPLETE PREFIX of summary()'s own text up
-  // to and including the anchor (e.g. "Read " + the path) - ToolRow verifies
-  // this with summary.startsWith(...), never searches for it, because a bare
-  // substring (the path alone) is ambiguous whenever it also recurs
-  // elsewhere in the summary (kata ledger #97: a file bare-named "lines"
-  // collides with readLineRange's own literal "lines" meta text). Undefined
-  // means no inline anchor; a value that isn't a
-  // literal prefix of summary() falls back to the end placement (same
-  // "never a dead anchor" contract as summaryLink).
-  openBesideInline?(item: ItemModel): string | undefined;
   // openTranscriptRef returns the transcript ref of the child session this
   // tool call targets, or undefined when it targets none - the one case today
   // is delegate_send, whose raw state carries the messaged delegate's
@@ -191,7 +177,7 @@ export interface ToolRendererDescriptor {
   // words that describe it. Returns the COMPLETE PREFIX of summary()'s own
   // text up to and including the anchor (e.g. "Sent a message to delegate
   // <id>") - ToolRow verifies this with summary.startsWith(...), never
-  // searches for it, following the openBesideInline contract. Undefined means
+  // searches for it. Undefined means
   // no inline anchor; a value that isn't a literal prefix of summary() falls
   // back to the end placement (the same "never a dead anchor" contract as
   // summaryLink).

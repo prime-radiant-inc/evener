@@ -30,9 +30,6 @@
 /* Match the agent mark and prose gap. The guide passes through the
  * center of the first-line icon on both sides of the gutter breakpoint. */
 .body {
-  --speaker-avatar-size: 20px;
-  --speaker-gap: var(--space-2);
-  --speaker-gutter: calc(var(--speaker-avatar-size) + var(--speaker-gap));
   --step-icon-opacity: 1;
   --step-icon-ink: color-mix(in srgb, var(--ink-mid) 65%, var(--surface-canvas));
   --step-guide-width: 1px;

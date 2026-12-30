@@ -1,4 +1,4 @@
-import { htmlDisplayID } from "@evener/appwire-client";
+import { filePathArg, htmlDisplayID } from "@evener/appwire-client";
 import { useEntityOwnerRef, useEntityViews } from "../../../transcriptDisplay/entityViews";
 import { DisplayBody } from "./tools/displayHtml";
 // ToolCallItem is the item renderer for tool-call items - the wire's
@@ -78,6 +78,11 @@ function delegateIntentOf(item: ItemModel): string | undefined {
 export function displayedIntentOf(item: ItemModel, projectedSummary?: string): string | undefined {
   if (item.toolName === "delegate") return delegateIntentOf(item);
   const stated = statedIntentOf(item);
+  if (item.toolName === "read_file" && stated !== undefined) {
+    const path = filePathArg(item);
+    const operand = /^read(?:ing)?\s+(.+)$/i.exec(stated.trim())?.[1]?.replace(/\.$/, "");
+    if (path && operand && (operand === path || operand === path.split("/").pop())) return undefined;
+  }
   if (projectedSummary !== undefined && stated !== undefined) return projectedSummary;
   return stated;
 }
@@ -203,15 +208,6 @@ const ToolCallContent = memo(function ToolCallContent({
     openBesideReference !== undefined && sessionRef !== undefined ? (
       <FileOpenBesideButton reference={openBesideReference} sessionRef={sessionRef} />
     ) : null;
-  const canOpenBeside = openBesideButton !== null;
-  // read_file (openBesideInline) quotes its path verbatim inside the summary,
-  // so the control rides INLINE between the file name and the line range
-  // rather than at the end of the line; openBesideInline hands ToolRow the
-  // complete summary prefix through the anchor (not a bare path fragment -
-  // ToolRow verifies it with startsWith, never searches, kata ledger #97).
-  // ToolRow falls back to the end placement when the value isn't a literal
-  // prefix of the summary.
-  const trailingAfterBase = canOpenBeside ? descriptor.openBesideInline?.(item) : undefined;
   // A child-targeting tool (delegate_send today) exposes its target's
   // transcript ref via descriptor.openTranscriptRef; ToolCallItem turns that
   // into the same "open ⤢" control delegate rows use, riding the
@@ -235,16 +231,9 @@ const ToolCallContent = memo(function ToolCallContent({
         delegateId={isDelegate ? rowFromDelegateItem(item, live)?.row.delegateId : undefined}
       />
     ) : null;
-  // The summary quotes the delegate target verbatim before the status meta
-  // ("Sent a message to delegate <id> · <status>"), so the control rides
-  // INLINE between the delegate it opens and the running-state words via the
-  // descriptor's openTranscriptInline anchor (the trailingAfter mechanism
-  // read_file's openBesideInline uses) - never off after the status meta.
-  // Gated on a defined ref like trailingAfterBase's own canOpenBeside gate:
-  // ToolRow must never see a truthy trailingAfter for a button that will
-  // render nothing.
-  const trailingAfter =
-    trailingAfterBase ?? (openTranscriptRef !== undefined ? descriptor.openTranscriptInline?.(item) : undefined);
+  // File controls follow the complete path and range. A delegate link sits
+  // immediately beside the named recipient, before its activity status.
+  const trailingAfter = openTranscriptRef !== undefined ? descriptor.openTranscriptInline?.(item) : undefined;
   const trailingControls =
     openBesideButton !== null || openTranscriptButton !== null ? (
       <>
@@ -396,7 +385,7 @@ const ToolCallContent = memo(function ToolCallContent({
   // line for cards such as delegates that have no separate summary.
   const callsOnly = hidesToolIntent(rowSummaryText, config);
   const intent = callsOnly ? undefined : displayedIntentOf(item, projectedSummary);
-  const statedIntent = callsOnly ? undefined : statedIntentOf(item);
+  const statedIntent = intent === undefined ? undefined : statedIntentOf(item);
 
   // Two-level disclosure: the summary line has its own open/closed state,
   // independent of the body disclosure. At verbosity levels where toolCalls is

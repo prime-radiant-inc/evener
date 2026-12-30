@@ -21,7 +21,7 @@
 // this file uses plain semantic <input> elements with its own CSS module
 // throughout rather than forcing a widget that cannot express them.
 
-import type { AskQuestionRef, AskResolution } from "@evener/appwire-client";
+import { type AskQuestionRef, type AskResolution, askAnswerReady } from "@evener/appwire-client";
 import { type ReactNode, useEffect, useId, useRef } from "react";
 import { Textarea, VisuallyHidden } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
@@ -128,14 +128,15 @@ export function AskQuestionCard({
   }
 
   function activateFree() {
-    onResolutionChange({ kind: "free", text: "" });
+    onResolutionChange({ kind: "free", text: answer.freeDraft ?? "" });
   }
   function deactivate() {
     onResolutionChange(null);
   }
 
   const freeActive = resolution?.kind === "free";
-  const showAnswerHint = freeActive && !!primaryAction;
+  const blank = freeActive && !askAnswerReady(resolution);
+  const showAnswerHint = freeActive && (!!primaryAction || blank);
   const optionsLabelledBy = `${headerId} ${textId}`;
   const radioName = multiSelect ? undefined : groupName;
 
@@ -267,7 +268,7 @@ export function AskQuestionCard({
       </div>
       {showAnswerHint && (
         <span id={`${id}-answer-hint`} className={styles.answerHint}>
-          Enter sends your answer. Shift+Enter starts a new line.
+          {blank ? "Type an answer or choose an option." : "Enter sends your answer. Shift+Enter starts a new line."}
         </span>
       )}
     </div>

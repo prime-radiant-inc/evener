@@ -913,8 +913,8 @@ test.each(trailingAfterFallbacks)(
 );
 
 // The affirmative case for both collisions above: when the caller supplies
-// the CORRECT, unambiguous full prefix (what fsTools.tsx's openBesideInline
-// supplies) instead of the bare target, the control lands exactly right
+// the CORRECT, unambiguous full prefix
+// instead of the bare target, the control lands exactly right
 // even though the bare target text recurs elsewhere in the summary.
 test("the complete prefix anchors correctly even when the bare target text recurs elsewhere in the summary", () => {
   const summary = "Read lines · lines 1-25";

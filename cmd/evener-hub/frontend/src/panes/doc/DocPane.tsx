@@ -118,6 +118,7 @@ function FileControls({ paneId }: { paneId: string }) {
 
 function DocActions({
   copyText,
+  truncated,
   reload,
   downloadURL,
   filename,
@@ -128,6 +129,7 @@ function DocActions({
   onDownloadError,
 }: {
   copyText?: string;
+  truncated?: boolean;
   reload: () => void;
   downloadURL: string;
   filename: string;
@@ -174,7 +176,7 @@ function DocActions({
       <Button size="sm" variant="quiet" onClick={reload}>
         Reload
       </Button>
-      {copyText !== undefined && <CopyButton text={copyText} />}
+      {copyText !== undefined && <CopyButton text={copyText} label={truncated ? "Copy excerpt" : undefined} />}
       {remote && (
         <span className={CLASS.caption} id={downloadHelpId}>
           On older hubs, update Evener on the session's host to download files.
@@ -203,6 +205,7 @@ function DocFileView({ reload, content, path, downloadURL, remote, expectedSha, 
   return (
     <>
       <DocActions
+        truncated={content.truncated}
         copyText={!content.binary && (!markdown || view === "raw") ? content.text : undefined}
         reload={reload}
         downloadURL={downloadURL}

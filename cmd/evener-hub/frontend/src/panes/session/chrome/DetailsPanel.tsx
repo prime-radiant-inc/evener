@@ -34,6 +34,7 @@ import {
   Disclosure,
   PropertyList,
   type PropertyListRow,
+  STATE_LABELS,
   Textarea,
   useDismissOnOutsidePress,
   useToasts,
@@ -330,9 +331,10 @@ export function DetailsPanelBody({
 
   const cadence = cadenceStateFor(model.status.type, {
     askPending: model.askPending,
+    approvalPending: model.pendingEscalations.length > 0,
     awaitingAnswer: model.awaitingAnswer,
   });
-  const stateLabel = cadence === "working" ? "Working" : model.status.type;
+  const stateLabel = model.status.type === "notLoaded" ? "Not loaded" : STATE_LABELS[cadence];
   const sessionRows = [
     sessionDetailRow(
       "State",

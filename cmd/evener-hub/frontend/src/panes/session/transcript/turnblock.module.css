@@ -4,9 +4,9 @@
    * this column, the composer's .measure and the cold-start block all read
    * one value and stay aligned. */
   composes: measureColumn from "../../../styles/surface.module.css";
-  /* Speaker geometry (--speaker-avatar-size/-gap/-gutter) comes from
-   * tokens.css: .turn and the focused view are sibling render trees, so no
-   * component class could be the single source for both. */
+  --speaker-avatar-size: 20px;
+  --speaker-gap: var(--space-2);
+  --speaker-gutter: calc(var(--speaker-avatar-size) + var(--speaker-gap));
   display: flex;
   flex-direction: column;
   /* Let the column shrink below a wide child's natural width (a long
@@ -29,5 +29,5 @@
 }
 
 .runContent[data-step-group] {
-  padding-inline-start: calc(20px + var(--space-2));
+  padding-inline-start: var(--speaker-gutter);
 }

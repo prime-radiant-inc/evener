@@ -122,11 +122,19 @@ function ReadTranscriptBody(props: ToolRenderProps) {
           <TranscriptExcerpt text={text} />
           <details className={styles.details}>
             <summary>Transcript source</summary>
-            <CodeBlock text={text} copyLabel="Copy transcript" />
+            <CodeBlock
+              text={text}
+              copyText={envelope.content}
+              copyLabel={elided > 0 ? "Copy excerpt" : "Copy transcript"}
+            />
           </details>
         </>
       ) : (
-        <CodeBlock text={text} copyLabel="Copy transcript" />
+        <CodeBlock
+          text={text}
+          copyText={envelope.content}
+          copyLabel={elided > 0 ? "Copy excerpt" : "Copy transcript"}
+        />
       )}
     </div>
   );

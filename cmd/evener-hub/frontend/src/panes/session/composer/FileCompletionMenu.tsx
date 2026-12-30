@@ -2,6 +2,7 @@ import { type FileSearchItem, matchFileMentionPositions } from "@evener/appwire-
 import { FileText, Folder } from "lucide-react";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { Loader } from "../../../widgets";
+import { ListboxOption } from "../../../widgets/internal/listbox";
 import styles from "./filecompletionmenu.module.css";
 
 const EMPTY_POSITION_SET = new Set<number>();
@@ -57,7 +58,7 @@ export function FileCompletionMenu({
   truncated,
   onSelect,
 }: FileCompletionMenuProps) {
-  const listboxRef = useRef<HTMLDivElement>(null);
+  const listboxRef = useRef<HTMLUListElement>(null);
   const positionSets = useMemo(
     () =>
       items.map((item) => {
@@ -74,8 +75,9 @@ export function FileCompletionMenu({
   }, [highlightedIndex, id, items.length]);
 
   return (
-    <div
+    <ul
       ref={listboxRef}
+      // biome-ignore lint/a11y/noNoninteractiveElementToInteractiveRole: virtual focus stays in the editor
       role="listbox"
       id={id}
       aria-label="Files"
@@ -93,33 +95,31 @@ export function FileCompletionMenu({
         const posSet = positionSets[index] ?? EMPTY_POSITION_SET;
 
         return (
-          // biome-ignore lint/a11y/useFocusableInteractive: WAI-ARIA combobox keeps DOM focus in SkillEditor and tracks virtual focus via aria-activedescendant
-          // biome-ignore lint/a11y/useKeyWithClickEvents: keyboard selection is handled by SkillEditor via aria-activedescendant
-          <div
+          <ListboxOption
             key={item.path}
-            role="option"
             id={fileOptionId(id, index)}
-            aria-selected={active}
-            className={active ? `${styles.option} ${styles.optionActive}` : styles.option}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => onSelect(item)}
+            selected={active}
+            active={active}
+            className={styles.option}
+            activeClassName={styles.optionActive}
+            onSelect={() => onSelect(item)}
           >
             {item.kind === "dir" ? <Folder aria-hidden size={16} /> : <FileText aria-hidden size={16} />}
             <span className={styles.basename}>{renderHighlightedSegment(basePart, baseStart, posSet)}</span>
             {dirPart && <span className={styles.directory}>{renderHighlightedSegment(dirPart, 0, posSet)}</span>}
-          </div>
+          </ListboxOption>
         );
       })}
       {showLoader && items.length === 0 && (
-        <div className={styles.loaderRow}>
+        <li className={styles.loaderRow}>
           <Loader label="Searching files" />
-        </div>
+        </li>
       )}
       {truncated && items.length > 0 && (
-        <div role="note" className={styles.status}>
+        <li role="note" className={styles.status}>
           Showing top matches from the first 25,000 scanned paths; keep typing to narrow.
-        </div>
+        </li>
       )}
-    </div>
+    </ul>
   );
 }

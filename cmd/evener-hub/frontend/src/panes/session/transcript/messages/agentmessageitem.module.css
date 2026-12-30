@@ -24,7 +24,7 @@
   grid-column: 2;
   width: 100%;
   min-width: 0;
-  --prose-font-size: calc(16px * var(--font-scale));
+  --prose-font-size: var(--font-size-prose);
   --line-height-prose: calc(1.55 * var(--density-scale, 1));
   --markdown-heading-size: 1.13em;
   --markdown-strong-weight: 660;

@@ -29,7 +29,7 @@ export function answerReceiptLines(text: string) {
     entries.push({
       ordinal: entry.ordinal,
       header: entry.header,
-      answer,
+      answer: answer.trim() ? answer : "No answer provided",
       ...(parts[2] ? { note: `Note · ${decode(parts[2])}` } : {}),
     });
   }

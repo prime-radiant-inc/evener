@@ -9,27 +9,14 @@
 
 .item {
   display: inline-flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
   align-items: center;
   min-width: 0;
   max-width: 100%;
 }
 
-.ext {
-  font-family: var(--font-mono);
-  font-size: var(--font-size-caption);
-  color: var(--ink-mid);
-}
-
-.name {
-  overflow: hidden;
-  max-width: 100%;
-  font-size: var(--font-size-body);
-  color: inherit;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.size {
+.origin {
   font-size: var(--font-size-caption);
   color: var(--ink-mid);
 }

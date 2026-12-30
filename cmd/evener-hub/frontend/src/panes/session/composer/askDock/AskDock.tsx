@@ -21,10 +21,8 @@
 // the last - answered or not - wraps from the last question back to the
 // first still-unanswered one, and only becomes an enabled "Send answers"
 // once every question has an answer, so a batch can never be submitted
-// past unseen or unanswered questions. A single-question batch keeps the
-// original always-send contract (parity-m5-composer.md §C: Send is always
-// enabled, an unanswered question composes as skipped) since there is
-// nowhere else to walk.
+// past unseen or unanswered questions. A single question allows explicit skipping
+// before a choice is made, but a blank custom answer cannot be sent.
 //
 // Mount expectations (Session.tsx wires this in as TranscriptBody's
 // trailingRow - the transcript's last virtual row, so the answering surface
@@ -70,6 +68,7 @@
 // row is hidden/inert until the last batch resolves - Composer.tsx).
 
 import type { AskBatch, AskResolution } from "@evener/appwire-client";
+import { askAnswerReady } from "@evener/appwire-client";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useCardPrimaryAction } from "../../../../keybindings/cardPrimaryAction";
 import { isIMECompositionKeydown } from "../../../../keybindings/dispatcher";
@@ -161,7 +160,7 @@ interface AskBatchCardProps {
 }
 
 function AskBatchCard({ sessionRef, batch, answers, onSend }: AskBatchCardProps) {
-  const answeredCount = batch.questions.filter((q) => answerFor(answers, q.key).resolution !== null).length;
+  const answeredCount = batch.questions.filter((q) => askAnswerReady(answerFor(answers, q.key).resolution)).length;
   const sessionName = useThreadsStore((state) => state.threads.get(sessionRef)?.name);
   const total = batch.questions.length;
   const baseId = useId();
@@ -188,18 +187,17 @@ function AskBatchCard({ sessionRef, batch, answers, onSend }: AskBatchCardProps)
   // still-unanswered one, and only when every question has an answer does
   // it become "Send answers". If the last question itself is the only
   // unanswered one there is nowhere to advance to, so Send stays but is
-  // DISABLED - skipping through a multi-question batch is impossible. A
-  // single-question batch keeps its original always-send contract
-  // (parity-m5-composer.md §C: Send is always enabled, an unanswered
-  // question composes as skipped) since there is nowhere else to walk.
-  const anyUnanswered = batch.questions.some((q) => answerFor(answers, q.key).resolution === null);
+  // DISABLED - skipping through a multi-question batch is impossible.
+  const anyUnanswered = answeredCount !== total;
   const isLast = activeIndex === total - 1;
   let advanceTarget: string | undefined;
   if (total > 1) {
     if (!isLast) advanceTarget = batch.questions[activeIndex + 1]?.key;
     else if (anyUnanswered) advanceTarget = nextUnansweredKey(batch, answers, activeIndex);
   }
-  const sendDisabled = batch.sending || (total > 1 && anyUnanswered && advanceTarget === undefined);
+  const skipping =
+    total === 1 && activeQuestion !== undefined && answerFor(answers, activeQuestion.key).resolution === null;
+  const sendDisabled = batch.sending || (!skipping && anyUnanswered && advanceTarget === undefined);
 
   const tabId = (index: number) => `${baseId}-tab-${index}`;
   const panelId = `${baseId}-panel`;
@@ -259,7 +257,7 @@ function AskBatchCard({ sessionRef, batch, answers, onSend }: AskBatchCardProps)
   // advancing between questions preserves focus.
   const progress = (
     <span className={CLASS.count} data-testid="ask-dock-count" data-answered={answeredCount} data-total={total}>
-      {answeredCount} of {total} {total === 1 ? "question" : "questions"} answered
+      {answeredCount} of {total} {total === 1 ? "question" : "questions"} ready
     </span>
   );
   const primaryAction = (
@@ -269,10 +267,17 @@ function AskBatchCard({ sessionRef, batch, answers, onSend }: AskBatchCardProps)
         variant="primary"
         size="md"
         aria-keyshortcuts="Control+Enter Meta+Enter"
+        data-testid="ask-primary"
         disabled={sendDisabled}
         onClick={handlePrimaryAction}
       >
-        {advanceTarget !== undefined ? "Next question" : "Send answers"}
+        {advanceTarget !== undefined
+          ? "Next question"
+          : skipping
+            ? "Skip question"
+            : total === 1
+              ? "Send answer"
+              : "Send answers"}
       </Button>
     </>
   );
@@ -320,7 +325,7 @@ function AskBatchCard({ sessionRef, batch, answers, onSend }: AskBatchCardProps)
           // (test-ask-card.js's "does not steal focus" contract).
           <div key="tabs" className={CLASS.tabs} role="tablist" aria-label="Questions" onKeyDown={handleTabsKeyDown}>
             {batch.questions.map((question, index) => {
-              const answered = answerFor(answers, question.key).resolution !== null;
+              const answered = askAnswerReady(answerFor(answers, question.key).resolution);
               const selected = question.key === activeKey;
               return (
                 <button
@@ -341,11 +346,11 @@ function AskBatchCard({ sessionRef, batch, answers, onSend }: AskBatchCardProps)
                   onClick={() => selectTab(index, false)}
                   // aria-label, not a visually-hidden suffix inside the
                   // content: the answered state must read identically
-                  // everywhere ("1. First (answered)"), and content-derived
+                  // everywhere ("1. First (ready)"), and content-derived
                   // names get implementation-defined whitespace at element
                   // boundaries. The ✓ glyph stays aria-hidden decoration for
                   // sighted readers.
-                  aria-label={answered ? `${index + 1}. ${question.header} (answered)` : undefined}
+                  aria-label={answered ? `${index + 1}. ${question.header} (ready)` : undefined}
                 >
                   {index + 1}. {question.header}
                   {answered && (
@@ -423,10 +428,10 @@ export function AskDockAnnouncements({ ref: sessionRef }: AskDockProps) {
   const pending = batches.length > 0;
   const total = batches.reduce((n, batch) => n + batch.questions.length, 0);
   const answered = batches.reduce(
-    (n, batch) => n + batch.questions.filter((q) => answerFor(answers, q.key).resolution !== null).length,
+    (n, batch) => n + batch.questions.filter((q) => askAnswerReady(answerFor(answers, q.key).resolution)).length,
     0,
   );
-  const count = pending ? `${answered} of ${total} ${total === 1 ? "question" : "questions"} answered` : "";
+  const count = pending ? `${answered} of ${total} ${total === 1 ? "question" : "questions"} ready` : "";
 
   const announce = useCallback(
     (text: string, kind?: AnnouncementKind, progress?: Announcement["progress"]) =>

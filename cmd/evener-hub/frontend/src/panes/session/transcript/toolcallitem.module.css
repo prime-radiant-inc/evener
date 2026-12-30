@@ -654,6 +654,7 @@
  * Native renderers keep their bounds and inherit the ambient type size. */
 .body {
   composes: bodyReveal from "../../../styles/motion.module.css";
+  position: relative;
   margin: var(--tool-card-row-pad) 0;
   padding: var(--tool-card-inset);
   border-radius: var(--radius-pane);
