@@ -26,9 +26,9 @@
    * (PaneScaffold's own .pane relies on a parent with a real height
    * chain; dockview needs a real width to lay panels out in).
    *
-   * No gap, at any width: the rail's own border-right hairline is the only
-   * divider, so the sidebar sits flush against the workspace like a modern
-   * sidebar instead of floating beside it with a strip of shell between. */
+   * No gap, at any width: the docked sidebars cast soft shadows onto the
+   * workspace. Each sidebar sits flush against the
+   * reading pane without a strip of shell between them. */
   display: flex;
   flex-direction: row;
   padding: 0;

@@ -41,7 +41,7 @@
   min-height: 0;
   padding-top: env(safe-area-inset-top);
   composes: docked from "../../styles/surface.module.css";
-  box-shadow: var(--shadow-rail);
+  box-shadow: var(--shadow-drawer);
   display: flex;
   flex-direction: column;
 }

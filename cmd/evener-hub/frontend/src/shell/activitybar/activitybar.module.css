@@ -8,7 +8,7 @@
   flex: none;
   border-left: 1px solid transparent;
   composes: docked from "../../styles/surface.module.css";
-  box-shadow: none;
+  box-shadow: var(--shadow-overview);
   display: flex;
   flex-direction: column;
   min-height: 0;

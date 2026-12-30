@@ -13,6 +13,8 @@
 /* Desktop frame: inherits the rail's own width so RailResizeHandle's
  * live --rail-width updates stay authoritative. */
 .railFrame {
+  z-index: var(--z-raised);
+  box-shadow: var(--shadow-rail);
   flex: none;
   display: flex;
   min-width: 0;

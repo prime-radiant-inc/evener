@@ -266,8 +266,9 @@
   --shadow-inset-field: inset 0 1px 1px #00000033;
   /* The two docked sidebars' layer cast: one-sided so it lands on the page
    * they overlay, tinted like --shadow-raised's second component. */
-  --shadow-rail: 8px 0 24px -12px #00000066;
-  --shadow-overview: -8px 0 24px -12px #00000066;
+  --shadow-drawer: 8px 0 24px -12px #00000066;
+  --shadow-rail: 8px 0 22px -9px #0000007A;
+  --shadow-overview: -8px 0 22px -9px #0000007A;
   --shadow-color: #00000057;
   --focus-halo: 0 0 0 4px var(--accent-bg);
 
@@ -405,8 +406,9 @@
   --shadow-raised: 0 1px 2px #1A1D230F, 0 8px 24px #1A1D230F;
   --shadow-overlay: 0 0 0 1px var(--edge), 0 12px 40px #1A1D2324;
   --shadow-inset-field: inset 0 1px 1px #1A1D230A;
-  --shadow-rail: 8px 0 24px -12px #1A1D230F;
-  --shadow-overview: -8px 0 24px -12px #1A1D230F;
+  --shadow-drawer: 8px 0 24px -12px #1A1D230F;
+  --shadow-rail: 8px 0 22px -9px #1A1D2324;
+  --shadow-overview: -8px 0 22px -9px #1A1D2324;
   --shadow-color: #00000011;
   --focus-halo: 0 0 0 4px var(--accent-bg);
 }

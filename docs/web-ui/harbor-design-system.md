@@ -8,6 +8,12 @@ A person reading a transcript should be able to tell who spoke, what changed, an
 
 **Use a shared component before styling a screen.** The source of token values is `cmd/evener-hub/frontend/src/styles/tokens.css`. Look first in `src/widgets` for the field, button, select, sheet, popover or row. A local geometry exception needs a reason and a narrow-screen example.
 
+## Depth cues
+
+The desktop transcript is the base surface. Sessions and Overview sit one level above it on the same paper color. Cast a soft shadow inward from each docked edge with `--shadow-rail` and `--shadow-overview`. Keep the panel and its shadow together as it moves. Closing a panel removes the shadow. Docked panels leave the transcript interactive and never dim it.
+
+Menus and popovers use `--shadow-overlay` to float over their anchor. Reserve a scrim for a layer that blocks interaction behind it. Use indentation, disclosure and named breadcrumbs for hierarchy within a pane. Selection changes the fill, keyboard focus uses an outline, and neither raises a row.
+
 ## Shape by role
 
 | Family | Radius | Use |
