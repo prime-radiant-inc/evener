@@ -23,8 +23,8 @@ four things in one run:
   `{id, url, label, addedBy, addedAt}` (identity pinned by
   `TestAddSessionURLDedupKeepsIdentity` — a re-add keeps the first id) and
   emits `evener/urls/updated`; the Overview sidebar's Links tab renders one
-  `about-link-<id>` row per entry (`SessionLinksSection.tsx:190`, `:215`).
-  The session header's Notes panel renders none of them (step 3 pins that).
+  `about-link-<id>` row per entry in `SessionLinksSection.tsx`.
+  **About → Notes** keeps the note text separate from the links.
 - **Wire-side remove is id-addressed and push-authoritative.**
   `urls/remove` takes `{ref, clientMutationId, expectedInstanceId, id}` and
   its response carries no state at all (`UrlsRemoveResponse` is empty by wire
@@ -103,10 +103,9 @@ ref off the resulting `/s/local:<SID>` path, and wait for `idle` (poll `thread/r
    await_element [data-testid="composer-input-card"]
    ```
    (Use the literal token, not the path. Note the ref form — a bare `/s/<SID>`
-   renders "Page not found" by design.) Open the Overview sidebar with the
-   session header's Overview button (`[aria-label="Overview"]`,
-   `SessionInspectionActions.tsx:79`), switch to its Links tab (the tab
-   button whose id ends `-tab-links`), and read the links list:
+   renders "Page not found" by design.) Open **Show Overview** on desktop or
+   **Overview** on a phone. Select **Links** (the tab whose id ends
+   `-tab-links`). Check the default grouping by type and inspect the list:
    ```javascript
    (() => {
      const sidebar = document.querySelector('[data-testid="activity-sidebar"]');
@@ -119,6 +118,9 @@ ref off the resulting `/s/local:<SID>` path, and wait for `idle` (poll `thread/r
          testid: li.querySelector("[data-testid]")?.getAttribute("data-testid") ?? null,
          text: li.textContent,
          href: li.querySelector("a")?.getAttribute("href") ?? null,
+         target: li.querySelector("a")?.target,
+         rel: li.querySelector("a")?.rel,
+         title: li.querySelector("a")?.title,
          linkUrl: li.getAttribute("data-link-url"),
          button: li.querySelector("button") ? "button-present" : null,
        })),
@@ -129,31 +131,27 @@ ref off the resulting `/s/local:<SID>` path, and wait for `idle` (poll `thread/r
    `<id>` half byte-identical to the wire id from step 1 (the row's
    `data-link-url` repeats the entry URL); each `http(s)` URL renders as an
    anchor (`href` exactly the URL, `target="_blank"`,
-   `rel="noopener noreferrer"`, `SessionLinksSection.tsx:190`) with the label
-   as its visible text. No row carries a button — this card uses `https:`
+   `rel="noopener noreferrer"`) with the label
+   beside a local globe. The full URL is available on hover. No row carries a button — this card uses `https:`
    URLs, whose rows are bare anchors (`button: null` on every row); the
    in-app open-beside button exists only for in-scope `file://` entries
-   (`:204`). An empty session would show the compact
-   "No saved links" empty state instead (`:159`).
+   in a pane that supports opening files. An empty session shows
+   **No saved links**.
 
-3. **[browser] The Notes panel carries no links.** From the same session
-   page, open **Notes** from the session chrome button/menu or `/notes`
-   desktop pane and read the Shared notes section:
+3. **[browser] Check Notes in About.** In the same Overview, choose
+   **About** and inspect **Notes**:
    ```javascript
    (() => {
      const section = document.querySelector('[data-testid="shared-notes-section"]');
      return {
        section: !!section,
-       linkList: !!section?.querySelector('[data-testid="shared-notes-urls"]'),
-       linkRows: section
-         ? [...section.querySelectorAll("[data-testid^='shared-notes-url-']")].length
-         : -1,
+       linkList: !!section?.querySelector('[aria-label="Session links"]'),
+       linkRows: section?.querySelectorAll("li[data-link-url]").length,
      };
    })()
    ```
-   **Expected:** `linkList` false and `linkRows` 0 — the notes body renders
-   note text only; session links live in the Overview sidebar's Links tab
-   (step 2), never here.
+   Expect `section` true, `linkList` false and `linkRows` 0. Return to **Links**
+   and keep both rows in view during the removal.
 
 4. **[browser-free] Remove one link over the wire.** On the `/rpc` socket,
    call:
@@ -215,8 +213,7 @@ ref off the resulting `/s/local:<SID>` path, and wait for `idle` (poll `thread/r
   Overview Links tab, anchors with exact hrefs, no button on any row.
   Falsify: rows keyed by anything but the wire id; `http(s)` links rendered
   as inert text (the `isWebHref` branch regressed).
-- **Step 3 (notes panel, exact-in-browser)**: the Shared notes section
-  renders note text with no link list and no link rows.
+- **Step 3 (About)** shows Notes without a link list or link rows.
 - **Step 4 (wire remove, exact)**: `{}` response, fresh read shows only
   `U_SPEC`. Falsify: the response carrying a list (the wire type changed —
   `UrlsRemoveResponse` must stay empty), or the read still listing the id

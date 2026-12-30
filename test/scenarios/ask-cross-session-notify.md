@@ -81,7 +81,7 @@ Object.defineProperty(document, "hasFocus", {value: () => false, configurable: t
   `result.data.entities` whose `value.ref` matches A. Check
   `value.state` for `awaiting` and `value.ask_pending` for true.
   Read `result.data.metadata.attentionSummary` in the manifest.
-- Expand **Live** and **Needs you** in the sidebar. Find A while
+- Select **All** and expand **Needs you** in Sessions. Find A while
   B stays open. The title prefix should show `needsYou + error`.
   With no errors, the favicon should have an amber dot. Inspect
   the decoded `link[rel="icon"]` URL for `#e0af68`.
@@ -94,7 +94,7 @@ Object.defineProperty(document, "hasFocus", {value: () => false, configurable: t
   `next="send_and_await_answer"`. Verify `awaitingAnswer: true`
   without a pending structured question. Expect another title
   count increment and a desktop request for C. The default
-  **Loud for** scope includes reply requests.
+  **Alert for** scope includes reply requests.
 
 A missing entry on the wire points to a different failure from
 a stale sidebar or a missing desktop request. Record the first
