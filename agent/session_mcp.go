@@ -44,7 +44,7 @@ const mcpOAuthDiscoveryTimeout = 30 * time.Second
 // finite timeout applies to metadata discovery; endpoint streams get a
 // Timeout-zero client from mcphttp.
 func (s *Session) mcpOAuthHTTPClient() *http.Client {
-	if client, ok := s.httpClient.(*http.Client); ok && client != nil {
+	if client := s.httpClient; client != nil {
 		copied := *client
 		copied.Timeout = mcpOAuthDiscoveryTimeout
 		return &copied

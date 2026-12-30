@@ -37,7 +37,7 @@ import (
 //     suite (session_config_test.go) and this target plateaus below 100% for that
 //     structural reason, not for want of seeds.
 //
-//   - FuzzStoolWebFetch drives webFetch (tool_web_fetch.go) through an INJECTED
+//   - FuzzStoolWebFetch drives the registered web_fetch handler through an injected
 //     http transport that serves fuzzed response bytes — status, content-type,
 //     body — with a fuzzer-derived fault schedule so the transport-error branch
 //     runs too. No real network or DNS is touched; disk writes are redirected into
@@ -45,12 +45,10 @@ import (
 //     result contract (an error returns a nil value, a success returns a
 //     well-formed result map carrying every documented key).
 //
-// The httpDoer seam webFetch resolves through (Session.webFetchClient) was added
-// to production solely to make this fuzzable; it is byte-identical for callers
-// (nil → http.DefaultClient) and every existing web_fetch test is unchanged. The
-// harness covers webFetch's happy path plus its read-body-error, content-
-// truncation, transport-fault, and cheap-model-error branches; the residual
-// uncovered lines are the os.MkdirAll/os.WriteFile error returns (webFetch writes
+// The handler reads Session.httpClient on each fetch, so the transport set
+// after registration handles every request. The harness covers success, read
+// failures, truncation, transport faults and auxiliary model errors. The
+// uncovered lines are the os.MkdirAll/os.WriteFile error returns (web_fetch writes
 // the cache via os.* directly, so faulting them would need an afero seam not worth
 // adding for three error-return lines) and the essentially-unreachable
 // NewRequest-error branch.
@@ -458,7 +456,7 @@ var stool_urls = []string{
 // stool_fakeTransport serves a fabricated http.Response built from fuzzed bytes.
 // It honors the RoundTripper contract: a non-nil response always carries a
 // non-nil Body, and the request Body (there is none for GET) is left untouched.
-// When bodyErr is set, the Body errors partway through Read so webFetch's
+// When bodyErr is set, the Body errors partway through Read so web_fetch's
 // read-body error branch runs.
 type stool_fakeTransport struct {
 	status      int
@@ -503,7 +501,7 @@ func (e *stool_errReader) Read(p []byte) (int, error) {
 	return n, io.ErrUnexpectedEOF
 }
 
-// FuzzStoolWebFetch fuzzes webFetch with an injected transport and fault schedule.
+// FuzzStoolWebFetch exercises web_fetch with an injected transport and fault schedule.
 func FuzzStoolWebFetch(f *testing.F) {
 	f.Add([]byte{})
 	f.Add([]byte{0, 0, 0, 0})
@@ -573,7 +571,11 @@ func FuzzStoolWebFetch(f *testing.F) {
 		rawURL := stool_urls[r.intn(len(stool_urls))]
 		question := r.str()
 
-		res, err := sess.webFetch(context.Background(), rawURL, question)
+		fetch := sess.reg.Get("web_fetch")
+		if fetch == nil {
+			t.Fatal("web_fetch missing from registry")
+		}
+		res, err := fetch.Exec(context.Background(), sess.env, map[string]any{"url": rawURL, "question": question})
 
 		// Clean result contract: exactly one of (error, value) is populated.
 		if err != nil {
