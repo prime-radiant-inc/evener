@@ -2069,9 +2069,11 @@ test("French Ctrl+, then tapping Shift keeps the recorded comma label and saves 
         expect(keysOf(box)).toEqual(["Ctrl", ","]);
         const picker = screen.getByRole<HTMLSelectElement>("combobox", { name: "Shortcut key" });
         expect(picker.selectedOptions[0]?.textContent).toBe(",");
+        expect(within(picker).getAllByRole("option", { name: "," })).toHaveLength(1);
         await user.click(screen.getByRole("button", { name: "Shift" }));
         expect(keysOf(box)).toEqual(["Ctrl", "Shift", ","]);
         expect(picker.selectedOptions[0]?.textContent).toBe(",");
+        expect(within(picker).getAllByRole("option", { name: "," })).toHaveLength(1);
         expect(within(picker).queryByRole("option", { name: "KeyM" })).toBeNull();
         await user.click(screen.getByRole("button", { name: "Save" }));
         await waitFor(() => expect(screen.queryByRole("textbox", { name: /Press the new shortcut/ })).toBeNull());
