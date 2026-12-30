@@ -906,9 +906,7 @@ function LiveConversationBody({
         } as CSSProperties
       }
     >
-      {(!isMobile || notesExpanded) && (
-        <TopNotesPanel sessionRef={ref} model={model} sourcePaneId={seat.viewFallbackId} />
-      )}
+      {notesExpanded && <TopNotesPanel sessionRef={ref} model={model} sourcePaneId={seat.viewFallbackId} />}
       {find.view && <FindBar view={find.view} />}
       {/* The held-steer ghosts' ONE live region, same rule as the ask
           dock's: outside the virtual list, live-gated per spec §1. */}

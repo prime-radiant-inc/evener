@@ -1,7 +1,4 @@
-/* Column layout for the pane body's content: the top-notes bar takes its
- * natural height and the transcript flexes to whatever remains, so the
- * notes bar and the transcript share the body's one scroll allocation
- * instead of stacking (nested overflow) inside it. */
+/* The optional notes editor shares the column with the flexible transcript. */
 .contentColumn {
   position: relative;
   display: flex;

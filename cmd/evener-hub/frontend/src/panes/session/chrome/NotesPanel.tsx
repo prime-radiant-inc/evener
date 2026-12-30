@@ -144,7 +144,7 @@ export function NotesPanelBody({ sessionRef, model, editorRef, compact }: NotesP
                 aria-label="Human note"
                 placeholder={compact ? "Share a note with the agent…" : "Make a note…"}
                 autoGrow
-                minLines={compact ? 3 : 4}
+                minLines={compact ? 2 : 4}
                 fill
               />
             </div>

@@ -8,6 +8,7 @@ import { activitySidebarStore } from "../../shell/activitybar/activitySidebarSto
 import { ClientProvider } from "../../shell/clientContext";
 import { presentedPanes, useWorkspaceStore, workspaceStore } from "../../shell/workspace";
 import { threadsStore } from "../../stores/threads";
+import { topNotesStore } from "../../stores/topNotes";
 import { transcriptDisplayStore } from "../../stores/transcriptDisplay";
 import { emptyStateReasons } from "../../widgets/emptystate/emptyStateTestUtils";
 import * as SessionChromeModule from "./chrome/SessionChrome";
@@ -57,17 +58,18 @@ async function flushUntil(done: () => boolean, maxTurns = 20): Promise<void> {
 
 const getMutationStorage = installSessionSuite();
 
-test("mounts TopNotesPanel at the top of the session content once hydrated", async () => {
+test("keeps notes out of the hydrated transcript unless explicitly opened", async () => {
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => Promise.resolve(readResponse("ref_notes_top")));
 
   renderFocusedSession(fake, "ref_notes_top");
 
-  await waitFor(() => expect(screen.getByTestId("top-notes-panel")).toBeTruthy());
-  // "Top" is DOM order, not just presence: the panel sits above the
-  // transcript area below it in the pane scaffold.
-  const below = screen.getByTestId("empty-state");
-  expect(screen.getByTestId("top-notes-panel").compareDocumentPosition(below)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  await screen.findByTestId("empty-state");
+  expect(screen.queryByTestId("top-notes-panel")).toBeNull();
+  act(() => topNotesStore.getState().setExpanded("ref_notes_top", true));
+  expect(screen.getByTestId("top-notes-panel")).toBeTruthy();
+  act(() => topNotesStore.getState().setExpanded("ref_notes_top", false));
+  expect(screen.queryByTestId("top-notes-panel")).toBeNull();
 });
 
 // A ref stays on "Loading transcript…" forever when thread/read simply never

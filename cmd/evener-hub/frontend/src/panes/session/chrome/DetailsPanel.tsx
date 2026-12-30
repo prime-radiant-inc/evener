@@ -75,7 +75,6 @@ export interface DetailsPanelBodyProps {
 
 const CLASS = {
   goalBody: requireClass(styles.goalBody, "detailspanel.module.css", "goalBody"),
-  goalField: requireClass(styles.goalField, "detailspanel.module.css", "goalField"),
   goalActions: requireClass(styles.goalActions, "detailspanel.module.css", "goalActions"),
   goalActionEnd: requireClass(styles.goalActionEnd, "detailspanel.module.css", "goalActionEnd"),
   launchTitle: requireClass(styles.launchTitle, "detailspanel.module.css", "launchTitle"),
@@ -233,13 +232,12 @@ function GoalSection({
         <SessionGoalHeader status={hasGoal ? goalStatus : ""} />
       )}
       <div ref={bodyRef} className={CLASS.goalBody} hidden={!editing && !hasGoal}>
-        <div className={CLASS.goalField} data-testid="session-details-goal" data-editing={editing ? "true" : undefined}>
+        <div data-testid="session-details-goal" data-editing={editing ? "true" : undefined}>
           <Textarea
             ref={textareaRef}
-            seamless
             fill
             autoGrow
-            minLines={1}
+            minLines={2}
             value={editing ? draft : objective}
             placeholder="Add a goal…"
             aria-label={hasGoal ? "Session goal" : "Add a session goal"}

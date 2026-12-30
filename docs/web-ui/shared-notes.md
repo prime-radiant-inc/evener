@@ -2,9 +2,9 @@
 
 The Notes panel contains your note and the agent's note.
 
-On mobile web, open **Overview → About** to read or edit shared notes.
+On desktop and mobile web, open **Overview → About** to read or edit shared notes.
 To open the Notes panel in the transcript, choose **Notes** from the
-command palette. The panel stays visible while you edit.
+command palette. The panel stays visible while you edit. Closing it removes it from the transcript.
 
 Both notes are whiteboards: short texts that keep their line breaks. When a
 note is saved, the server removes terminal control characters, turns `\r\n` and
@@ -12,7 +12,7 @@ note is saved, the server removes terminal control characters, turns `\r\n` and
 start and end, keeps at most one blank line in a row, and limits the note to
 1000 characters, without leaving a space or line break at the end. The web
 Notes panel and the phone's Notes & links sheet show the saved lines as
-written. The web's collapsed notes summary keeps the lines but clamps to three.
+written.
 Link labels are single-line, so their line breaks become spaces.
 
 The model sees both notes in its shared-notes context and in `notes_read`
