@@ -611,6 +611,9 @@ See [job control](../internals/job-control.md).
 
 S09's [session loop](../../agent/session_lifecycle.go) admits inputs and
 checks that an execution is still current before accepting its results.
+After each turn, S11 [chooses the next action](../../agent/internal/admission/drain.go).
+Claimed input takes priority over notifications and goal continuations.
+The loop owns queue claims and evaluates the goal when admission allows it.
 One [native run](../../agent/turn_run.go) coordinates [rounds](../../agent/turn_round.go)
 and [tool progress](../../agent/turn_tools.go) for one input. Its
 [round budget](../../agent/internal/turn/rounds.go) counts tool rounds, server

@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/goal"
@@ -286,131 +287,6 @@ const (
 
 func (k EntryKind) isContinuation() bool {
 	return k == EntryContinuation || k == EntryGoalContinuation
-}
-
-// drainInputs is the snapshot the drain loop feeds selectDrainNextAction after a
-// completed (non-error) turn: the kind of the turn that just ran, whether a goal
-// continuation is already deferred, the popped queued message
-// (its text plus image and selection counts), whether notification work is pending, and
-// whether the turn just rested SessionAwaiting (spec §5.3's drain-ladder gate).
-type drainInputs struct {
-	RanKind              EntryKind
-	HaveDeferredCont     bool
-	QueuedText           string
-	QueuedImages         int
-	QueuedFiles          int
-	QueuedSkills         int
-	QueuedCommands       int
-	NotificationsPending bool
-	Awaiting             bool
-	// AwaitingAnswer reports the communicate send_and_await_answer pause. It
-	// skips autonomous work (goal continuation, deferred continuation) but,
-	// unlike an ask pause, leaves external wakes and queued user work live: the
-	// session still needs to hear that the work it is waiting on finished.
-	AwaitingAnswer bool
-	// QueuedCarrier reports that the queued entry is the steering carrier
-	// claimSteeringCarrierInput synthesized for user steering the turn that
-	// just ran left undelivered -- a queue drained as steering after the
-	// turn's last model call was already in flight. It carries no content of
-	// its own and runs as queued input.
-	QueuedCarrier bool
-	// HookStoppedInput reports that a hook's continue:false ended the whole
-	// input, so no autonomous turn (goal continuation, deferred continuation)
-	// may run behind it.
-	HookStoppedInput bool
-	// SteeringParked reports that pending user steering is parked after a
-	// failed attempt (inbox.steeringParked): a carrier claim this ladder
-	// could not persist, most often. No autonomous turn runs behind it -- a
-	// notification or continuation would drain the steer under a turn id that
-	// is not the receipt's -- so the input settles and the next external wake
-	// carries the steer. User work (a queued message) still runs.
-	SteeringParked bool
-	// StartWaiting reports that an accepted turn/start is the next input to
-	// run. Only the serve loop claims a start, so this input ends and nothing
-	// autonomous runs ahead of it.
-	StartWaiting bool
-}
-
-// drainAction is the next action the drain loop takes after a completed turn.
-type drainAction int
-
-const (
-	// runQueued runs the popped queued user message -- or the steering carrier
-	// claimed in its place -- as the next turn.
-	runQueued drainAction = iota
-	// armGoalGate marks that the goal-continuation gate folds this turn and, with no
-	// notification pending, the resulting turn is the deferred continuation (if the
-	// fold arms one) or idle.
-	armGoalGate
-	// runNotification runs a pending notification turn next.
-	runNotification
-	// runDeferredContInline runs an already-deferred goal continuation inline.
-	runDeferredContInline
-	// goIdle ends the input: settle any turn-tail goal and emit SESSION_END.
-	goIdle
-)
-
-// selectDrainNextAction is the pure priority decision for the drain loop's tail.
-// The wrapper performs the pops and the goal-gate fold (side effects) and feeds
-// their results in; this function only decides. skipGoalGate reports whether the
-// wrapper should SKIP folding the goal gate this turn — true after a notification
-// turn (which must not advance or terminate the goal), while a continuation is
-// already deferred (one fold per turn), or while the turn that just ran rests
-// SessionAwaiting.
-//
-// Awaiting is checked first and overrides every other rung (spec §5.3's
-// drain-ladder gate): a turn that just posted a question holds its
-// notification and goal rungs — none of them may drive the model past the
-// unanswered questions — and only the queued-input rung stays live, because a
-// message the user queued mid-turn IS the reply (they are demonstrably present).
-//
-// The steering carrier is queued input for this purpose, awaiting or not: it
-// is the user speaking too, and a queued message would have carried the
-// steering itself (acceptUserInput drains it before the first model call), so
-// the carrier is only ever claimed when no queued message goes first. Ending
-// the input instead would report the session idle while the user's drained text
-// is still undispatched (issue #1308).
-//
-// Otherwise, priority: a queued user message (or the carrier), then a pending
-// notification, then the goal gate's deferred
-// continuation, then idle.
-// The goal gate always folds BEFORE the notification turn runs: the wrapper arms
-// on !skipGoalGate before acting on runNotification, so the fold stays ahead of
-// the notification interleave even though the notification is the turn that runs
-// next. armGoalGate is returned only when the gate is eligible AND no
-// notification preempts, so the resulting turn depends on the (side-effectful)
-// fold result.
-func selectDrainNextAction(in drainInputs) (action drainAction, skipGoalGate bool) {
-	skipGoalGate = in.RanKind == EntryNotification || in.HaveDeferredCont || in.Awaiting || in.AwaitingAnswer || in.SteeringParked
-	queued := strings.TrimSpace(in.QueuedText) != "" || in.QueuedImages > 0 || in.QueuedFiles > 0 || in.QueuedSkills > 0 || in.QueuedCommands > 0 || in.QueuedCarrier
-	if in.Awaiting {
-		if queued {
-			return runQueued, skipGoalGate
-		}
-		return goIdle, skipGoalGate
-	}
-	switch {
-	case queued:
-		return runQueued, skipGoalGate
-	case in.StartWaiting:
-		return goIdle, true
-	case in.HookStoppedInput:
-		// The hook stopped the input, not only its turn. Nothing autonomous runs
-		// behind it: a goal continuation would send the stopped prompt to the
-		// model without the hooks that stopped it, so the input ends here.
-		// Queued user work still runs (the case above).
-		return goIdle, true
-	case in.SteeringParked:
-		return goIdle, skipGoalGate
-	case in.RanKind != EntryNotification && in.NotificationsPending:
-		return runNotification, skipGoalGate
-	case !skipGoalGate:
-		return armGoalGate, skipGoalGate
-	case in.HaveDeferredCont && !in.AwaitingAnswer:
-		return runDeferredContInline, skipGoalGate
-	default:
-		return goIdle, skipGoalGate
-	}
 }
 
 // ProcessInput processes a single user input (with optional image attachments)
@@ -847,9 +723,8 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			return strings.Join(outputs, "\n"), err
 		}
 		s.completeExecution(schema.TurnCompleted)
-		// Drain the next action after a completed (non-error) turn. The pops and the
-		// goal-gate fold are side effects kept here; selectDrainNextAction is the pure
-		// priority decision over their results. Notification work is consulted only
+		// Admission chooses the next action after a completed turn. The queue
+		// claims and goal-gate fold stay here. Notification work is consulted only
 		// at its ladder rung and only for a non-notification, non-awaiting turn.
 		//
 		// awaiting reflects the ask_user boundary state the turn that just ran
@@ -906,7 +781,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// ends the input, or at a running turn's own boundary drain,
 		// which goes on and completes -- is one attempt per external
 		// wake, and this rung is not one. The selector sees the park too
-		// and takes goIdle ahead of the autonomous rungs.
+		// and takes admission.GoIdle ahead of the autonomous rungs.
 		//
 		// Nor is it claimed while an accepted start is next: that start opens
 		// its own turn, and the steering accepted after it rides in it. Only a
@@ -942,8 +817,8 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// asks, and the active goal stay intact for the user to resume.
 		hookStoppedInput := s.hookStoppedTheInput() || s.stopHookReplacedReplyNow() || s.batchHookStoppedTurnNow()
 		steeringParked := s.steeringParkedNow()
-		action, skipGoalGate := selectDrainNextAction(drainInputs{
-			RanKind:              ranKind,
+		action, skipGoalGate := admission.SelectDrainNextAction(admission.DrainInputs{
+			RanNotification:      ranKind == EntryNotification,
 			HaveDeferredCont:     haveDeferredCont,
 			QueuedText:           queued.Text,
 			QueuedImages:         len(queued.Images),
@@ -959,7 +834,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 			StartWaiting:         startWaiting,
 		})
 
-		if action == runQueued {
+		if action == admission.RunQueued {
 			next = queued.Text
 			nextImages = queued.Images
 			processCtx = s.claimedInputContext(processCtx, queued)
@@ -974,7 +849,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// for as long as the goal keeps this input going, and its wake may have
 		// been turned away already. A notification input passed it on itself. A
 		// hook that stopped this input does not hold it back either.
-		if ranKind != EntryNotification && action != runNotification && !awaiting && !steeringParked && s.delegateAttentionWakeOwed() {
+		if ranKind != EntryNotification && action != admission.RunNotification && !awaiting && !steeringParked && s.delegateAttentionWakeOwed() {
 			s.drivePendingDelegateAttention()
 		}
 
@@ -1019,7 +894,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// acceptNotificationInput when the EntryNotification turn runs. After a
 		// notification turn this rung is skipped (selector gate) because notification
 		// work may have been requeued.
-		if action == runNotification {
+		if action == admission.RunNotification {
 			next = ""
 			nextImages = nil
 			nextKind = EntryNotification

@@ -79,8 +79,9 @@ form questions the reply resolves.
 
 ### Wakes and resolution
 
-The [drain](../../agent/session_lifecycle.go) checks the two waits
-separately. A shell result, a delegate report, or a watch can start
+The [session loop](../../agent/session_lifecycle.go) passes both waits to
+[admission](../../agent/internal/admission/drain.go) when it chooses what runs
+next. A shell result, a delegate report, or a watch can start
 a notification turn during a free-form wait. The pause can remain
 set while the turn runs. A quiet end preserves it. A new accepted
 request replaces the paused turn ID. An accepted final reply can
@@ -670,6 +671,7 @@ credentials through sign-in so they stay out of transcript history.
 
 - `agent/session_tools_ask.go`: live question registration and publication.
 - `agent/internal/admission/pending_questions.go`: pending calls and the answer pause.
+- `agent/internal/admission/drain.go`: which work can run during each wait.
 - `agent/internal/admission/restore_questions.go`: transcript evidence for restored waits.
 - `agent/session_client_mutation_ask.go`: captures the live question at admission.
 - `agent/internal/admission/transform.go`: transfers that capture when queued input becomes steering.

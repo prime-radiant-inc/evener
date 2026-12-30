@@ -21,9 +21,8 @@ import (
 // that a delegate or a job finishing cannot silently resolve a question the
 // user is still reading. Queued input is not that: it is the user speaking, and
 // a user who types instead of answering has moved past the question. The drain
-// loop already agrees -- selectDrainNextAction runs queued input ahead of
-// everything else while awaiting -- so the only thing in the way is the kind
-// the wake arrives as.
+// loop already runs queued input ahead of everything else while awaiting,
+// so the only thing in the way is the kind the wake arrives as.
 
 func TestQueuedInputRunsWhileAQuestionIsPending(t *testing.T) {
 	t.Parallel()

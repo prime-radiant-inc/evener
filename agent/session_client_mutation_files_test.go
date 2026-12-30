@@ -535,28 +535,6 @@ func TestClientMutationFileOnlyQueuedInputRunsThroughProcessPendingUserInput(t *
 	}
 }
 
-// TestSelectDrainNextActionTreatsFileOnlyQueuedInputAsQueued pins the completed-
-// turn drain ladder: a popped entry whose only content is an attachment still
-// outranks a pending notification.
-func TestSelectDrainNextActionTreatsFileOnlyQueuedInputAsQueued(t *testing.T) {
-	t.Parallel()
-	action, _ := selectDrainNextAction(drainInputs{
-		RanKind:              EntryUserInput,
-		QueuedFiles:          1,
-		NotificationsPending: true,
-	})
-	if action != runQueued {
-		t.Fatalf("file-only queued input: action = %v, want runQueued", action)
-	}
-	action, _ = selectDrainNextAction(drainInputs{
-		RanKind:              EntryUserInput,
-		NotificationsPending: true,
-	})
-	if action != runNotification {
-		t.Fatalf("empty queued input: action = %v, want runNotification", action)
-	}
-}
-
 // TestTrySteerMessageUnlessSupersededAcceptsFileOnlySteering pins the steering
 // enqueue gate: a steer whose content is an attachment is not empty.
 func TestTrySteerMessageUnlessSupersededAcceptsFileOnlySteering(t *testing.T) {

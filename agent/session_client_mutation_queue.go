@@ -266,8 +266,8 @@ func (s *Session) hasPendingUserInputToRun() bool {
 //
 // A queued message enters as EntryUserInput, which is also what makes it
 // supersede an unanswered question: someone who types instead of answering has
-// moved past it. The drain loop already agrees -- selectDrainNextAction runs
-// queued input ahead of everything else while awaiting.
+// moved past it. The drain loop also runs queued input ahead of everything
+// else while awaiting.
 //
 // A queued message runs as its own turn. Pending steering has no turn of its
 // own to run: it runs as a synthetic queued entry with no content

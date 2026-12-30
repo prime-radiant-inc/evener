@@ -1616,54 +1616,6 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 	}
 }
 
-// TestSelectDrainNextAction pins the drain ladder. A queued entry runs whether
-// it carries text, images, skill selections, a command, or only the steering
-// carrier: popQueueHead has already claimed it durably, so a ladder that read
-// it as "nothing queued" would fall through to the goal gate or idle and strand
-// an entry no wake will ever run again. Queued work outranks a pending
-// notification and a deferred continuation, runs while awaiting, and still
-// runs behind parked steering. Without queued work, a notification runs unless
-// the turn that just ran was one, parked steering or an await goes idle, and
-// the goal gate arms only when nothing autonomous is skipped.
-func TestSelectDrainNextAction(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		in   drainInputs
-		want drainAction
-		skip bool
-	}{
-		{"text entry while awaiting runs", drainInputs{Awaiting: true, QueuedText: "reply"}, runQueued, true},
-		{"carrier while awaiting runs", drainInputs{Awaiting: true, QueuedCarrier: true}, runQueued, true},
-		{"nothing queued while awaiting goes idle", drainInputs{Awaiting: true}, goIdle, true},
-		{"notification does not run while awaiting", drainInputs{Awaiting: true, NotificationsPending: true}, goIdle, true},
-		{"image-only entry runs", drainInputs{QueuedImages: 1}, runQueued, false},
-		{"skill-only entry runs", drainInputs{QueuedSkills: 1}, runQueued, false},
-		{"skill-only entry runs while awaiting", drainInputs{Awaiting: true, QueuedSkills: 1}, runQueued, true},
-		{"skill-only entry outranks a notification", drainInputs{NotificationsPending: true, QueuedSkills: 2}, runQueued, false},
-		{"command-only entry runs", drainInputs{QueuedCommands: 1}, runQueued, false},
-		{"command-only entry runs while awaiting", drainInputs{Awaiting: true, QueuedCommands: 1}, runQueued, true},
-		{"command-only entry outranks a notification", drainInputs{NotificationsPending: true, QueuedCommands: 2}, runQueued, false},
-		{"command-only entry outranks a deferred continuation", drainInputs{HaveDeferredCont: true, QueuedCommands: 1}, runQueued, true},
-		{"carrier outranks a notification", drainInputs{NotificationsPending: true, QueuedCarrier: true}, runQueued, false},
-		{"parked steering with a notification goes idle", drainInputs{NotificationsPending: true, SteeringParked: true}, goIdle, true},
-		{"queued text runs behind parked steering", drainInputs{QueuedText: "queued", SteeringParked: true}, runQueued, true},
-		{"notification runs", drainInputs{NotificationsPending: true}, runNotification, false},
-		{"nothing pending arms the goal gate", drainInputs{}, armGoalGate, false},
-		{"deferred continuation runs after a notification turn", drainInputs{RanKind: EntryNotification, HaveDeferredCont: true}, runDeferredContInline, true},
-		{"notification turn with nothing deferred goes idle", drainInputs{RanKind: EntryNotification}, goIdle, true},
-		{"notification turn does not run another notification", drainInputs{RanKind: EntryNotification, NotificationsPending: true}, goIdle, true},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			got, skip := selectDrainNextAction(tc.in)
-			if got != tc.want || skip != tc.skip {
-				t.Fatalf("selectDrainNextAction(%+v) = (%v,%v), want (%v,%v)", tc.in, got, skip, tc.want, tc.skip)
-			}
-		})
-	}
-}
-
 // Close's environment-work join waits on exactly the admissions it can name:
 // ending one admission's handle twice must not let the join past another that
 // is still live. The seam runs on the joining goroutine just before it blocks,
