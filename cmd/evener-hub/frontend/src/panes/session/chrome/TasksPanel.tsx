@@ -75,6 +75,9 @@ import { PanelSection } from "./PanelSection";
 import styles from "./taskspanel.module.css";
 
 const CLASS = {
+  settledToggle: requireClass(styles.settledToggle, "taskspanel.module.css", "settledToggle"),
+  promptToggle: requireClass(styles.promptToggle, "taskspanel.module.css", "promptToggle"),
+  taskToggle: requireClass(styles.taskToggle, "taskspanel.module.css", "taskToggle"),
   state: requireClass(styles.state, "taskspanel.module.css", "state"),
   bodyHead: requireClass(styles.bodyHead, "taskspanel.module.css", "bodyHead"),
   count: requireClass(styles.count, "taskspanel.module.css", "count"),
@@ -188,6 +191,7 @@ function TaskPromptDisclosure({ task, sessionRef }: { task: TaskRow; sessionRef:
       id={id}
       variant="quiet"
       data-testid="task-prompt"
+      summaryClassName={CLASS.promptToggle}
       summary={
         <span className={CLASS.promptSummary} data-testid="task-prompt-summary">
           <span className={CLASS.promptLabel}>Prompt</span>
@@ -282,7 +286,7 @@ function TaskRowView({ task, sessionRef, settled = false, now }: TaskRowViewProp
     // the full row width - this <li> exists only to keep the <ul>'s
     // children real <li>s, the list semantics screen readers rely on.
     <li data-testid="task-row" data-activity-anchor={taskDisclosureId(sessionRef, task.id)}>
-      <Disclosure id={taskDisclosureId(sessionRef, task.id)} summary={summary}>
+      <Disclosure id={taskDisclosureId(sessionRef, task.id)} summary={summary} summaryClassName={CLASS.taskToggle}>
         <TaskExpandedBody task={task} sessionRef={sessionRef} />
       </Disclosure>
     </li>
@@ -311,6 +315,7 @@ function LiveGroup({
         </>
       }
       headingAs="h4"
+      data-task-group=""
       data-testid="task-group-live"
       data-status={status}
     >
@@ -342,6 +347,7 @@ function TaskListGroups({ rows, sessionRef }: { rows: TaskRow[]; sessionRef: str
                 </span>
               }
               variant="quiet"
+              summaryClassName={CLASS.settledToggle}
               data-testid="task-settled-group"
             >
               <ul className={CLASS.list}>

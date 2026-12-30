@@ -188,6 +188,20 @@
 .watchSummary {
   padding: 0;
 }
+details[open] > .watchSummary:not(:hover) {
+  background: transparent;
+  color: var(--accent-ink);
+}
+.watchSummary [data-watch-row] {
+  padding: 7px var(--space-1);
+  align-items: start;
+}
+.watchSummary [data-watch-name] {
+  display: block;
+  font-weight: var(--font-weight-medium);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 
 /* The job row's label wraps up to two lines: the intent is the row's
  * identity, and a clamp keeps a long one from stretching the tab. The

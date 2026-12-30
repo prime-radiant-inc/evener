@@ -271,3 +271,65 @@
 .note[data-latest="true"]::before {
   border-color: var(--alive);
 }
+
+/* Compact disclosure slots belong to the task, including when the row has
+ * neither an elapsed time nor a known lifecycle state. */
+.compact { min-width: 0; }
+.compact .summaryLine {
+  align-items: baseline;
+}
+.compact .description,
+.compact .promptPreview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-height: 1.45;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.compact details[open] > .taskToggle .description {
+  -webkit-line-clamp: unset;
+}
+.compact [data-task-group] {
+  padding: 5px 0 0;
+  margin: 0;
+  border: 0;
+  gap: 3px;
+}
+.compact [data-task-group] h4 {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: var(--font-weight-semibold);
+  font-size: var(--font-size-ui);
+  color: var(--ink-hi);
+}
+.compact [data-task-group][data-status=in_progress] h4 { color: var(--accent-ink); }
+.compact details > :is(.settledToggle, .taskToggle, .promptToggle) {
+  padding-inline: var(--space-1);
+}
+.compact details[open] > .taskToggle:not(:hover) {
+  background: transparent;
+  color: var(--accent-ink);
+}
+.compact .expandedBody {
+  gap: 6px;
+  margin: 4px 4px 10px;
+  overflow-wrap: anywhere;
+}
+.compact .promptBody {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.compact .latest {
+  font-style: normal;
+  line-height: 1.45;
+}
+.compact details[open] > .promptToggle .promptPreview { display: none; }
+.compact details[open] > .promptToggle .promptLabel {
+  color: var(--accent-ink);
+  font-weight: var(--font-weight-medium);
+}
+.compact .promptBody p { margin-block: 0; }
+.compact .promptBody p + p { margin-block-start: 5px; }

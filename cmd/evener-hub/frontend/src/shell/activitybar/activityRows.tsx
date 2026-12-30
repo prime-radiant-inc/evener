@@ -239,6 +239,7 @@ export function WatchRow({ row, now, viewing }: { row: ActivityWatchRow; now: nu
         summary={
           <ListRow
             variant="plain"
+            data-watch-row=""
             leading={<WatchGlyph className={CLASS.watchGlyph} testId={`sidebar-watch-${watch.watch.id}`} />}
             label={
               <span data-watch-name="" title={watchName(watch)}>

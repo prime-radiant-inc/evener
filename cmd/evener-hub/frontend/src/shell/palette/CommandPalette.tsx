@@ -1613,7 +1613,9 @@ function buildView(args: {
     };
     if (localFirst) pushLocal();
     if (grouped.live.length) {
-      entries.push({ type: "header", section: "live", label: "Live" });
+      // A title hit can be the reader's own session, even alongside a local transcript hit.
+      const other = localFirst && grouped.live.every(({ result }) => result.ref !== ctx.sessionRef);
+      entries.push({ type: "header", section: "live", label: other ? "Other sessions · Live" : "Live sessions" });
       for (const row of grouped.live) {
         const snippet = snippets.get(row.result.ref);
         push(row.nested ? { kind: "past", row, snippet } : { kind: "live", row, snippet });

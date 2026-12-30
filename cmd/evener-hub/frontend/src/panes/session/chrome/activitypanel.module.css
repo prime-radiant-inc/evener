@@ -81,3 +81,16 @@
   color: var(--ink-low);
   overflow-wrap: anywhere;
 }
+
+.detailStrip[data-under-summary] {
+  padding: 0 6px 10px 26px;
+  border: 0;
+  margin: 0;
+  gap: 6px;
+  background: transparent;
+}
+.detailStrip[data-under-summary] .watchFacts {
+  overflow-wrap: anywhere;
+  color: var(--ink-hi);
+  line-height: 1.5;
+}

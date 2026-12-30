@@ -229,7 +229,7 @@ export function ActivityWatchDetail({
     sessionTitle(recipientName, navigationName, notifiedDelegateName, viewingDelegateName) ||
     watch.receiverRef;
   return (
-    <div className={CLASS.detailStrip}>
+    <div className={CLASS.detailStrip} data-under-summary={underSummary || undefined}>
       {note && !underSummary ? (
         <p className={CLASS.watchNote} data-testid="watch-note">
           {note}
