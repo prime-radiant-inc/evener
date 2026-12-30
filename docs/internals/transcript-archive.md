@@ -207,6 +207,11 @@ record normally. The sweep removes either representation without decoding it.
 The deletion marker fences late writers with `schema.ErrSessionDeleted`.
 Cleanup checks inactive stage identities and leaves a busy stage to its owner.
 
+If project deletion skips a child because its history lock cannot be opened,
+the hub keeps its ACP parent and delegate journal for the next attempt. The
+journal can be the only record of a child that crashed before writing its own
+metadata. Deletion still proceeds for independent sessions.
+
 ## Independent fixture
 
 `agent/transcript/testdata/archive_frames.archive` freezes this encoding. It

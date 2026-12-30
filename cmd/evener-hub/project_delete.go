@@ -28,6 +28,8 @@ import (
 
 type projectDeleteSkip = appwire.ProjectDeleteSkip
 
+const childNotRemoved = "a child target was not removed"
+
 func (s *WebServer) projectDeleteResult(ctx context.Context, deleted []string, skipped []projectDeleteSkip, changed bool, project string) (appwire.ProjectDeleteResponse, error) {
 	navigation := s.emptyNavigationMutation()
 	if changed {
@@ -284,6 +286,9 @@ resolve:
 			releaseOwnership()
 		}
 	}()
+	if len(skipped) > 0 && len(ownedTargets) > 0 {
+		ownedTargets, skipped = deferSkippedChildOwners(entries, ownedTargets, skipped)
+	}
 	if err := ctx.Err(); err != nil {
 		return appwire.ProjectDeleteResponse{}, err
 	}
@@ -370,10 +375,34 @@ func projectDeleteEntries(ctx context.Context, all []hubcore.PastEntry, inProjec
 				continue
 			}
 			seen[childID] = true
-			entries = append(entries, hubcore.NewPastEntryFromMeta(schema.SessionMeta{ID: childID}, entry.StateDir))
+			child := schema.SessionMeta{ID: childID, ParentSessionID: row.ID}
+			entries = append(entries, hubcore.NewPastEntryFromMeta(child, entry.StateDir))
 		}
 	}
 	return entries, nil
+}
+
+// A skipped child never reaches cleanup. Keep its ACP owners out of the
+// deletion fence too: their journals may be the only way to find it on retry.
+func deferSkippedChildOwners(entries []hubcore.PastEntry, owned []hubcore.DeletionTarget, skipped []projectDeleteSkip) ([]hubcore.DeletionTarget, []projectDeleteSkip) {
+	metas := make(map[string]schema.SessionMeta, len(entries))
+	for _, entry := range entries {
+		row := entry.Row()
+		metas[row.ID] = row.Meta()
+	}
+	blocked := make(map[string]bool)
+	for _, skip := range skipped {
+		blockDeletionAncestors(metas, hubcore.DeletionRecord{}, skip.ID, blocked)
+	}
+	ready := owned[:0]
+	for _, target := range owned {
+		if blocked[target.ThreadID] {
+			skipped = append(skipped, projectDeleteSkip{ID: target.ThreadID, Reason: childNotRemoved})
+			continue
+		}
+		ready = append(ready, target)
+	}
+	return ready, skipped
 }
 
 // remoteProjectHosts names the hosts whose threads carry this project's
@@ -776,7 +805,7 @@ func (s *WebServer) cleanupProjectDeletion(
 	blocked := make(map[string]bool)
 	for _, target := range order {
 		if blocked[target.ThreadID] {
-			result.Skipped = append(result.Skipped, projectDeleteSkip{ID: target.ThreadID, Reason: "a child target was not removed"})
+			result.Skipped = append(result.Skipped, projectDeleteSkip{ID: target.ThreadID, Reason: childNotRemoved})
 			continue
 		}
 		stateDir := s.projectDeletionStateDir(target.StateProjectID, record.ProjectID, target.ThreadID, stateDirs)
