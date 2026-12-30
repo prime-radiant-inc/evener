@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"reflect"
 
-	"primeradiant.com/evener/agent/execenv"
 	"slices"
 	"testing"
+
+	"primeradiant.com/evener/agent/execenv"
 
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
