@@ -229,7 +229,7 @@ func TestRetirementNonBlockingJournalPendingBoundedRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	torn := append(complete, `{"kind":"job_notification_delivered","job_id":"job-bounded","terminal_generation":"gen-bounded"`...)
+	torn := slices.Concat(complete, []byte(`{"kind":"job_notification_delivered","job_id":"job-bounded","terminal_generation":"gen-bounded"`))
 	if err := os.WriteFile(path, torn, 0o644); err != nil {
 		t.Fatal(err)
 	}
