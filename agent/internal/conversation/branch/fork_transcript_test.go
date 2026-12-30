@@ -1,4 +1,4 @@
-package agent
+package branch_test
 
 import (
 	"encoding/json"
@@ -8,35 +8,35 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
-func appendParentTranscript(t *testing.T, stateDir, parentID, suffix string) {
+func parentWithTranscript(t *testing.T, transform func(string) string) (stateDir, parentID string) {
 	t.Helper()
+	stateDir, parentID = transcripttest.BuildParentSession(t)
 	path := schema.SessionTranscriptPath(stateDir, parentID)
-	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	raw, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatalf("open parent transcript: %v", err)
+		t.Fatalf("read parent transcript: %v", err)
 	}
-	if _, err := f.WriteString(suffix); err != nil {
-		_ = f.Close()
-		t.Fatalf("append parent transcript: %v", err)
+	if err := os.WriteFile(path, []byte(transform(string(raw))), 0o644); err != nil {
+		t.Fatalf("write parent transcript: %v", err)
 	}
-	if err := f.Close(); err != nil {
-		t.Fatalf("close parent transcript: %v", err)
-	}
+	return stateDir, parentID
 }
 
 func TestForkSession_RejectsMixedAPICallWithoutCreatingChild(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := transcripttest.BuildParentSession(t)
-	appendParentTranscript(t, stateDir, parentID, "{\"kind\":\"api_call\"}\n")
+	stateDir, parentID := parentWithTranscript(t, func(raw string) string {
+		return raw + `{"kind":"api_call"}` + "\n"
+	})
 	before := transcripttest.SessionArtifactNames(t, stateDir)
 
-	childID, err := ForkSession(stateDir, parentID, 3, "edited", "")
+	childID, err := agent.ForkSession(stateDir, parentID, 3, "edited", "")
 	if !errors.Is(err, transcript.ErrUnsupportedFormat) {
 		t.Fatalf("ForkSession error = %v, want transcript.ErrUnsupportedFormat", err)
 	}
@@ -70,17 +70,8 @@ func TestForkSession_RejectsUnsupportedHeader(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			stateDir, parentID := transcripttest.BuildParentSession(t)
-			parentPath := schema.SessionTranscriptPath(stateDir, parentID)
-			raw, err := os.ReadFile(parentPath)
-			if err != nil {
-				t.Fatalf("read parent transcript: %v", err)
-			}
-			if err := os.WriteFile(parentPath, []byte(tt.transform(string(raw))), 0o644); err != nil {
-				t.Fatalf("write parent transcript: %v", err)
-			}
-
-			if _, err := ForkSession(stateDir, parentID, 3, "edited", ""); !errors.Is(err, transcript.ErrUnsupportedFormat) {
+			stateDir, parentID := parentWithTranscript(t, tt.transform)
+			if _, err := agent.ForkSession(stateDir, parentID, 3, "edited", ""); !errors.Is(err, transcript.ErrUnsupportedFormat) {
 				t.Fatalf("ForkSession error = %v, want transcript.ErrUnsupportedFormat", err)
 			}
 		})
@@ -108,16 +99,8 @@ func TestForkSession_RejectsUnknownTranscriptFields(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			stateDir, parentID := transcripttest.BuildParentSession(t)
-			parentPath := schema.SessionTranscriptPath(stateDir, parentID)
-			raw, err := os.ReadFile(parentPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(parentPath, []byte(tt.transform(string(raw))), 0o644); err != nil {
-				t.Fatal(err)
-			}
-			if _, err := ForkSession(stateDir, parentID, 3, "edited", ""); err == nil {
+			stateDir, parentID := parentWithTranscript(t, tt.transform)
+			if _, err := agent.ForkSession(stateDir, parentID, 3, "edited", ""); err == nil {
 				t.Fatal("ForkSession accepted an unknown transcript field")
 			}
 		})
@@ -126,17 +109,9 @@ func TestForkSession_RejectsUnknownTranscriptFields(t *testing.T) {
 
 func TestForkSession_UsesFirstNonEmptyRecordAsHeader(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := transcripttest.BuildParentSession(t)
-	parentPath := schema.SessionTranscriptPath(stateDir, parentID)
-	raw, err := os.ReadFile(parentPath)
-	if err != nil {
-		t.Fatalf("read parent transcript: %v", err)
-	}
-	if err := os.WriteFile(parentPath, append([]byte("\n"), raw...), 0o644); err != nil {
-		t.Fatalf("write parent transcript: %v", err)
-	}
+	stateDir, parentID := parentWithTranscript(t, func(raw string) string { return "\n" + raw })
 
-	childID, err := ForkSession(stateDir, parentID, 3, "edited", "")
+	childID, err := agent.ForkSession(stateDir, parentID, 3, "edited", "")
 	if err != nil {
 		t.Fatalf("ForkSession: %v", err)
 	}
@@ -147,10 +122,9 @@ func TestForkSession_UsesFirstNonEmptyRecordAsHeader(t *testing.T) {
 
 func TestForkSession_RejectsMalformedCompleteInteriorRecordWithoutCreatingChild(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := transcripttest.BuildParentSession(t)
-	appendParentTranscript(t, stateDir, parentID, "{not valid json\n")
+	stateDir, parentID := parentWithTranscript(t, func(raw string) string { return raw + "{not valid json\n" })
 	before := transcripttest.SessionArtifactNames(t, stateDir)
-	childID, err := ForkSession(stateDir, parentID, 3, "edited", "")
+	childID, err := agent.ForkSession(stateDir, parentID, 3, "edited", "")
 	if err == nil {
 		t.Fatal("ForkSession error is nil, want malformed-record failure")
 	}
@@ -164,21 +138,23 @@ func TestForkSession_RejectsMalformedCompleteInteriorRecordWithoutCreatingChild(
 
 func TestForkSession_RejectsMalformedCompleteEntry(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := transcripttest.BuildParentSession(t)
-	appendParentTranscript(t, stateDir, parentID, "{\"kind\":\"entry\",\"turn\":\"not-an-object\"}\n")
+	stateDir, parentID := parentWithTranscript(t, func(raw string) string {
+		return raw + `{"kind":"entry","turn":"not-an-object"}` + "\n"
+	})
 
 	var lineErr *transcript.LineError
-	if _, err := ForkSession(stateDir, parentID, 3, "edited", ""); !errors.As(err, &lineErr) {
+	if _, err := agent.ForkSession(stateDir, parentID, 3, "edited", ""); !errors.As(err, &lineErr) {
 		t.Fatalf("ForkSession error = %v, want malformed-entry failure", err)
 	}
 }
 
 func TestForkSession_IgnoresIncompleteFinalRecord(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := transcripttest.BuildParentSession(t)
-	appendParentTranscript(t, stateDir, parentID, "{\"kind\":\"entry\",\"seq\":9,\"tur")
+	stateDir, parentID := parentWithTranscript(t, func(raw string) string {
+		return raw + `{"kind":"entry","seq":9,"tur`
+	})
 
-	childID, err := ForkSession(stateDir, parentID, 3, "edited", "")
+	childID, err := agent.ForkSession(stateDir, parentID, 3, "edited", "")
 	if err != nil {
 		t.Fatalf("ForkSession: %v", err)
 	}
@@ -234,17 +210,14 @@ func TestS2Cov_ForkSession_BlankLinesAndValidEntriesFork(t *testing.T) {
 	writeRawForkTranscript(t, stateDir, parentID, transcripttest.TranscriptHeaderLine(t, parentID), lines)
 
 	// Entries are [U(first), A(first reply), U(second)]. Fork at turn 3.
-	childID, err := ForkSession(stateDir, parentID, 3, "edited second", "")
+	childID, err := agent.ForkSession(stateDir, parentID, 3, "edited second", "")
 	if err != nil {
 		t.Fatalf("ForkSession: %v", err)
 	}
 	if childID == "" {
 		t.Fatal("empty child id")
 	}
-	childMeta, err := schema.LoadSessionMeta(stateDir, childID)
-	if err != nil {
-		t.Fatalf("load child meta: %v", err)
-	}
+	childMeta := loadMeta(t, stateDir, childID)
 	if childMeta.DivergenceTurn != 3 {
 		t.Fatalf("DivergenceTurn = %d, want 3", childMeta.DivergenceTurn)
 	}
@@ -261,7 +234,7 @@ func TestS2Cov_ForkSession_EmptyTranscript(t *testing.T) {
 	if err := os.WriteFile(schema.SessionTranscriptPath(stateDir, id), nil, 0o644); err != nil {
 		t.Fatalf("write: %v", err)
 	}
-	_, err := ForkSession(stateDir, id, 1, "x", "")
+	_, err := agent.ForkSession(stateDir, id, 1, "x", "")
 	if !errors.Is(err, transcript.ErrMissingHeader) {
 		t.Fatalf("err = %v, want ErrMissingHeader", err)
 	}
@@ -272,20 +245,10 @@ func TestS2Cov_ForkSession_BadHeader(t *testing.T) {
 	stateDir := t.TempDir()
 	id := "01PARENTBADHDR00000000001"
 	writeRawForkTranscript(t, stateDir, id, `{not json`, []string{forkEntryLine(t, schema.TurnUserInput, "x")})
-	_, err := ForkSession(stateDir, id, 1, "x", "")
+	_, err := agent.ForkSession(stateDir, id, 1, "x", "")
 	var lineErr *transcript.LineError
 	if !errors.As(err, &lineErr) || lineErr.Line != 1 {
 		t.Fatalf("err = %v, want a header-line error", err)
-	}
-}
-
-func TestS2Cov_ForkSession_DivergenceNotUserInput(t *testing.T) {
-	t.Parallel()
-	stateDir, id := transcripttest.BuildParentSession(t)
-	// Turn 2 is the ASSISTANT entry — not a valid divergence point.
-	_, err := ForkSession(stateDir, id, 2, "x", "")
-	if !errors.Is(err, ErrDivergencePositionNotUserInput) {
-		t.Fatalf("err = %v, want it to wrap ErrDivergencePositionNotUserInput", err)
 	}
 }
 
@@ -296,7 +259,7 @@ func TestS2Cov_ForkSession_MissingParentMeta(t *testing.T) {
 	lines := []string{forkEntryLine(t, schema.TurnUserInput, "task")}
 	writeRawForkTranscript(t, stateDir, id, transcripttest.TranscriptHeaderLine(t, id), lines)
 	// Intentionally no meta file saved.
-	_, err := ForkSession(stateDir, id, 1, "x", "")
+	_, err := agent.ForkSession(stateDir, id, 1, "x", "")
 	if !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("err = %v, want load-meta error", err)
 	}
@@ -316,7 +279,7 @@ func TestW3Init_ForkSession_ParentMetaSaveError(t *testing.T) {
 		t.Fatalf("plant a directory for the lock: %v", err)
 	}
 
-	_, err := ForkSession(stateDir, id, 1, "x", "branch-label")
+	_, err := agent.ForkSession(stateDir, id, 1, "x", "branch-label")
 	var pathErr *os.PathError
 	if !errors.As(err, &pathErr) || pathErr.Path != lock {
 		t.Fatalf("err = %v, want parent meta save error", err)

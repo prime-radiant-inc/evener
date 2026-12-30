@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -9,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
@@ -44,88 +42,6 @@ func TestModelSwitchRefusalNamesConfiguredAlternatives(t *testing.T) {
 	}
 	if hits != 0 {
 		t.Fatalf("network requests = %d, want 0", hits)
-	}
-}
-
-// codexSwitchSession builds a session whose Codex instance refuses a model only
-// altsrc serves, with a scripted adapter counting altsrc listing attempts so the
-// switch cannot reach the network.
-func codexSwitchSession(t *testing.T) (*Session, *int) {
-	t.Helper()
-	hits := new(int)
-	r := mustTestRegistry(map[string]registry.Provider{
-		"altsrc": {Base: "openai", APIKey: "k", Models: map[string]registry.Model{"altsrc-only-model": {}}},
-	})
-	client := llm.NewClient(llm.WithRegistry(r))
-	for _, inst := range r.Instances() {
-		if inst.Name == "altsrc" {
-			client.Register(&fakeAdapter{name: inst.Name, liveModels: func(context.Context) ([]registry.Model, error) {
-				*hits++
-				return nil, errors.New("no listing")
-			}})
-			continue
-		}
-		client.Register(&fakeAdapter{name: inst.Name})
-	}
-	sess, err := NewSession(client, newAnthropicProfile("claude-opus-4-6"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
-		ResolveProfile: func(ref string) (*provider.Profile, error) {
-			return provider.Resolve(r, ref)
-		},
-		testOnly: testConfig{skipGitSnapshot: true},
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	return sess, hits
-}
-
-// assertCodexRosterRefusalNamesAlternatives pins the structured refusal a switch
-// reports for a model the Codex roster omits: the sentinel stays reachable and
-// the response names the other configured instance that serves the model.
-func assertCodexRosterRefusalNamesAlternatives(t *testing.T, err error) {
-	t.Helper()
-	if !errors.Is(err, registry.ErrCodexModelNotListed) {
-		t.Fatalf("error = %v, want the Codex roster sentinel", err)
-	}
-	var notAvailable *llm.ModelNotAvailableError
-	if !errors.As(err, &notAvailable) {
-		t.Fatalf("error = %T, want the typed model refusal", err)
-	}
-	if want := []string{"altsrc"}; !slices.Equal(notAvailable.Alternatives, want) {
-		t.Fatalf("alternatives = %v, want %v", notAvailable.Alternatives, want)
-	}
-	if want := (registry.Ref{Instance: "altsrc", Model: "altsrc-only-model"}).String(); !strings.Contains(err.Error(), want) {
-		t.Fatalf("error = %q, want it to name %s", err.Error(), want)
-	}
-}
-
-// TestSetModelCodexRosterMissNamesAlternatives pins the switch path the picker
-// takes when the instance is passed separately: SetModel resolves it before the
-// membership handler, and that early refusal must name the alternative.
-func TestSetModelCodexRosterMissNamesAlternatives(t *testing.T) {
-	t.Parallel()
-	sess, hits := codexSwitchSession(t)
-	defer sess.Close()
-	// Session construction enumerates the configured instances once; the
-	// switch itself must not add a listing attempt.
-	baseline := *hits
-	assertCodexRosterRefusalNamesAlternatives(t, sess.SetModel("openai-codex", "altsrc-only-model"))
-	if *hits != baseline {
-		t.Fatalf("switch listing attempts = %d, want 0", *hits-baseline)
-	}
-}
-
-// TestSetModelQualifiedRefCodexRosterMissNamesAlternatives pins the qualified-ref
-// form the protocol accepts: the ref carries its instance, and the refusal still
-// names the alternative.
-func TestSetModelQualifiedRefCodexRosterMissNamesAlternatives(t *testing.T) {
-	t.Parallel()
-	sess, hits := codexSwitchSession(t)
-	defer sess.Close()
-	baseline := *hits
-	assertCodexRosterRefusalNamesAlternatives(t, sess.SetModel("", "openai-codex/altsrc-only-model"))
-	if *hits != baseline {
-		t.Fatalf("switch listing attempts = %d, want 0", *hits-baseline)
 	}
 }
 

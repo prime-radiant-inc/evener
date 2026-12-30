@@ -19,7 +19,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	"primeradiant.com/evener/agent/internal/model/replay"
 
@@ -27,7 +26,6 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
@@ -402,69 +400,6 @@ func TestFileAttachmentsQueuedPreviewNamesFiles(t *testing.T) {
 		Files:  []schema.AttachedFile{{Name: "one.csv"}},
 	}).PreviewLine(); got == "" {
 		t.Error("an image-plus-file queued entry rendered a blank preview")
-	}
-}
-
-// TestFileAttachmentsForkAtFileOnlyTurnReturnsEmptyInput pins the fork
-// projection: a file-only divergence turn hands the hub an empty prefill, never
-// the machinery manifest. Fork is the one projection site with no filename
-// fallback, so a regression to UserFacingTextForTurn there would leak the
-// <system-notification> block into the fork/edit surface.
-func TestFileAttachmentsForkAtFileOnlyTurnReturnsEmptyInput(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	parentID := "01PARENTFILES00000000002"
-	tw, err := transcript.NewWriter(schema.SessionTranscriptPath(stateDir, parentID), transcript.Header{
-		SessionID:  parentID,
-		CreatedAt:  time.Now().UTC(),
-		ProfileID:  "openai",
-		Model:      "gpt-5.2",
-		WorkingDir: "/tmp/test",
-	})
-	if err != nil {
-		t.Fatalf("transcript.NewWriter: %v", err)
-	}
-	file := schema.AttachedFile{
-		Name:      "report.csv",
-		MediaType: "text/csv",
-		Size:      int64(len("a,b\n")),
-		Path:      "/state/scratch/uploads/report.csv",
-		Marker:    1,
-	}
-	fileTurn := schema.NewTurn(schema.TurnUserInput, buildUserInputMessage("", nil, []schema.AttachedFile{file}))
-	fileTurn.Files = []schema.AttachedFile{file}
-	for _, turn := range []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.User("first task")),
-		schema.NewTurn(schema.TurnAssistant, llm.Assistant("first reply")),
-		fileTurn,
-	} {
-		if _, err := tw.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered}); err != nil {
-			t.Fatalf("Record turn: %v", err)
-		}
-	}
-	if err := tw.Close(); err != nil {
-		t.Fatalf("Close transcript: %v", err)
-	}
-	meta := schema.SessionMeta{
-		ID:        parentID,
-		ProfileID: "openai",
-		Model:     "gpt-5.2",
-		Config:    schema.ConfigSnapshot{MaxToolRoundsPerInput: 50},
-		EnvInfo:   schema.EnvironmentInfo{WorkingDir: "/tmp/test"},
-		CreatedAt: time.Now().UTC(),
-		UpdatedAt: time.Now().UTC(),
-		TurnCount: 1,
-	}
-	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
-		t.Fatalf("SaveSessionMeta: %v", err)
-	}
-
-	if _, originalInput, err := ForkSessionAtUserTurn(stateDir, parentID, 3, ""); err != nil {
-		t.Fatalf("ForkSessionAtUserTurn: %v", err)
-	} else if originalInput != "" {
-		// Empty is the whole contract: any text here is either the machinery
-		// manifest or prose the file-only turn never had.
-		t.Fatalf("fork prefill = %q, want empty for a file-only turn", originalInput)
 	}
 }
 

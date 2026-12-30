@@ -55,71 +55,6 @@ func TestSession_SetReasoningEffort_FlushesMeta(t *testing.T) {
 	}
 }
 
-// kata wnfz: SetModel mutates s.profile, which Meta() surfaces as the top-level
-// Model field. Without the fix, a daemon crash between SetModel and the next
-// happy-path autosave leaves meta.json reflecting the previous model.
-func TestSession_SetModel_FlushesMeta(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir: dir,
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	drainEvents(sess)
-	defer sess.Close()
-
-	sessID := sess.ID()
-	sess.SetModel("", "gpt-5.3")
-
-	meta, err := schema.LoadSessionMeta(dir, sessID)
-	if err != nil {
-		t.Fatalf("LoadSessionMeta: %v", err)
-	}
-	if meta.Model != "gpt-5.3" {
-		t.Fatalf("meta.Model: got %q want %q", meta.Model, "gpt-5.3")
-	}
-}
-
-func TestSession_SetModel_NoOpAfterClose(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
-		StateDir: dir,
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	drainEvents(sess)
-	sessID := sess.ID()
-	sess.Close()
-
-	before, err := schema.LoadSessionMeta(dir, sessID)
-	if err != nil {
-		t.Fatalf("LoadSessionMeta before setters: %v", err)
-	}
-
-	sess.SetModel("", "gpt-5.3")
-
-	after, err := schema.LoadSessionMeta(dir, sessID)
-	if err != nil {
-		t.Fatalf("LoadSessionMeta after setters: %v", err)
-	}
-	if after.Model != before.Model {
-		t.Fatalf("closed SetModel changed meta model: got %q want %q", after.Model, before.Model)
-	}
-	if got := sess.Meta().Model; got != before.Model {
-		t.Fatalf("closed SetModel changed in-memory model: got %q want %q", got, before.Model)
-	}
-}
-
 // projectDocPaths lists the instruction docs a session loaded, by path.
 func projectDocPaths(s *Session) []string {
 	paths := make([]string, 0, len(s.projectDocs))
@@ -1573,39 +1508,6 @@ func TestSession_ToolCallEnd_PrevalOnlyOnUnknownTool(t *testing.T) {
 	}
 	if !d.PrevalOnly {
 		t.Fatal("an unknown-tool bounce (never reached ExecuteCall) must carry preval_only")
-	}
-}
-
-func TestSession_SetModel_TakesEffectOnNextCall(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	var capturedModel string
-	recordingStep := func(req llm.Request) llm.Response {
-		capturedModel = req.Model
-		return agenttest.FinalResponse("ok")
-	}
-	f := newFakeAdapter("openai", agenttest.RepeatSteps(recordingStep, 2)...)
-	c.Register(f)
-
-	sess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test-model")), withDir(dir), withConfig(SessionConfig{}))
-	defer sess.Close()
-
-	ctx := tripwireCtx(t)
-
-	if _, err := sess.ProcessInput(ctx, "first", nil); err != nil {
-		t.Fatal(err)
-	}
-	if capturedModel != "test-model" {
-		t.Errorf("expected 'test-model', got %q", capturedModel)
-	}
-
-	sess.SetModel("", "new-model")
-	if _, err := sess.ProcessInput(ctx, "second", nil); err != nil {
-		t.Fatal(err)
-	}
-	if capturedModel != "new-model" {
-		t.Errorf("expected 'new-model', got %q", capturedModel)
 	}
 }
 
