@@ -38,7 +38,7 @@ func TestSession_LoopDetection_CatchesIntentAndDescriptionJitter(t *testing.T) {
 			return agenttest.ToolCallResponse(call)
 		})
 	}
-	steps = append(steps, func(llm.Request) llm.Response { return agenttest.FinalResponse("done") })
+	steps = append(steps, replyStep("done"))
 
 	enable := true
 	sess := newSession(t, withDir(dir), withSteps(steps...), withConfig(SessionConfig{
@@ -76,9 +76,9 @@ func loopDetectionSession(t *testing.T, cfg SessionConfig, present []string, inp
 	for _, reads := range inputs {
 		for _, name := range reads {
 			response := readFileToolCall(fmt.Sprintf("call%d", len(steps)), filepath.Join(dir, name))
-			steps = append(steps, func(llm.Request) llm.Response { return response })
+			steps = append(steps, fixedStep(response))
 		}
-		steps = append(steps, func(llm.Request) llm.Response { return agenttest.FinalResponse("done") })
+		steps = append(steps, replyStep("done"))
 	}
 	cfg.MaxToolRoundsPerInput = 30
 	cfg.ReasoningEffort = "low"
