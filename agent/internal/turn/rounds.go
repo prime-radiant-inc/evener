@@ -1,13 +1,14 @@
 // Package turn drives the rounds of one admitted native input. It owns round
-// progression, response classification and retry budgets. The agent Session
-// keeps every effect: model calls, hooks, private errors, timing, dispatch
-// and the order they run in.
+// progression, timing, response classification and retry budgets. The agent
+// Session samples the clock and orders model calls, hooks and dispatch.
 package turn
 
 import (
 	"fmt"
 	"strings"
+	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/llm"
@@ -38,9 +39,8 @@ type retryTracker struct {
 	totalBareText       int
 }
 
-// Rounds owns the round accounting of one native input turn: the round index,
-// the per-input cap, the pause_turn continuation budget and the degenerate
-// response retry budgets. Counters stay private; callers act on the decisions.
+// Rounds owns execution for one admitted native input. Loop history, progress
+// and the last reply text survive retries and round budget cuts.
 type Rounds struct {
 	// limit is the configured per-input cap verbatim, for the turn-limit notice.
 	limit int
@@ -51,6 +51,15 @@ type Rounds struct {
 	round         int
 	continuations int
 	retries       retryTracker
+
+	Loops               ToolLoops
+	Progressed          bool
+	LastText            string
+	CommunicatePreviews map[string]struct{}
+
+	roundStart time.Time
+	askBefore  int
+	Timings    events.RoundTimings
 }
 
 // NewRounds prepares the accounting for one input turn. A continuation turn
@@ -67,10 +76,52 @@ func NewRounds(continuation bool, configuredCap, spent int) Rounds {
 		roundCap = max(roundCap-spent, 0)
 	}
 	return Rounds{
-		limit:        configuredCap,
-		roundCap:     roundCap,
-		goalControls: goalControls,
+		limit:               configuredCap,
+		roundCap:            roundCap,
+		goalControls:        goalControls,
+		CommunicatePreviews: make(map[string]struct{}),
 	}
+}
+
+// Start captures fresh baselines even when retrying the same round index.
+func (r *Rounds) Start(now time.Time, pendingAsks int) {
+	r.roundStart = now
+	r.askBefore = pendingAsks
+	r.Timings = events.RoundTimings{Round: r.round}
+}
+
+func (r *Rounds) Asked(pendingAsks int) bool {
+	return pendingAsks > r.askBefore
+}
+
+// TrackPreviews retains every preview that may need a reset on retry or exit.
+func (r *Rounds) TrackPreviews(callIDs []string) {
+	for _, callID := range callIDs {
+		r.CommunicatePreviews[callID] = struct{}{}
+	}
+}
+
+// ReadReply keeps the last text for budget exhaustion. Tool calls belong to
+// the filtered reply alone.
+func (r *Rounds) ReadReply(reply *llm.Response) (ContentClass, []llm.ToolCallData) {
+	r.LastText = reply.Text()
+	calls := reply.ToolCalls()
+	return ClassifyContent(r.LastText, len(calls), reply.Message.Content), calls
+}
+
+func (r *Rounds) RecordToolExecution(elapsed time.Duration, progressed bool) {
+	r.Timings.ToolExec = elapsed
+	r.Progressed = r.Progressed || progressed
+}
+
+func (r *Rounds) FinishTimings(now time.Time, includeToolPhases bool) events.RoundTimings {
+	t := &r.Timings
+	t.TotalRound = now.Sub(r.roundStart)
+	t.LoopOverhead = t.TotalRound - t.SystemPrompt - t.ContextMgmt - t.HistoryExpand - t.ToolDefs - t.RequestBuild - t.LLMCall
+	if includeToolPhases {
+		t.LoopOverhead -= t.ToolExec + t.Persistence + t.AfterAction
+	}
+	return *t
 }
 
 type roundAction uint8

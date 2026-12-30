@@ -3,33 +3,18 @@
  * its own edge offset, so the closed-state Show chip and the exiting frame
  * cannot drift between the two sides. */
 
-/* The closed-state Show chip: a quiet control anchored at the top corner of
+/* The persistent dock toggle: a quiet control anchored at the top corner of
  * .content so it sits inside the workspace's top header/tab chrome row without
  * reserving an outer flex column that squeezes the pane. */
 .chip {
   position: absolute;
   top: 0;
-  z-index: var(--z-raised);
+  z-index: calc(var(--z-sticky-bar) + 1);
+  pointer-events: none;
   display: flex;
   align-items: center;
-  padding: var(--space-3);
-  padding-left: var(--chip-padding-left, var(--space-3));
+  padding: var(--sidebar-toggle-inset, var(--space-3));
+  padding-bottom: 0;
 }
 
-@media (any-pointer: coarse) {
-  .chip {
-    padding: var(--space-2);
-    padding-left: var(--chip-padding-left, var(--space-2));
-  }
-}
-
-/* Lift a leaving pane out of the content row on its first exit frame so the
- * Show chip and the workspace settle immediately. Pointer-transparent so a
- * mid-exit reversal still reaches the Show control. */
-.frameExiting {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  z-index: var(--z-raised);
-  pointer-events: none;
-}
+.chip > button { pointer-events: auto; }

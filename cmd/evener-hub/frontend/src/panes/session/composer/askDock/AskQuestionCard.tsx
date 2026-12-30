@@ -21,9 +21,9 @@
 // this file uses plain semantic <input> elements with its own CSS module
 // throughout rather than forcing a widget that cannot express them.
 
-import type { AskQuestionRef, AskResolution } from "@evener/appwire-client";
-import { useEffect, useId, useRef } from "react";
-import { VisuallyHidden } from "../../../../widgets";
+import { type AskQuestionRef, type AskResolution, askAnswerReady } from "@evener/appwire-client";
+import { type ReactNode, useEffect, useId, useRef } from "react";
+import { Textarea, VisuallyHidden } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { AskOptionCopy } from "../../AskOptionCopy";
 import optionStyles from "../../askoptioncopy.module.css";
@@ -41,7 +41,6 @@ const CLASS = {
   optionControl: requireClass(styles.optionControl, "askquestioncard.module.css", "optionControl"),
   optionCopy: requireClass(optionStyles.optionCopy, "askoptioncopy.module.css", "optionCopy"),
   optionLead: requireClass(optionStyles.optionLead, "askoptioncopy.module.css", "optionLead"),
-  textInput: requireClass(styles.textInput, "askquestioncard.module.css", "textInput"),
   noteRow: requireClass(styles.noteRow, "askquestioncard.module.css", "noteRow"),
 };
 
@@ -54,6 +53,8 @@ export interface AskQuestionCardProps {
   // settles (roborev PR #884 round 10). askDockStore's setAnswer/setNote
   // refuse the same writes at the store boundary.
   disabled: boolean;
+  hideHeader?: boolean;
+  primaryAction?: ReactNode;
   onResolutionChange(resolution: AskResolution | null): void;
   onNoteChange(note: string): void;
 }
@@ -77,6 +78,8 @@ export function AskQuestionCard({
   question,
   answer,
   disabled,
+  hideHeader,
+  primaryAction,
   onResolutionChange,
   onNoteChange,
 }: AskQuestionCardProps) {
@@ -87,7 +90,7 @@ export function AskQuestionCard({
   const freeLabelId = `${id}-free-label`;
   const noteLabelId = `${id}-note-label`;
 
-  const noteInputRef = useRef<HTMLInputElement>(null);
+  const noteInputRef = useRef<HTMLTextAreaElement>(null);
   // Initialized with the MOUNT-time kind, not null: the dock is a
   // virtualized transcript row, so scrolling away unmounts this card and
   // scrolling back remounts it. A remount with an already-active free
@@ -125,13 +128,15 @@ export function AskQuestionCard({
   }
 
   function activateFree() {
-    onResolutionChange({ kind: "free", text: "" });
+    onResolutionChange({ kind: "free", text: answer.freeDraft ?? "" });
   }
   function deactivate() {
     onResolutionChange(null);
   }
 
   const freeActive = resolution?.kind === "free";
+  const blank = freeActive && !askAnswerReady(resolution);
+  const showAnswerHint = freeActive && (!!primaryAction || blank);
   const optionsLabelledBy = `${headerId} ${textId}`;
   const radioName = multiSelect ? undefined : groupName;
 
@@ -148,6 +153,9 @@ export function AskQuestionCard({
             type={multiSelect ? "checkbox" : "radio"}
             name={radioName}
             aria-label={opt.label}
+            aria-description={
+              [opt.recommended && "Recommended", opt.description].filter(Boolean).join(". ") || undefined
+            }
             disabled={disabled}
             checked={
               multiSelect
@@ -191,9 +199,15 @@ export function AskQuestionCard({
 
   return (
     <div className={CLASS.question} data-ask-question data-ask-key={question.key}>
-      <div className={CLASS.questionHeader} id={headerId}>
-        {question.header}
-      </div>
+      {hideHeader ? (
+        <VisuallyHidden>
+          <span id={headerId}>{question.header}</span>
+        </VisuallyHidden>
+      ) : (
+        <span className={CLASS.questionHeader} id={headerId}>
+          {question.header}
+        </span>
+      )}
       {/* Model-authored prose (question and why) renders through the
           shared sanitized markdown pipeline plus the transcript's own
           reference resolution (AgentMarkdown): file:// report links open
@@ -235,13 +249,14 @@ export function AskQuestionCard({
         <VisuallyHidden>
           <span id={noteLabelId}>note</span>
         </VisuallyHidden>
-        <input
+        <Textarea
           ref={noteInputRef}
-          type="text"
-          className={CLASS.textInput}
+          autoGrow
+          minLines={freeActive ? 3 : 1}
           disabled={disabled}
-          placeholder={freeActive ? "type your answer" : "note (optional)"}
+          placeholder={freeActive ? "Type your answer" : "Add a note (optional)"}
           aria-labelledby={freeActive ? `${freeLabelId} ${headerId} ${textId}` : `${headerId} ${textId} ${noteLabelId}`}
+          aria-describedby={showAnswerHint ? `${id}-answer-hint` : undefined}
           data-ask-free-input={freeActive ? "true" : undefined}
           value={freeActive && resolution?.kind === "free" ? resolution.text : answer.note}
           onChange={(e) =>
@@ -249,7 +264,13 @@ export function AskQuestionCard({
           }
           data-ask-control
         />
+        {primaryAction}
       </div>
+      {showAnswerHint && (
+        <span id={`${id}-answer-hint`} className={styles.answerHint}>
+          {blank ? "Type an answer or choose an option." : "Enter sends your answer. Shift+Enter starts a new line."}
+        </span>
+      )}
     </div>
   );
 }

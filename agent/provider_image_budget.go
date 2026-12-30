@@ -1,11 +1,7 @@
 package agent
 
 import (
-	"errors"
 	"fmt"
-	"net/http"
-	"regexp"
-	"strconv"
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
@@ -14,24 +10,6 @@ import (
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
-
-// A 413 alone can describe a document, a single large file or the whole
-// request. Only an explicit aggregate image budget justifies omitting images.
-var imageByteBudgetPattern = regexp.MustCompile(`(?i)\bimages normalize to (\d+) bytes, over this endpoint's (\d+)-byte request budget\b`)
-
-func imageByteRejection(err error) (used, limit int, ok bool) {
-	providerErr, ok := errors.AsType[llm.Error](err)
-	if !ok || providerErr.StatusCode() != http.StatusRequestEntityTooLarge {
-		return 0, 0, false
-	}
-	match := imageByteBudgetPattern.FindStringSubmatch(providerErr.Error())
-	if match == nil {
-		return 0, 0, false
-	}
-	used, usedErr := strconv.Atoi(match[1])
-	limit, limitErr := strconv.Atoi(match[2])
-	return used, limit, usedErr == nil && limitErr == nil && used > limit && limit > 0
-}
 
 func (s *Session) projectImageByteBudget(target registry.Resolved, messages []llm.Message) ([]llm.Message, replay.OmittedToolImages) {
 	s.mu.Lock()

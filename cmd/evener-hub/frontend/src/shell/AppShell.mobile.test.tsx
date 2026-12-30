@@ -12,7 +12,7 @@ import userEvent from "@testing-library/user-event";
 
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { initNotifications, resetNotificationsForTests } from "../notifications";
-import { OpenTranscriptButton } from "../panes/session/transcript/openTranscript";
+import { OpenTranscriptButton, openTranscript } from "../panes/session/transcript/openTranscript";
 import { StubResizeObserver } from "../resizeObserverTestUtils";
 import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
 import { resetAuthStatusesStoreForTests } from "../stores/authStatuses";
@@ -25,6 +25,8 @@ import { resetSettingsOverviewStoreForTests } from "../stores/settingsOverview";
 import { initTranscriptDisplay } from "../stores/transcriptDisplay";
 import { emptyStateReasons } from "../widgets/emptystate/emptyStateTestUtils";
 import { AppShell } from "./AppShell";
+import { activitySidebarStore } from "./activitybar/activitySidebarStore";
+import { openActivityJob } from "./activitybar/openActivityJob";
 import {
   findShellLandmark,
   installLocation,
@@ -37,8 +39,9 @@ import {
   threadStartResponse,
   warmRoute,
 } from "./appShellTestUtils";
+import { openAttentionSession } from "./attentionHistory";
 import { paletteStore } from "./palette/paletteController";
-import { navigate } from "./routing";
+import { navigate, OVERVIEW_HISTORY_KEY } from "./routing";
 import { getDockviewApi, resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
 
 const paneFor = (ref: string) =>
@@ -629,7 +632,89 @@ test("Opening the conversation retains focused child on desktop until explicit n
   expect(paneFor("local:child")).toBeUndefined();
 });
 
+test.each(["Overview", "transcript"])(
+  "Forward returns to the job opened from %s after Back visits the owner",
+  async (source) => {
+    vi.stubGlobal("innerWidth", 390);
+    installMobileViewport();
+    window.history.pushState({}, "", "/s/local:owner");
+    installLocationForRoute("local:owner");
+    render(<AppShell client={navClient()} />);
+    await screen.findByText(/loading transcript/i);
+    const owner = paneFor("local:owner");
+    if (source === "Overview") {
+      act(() => activitySidebarStore.getState().openFor("local:owner", "jobs"));
+      await screen.findByRole("button", { name: "Hide Overview" });
+      act(() => openActivityJob("job:run", "local:owner"));
+    } else {
+      act(() => openTranscript("job:run", "local:owner"));
+    }
+    const log = paneFor("job:run");
+    expect(log).toBeDefined();
+    expect(workspaceStore.getState().focusedPaneId).toBe(log?.id);
+    window.history.back();
+    await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(owner?.id));
+    window.history.forward();
+    await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(log?.id));
+    await act(async () => openAttentionSession("local:waiting"));
+    expect(window.location.pathname).toBe("/s/local%3Awaiting");
+    expect(window.history.state?.[OVERVIEW_HISTORY_KEY]).toBeUndefined();
+    window.history.back();
+    await waitFor(() => expect(decodeURIComponent(window.location.pathname)).toBe("/s/local:owner"));
+    await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(log?.id));
+  },
+);
+
+test.each(["browser", "toolbar"])(
+  "%s Back from Settings restores a removed job log before its owner",
+  async (source) => {
+    vi.stubGlobal("innerWidth", 390);
+    installMobileViewport();
+    window.history.pushState({}, "", "/s/local:owner");
+    installLocationForRoute("local:owner");
+    render(<AppShell client={navClient()} />);
+    await screen.findByText(/loading transcript/i);
+    act(() => openTranscript("job:run", "local:owner"));
+    act(() => navigate("/settings"));
+    await waitFor(() => expect(workspaceStore.getState().mainPane()?.type).toBe("settings"));
+    if (source === "toolbar") await userEvent.setup().click(await screen.findByRole("button", { name: "Back" }));
+    else window.history.back();
+    await waitFor(() => expect(paneFor("job:run")).toBeDefined());
+    await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(paneFor("job:run")?.id));
+    window.history.back();
+    await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(paneFor("local:owner")?.id));
+  },
+);
+
+test("Back to an owner-backed job entry does not route straight through it to the session", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  installMobileViewport();
+  window.history.pushState({}, "", "/s/local:owner");
+  installLocationForRoute("local:owner");
+  render(<AppShell client={navClient()} />);
+  await screen.findByText(/loading transcript/i);
+  const owner = paneFor("local:owner");
+  await act(async () => {
+    workspaceStore
+      .getState()
+      .openPane("transcript", { ref: "job:run", parentRef: "local:owner" }, { slot: "secondary" });
+  });
+  const log = paneFor("job:run");
+  expect(workspaceStore.getState().focusedPaneId).toBe(log?.id);
+  const pop = (state: Record<string, string>) =>
+    act(async () => {
+      window.history.replaceState(state, "");
+      window.dispatchEvent(new PopStateEvent("popstate", { state }));
+    });
+  await pop({ [OVERVIEW_HISTORY_KEY]: "job:inspection" });
+  expect(workspaceStore.getState().focusedPaneId).toBe(log?.id);
+  await pop({});
+  expect(workspaceStore.getState().focusedPaneId).toBe(owner?.id);
+});
+
 test("Opening a nested conversation's job log retains focus on the settled parent route", async () => {
+  vi.stubGlobal("innerWidth", 390);
+  installMobileViewport();
   window.history.pushState({}, "", "/s/local:owner");
   installLocationForRoute("local:owner");
   const user = userEvent.setup();
@@ -657,6 +742,13 @@ test("Opening a nested conversation's job log retains focus on the settled paren
   await user.click(screen.getByRole("button", { name: "Open job log" }));
   const job = paneFor("job:child-run");
   expect(job).toMatchObject({ type: "transcript", slot: "secondary" });
+  expect(workspaceStore.getState().focusedPaneId).toBe(job?.id);
+  const previous = window.history.state;
+  act(() => activitySidebarStore.getState().openFor("local:child", "jobs", undefined, job?.id));
+  const hide = await screen.findByRole("button", { name: "Hide Overview" });
+  expect(window.history.state).not.toEqual(previous);
+  await user.click(hide);
+  await waitFor(() => expect(window.history.state).toEqual(previous));
   expect(workspaceStore.getState().focusedPaneId).toBe(job?.id);
 });
 

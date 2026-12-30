@@ -311,37 +311,6 @@ func testNativeVisionRejection(t *testing.T, rejection string) {
 	}
 }
 
-// TestNativeVisionTryOnce_NonImageErrorsDoNotTripLatch ensures 429, 5xx,
-// 401/403, context-length overflow, non-image 400s, and image-normalization
-// 400s never trip the native-image-unsupported latch.
-func TestNativeVisionTryOnce_NonImageErrorsDoNotTripLatch(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name string
-		err  error
-	}{
-		{"429 rate limit", llm.ErrorFromHTTPStatus("gw", 429, "rate limit exceeded", nil, nil)},
-		{"500 server", llm.ErrorFromHTTPStatus("gw", 500, "internal server error", nil, nil)},
-		{"503 server", llm.ErrorFromHTTPStatus("gw", 503, "service unavailable", nil, nil)},
-		{"401 auth", llm.ErrorFromHTTPStatus("gw", 401, "invalid api key", nil, nil)},
-		{"403 access denied", llm.ErrorFromHTTPStatus("gw", 403, "forbidden: image_url", nil, nil)},
-		{"413 context length", llm.ErrorFromHTTPStatus("gw", 413, "payload too large", nil, nil)},
-		{"400 context length", llm.ErrorFromHTTPStatus("gw", 400, "maximum context length exceeded with image", nil, nil)},
-		{"400 non-image param", llm.ErrorFromHTTPStatus("gw", 400, "invalid parameter: temperature", nil, nil)},
-		{"400 image normalization", llm.ErrorFromHTTPStatus("gw", 400, "image normalization failed", nil, nil)},
-		{"400 image too large", llm.ErrorFromHTTPStatus("gw", 400, "image exceeds maximum dimensions", nil, nil)},
-		{"400 provider named vision", llm.ErrorFromHTTPStatus("vision", 400, "unsupported parameter: top_k", nil, nil)},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if isUnsupportedImageRejection(tc.err) {
-				t.Fatalf("isUnsupportedImageRejection(%v) = true, want false", tc.err)
-			}
-		})
-	}
-}
-
 // TestNativeVisionTryOnce_NonImage400DoesNotLatchSession verifies end-to-end
 // that a non-image 400 error on a request carrying a tool-result image fails
 // normally without latching the model as image-unsupported.

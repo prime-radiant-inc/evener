@@ -1,7 +1,4 @@
-/* Column layout for the pane body's content: the top-notes bar takes its
- * natural height and the transcript flexes to whatever remains, so the
- * notes bar and the transcript share the body's one scroll allocation
- * instead of stacking (nested overflow) inside it. */
+/* The transcript flexes to fill the available pane height. */
 .contentColumn {
   position: relative;
   display: flex;
@@ -14,26 +11,6 @@
    * Read by the end inset row's height and the floating controls' offset so
    * one value keeps them in step. */
   --floating-composer-reserve: 0px;
-}
-
-/* A dormant/empty transcript still floats the same attention control above
- * the composer, without mounting a fake transcript or a scroll overlay.
- * Both inline anchors, not just the trailing one: with `right` alone the dock
- * shrink-wrapped its content, so the control's own ceiling (min(18rem, 55vw) in
- * nextNeedsYou.module.css) is viewport-sized and grew the dock past the left
- * edge of a narrow pane, where the scaffold clipped part of Next away. The
- * contents align to the trailing edge so a short title still sits at the
- * corner rather than stretching across the pane. */
-.attentionDock {
-  composes: dock from "./overlayDock.module.css";
-  left: var(--space-3);
-  right: var(--space-3);
-  bottom: calc(var(--space-3) + var(--floating-composer-reserve));
-  align-items: flex-end;
-}
-
-.attentionDock > * {
-  max-width: 100%;
 }
 
 /* The end inset row (TranscriptBody): the scrollable reserve that lets the
@@ -52,12 +29,11 @@
  * when the Home Screen window is wide and the system occupies one edge.
  * Desktop sessions keep their status bar, and cascade columns stay in flow. */
 :global([data-pane-scaffold^="session:"]):not([data-has-edge-footer="true"]) .contentColumn {
-  --floating-composer-reserve: calc(var(--floating-chrome-height, 150px) + var(--dock-clearance));
+  --floating-composer-reserve: calc(var(--floating-chrome-height, 150px) + max(var(--dock-clearance), var(--space-2)) + var(--space-2));
 }
 
 /* The pane's transcript viewport (Session.tsx's transcriptContent): a flex
- * item of .contentColumn, so it takes the height remaining under the notes
- * bar. min-width: 0 lets it shrink below its widest child's automatic
+ * item of .contentColumn, so it takes the remaining height. min-width: 0 lets it shrink below its widest child's automatic
  * minimum (long unbreakable text) instead of overflowing narrow panes. */
 .transcript {
   flex: 1 1 0;
@@ -90,6 +66,26 @@
   flex: 1;
   min-height: 0;
   min-width: 0;
+}
+
+@media (forced-colors: none) and (prefers-contrast: no-preference) {
+  .transcriptList[data-more-above] {
+    --fade-start: var(--space-4);
+  }
+
+  .transcriptList[data-more-below] {
+    --fade-end: var(--space-4);
+  }
+
+  .transcriptList:is([data-more-above], [data-more-below]) {
+    mask-image: linear-gradient(
+      to bottom,
+      transparent,
+      currentColor var(--fade-start, 0px),
+      currentColor calc(100% - var(--fade-end, 0px)),
+      transparent
+    );
+  }
 }
 
 /* TranscriptBody's per-row wrapper. The live list virtualizes one item per
@@ -138,9 +134,11 @@
   }
 }
 
-/* Each member owns its content and controls, right up to the divider. */
 .intentGroupRows {
-  margin-block: 0;
+  --step-gap: var(--space-3);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--step-gap);
 }
 
 .coldStart {
@@ -191,5 +189,79 @@
   .footer,
   .measure {
     gap: var(--space-1);
+  }
+}
+
+.permission {
+  composes: measureColumn from "../../styles/surface.module.css";
+  border-top: 1px solid var(--edge);
+  padding-block: var(--space-4);
+  overflow-wrap: anywhere;
+}
+
+.permission h3 {
+  margin: 0;
+  font: var(--font-weight-semibold) calc(18px * var(--font-scale)) / var(--line-height-ui) var(--font-sans);
+}
+
+.permissionChoices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+.permissionChoices > button {
+  max-width: 100%;
+  min-height: var(--tap-min, 38px);
+}
+
+.permissionLabel {
+  color: var(--ink-mid);
+  margin-bottom: var(--space-1);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-medium);
+}
+
+/* Leave space for prompt backgrounds outside the shared text axis. */
+.transcriptList {margin-inline:-12px;}
+.transcriptRow {padding-inline:12px;max-width:calc(var(--session-measure) + 24px);}
+
+.decisionNavigation {
+  position: absolute;
+  z-index: var(--z-raised);
+  inset-inline: var(--space-3);
+  bottom: calc(var(--floating-composer-reserve, 0px) + var(--space-3));
+  display: flex;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.decisionNavigation > * {
+  pointer-events: auto;
+  border-radius: var(--radius-pill);
+}
+
+.contentColumn button[data-skip-decision][data-skip-decision] {
+  min-height: 44px;
+  color: var(--ink-mid);
+  font-weight: 500;
+  font-size: var(--font-size-activity);
+  padding-inline: 10px;
+}
+
+/* Budget for the marks inside the pane even when the text hasn't reached
+ * its maximum measure. Grow the trailing inset only with spare space, so
+ * wide columns stay centered without costing narrower panes another 40px. */
+@media (min-width: 900px) {
+  @container (min-width: 520px) {
+    .transcriptList .transcriptRow:not([data-stack-pane] *) {
+      --byline-offset: -44px;
+      --byline-gap: 0px;
+      --mark-inset: 52px; /* 44px outdent + 8px clearance */
+      max-width: calc(var(--session-measure) + 2 * var(--mark-inset));
+      padding-inline-start: var(--mark-inset);
+      padding-inline-end: clamp(12px, 100% - var(--session-measure) - var(--mark-inset), var(--mark-inset));
+    }
   }
 }

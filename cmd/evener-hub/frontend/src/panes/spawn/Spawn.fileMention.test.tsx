@@ -2,6 +2,7 @@ import type { HostRequestParams } from "@evener/appwire-client";
 import { FILE_MENTION_DEBOUNCE_MS } from "@evener/appwire-client";
 import { act, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
+import { prefsStore } from "../../stores/prefs";
 import { getToasts } from "../../widgets/toast/store";
 import "../session/testing/editorGeometry";
 import { selectEditorText } from "../session/testing/editor";
@@ -35,6 +36,38 @@ function fileOptions() {
 function queryFileMenu() {
   return screen.queryByTestId("composer-file-menu");
 }
+
+test("Enter sends waits for the file picker, then selects a result without launching", async () => {
+  const user = setupUser();
+  seedSources([{ id: "local", label: "Local", online: true, kind: "local" }]);
+  window.history.pushState({}, "", "/new?dir=/srv/local-repo");
+  const fake = readyClient((f) => {
+    f.on("evener/files/search", async () => {
+      await new Promise<void>((resolve) => setTimeout(resolve, 500));
+      return { items: [{ path: "local/app.go", kind: "file" }] };
+    });
+  });
+  prefsStore.getState().setEnterToSend(true);
+  try {
+    renderSpawn(fake);
+    await settled();
+    await user.type(promptField(), "edit @");
+    await act(async () => {
+      vi.advanceTimersByTime(FILE_MENTION_DEBOUNCE_MS);
+    });
+    await user.keyboard("{Enter}");
+    expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+    });
+    await waitFor(() => expect(fileOptions()).toHaveLength(1));
+    await user.keyboard("{Enter}");
+    expect(queryFileMenu()).toBeNull();
+    expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
+  } finally {
+    act(() => prefsStore.getState().setEnterToSend(false));
+  }
+});
 
 test("typing @ queries evener/files/search directly on local host and through evener/host/request on online remote host", async () => {
   const user = setupUser();

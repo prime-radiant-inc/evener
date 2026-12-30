@@ -195,11 +195,10 @@ describe("rendering", () => {
         onSave={async () => RESOLVED}
       />,
     );
-    // "Agent" is both this schema's group name and its one field's label -
-    // both should render (the field via its own FormRow label, the group via
-    // the section header), hence getAllByText rather than getByText here.
-    expect(screen.getAllByText("Agent").length).toBe(2);
-    expect(screen.getByText("Model")).toBeTruthy(); // group header
+    // The section title gives context without repeating the first field.
+    expect(screen.getByText("Agent behavior")).toBeTruthy();
+    expect(screen.getByText("Agent")).toBeTruthy();
+    expect(screen.getByText("Model and reasoning")).toBeTruthy();
     expect(screen.getByLabelText("Reasoning effort")).toBeTruthy();
     expect(screen.queryByText("Verbose")).toBeNull(); // defaultableLayers: [] excludes it entirely
   });
@@ -282,7 +281,7 @@ describe("rendering", () => {
       />,
     );
     const select = screen.getByLabelText("Reasoning effort") as HTMLSelectElement;
-    expect(Array.from(select.options).map((o) => o.textContent)).toEqual(["(default)", "high"]);
+    expect(Array.from(select.options).map((o) => o.textContent)).toEqual(["Default", "high"]);
   });
 });
 
@@ -309,7 +308,7 @@ describe("validation blocks save", () => {
     await user.click(screen.getByLabelText("Trace file"));
     // The panel portals to document.body, so its rows are queried from screen.
     await user.click(await screen.findByRole("option", { name: /not-real\.jsonl/ }));
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(screen.getByText("validator-refusal")).toBeTruthy());
     expect(validatePath).toHaveBeenCalledWith("/tmp/not-real.jsonl", "output-file");
     expect(onSave).not.toHaveBeenCalled();
@@ -333,7 +332,7 @@ describe("validation blocks save", () => {
       />,
     );
     await user.type(screen.getByLabelText("Agent"), "reviewer");
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() =>
       expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ agent: "reviewer", traceFile: "out/trace.jsonl" })),
     );
@@ -354,7 +353,7 @@ describe("validation blocks save", () => {
         onSave={onSave}
       />,
     );
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(validatePath).toHaveBeenCalledWith("~/trace.jsonl", "output-file"));
     expect(onSave).not.toHaveBeenCalled();
   });
@@ -376,7 +375,7 @@ describe("validation blocks save", () => {
     );
     await user.click(screen.getByLabelText("Trace file"));
     await user.click(await screen.findByRole("option", { name: /trace\.jsonl/ }));
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() =>
       expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ traceFile: "/tmp/trace.jsonl" })),
     );
@@ -398,7 +397,7 @@ describe("successful save", () => {
       />,
     );
     await user.type(screen.getByLabelText("Agent"), "custom-agent");
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ agent: "custom-agent" })));
   });
 
@@ -417,7 +416,7 @@ describe("successful save", () => {
         <Toast />
       </>,
     );
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(saveStatus().getAttribute("data-state")).toBe("saved"));
     expect(toastKinds()).toEqual(["success"]);
   });
@@ -442,7 +441,7 @@ describe("successful save", () => {
         onSaved={onSaved}
       />,
     );
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(onSaved).toHaveBeenCalledWith(resolved));
   });
 });
@@ -470,7 +469,7 @@ describe("failed save", () => {
     // may never be announced.
     const region = saveStatus();
     expect(region.getAttribute("aria-live")).toBe("polite");
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(saveStatus().getAttribute("data-state")).toBe("error"));
     expect(saveStatus()).toBe(region);
     expect(region.isConnected).toBe(true);
@@ -493,7 +492,7 @@ describe("failed save", () => {
         }}
       />,
     );
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(screen.getByText(/looks like a credential/)).toBeTruthy());
   });
 });
@@ -511,7 +510,7 @@ describe("status self-clear", () => {
         onSave={async () => RESOLVED}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    fireEvent.click(screen.getByTestId("save-defaults"));
     await act(() => flushMicrotasks());
     expect(saveStatus().getAttribute("data-state")).toBe("saved");
 
@@ -536,7 +535,7 @@ describe("status self-clear", () => {
         }}
       />,
     );
-    fireEvent.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    fireEvent.click(screen.getByTestId("save-defaults"));
     await act(() => flushMicrotasks());
     expect(saveStatus().getAttribute("data-state")).toBe("error");
 
@@ -582,7 +581,7 @@ describe("list fields", () => {
     const { onSave } = renderForm([option], current);
     const removeBtn = screen.getByRole("button", { name: remove });
     await user.click(removeBtn);
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
 
     await waitFor(() => expect(onSave).toHaveBeenCalledWith({}));
   });
@@ -592,7 +591,7 @@ describe("list fields", () => {
     const { onSave } = renderForm([MODEL_LIST_OPT]);
 
     await user.click(screen.getByRole("switch", { name: "No model fallbacks" }));
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
 
     await waitFor(() => expect(onSave).toHaveBeenCalledWith({ modelFallbacks: [] }));
   });

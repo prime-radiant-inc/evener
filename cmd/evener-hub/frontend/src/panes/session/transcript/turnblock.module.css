@@ -1,12 +1,12 @@
 .turn {
   /* Centered reading measure: --session-measure is declared on <body> in
-   * tokens.css (44rem, or 64rem under the Transcript width preference), so
+   * tokens.css (48rem, or 64rem under the Transcript width preference), so
    * this column, the composer's .measure and the cold-start block all read
    * one value and stay aligned. */
   composes: measureColumn from "../../../styles/surface.module.css";
-  /* Speaker geometry (--speaker-avatar-size/-gap/-gutter) comes from
-   * tokens.css: .turn and the focused view are sibling render trees, so no
-   * component class could be the single source for both. */
+  --speaker-avatar-size: 20px;
+  --speaker-gap: var(--space-2);
+  --speaker-gutter: calc(var(--speaker-avatar-size) + var(--speaker-gap));
   display: flex;
   flex-direction: column;
   /* Let the column shrink below a wide child's natural width (a long
@@ -16,24 +16,14 @@
   min-width: 0;
 }
 
-/* Run content column (layout roles, layoutRoles.ts): TurnBlock wraps every
- * "run"-role item in this per-item role wrapper, and above the breakpoint it
- * indents by --speaker-gutter, aligning the content under the speaker
- * header's name. Steering, system notices, and warnings are "run" rows now -
- * they indent with everything else (Jesse's consistency call: notifications
- * and steering must not sit at the margin while the rest of the turn
- * indents). Only "speaker" rows (userMessage, exchange-opening agentMessage)
- * stay full-width, because their avatar header manages the gutter itself.
- * The indent is per-turn but reads continuous across turns because adjacent
- * turns share it; below 700px the gutter collapses and every row goes
- * full-width (the avatar moves inline into the header). */
+/* Tool icons reserve their own gutter. Prose continuations sit flush
+ * with the speaker's opening paragraph and the inline decision below. */
 @media (min-width: 700px) {
-  .runContent {
+  .runContent:not([data-prose]):not([data-step-group]) {
     padding-left: var(--speaker-gutter);
   }
 }
 
 .quietYieldGroupBody {
   padding-left: var(--space-3);
-  border-left: 2px solid var(--edge);
 }

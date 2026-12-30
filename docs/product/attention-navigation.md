@@ -1,6 +1,6 @@
 # Attention navigation
 
-Use **Next needs you** to work through the hub's queue. Use the Live
+Use **Needs you** to work through the hub's queue. Use the Live
 section to see what each session is doing. The two can differ. For
 example, a session with a warning and a running job can appear under
 **Working** and still be next in the queue.
@@ -99,7 +99,10 @@ combines Live and Needs you by session ref. It splits `waiting` rows out of the
 [TypeScript model's](../../appwire-client/typescript/state/navigation/liveAttention.ts)
 Working band, then sorts **each** group by **Newest created** (the default)
 or **Recent activity**. That choice changes the order you see, including
-the order of failures. **Next needs you** still follows the hub's queue.
+the order of failures. **Needs you** follows the same Sessions list
+preference for loaded destinations. The hub still determines membership
+and which rows arrive on each page. Loading another page can change
+where a session falls in the browser's sorted list.
 
 Use the plain **+N older** row below the bands to load the next Live page.
 It can bring in more Working, Waiting, and Idle sessions. Needs you has
@@ -112,10 +115,8 @@ its own paging control. Both can appear at once.
   alone can create that fold. Only when no Needs you band renders does
   **Needs you · +N older** appear after the bands. A failed read leaves
   loaded rows in place, shows an error, and lets you retry with the same
-  control. The queue can include a session
-  the rail files as archived by age: the tier never decays, and Next needs you
-  walks these rows in the hub's needs-you order. When both sections supply a
-  session, the rail uses its Needs you copy.
+  control. Aging out of Live does not remove a session from Needs you.
+  When both sections supply a session, the rail uses its Needs you copy.
 
   The web sidebar badge counts the queue, including failures. With a
   current manifest, [`selectNeedsYouCount`](../../appwire-client/typescript/state/navigation/selectors.ts)
@@ -140,11 +141,14 @@ the rows offline. They contribute no attention to the project. The
 rail withholds Rename and Shut down until the host returns.
 
 Live groups sessions by attention in every Organize-by mode. Host
-grouping applies to the Hosts/Projects section below it. Each Live row
-shows a title, a reason, and metadata with the status, age, and project.
+grouping applies to the Hosts/Projects section below it. The session list
+style applies to both sections. Compact rows pair the title with the host
+or age, then activity with the project. Three-line rows place the age,
+project and host below the activity.
 An offline row names its host. When Live spans hosts, the rail assumes
 the local host if present, otherwise the most common host, and labels rows
 on other hosts.
+
 
 [`whyLine`](../../appwire-client/typescript/state/navigation/liveAttention.ts)
 gives a usage-limit wait priority. For a waiting session it otherwise names
@@ -204,19 +208,20 @@ lookup, conversation refresh, and session events. Keep the shared
 three-band API intact. Splitting the group is a display choice. It
 requires no new AppWire field, Cadence state, widget, or alert.
 
-## The floating control
+## Needs you
 
-The web app offers the **Needs you** button above the composer at every
-width. Press it to advance, or use the ellipsis to choose another session.
-For focus, gestures, and layout see
-[the floating control](../web-ui/README.md#floating-next-needs-you-control).
+Press **Needs you** to advance through Needs you, or use the down
+chevron to choose a destination. See [the queue control](../web-ui/README.md#needs-you)
+for keyboard and touch behavior.
 
 [ConversationBody](../../cmd/evener-hub/frontend/src/panes/session/ConversationBody.tsx)
-gives the control to the focused reader, including the active leaf of
-a cascade. The mounted control shares a measured
-[overlay](../../cmd/evener-hub/frontend/src/panes/session/transcript/flow/FlowOverlay.tsx)
-with New Content. New Content moves inside the conversation. Needs you
-switches sessions. A dormant conversation has a separate dock.
+lets the transcript scroll beside the control. It shares the desktop task or
+goal row when present and stays in the footer in an empty
+conversation. On desktop it stays with the main conversation when focus
+moves to a file or agent beside it. On a phone it follows the visible
+conversation, including a linked session above the one retained for Back.
+A mobile agent inspector has no queue control. The down arrow over the
+transcript scrolls to the latest content within the same conversation.
 
 Check these conditions when the button disappears.
 
@@ -242,10 +247,10 @@ If React discards a render, the unused controller has no subscriptions to
 leak. The provider replaces a disposed controller on a StrictMode remount.
 Disposal releases subscriptions, the popstate listener, and modal observation.
 
-The default Mod+J shortcut, floating button, and palette command share
-`runNext`. It follows the hub's `needs_you` order independently of the
-sidebar sort. Deduplicate by ref. Start at the first row if the focused
-session is absent. Otherwise advance one row and wrap at the end. A lone
+The default Mod+J shortcut, footer button, and palette command share
+`runNext`. The browser deduplicates loaded rows by ref and sorts them
+using the Sessions preference. The hub determines page membership.
+Start at the first row if the current session is absent. Otherwise advance one row and wrap at the end. A lone
 current session has no successor. While more rows remain, the last loaded
 row has no known successor. Wrapping there would skip sessions.
 
@@ -265,6 +270,9 @@ row has no known successor. Wrapping there would skip sessions.
   and recalculate. Demand retries the earliest visible failed page at
   its original offset and limit before advancing. **Load more** requests
   a page without navigating. Fresh rows on other pages stay selectable.
+- A press on a named session stays bound to that session through a
+  refresh or retry. If it disappears, the reader stays put until the
+  next press.
 
 ### Stale choices
 
@@ -365,7 +373,7 @@ Confirm that reconnecting after a later page cannot steal focus.
 At widths of 320, 390, 700, 899, 900, 1024, and 1400 CSS pixels, check
 long titles, list bounds, keyboard resize, hold cancellation, and the
 click after a hold. Confirm that Send and Stop remain reachable and that
-the last message clears both floating controls.
+the last message clears the footer and the floating scroll button.
 
 ## Composer Stop
 

@@ -1,0 +1,39 @@
+/* Native evidence disclosures keep their own open state. A trailing
+ * chevron leaves the first text column aligned across all sources. */
+.details > summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: max(32px, var(--tap-min, 0px));
+  padding-block: var(--space-1);
+  width: 100%;
+  list-style: none;
+  cursor: pointer;
+  color: var(--ink-mid);
+  font: var(--font-weight-medium) var(--font-size-activity)/var(--line-height-ui) var(--font-sans);
+  overflow-wrap: anywhere;
+  border-radius: var(--radius-control);
+}
+
+.details > summary::-webkit-details-marker {
+  display: none;
+}
+
+.details > summary::after {
+  content: "";
+  width: 0.45em;
+  height: 0.45em;
+  flex: none;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.details[open] > summary::after {
+  transform: rotate(45deg);
+}
+
+.details > summary:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}

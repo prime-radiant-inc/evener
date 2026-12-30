@@ -21,6 +21,7 @@ import { registerPaneForTests } from "../../shell/paneRegistry";
 import { PaneVisibilityContext } from "../../shell/paneVisibility";
 import {
   documentPaneState,
+  recordDocumentPaneState,
   registerDockviewApi,
   resetWorkspaceStoreForTests,
   useWorkspaceStore,
@@ -61,6 +62,7 @@ function thread(cwd = "/work/a"): Thread {
 let cwd: string;
 let client: FakeClient;
 let requests: URL[];
+let probes: URL[];
 let answer: (request: IncomingMessage, response: ServerResponse) => void;
 let closeHTTP: () => Promise<void>;
 const nativeFetch = globalThis.fetch;
@@ -94,6 +96,7 @@ beforeEach(async () => {
   resetWorkspaceStoreForTests();
   cwd = "/work/a";
   requests = [];
+  probes = [];
   images = [];
   client = new FakeClient("ready");
   client.on("thread/read", () => ({ thread: thread(cwd) }));
@@ -106,7 +109,14 @@ beforeEach(async () => {
   const server = createServer((request, response) => {
     // Do not leave native fetch pooled sockets alive across fixture retirement.
     response.setHeader("Connection", "close");
-    requests.push(new URL(request.url ?? "", "http://fixture"));
+    const url = new URL(request.url ?? "", "http://fixture");
+    if (request.method === "HEAD") {
+      probes.push(url);
+      response.setHeader("X-Doc-Version", "stable");
+      response.end();
+      return;
+    }
+    requests.push(url);
     answer(request, response);
   });
   const origin = await listenHTTP(server);
@@ -203,10 +213,14 @@ test("a hosted remote text preview offers only actions its hub can serve", async
 });
 test("a long text file shows every line, never folded to its tail", async () => {
   // Well past CodeBlock's fold threshold, so a fold would hide the head.
-  respond(Array.from({ length: 250 }, (_, i) => `line ${i + 1}`).join("\n"));
-  renderDoc("src/long.txt");
-  expect(await screen.findByText("line 1")).toBeTruthy();
-  expect(screen.getByText("line 250")).toBeTruthy();
+  const source = Array.from({ length: 250 }, (_, i) => `line ${i + 1}`).join("\n");
+  respond(source);
+  const { container } = renderDoc("src/long.txt");
+  await waitFor(() => expect(container.querySelector("pre")?.textContent).toBe(source));
+  const actions = screen.getByTestId("doc-actions");
+  for (const name of ["Download", "Reload", "Copy"]) {
+    expect(actions.contains(screen.getByRole("button", { name }))).toBe(true);
+  }
   expect(screen.queryByRole("button", { name: /earlier line/ })).toBeNull();
 });
 test("a markdown file uses the sanitizing Markdown widget and prose host", async () => {
@@ -318,7 +332,7 @@ test("loading placeholder while HTTP response is deferred", async () => {
   view.unmount();
   await act(async () => {});
 });
-test("restored document hydrates its exact serialized session, not focused navigation, and releases its lease", async () => {
+test.each([false, true])("restore hydrates the saved session (with origin %s)", async (hasOrigin) => {
   let hydrate: ((response: ThreadReadResponse) => void) | undefined;
   const readResponse = (): ThreadReadResponse => ({
     thread: thread(),
@@ -354,6 +368,8 @@ test("restored document hydrates its exact serialized session, not focused navig
   const pane = workspaceStore.getState().panes.find((candidate) => candidate.id === "p2");
   if (!pane) throw new Error("missing restored doc");
   expect(documentPaneState(pane)).toBeUndefined();
+  if (hasOrigin)
+    recordDocumentPaneState(pane, { reference: undefined, origin: workspaceStore.getState().panes[0], reopen: 0 });
   const view = render(<DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />);
   await waitFor(() => expect(hydrate).toBeTypeOf("function"));
   expect(requests).toHaveLength(0);
@@ -362,6 +378,9 @@ test("restored document hydrates its exact serialized session, not focused navig
   expect(
     client.calls.filter((call) => call.method === "thread/read").map((call) => (call.params as { ref: string }).ref),
   ).toEqual([ref]);
+  expect(probes[0]?.searchParams.get("format")).toBe("download");
+  expect(probes[0]?.searchParams.get("session")).toBe(ref);
+  expect(probes[0]?.searchParams.get("path")).toBe("/work/a/plan.md");
   expect(requests[0]?.searchParams.get("path")).toBe("/work/a/plan.md");
   expect(documentPaneState(pane)?.reference?.cwd).toBe("/work/a");
   view.unmount();

@@ -295,7 +295,7 @@ func TestManagerProviderSchemasDefineRequiredPropertiesOnGoogleWire(t *testing.T
 			hubtool.ReadDefinition(tool.DefJobListNamed(tool.DefaultResultToolName), false),
 			hubtool.ReadDefinition(tool.DefReadTranscript(), false),
 			hubtool.ReadDefinition(tool.DefModelList(), false),
-			managerDelegateDefinition(tool.DefDelegate(), false),
+			hubtool.DelegateDefinition(tool.DefDelegate(), false),
 			hubtool.SendDefinition(tool.DefDelegateSendNamed(tool.DefaultResultToolName), false),
 		}
 		names := make([]string, len(hubOnly))

@@ -262,11 +262,8 @@ func TestGoalReadOnlyInvestigationSurvivesWhileStallBlocks(t *testing.T) {
 	}
 }
 
-// A shell that cannot launch comes back as a structured failed/start_failed
-// result. That failed launch is not a successful mutation and must not reset the
-// goal no-progress streak (CORE-04).
-func TestGoalNoProgressBreakerIgnoresShellLaunchFailures(t *testing.T) {
-	t.Parallel()
+func newFailedShellGoalSession(t *testing.T, env execenv.ExecutionEnvironment) *Session {
+	t.Helper()
 	var calls int
 	responder := func(llm.Request) llm.Response {
 		calls++
@@ -285,7 +282,6 @@ func TestGoalNoProgressBreakerIgnoresShellLaunchFailures(t *testing.T) {
 	adapter := &agenttest.ScriptedAdapter{Provider: "openai", Responder: responder}
 	client := llm.NewClient()
 	client.Register(adapter)
-	env := &launchFailingEnv{LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(t.TempDir())}
 	sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), env, SessionConfig{
 		MaxToolRoundsPerInput: 5,
 		clock:                 agenttest.NewFakeClock(),
@@ -299,20 +295,18 @@ func TestGoalNoProgressBreakerIgnoresShellLaunchFailures(t *testing.T) {
 		t.Fatalf("NewSession: %v", err)
 	}
 	t.Cleanup(sess.Close)
-	wireGoalClassifier(sess,
-		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "shell launch failed repeatedly", NextStep: "check command", ImpedimentKey: "shell_launch"},
-		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "shell launch still failing", ImpedimentKey: "shell_launch"},
-	)
-	store := sess.getOrCreateGoalStore()
-	store.Set("ship it", sess.sclock().Now())
+	return sess
+}
 
+func driveFailedGoalTurns(t *testing.T, sess *Session) {
+	t.Helper()
 	for turn := 0; ; turn++ {
 		_, progressed, err := sess.processOneInput(context.Background(), "continue", nil, EntryContinuation, nil)
 		if err != nil {
 			t.Fatalf("continuation turn %d: %v", turn, err)
 		}
 		if progressed {
-			t.Fatalf("continuation turn %d credited a failed shell launch as progress", turn)
+			t.Fatalf("continuation turn %d credited a failed mutation as progress", turn)
 		}
 		if _, continued := sess.armGoalContinuation(progressed, true); !continued {
 			break
@@ -321,6 +315,23 @@ func TestGoalNoProgressBreakerIgnoresShellLaunchFailures(t *testing.T) {
 			t.Fatal("goal did not reach the stall block")
 		}
 	}
+}
+
+// A shell that cannot launch comes back as a structured failed/start_failed
+// result. That failed launch is not a successful mutation and must not reset the
+// goal no-progress streak (CORE-04).
+func TestGoalNoProgressBreakerIgnoresShellLaunchFailures(t *testing.T) {
+	t.Parallel()
+	env := &launchFailingEnv{LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(t.TempDir())}
+	sess := newFailedShellGoalSession(t, env)
+	wireGoalClassifier(sess,
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "shell launch failed repeatedly", NextStep: "check command", ImpedimentKey: "shell_launch"},
+		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "shell launch still failing", ImpedimentKey: "shell_launch"},
+	)
+	store := sess.getOrCreateGoalStore()
+	store.Set("ship it", sess.sclock().Now())
+
+	driveFailedGoalTurns(t, sess)
 	if snap, _ := store.Snapshot(); snap.Status != goal.StatusBlocked {
 		t.Fatalf("goal after failed shell launches = %+v, want blocked by the no-progress breaker", snap)
 	}
@@ -331,38 +342,8 @@ func TestGoalNoProgressBreakerIgnoresShellLaunchFailures(t *testing.T) {
 // successful mutation and must not reset the goal no-progress streak.
 func TestGoalNoProgressBreakerIgnoresShellWaitFailures(t *testing.T) {
 	t.Parallel()
-	var calls int
-	responder := func(llm.Request) llm.Response {
-		calls++
-		if calls%2 == 1 {
-			return llm.Response{
-				Model: "gpt-5.2",
-				Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{
-					Kind:     llm.ContentToolCall,
-					ToolCall: &llm.ToolCallData{ID: fmt.Sprintf("call-%d", calls), Name: "shell", Arguments: []byte(`{"command":"echo hi"}`)},
-				}}},
-				Finish: llm.FinishReason{Reason: "tool_use"},
-			}
-		}
-		return agenttest.CommunicateResponse(true, "done")
-	}
-	adapter := &agenttest.ScriptedAdapter{Provider: "openai", Responder: responder}
-	client := llm.NewClient()
-	client.Register(adapter)
 	env := &waitFailingEnv{LocalExecutionEnvironment: execenv.NewLocalExecutionEnvironment(t.TempDir())}
-	sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), env, SessionConfig{
-		MaxToolRoundsPerInput: 5,
-		clock:                 agenttest.NewFakeClock(),
-		testOnly: testConfig{
-			skipGitSnapshot:     true,
-			minimalSystemPrompt: true,
-			noSyncJobStore:      true,
-		},
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	t.Cleanup(sess.Close)
+	sess := newFailedShellGoalSession(t, env)
 	wireGoalClassifier(sess,
 		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "shell wait failed repeatedly", NextStep: "inspect stream error", ImpedimentKey: "shell_wait"},
 		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "shell wait still failing", ImpedimentKey: "shell_wait"},
@@ -370,21 +351,7 @@ func TestGoalNoProgressBreakerIgnoresShellWaitFailures(t *testing.T) {
 	store := sess.getOrCreateGoalStore()
 	store.Set("ship it", sess.sclock().Now())
 
-	for turn := 0; ; turn++ {
-		_, progressed, err := sess.processOneInput(context.Background(), "continue", nil, EntryContinuation, nil)
-		if err != nil {
-			t.Fatalf("continuation turn %d: %v", turn, err)
-		}
-		if progressed {
-			t.Fatalf("continuation turn %d credited a failed shell wait as progress", turn)
-		}
-		if _, continued := sess.armGoalContinuation(progressed, true); !continued {
-			break
-		}
-		if turn > goal.ProgressCheckNonMutatingTurns+2 {
-			t.Fatal("goal did not reach the stall block")
-		}
-	}
+	driveFailedGoalTurns(t, sess)
 	if snap, _ := store.Snapshot(); snap.Status != goal.StatusBlocked {
 		t.Fatalf("goal after failed shell waits = %+v, want blocked by the no-progress breaker", snap)
 	}
@@ -448,21 +415,7 @@ func TestGoalNoProgressBreakerIgnoresDelegateSendConstructionFailures(t *testing
 	)
 	store.Set("ship it", sess.sclock().Now())
 
-	for turn := 0; ; turn++ {
-		_, progressed, err := sess.processOneInput(context.Background(), "continue", nil, EntryContinuation, nil)
-		if err != nil {
-			t.Fatalf("continuation turn %d: %v", turn, err)
-		}
-		if progressed {
-			t.Fatalf("continuation turn %d credited a failed delegate restore as progress", turn)
-		}
-		if _, continued := sess.armGoalContinuation(progressed, true); !continued {
-			break
-		}
-		if turn > goal.ProgressCheckNonMutatingTurns+2 {
-			t.Fatal("goal did not reach the stall block")
-		}
-	}
+	driveFailedGoalTurns(t, sess)
 	if stubCalls == 0 {
 		t.Fatal("delegate_send stub never executed; the test never received a structured construction failure")
 	}

@@ -16,8 +16,22 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
+
+func waitForIdleReleaseRunner(t *testing.T, sub *subagent, label string) {
+	t.Helper()
+	sub.mu.Lock()
+	done := sub.done
+	sub.mu.Unlock()
+	select {
+	case <-done:
+	case <-time.After(idleReleaseFirstGenerationTripwire):
+		t.Fatalf("%s did not finish", label)
+	}
+}
 
 // TestDelegateIdleRelease_ReleasesWholeSubtreeLeafFirst pins the depth-2
 // contract of the idle release: a terminal delegate whose own child delegate
@@ -80,14 +94,7 @@ func TestDelegateIdleRelease_ReleasesWholeSubtreeLeafFirst(t *testing.T) {
 	if sub == nil {
 		t.Fatalf("parent delegate missing from root manager: %+v", parentRes)
 	}
-	sub.mu.Lock()
-	done := sub.done
-	sub.mu.Unlock()
-	select {
-	case <-done:
-	case <-time.After(idleReleaseFirstGenerationTripwire):
-		t.Fatal("parent delegate runner did not finish")
-	}
+	waitForIdleReleaseRunner(t, sub, "parent delegate runner")
 
 	tree := sess.delegateController
 	tree.mu.Lock()
@@ -115,14 +122,7 @@ func TestDelegateIdleRelease_ReleasesWholeSubtreeLeafFirst(t *testing.T) {
 	}
 	// The grandchild runs on its own runner; its result reaches the parent
 	// before that runner reports done, which claimSettledIdleSubtree relies on.
-	grandchildSub.mu.Lock()
-	grandchildDone := grandchildSub.done
-	grandchildSub.mu.Unlock()
-	select {
-	case <-grandchildDone:
-	case <-time.After(idleReleaseFirstGenerationTripwire):
-		t.Fatal("grandchild delegate runner did not finish")
-	}
+	waitForIdleReleaseRunner(t, grandchildSub, "grandchild delegate runner")
 
 	claim := claimSettledIdleSubtree(t, tree, parentRes.DelegateID, parentSess, grandchildSess)
 	if got, want := reclamationDelegateIDs(claim), []string{grandchildID, parentRes.DelegateID}; !reflect.DeepEqual(got, want) {
@@ -297,14 +297,7 @@ func driveWideSubtreeIdleRelease(t *testing.T, wideChildren, limit int, parkDead
 	if sub == nil {
 		t.Fatalf("parent delegate missing from root manager: %+v", parentRes)
 	}
-	sub.mu.Lock()
-	done := sub.done
-	sub.mu.Unlock()
-	select {
-	case <-done:
-	case <-time.After(idleReleaseFirstGenerationTripwire):
-		t.Fatal("parent delegate runner did not finish")
-	}
+	waitForIdleReleaseRunner(t, sub, "parent delegate runner")
 
 	// The parent's single scripted turn spawned the whole wave, so the
 	// tree's shape is already fixed; the children finish on their own
@@ -334,14 +327,7 @@ func driveWideSubtreeIdleRelease(t *testing.T, wideChildren, limit int, parkDead
 		if childSub == nil {
 			t.Fatalf("child %s missing from the parent runtime's manager", csid)
 		}
-		childSub.mu.Lock()
-		childDone := childSub.done
-		childSub.mu.Unlock()
-		select {
-		case <-childDone:
-		case <-time.After(idleReleaseFirstGenerationTripwire):
-			t.Fatalf("child delegate runner %d did not finish", i)
-		}
+		waitForIdleReleaseRunner(t, childSub, fmt.Sprintf("child delegate runner %d", i))
 	}
 
 	childRuntimes := make(map[string]*Session, wideChildren)
@@ -469,24 +455,6 @@ func TestDelegateIdleRelease_CapsConcurrentMemberTeardown(t *testing.T) {
 	assertWideSubtreeReleaseSettled(t, probe)
 }
 
-// TestDelegateIdleReleaseGenerationGuard pins the stale-timer contract: a
-// grace timer stands down once any later generation has started or finalized,
-// so an earlier generation's pending fire can never cut the newer
-// generation's grace short.
-func TestDelegateIdleReleaseGenerationGuard(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 4, 2)
-	seedDelegateReclaimRuntime(t, c, "dlg_target", "", time.Unix(10, 0).UTC(), false, false)
-	if !c.idleReleaseGenerationCurrent("dlg_target", 1) {
-		t.Fatal("guard rejected the generation whose finalize armed it")
-	}
-	if c.idleReleaseGenerationCurrent("dlg_target", 2) {
-		t.Fatal("guard accepted a superseding generation")
-	}
-	if c.idleReleaseGenerationCurrent("dlg_missing", 1) {
-		t.Fatal("guard accepted a missing delegate")
-	}
-}
-
 // TestDelegateIdleRelease_RefusesSharedTaskStoreOwner: releasing a subtree
 // that owns a shared task store would strand the resolver's next cold
 // restore on the owner-residency check, so the claim must refuse —
@@ -560,6 +528,21 @@ func TestDelegateIdleRelease_RefusesWhileManagerChildRuns(t *testing.T) {
 	}
 }
 
+func queueIdleReleaseJob(runtime *Session) func() {
+	runtime.pendingJobNotifsMu.Lock()
+	runtime.jobNotifs.Enqueue(delivery.JobNotification{
+		Kind:   delivery.JobNotificationKindTerminal,
+		JobID:  "job-residue-sentinel",
+		Status: "completed",
+	})
+	runtime.pendingJobNotifsMu.Unlock()
+	return func() {
+		runtime.pendingJobNotifsMu.Lock()
+		runtime.jobNotifs.Drain()
+		runtime.pendingJobNotifsMu.Unlock()
+	}
+}
+
 // TestDelegateIdleRelease_PregateRefusalLeavesRuntimeWarm: the pre-gates
 // exist so a mid-release refusal can never strand an already-spent teardown
 // pass, so a refusal must leave everything untouched — the runtime resident,
@@ -581,13 +564,7 @@ func TestDelegateIdleRelease_PregateRefusalLeavesRuntimeWarm(t *testing.T) {
 
 	// Plant exactly the residue the first pre-gate refuses on: a queued job
 	// notification no turn has accepted yet.
-	runtime.pendingJobNotifsMu.Lock()
-	runtime.jobNotifs.Enqueue(delivery.JobNotification{
-		Kind:   delivery.JobNotificationKindTerminal,
-		JobID:  "job-residue-sentinel",
-		Status: "completed",
-	})
-	runtime.pendingJobNotifsMu.Unlock()
+	drain := queueIdleReleaseJob(runtime)
 
 	if runtime.releaseIdleRuntimeAfterFinalize() {
 		t.Fatal("release succeeded with queued residue; the pre-gate must refuse")
@@ -607,9 +584,7 @@ func TestDelegateIdleRelease_PregateRefusalLeavesRuntimeWarm(t *testing.T) {
 	}
 
 	// Once the residue settles, the same entrypoint releases the runtime.
-	runtime.pendingJobNotifsMu.Lock()
-	runtime.jobNotifs.Drain()
-	runtime.pendingJobNotifsMu.Unlock()
+	drain()
 	if !runtime.releaseIdleRuntimeAfterFinalize() {
 		t.Fatal("release refused after residue settled")
 	}
@@ -618,5 +593,367 @@ func TestDelegateIdleRelease_PregateRefusalLeavesRuntimeWarm(t *testing.T) {
 	tree.mu.Unlock()
 	if released != nil {
 		t.Fatal("release after residue settled left the runtime resident")
+	}
+}
+
+func newIdleReleaseSession(t *testing.T, afterRestore func(string, *subagent)) (*Session, *agenttest.FakeClock) {
+	t.Helper()
+	workspace := t.TempDir()
+	adapter := &fakeAdapter{name: "openai"}
+	client := llm.NewClient()
+	client.Register(adapter)
+	profile := withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2"))
+	fake := agenttest.NewFakeClock()
+	sess, err := NewSession(client, profile, execenv.NewLocalExecutionEnvironment(workspace), SessionConfig{
+		StateDir:         t.TempDir(),
+		MaxSubagentDepth: 1,
+		ForceRealIO:      true,
+		clock:            fake,
+		testOnly: testConfig{
+			skipGitSnapshot:               true,
+			minimalSystemPrompt:           true,
+			sandboxProber:                 bwrapCapableProber(workspace),
+			afterDelegateAttentionRestore: afterRestore,
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+	return sess, fake
+}
+
+func runIdleReleaseDelegate(t *testing.T, sess *Session) (delegateResult, *subagent) {
+	t.Helper()
+	res := sess.createDelegate(context.Background(), delegateArgs{Task: "idle sentinel"})
+	if res.Err != nil {
+		t.Fatalf("createDelegate: %v (status=%s reason=%s)", res.Err, res.Status, res.Reason)
+	}
+	sub := sess.subagents.get(res.ChildSessionID)
+	if sub == nil {
+		t.Fatalf("delegate missing from manager: %+v", res)
+	}
+	waitForIdleReleaseRunner(t, sub, "delegate runner")
+	return res, sub
+}
+
+// TestDelegateIdleRelease_RetriesAfterPregateRefusal: a grace timer that
+// fires into residue must not lose the release to a one-shot refusal — the
+// refusal re-arms one more grace window, and the retry, not any caller,
+// releases the runtime once the residue settles. The session clock is the
+// package's fake, so the grace timers fire only when the test advances
+// virtual time: the residue plant can never race the first timer.
+func TestDelegateIdleRelease_RetriesAfterPregateRefusal(t *testing.T) {
+	t.Parallel()
+	sess, fake := newIdleReleaseSession(t, nil)
+	res, sub := runIdleReleaseDelegate(t, sess)
+	tree := sess.delegateController
+
+	// Plant the residue, then force the refusal through the same entrypoint
+	// the timer fires into: the refusal itself re-arms the retry. Virtual
+	// time has not moved, so no grace timer can fire behind the plant.
+	runtime := sub.sess
+	drain := queueIdleReleaseJob(runtime)
+	if runtime.releaseIdleRuntimeAfterFinalize() {
+		t.Fatal("release succeeded with queued residue; the pre-gate must refuse")
+	}
+	tree.mu.Lock()
+	stillResident := tree.live[res.DelegateID].runtime
+	tree.mu.Unlock()
+	if stillResident == nil {
+		t.Fatal("refused release released the runtime anyway")
+	}
+
+	// The residue settles; the re-armed retry — not this test — must do the
+	// release. The re-arm replaced the original timer, so one advance past
+	// the grace fires the single outstanding retry, which releases the
+	// runtime.
+	drain()
+	fake.Advance(delegateIdleReleaseDelayDefault + time.Second)
+	testwait.Until(t, "re-armed retry to release the runtime after residue settled", func() bool {
+		tree.mu.Lock()
+		released := tree.live[res.DelegateID] == nil || tree.live[res.DelegateID].runtime == nil
+		tree.mu.Unlock()
+		return released
+	})
+}
+
+// TestDelegateIdleRelease_RefusalsKeepSingleGraceTimer: every transient
+// refusal re-arms the grace window through the same funnel the finalize tail
+// armed, and the re-arm must REPLACE the outstanding timer, never stack a
+// second one — at most one grace timer per delegate is ever armed, however
+// many refusals intervene. The single surviving timer still owns the
+// release: once the residue settles, one advance releases the runtime
+// exactly once, and the success re-arms nothing.
+func TestDelegateIdleRelease_RefusalsKeepSingleGraceTimer(t *testing.T) {
+	t.Parallel()
+	sess, fake := newIdleReleaseSession(t, nil)
+
+	// Grace windows are one-shot AfterFunc callbacks. The delegate also parks a
+	// quiet-watchdog ticker on this clock, and that ticker's Stop runs on a
+	// context.AfterFunc goroutine nothing here can await, so a count of every
+	// waiter is racy; PendingCallbacks counts only the grace windows.
+	callbacksBefore := fake.PendingCallbacks()
+	res, sub := runIdleReleaseDelegate(t, sess)
+	tree := sess.delegateController
+	runtime := sub.sess
+	// The finalize tail arms the grace timer after the done handshake, and
+	// installs it as the delegate's one timer in a second step. The clock
+	// already counts the timer in between, where a refusal's own timer would
+	// stand beside it until the tail stopped the older one.
+	testwait.Until(t, "finalize tail to install the grace timer", func() bool {
+		tree.mu.Lock()
+		defer tree.mu.Unlock()
+		return tree.idleReleaseTimers[res.DelegateID].timer != nil
+	})
+	if got := fake.PendingCallbacks() - callbacksBefore; got != 1 {
+		t.Fatalf("the finalize tail left %d grace timers armed, want 1", got)
+	}
+
+	// Plant the residue and refuse twice through the entrypoint the timer
+	// fires into: each refusal re-arms through the same funnel, so the two
+	// retries must collapse onto the one outstanding grace timer.
+	drain := queueIdleReleaseJob(runtime)
+	for range 2 {
+		if runtime.releaseIdleRuntimeAfterFinalize() {
+			t.Fatal("release succeeded with queued residue; the pre-gate must refuse")
+		}
+	}
+	if got := fake.PendingCallbacks() - callbacksBefore; got != 1 {
+		t.Fatalf("two transient refusals left %d grace timers armed, want the single re-armed one", got)
+	}
+
+	// The residue settles; the one surviving timer — not any caller — must
+	// release the runtime exactly once, and the success re-arms nothing.
+	drain()
+	fake.Advance(delegateIdleReleaseDelayDefault + time.Second)
+	testwait.Until(t, "surviving grace timer to release the runtime after residue settled", func() bool {
+		tree.mu.Lock()
+		released := tree.live[res.DelegateID] == nil || tree.live[res.DelegateID].runtime == nil
+		tree.mu.Unlock()
+		return released
+	})
+	fake.Drain()
+	if got := fake.PendingCallbacks() - callbacksBefore; got != 0 {
+		t.Fatalf("successful release left %d grace timers armed, want none", got)
+	}
+}
+
+// TestDelegateIdleRelease_PregateRefusesLocalRetirementResidue: the idle
+// release pre-gate must refuse on the same session-local residue retirement
+// refuses on — a delegate-delivery parcel the pump has not consumed and a
+// manager that has begun closing — because a teardown through either would
+// abandon work mid-flight. Each refusal re-arms the retry, so the settled
+// runtime still releases through the timer, never through a forced teardown.
+func TestDelegateIdleRelease_PregateRefusesLocalRetirementResidue(t *testing.T) {
+	t.Parallel()
+	sess, fake := newIdleReleaseSession(t, nil)
+	res, sub := runIdleReleaseDelegate(t, sess)
+	tree := sess.delegateController
+	runtime := sub.sess
+
+	stillResident := func() bool {
+		tree.mu.Lock()
+		defer tree.mu.Unlock()
+		return tree.live[res.DelegateID] != nil && tree.live[res.DelegateID].runtime != nil
+	}
+
+	// Residue 1: a queued delegate-delivery parcel the pump has not consumed.
+	// Virtual time has not moved, so the finalize-armed grace timer cannot
+	// fire behind the plant.
+	runtime.delegateDeliveryMu.Lock()
+	runtime.pendingDelegateDeliveries = append(runtime.pendingDelegateDeliveries, delegateDeliveryPlan{})
+	runtime.delegateDeliveryMu.Unlock()
+	if runtime.releaseIdleRuntimeAfterFinalize() {
+		t.Fatal("release succeeded with a queued delegate delivery; the pre-gate must refuse")
+	}
+	if !stillResident() {
+		t.Fatal("refused release released the runtime anyway")
+	}
+	runtime.delegateDeliveryMu.Lock()
+	runtime.pendingDelegateDeliveries = nil
+	runtime.delegateDeliveryMu.Unlock()
+
+	// Residue 2: the manager has begun closing.
+	runtime.subagents.mu.Lock()
+	open := runtime.subagents.children
+	runtime.subagents.children = children.Registry[*subagent]{}
+	runtime.subagents.children.DrainForClose()
+	runtime.subagents.mu.Unlock()
+	if runtime.releaseIdleRuntimeAfterFinalize() {
+		t.Fatal("release succeeded with the manager closing; the pre-gate must refuse")
+	}
+	if !stillResident() {
+		t.Fatal("refused release released the runtime anyway")
+	}
+	runtime.subagents.mu.Lock()
+	runtime.subagents.children = open
+	runtime.subagents.mu.Unlock()
+
+	// Every refusal re-armed a retry; one advance past the grace fires the
+	// single outstanding retry the re-arms converged on, and it releases the
+	// now-quiescent runtime.
+	fake.Advance(delegateIdleReleaseDelayDefault + time.Second)
+	testwait.Until(t, "re-armed retry to release the runtime after local retirement residue settled", func() bool {
+		tree.mu.Lock()
+		defer tree.mu.Unlock()
+		return tree.live[res.DelegateID] == nil || tree.live[res.DelegateID].runtime == nil
+	})
+}
+
+// TestDelegateAttentionRestore_HoldsOffIdleReleaseMidWake pins the one window
+// a grace timer can reap a runtime the attention wake is about to use: a cold
+// restoration installs the runtime with no generation advance, so until the
+// reservation commits the runtime reads as plain terminal-idle to the release
+// claims. The wake pass must hold the delegate off ClaimIdleRuntimeRelease for
+// the whole restore-to-decision span — a claim landing first commits the
+// reservation against a husk and the wake retry pays a second cold restore —
+// and must release the hold at pass exit, declined or not, so a declined wake
+// leaves the restored runtime reapable instead of pinned warm forever.
+func TestDelegateAttentionRestore_HoldsOffIdleReleaseMidWake(t *testing.T) {
+	t.Parallel()
+	var wakeHook func(delegateID string, restored *subagent)
+	sess, _ := newIdleReleaseSession(t, func(delegateID string, restored *subagent) {
+		if wakeHook != nil {
+			wakeHook(delegateID, restored)
+		}
+	})
+	res, sub := runIdleReleaseDelegate(t, sess)
+	runtime := sub.sess
+	if !runtime.releaseIdleRuntimeAfterFinalize() {
+		t.Fatal("fixture: idle release refused; setup broken")
+	}
+	tree := sess.delegateController
+	if _, err := tree.openDelegateAttention(res.DelegateID, "delegate:mid-wake-sentinel"); err != nil {
+		t.Fatalf("open delegate attention: %v", err)
+	}
+
+	hookFired := false
+	var restoredSub *subagent
+	wakeHook = func(delegateID string, restored *subagent) {
+		hookFired = true
+		restoredSub = restored
+		if delegateID != res.DelegateID {
+			t.Errorf("wake pass restored %q, want %q", delegateID, res.DelegateID)
+		}
+		// The mid-wake claim must refuse: the wake pass owns this runtime
+		// until it reserves or declines.
+		claim, _, err := tree.ClaimIdleRuntimeRelease(res.DelegateID)
+		if err != nil {
+			t.Fatalf("claim during attention wake: %v", err)
+		}
+		if claim != nil {
+			_ = tree.AbortRuntimeReclamation(claim)
+			t.Fatalf("idle release claimed a runtime mid attention wake; the pass must hold the delegate until the wake decides")
+		}
+		// Decline the drive so the pass exits without a reservation; the
+		// pending attention stays durable for the wake retry to re-drive.
+		restored.mu.Lock()
+		restored.running = true
+		restored.mu.Unlock()
+		// A second, overlapping wake pass selects the same delegate: holds
+		// must count, so this pass's exit cannot drop the other pass's hold.
+		tree.mu.Lock()
+		tree.holdAttentionRestoreLocked(res.DelegateID)
+		tree.mu.Unlock()
+	}
+	sess.drivePendingDelegateAttention()
+	if !hookFired {
+		t.Fatal("wake pass restored nothing; fixture setup broken")
+	}
+	if restoredSub == nil {
+		t.Fatal("wake pass reported no restored subagent")
+	}
+	restoredSub.mu.Lock()
+	restoredSub.running = false
+	restoredSub.mu.Unlock()
+
+	// This pass exited, but the overlapping pass still holds the delegate:
+	// the claim must keep refusing.
+	claim, _, err := tree.ClaimIdleRuntimeRelease(res.DelegateID)
+	if err != nil {
+		t.Fatalf("claim while an overlapping wake pass still holds: %v", err)
+	}
+	if claim != nil {
+		_ = tree.AbortRuntimeReclamation(claim)
+		t.Fatal("a pass exit dropped an overlapping pass's hold; holds must count")
+	}
+	// The overlapping pass finishes: its release reopens the claim window,
+	// so the restored runtime is plain terminal-idle again and the claim
+	// succeeds; the abort hands residency straight back.
+	tree.releaseAttentionRestoreHold(res.DelegateID)
+	claim, _, err = tree.ClaimIdleRuntimeRelease(res.DelegateID)
+	if err != nil {
+		t.Fatalf("claim after the last overlapping pass exited: %v", err)
+	}
+	if claim == nil {
+		t.Fatal("released holds left the delegate unclaimable; the last pass's exit must reopen the claim window")
+	}
+	_ = tree.AbortRuntimeReclamation(claim)
+}
+
+// TestDelegateAttentionRestoreHold_RefusesSubtreeBeforeLiveEntry: a held
+// delegate with no live entry yet — a cold restore mid-install, before the
+// runtime publishes — must still refuse reclamation of any subtree
+// containing it, so the restored parent a chain restore is still using
+// cannot be swept by a grace timer while the child install is in flight.
+func TestDelegateAttentionRestoreHold_RefusesSubtreeBeforeLiveEntry(t *testing.T) {
+	c, _ := newDelegateControllerTestHarness(t, 4, 2)
+	seedDelegateControllerIdle(t, c, "dlg_parent", "")
+	seedDelegateControllerIdle(t, c, "dlg_child", "dlg_parent")
+	// The child's generation must run under a live parent, so interleave:
+	// start the parent, finish the child, then finish the parent.
+	parent := startHarnessDelegateGeneration(t, c, rootDelegateActor("root-session"), "dlg_parent", &Session{})
+	finishHarnessDelegateGeneration(t, c, delegateActor{lease: &parent}, "dlg_child")
+	if _, err := c.FinishGeneration(parent, delegateFinish{outcome: delegatestore.OutcomeCompleted, reason: "fixture"}); err != nil {
+		t.Fatalf("finish parent generation: %v", err)
+	}
+	// The parent is now genuinely resident terminal-idle: one finished
+	// generation, a published runtime, no run binding. The harness finishes
+	// leave the terminal-packet deliveries unaccepted; abort them so the
+	// fixture is plain idle. The child is mid cold restore: its durable
+	// generation finished terminal-idle, and its previous runtime was
+	// released — the pre-install span, before the restored runtime publishes
+	// to the live map.
+	c.mu.Lock()
+	tokens := make([]delegateDeliveryToken, 0, len(c.deliveries))
+	for _, receipt := range c.deliveries {
+		tokens = append(tokens, receipt.token)
+	}
+	c.mu.Unlock()
+	for _, token := range tokens {
+		if _, err := c.CompleteDelivery(token, false); err != nil {
+			t.Fatalf("abort harness delivery: %v", err)
+		}
+	}
+	c.mu.Lock()
+	c.live["dlg_child"] = nil
+	// The harness has no parent pump to consume the terminal-packet
+	// delivery admissions its direct FinishGeneration calls create; drop
+	// them to simulate the delivered state.
+	c.deliveryClaims = nil
+	c.mu.Unlock()
+	c.mu.Lock()
+	c.holdAttentionRestoreLocked("dlg_child")
+	c.mu.Unlock()
+	defer c.releaseAttentionRestoreHold("dlg_child")
+	claim, _, err := c.ClaimIdleRuntimeRelease("dlg_parent")
+	if err != nil {
+		t.Fatalf("claim parent subtree with held child: %v", err)
+	}
+	if claim != nil {
+		_ = c.AbortRuntimeReclamation(claim)
+		t.Fatal("claim swept a subtree whose member is held mid cold restore; the hold must refuse before the live-entry check")
+	}
+}
+
+// finishHarnessDelegateGeneration drives one harness delegate through a
+// completed generation — reserve, commit, attach, admit, finish — leaving it
+// durable terminal-idle with a published live runtime.
+func finishHarnessDelegateGeneration(t *testing.T, c *delegateTreeController, actor delegateActor, id string) {
+	t.Helper()
+	lease := startHarnessDelegateGeneration(t, c, actor, id, &Session{})
+	if _, err := c.FinishGeneration(lease, delegateFinish{outcome: delegatestore.OutcomeCompleted, reason: "fixture"}); err != nil {
+		t.Fatalf("finish %s generation: %v", id, err)
 	}
 }

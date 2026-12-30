@@ -7,7 +7,7 @@ import { conversationPaneLifetime } from "../../../../shell/paneLifetime";
 import { resetThreadsStoreForTests, threadsStore } from "../../../../stores/threads";
 import { type CommittedVirtualListLayout, VirtualList, type VirtualListHandle } from "../../../../widgets/virtuallist";
 import { mountReaderScene } from "../transcriptReaderTestUtils";
-import { installTranscriptGeometry } from "../transcriptReadingGeometryTestUtils";
+import { holdReaderFrames, installTranscriptGeometry } from "../transcriptReadingGeometryTestUtils";
 import { retainedTranscriptReadView } from "../transcriptReadView";
 import type { ScrollMetrics } from "./scrollMetrics";
 import {
@@ -4401,6 +4401,7 @@ test.each([
   ["shells", "disposed"],
 ])("retained older placement waits for the opening through %s projection, settling %s", async (projection, outcome) => {
   setLocalOpening("delayed-thread", true);
+  const frames = holdReaderFrames();
   const geometry = { width: 500, viewportHeight: 300, rowHeights: [0, projection === "partial" ? 600 : 0] };
   const external = installTranscriptGeometry(() => geometry);
   const ref = createRef<VirtualListHandle>();
@@ -4473,6 +4474,8 @@ test.each([
     geometry.rowHeights = [900, 600];
     await act(async () => mounted.rerender(createElement(Reader, { ready: true })));
     await act(async () => external.notify());
+    // Deliver the resize alignment frame while the opening is still pending.
+    await act(async () => frames.release());
     if (outcome === "useful" || outcome === "empty") expect(ref.current?.getScrollElement()?.scrollTop).toBe(0);
     else {
       // A newer choice is never replaced by the old reading point at settlement.
@@ -4495,6 +4498,7 @@ test.each([
     mounted.unmount();
     view.dispose();
     external.restore();
+    frames.restore();
   }
 });
 

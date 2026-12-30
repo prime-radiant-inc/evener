@@ -45,14 +45,17 @@ import { useFindInSession } from "../panes/session/find/useFindInSession";
 import { LoadOlderRow } from "../panes/session/transcript/flow/LoadOlderRow";
 import { useTranscriptScroll } from "../panes/session/transcript/flow/useTranscriptScroll";
 import { useTranscriptScrollKeys } from "../panes/session/transcript/flow/useTranscriptScrollKeys";
-import { captureElementView } from "../panes/session/transcript/flow/viewAnchor";
+import { anchorFromCapture, captureElementView, restoreTopAnchor } from "../panes/session/transcript/flow/viewAnchor";
 import { TranscriptBody, visiblePosition } from "../panes/session/transcript/TranscriptBody";
 import {
   holdReaderFrames,
   installTranscriptGeometry,
 } from "../panes/session/transcript/transcriptReadingGeometryTestUtils";
 import { retainedTranscriptReadView } from "../panes/session/transcript/transcriptReadView";
-import { transcriptRowsForProjection } from "../panes/session/transcript/transcriptRows";
+import {
+  transcriptAnchorEntriesForRows,
+  transcriptRowsForProjection,
+} from "../panes/session/transcript/transcriptRows";
 import { useTranscript } from "../panes/session/transcript/useTranscript";
 import { conversationPaneLifetime } from "../shell/paneLifetime";
 import { type OpenPaneRecord, workspaceStore } from "../shell/workspace";
@@ -821,6 +824,50 @@ describe("cached outline open", () => {
     } finally {
       unmount();
       threadsStore.getState().releaseThread(REF);
+      releaseCachedThreadPreview(REF);
+    }
+  });
+
+  it("reopens a retired session reader at its saved entry before the warm tail", async () => {
+    const keys = await seedLocalPages(85);
+    await previewCachedThread(REF);
+    const pane: OpenPaneRecord = { id: "reopen", type: "session", params: { ref: REF }, slot: "main" };
+    const lifetime = conversationPaneLifetime(pane);
+    const view = retainedTranscriptReadView(lifetime, REF, "session");
+    const anchorId = keys[12];
+    const shown = (reader: ReturnType<typeof useTranscript>) =>
+      reader.model?.turns.flatMap((turn) => turn.items.map((item) => item.transcriptKey));
+    try {
+      const first = renderHook(() => useTranscript(REF, view));
+      try {
+        expect(shown(first.result.current)).toEqual(keys.slice(-40));
+        await act(() => first.result.current.loadOlder());
+        expect(shown(first.result.current)).toContain(anchorId);
+        view.setCapture({ anchorId, anchorOffset: -12, normalizedOffset: 0.3, followingBottom: false });
+      } finally {
+        first.unmount();
+        view.dispose();
+      }
+      const reopened = retainedTranscriptReadView(lifetime, REF, "session");
+      expect(reopened.getReaderPage()).toBeUndefined();
+      const reader = renderHook(() => useTranscript(REF, reopened));
+      try {
+        // Never offer a tail-only plan to the scroll restorer while the cache read is pending.
+        expect(reader.result.current.model).toBeUndefined();
+        await waitFor(() => expect(shown(reader.result.current)).toContain(anchorId));
+        const model = reader.result.current.model;
+        const capture = reopened.getCapture();
+        if (!model || !capture) throw new Error("missing restored reader");
+        const config = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" });
+        const rows = transcriptRowsForProjection(projectThread(model, config));
+        const candidates = transcriptAnchorEntriesForRows(rows).map((entry) => ({ ...entry, offset: 0 }));
+        const anchor = anchorFromCapture(capture, candidates);
+        expect(anchor && restoreTopAnchor(anchor, candidates)).toMatchObject({ id: anchorId, offset: -12 });
+      } finally {
+        reader.unmount();
+        reopened.dispose();
+      }
+    } finally {
       releaseCachedThreadPreview(REF);
     }
   });

@@ -1,17 +1,18 @@
 import { ACTIONS, SETTINGS_SCOPE } from "@evener/appwire-client";
 import type { ComponentType } from "react";
-import { useCallback, useEffect } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { keybindingsRegistry } from "../../keybindings/appRegistry";
 import { chromeStore } from "../../shell/chromeStore";
 import { installKeybindings } from "../../shell/installKeybindings";
 import type { PaneProps } from "../../shell/paneRegistry";
-import { navigate, paneToURL } from "../../shell/routing";
+import { backToSettingsJob, navigate, paneToURL, settingsReturnURL } from "../../shell/routing";
 import { useIsMobile } from "../../shell/useIsMobile";
 import { workspaceStore } from "../../shell/workspace";
 import { prefsStore, usePrefsStore } from "../../stores/prefs";
 import { settingsHostStore } from "../../stores/settingsHost";
 import { CloseIcon, IconButton, PaneScaffold } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
+import preferenceStyles from "./preferences.module.css";
 import { SettingsNav } from "./SettingsNav";
 import { isKnownSettingsSection, resolveSettingsSection, settingsSectionLabel } from "./sections";
 import { AboutSection } from "./sections/about";
@@ -157,42 +158,45 @@ export default function Settings({ params, paneId }: PaneProps<SettingsPaneParam
     }
   }, [params.section]);
 
-  // paneBack is published whenever a section is focused, in EITHER host -
-  // host-agnostic like the title channel. The effect (not render) owns the
-  // store write so unmount always clears it, never leaving a stale handler
-  // for the next pane StackHost mounts.
-  useEffect(() => {
-    if (params.section === undefined) {
-      chromeStore.getState().setPaneBack(null);
-      return undefined;
-    }
-    chromeStore.getState().setPaneBack(showSettingsList);
-    return () => chromeStore.getState().setPaneBack(null);
-  }, [params.section]);
-
-  // Settings has no other way out: opened via the rail gear, it took over
-  // the main slot (workspace.ts's own "primary" rule) whose tab bar/close
-  // affordance DockHost deliberately suppresses (DockHost.test.tsx: "the
-  // main pane offers no way to close it - it is replaceable, not
-  // closeable"). closePane on a main pane is exactly that replace - the
-  // main slot is never left empty, so DockHost relaunches welcome there -
-  // which makes it the correct exit here too, just reached from inside the
-  // pane instead of a tab (x) that main panes intentionally don't have.
-  //
-  // navigate() to "/" FIRST, same seam needsYouCycle.ts documents for the
-  // identical trap: closePane alone changes the workspace store but leaves
-  // window.location.pathname on /settings/*, and AppShell's own
-  // route-reconciliation effect reconciles the CURRENT pathname against the
-  // workspace on every pane change - so a pane change with no matching URL
-  // change gets undone, reinstating settings right back into main (observed
-  // in a real browser: Escape/close did nothing). Routing through
-  // paneToURL/navigate keeps the URL and the workspace in agreement, so
-  // there is nothing left for reconciliation to "fix".
+  // A settings visit replaces the main pane. Restore the route that
+  // launched it, even after drilling through several sections. Standalone
+  // deep links have no opener and retain the Welcome fallback.
   const handleClose = useCallback(() => {
-    const url = paneToURL("welcome", {});
-    if (url !== null) navigate(url);
+    const opener = settingsReturnURL();
+    if (opener) {
+      if (!backToSettingsJob()) navigate(opener);
+      return;
+    }
+    navigate("/");
     workspaceStore.getState().closePane(paneId);
   }, [paneId]);
+
+  useEffect(() => {
+    const back = params.section !== undefined ? showSettingsList : settingsReturnURL() ? handleClose : null;
+    chromeStore.getState().setPaneBack(back);
+    return () => chromeStore.getState().setPaneBack(null);
+  }, [params.section, handleClose]);
+
+  const shell = useRef<HTMLDivElement>(null);
+  const content = useRef<HTMLElement>(null);
+  const previousDetail = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (!isMobile) return;
+    if (!showingList) {
+      previousDetail.current = activeId;
+      const title = content.current?.ownerDocument.querySelector<HTMLElement>("[data-settings-title]");
+      (title ?? content.current)?.focus({ preventScroll: true });
+      return;
+    }
+    if (!previousDetail.current) return;
+    const row = shell.current?.querySelector<HTMLButtonElement>(
+      `[data-nav-section="${previousDetail.current}"] button`,
+    );
+    const target = row ?? shell.current?.querySelector<HTMLInputElement>('input[type="search"]');
+    target?.focus({ preventScroll: true });
+    if (row) row.scrollIntoView?.({ block: "nearest" });
+    previousDetail.current = null;
+  }, [activeId, isMobile, showingList]);
 
   // Escape closes the pane, via the keybindings dispatcher: the pane pushes
   // the settings scope while it is open and registers the settings.close
@@ -225,12 +229,24 @@ export default function Settings({ params, paneId }: PaneProps<SettingsPaneParam
         <IconButton label="Close settings" icon={<CloseIcon />} variant="quiet" size="sm" onClick={handleClose} />
       }
     >
-      <div className={CLASS.shell} data-mobile-view={isMobile ? (showingList ? "list" : "detail") : undefined}>
+      <div
+        ref={shell}
+        className={CLASS.shell}
+        data-mobile-view={isMobile ? (showingList ? "list" : "detail") : undefined}
+      >
         <SettingsNav activeId={showingList ? null : activeId} onNavigate={handleNavigate} />
         {!showingList && (
-          <div className={CLASS.content} data-testid="settings-content">
+          <section
+            className={`${CLASS.content} ${preferenceStyles.preferences}`}
+            ref={content}
+            aria-label={settingsSectionLabel(activeId)}
+            tabIndex={-1}
+            key={activeId}
+            data-testid="settings-content"
+            data-settings-section={activeId}
+          >
             <SectionComponent sectionId={activeId} />
-          </div>
+          </section>
         )}
       </div>
     </PaneScaffold>

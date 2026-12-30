@@ -76,6 +76,75 @@ test("Cmd+K opens the command palette from anywhere in the app", async () => {
   expect(await screen.findByRole("dialog", { name: "Command palette" })).toBeTruthy();
 });
 
+test.each(["settings", "search", "history"])(
+  "%s keeps the temporary drawer until a destination commits",
+  async (action) => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+      onchange: null,
+      dispatchEvent: () => false,
+      matches: /^\(max-width: \d{4}px\)$/.test(query),
+    }));
+    const user = userEvent.setup();
+    installNeedsYouRows();
+    if (action === "history") {
+      window.history.pushState({}, "", "/s/local%3Any1");
+      window.history.pushState({}, "", "/s/local%3Any2");
+      render(<AppShell client={navClient()} />);
+      await waitFor(() => expect(focusedSessionRef()).toBe("local:ny2"));
+      await user.keyboard("{Meta>}b{/Meta}");
+      const drawer = await screen.findByTestId("rail-search");
+      const traverse = async (delta: number) => {
+        const moved = new Promise<void>((resolve) =>
+          window.addEventListener("popstate", () => resolve(), { once: true }),
+        );
+        await act(async () => {
+          window.history.go(delta);
+          await moved;
+        });
+      };
+      window.history.pushState({}, "");
+      await traverse(-1);
+      expect(drawer.closest("[data-rail-overlay]")).toBeTruthy();
+      await traverse(-1);
+      await waitFor(() => expect(focusedSessionRef()).toBe("local:ny1"));
+      expect(document.querySelector("[data-rail-overlay]")).toBeNull();
+      await user.keyboard("{Meta>}b{/Meta}");
+      await waitFor(() => expect(document.querySelector("[data-rail-overlay]")).toBeTruthy());
+      await traverse(1);
+      await waitFor(() => expect(focusedSessionRef()).toBe("local:ny2"));
+      expect(document.querySelector("[data-rail-overlay]")).toBeNull();
+      return;
+    }
+    render(<AppShell client={navClient()} />);
+    await findShellLandmark("welcome");
+    await user.keyboard("{Meta>}b{/Meta}");
+    await waitFor(() => expect(document.activeElement?.hasAttribute("data-rail-toggle")).toBe(true));
+    if (action === "settings") {
+      await user.keyboard("{Meta>},{/Meta}");
+      await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+      await waitFor(() => expect(document.querySelector("[data-rail-overlay]")).toBeNull());
+      return;
+    }
+    await user.keyboard("{Meta>}k{/Meta}");
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    const input = within(dialog).getByRole("combobox");
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    await user.keyboard("{Escape}");
+    expect(document.querySelector("[data-rail-overlay]")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull());
+    await user.keyboard("{Meta>}k{/Meta}");
+    const choice = await screen.findByRole("option", { name: /Needs you 1/i });
+    await user.click(choice);
+    await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:ny1" }));
+    await waitFor(() => expect(document.querySelector("[data-rail-overlay]")).toBeNull());
+  },
+);
+
 test("Ctrl+K opens the command palette", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
@@ -287,7 +356,7 @@ test("clicking any [data-search-trigger] element opens the command palette", asy
   document.body.appendChild(trigger);
   await user.click(trigger);
 
-  expect(await screen.findByRole("dialog", { name: "Command palette" })).toBeTruthy();
+  expect(await screen.findByRole("dialog", { name: "Search sessions and commands" })).toBeTruthy();
   trigger.remove();
 });
 
@@ -302,21 +371,22 @@ test("clicking the rail's own Search button opens the command palette", async ()
   // assertion of its own.
   await user.click(await screen.findByTestId("rail-search"));
 
-  expect(await screen.findByRole("dialog", { name: "Command palette" })).toBeTruthy();
-  expect(paletteStore.getState().searchFirst).toBe(false);
+  expect(await screen.findByRole("dialog", { name: "Search sessions and commands" })).toBeTruthy();
+  expect(paletteStore.getState().searchFirst).toBe(true);
 });
 
-test("tablet split with fine pointer: Board Search button uses searchFirst so unmatched slash paths stay open and do not send", async () => {
-  vi.stubGlobal("matchMedia", ((query: string) => ({
-    matches: query === MOBILE_QUERY || query === TABLET_QUERY || query === FINE_HOVER_POINTER_QUERY,
-    media: query,
-    addEventListener() {},
-    removeEventListener() {},
-    onchange: null,
-    addListener() {},
-    removeListener() {},
-    dispatchEvent: () => false,
-  })) as typeof window.matchMedia);
+test.each(["desktop", "tablet"])("%s Search keeps unmatched slash paths open and does not send", async (viewport) => {
+  if (viewport === "tablet")
+    vi.stubGlobal("matchMedia", ((query: string) => ({
+      matches: query === MOBILE_QUERY || query === TABLET_QUERY || query === FINE_HOVER_POINTER_QUERY,
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+      onchange: null,
+      addListener() {},
+      removeListener() {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia);
 
   const user = userEvent.setup();
   const client = navClient();
@@ -337,20 +407,20 @@ test("tablet split with fine pointer: Board Search button uses searchFirst so un
   const railSearch = await screen.findByTestId("rail-search");
   await user.click(railSearch);
 
-  const palette = await screen.findByRole("dialog", { name: "Command palette" });
+  const palette = await screen.findByRole("dialog", { name: "Search sessions and commands" });
   expect(paletteStore.getState().searchFirst).toBe(true);
 
   await user.type(within(palette).getByRole("combobox"), "/tmp/build.log");
   await waitFor(() => expect(client.calls.some((call) => call.method === "evener/search")).toBe(true));
   await user.keyboard("{Enter}");
 
-  expect(screen.getByRole("dialog", { name: "Command palette" })).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "Search sessions and commands" })).toBeTruthy();
   expect(client.calls.some((call) => call.method === "turn/start")).toBe(false);
 
   // Dismissing restores focus back to the Board Search trigger (proving AppShell's
   // click handler focused the trigger before opening the palette).
   await user.click(within(palette).getByRole("button", { name: "Close" }));
-  expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Search sessions and commands" })).toBeNull();
   expect(document.activeElement).toBe(railSearch);
 });
 
@@ -451,7 +521,7 @@ test("Escape in Settings exits to welcome and the URL stays there, not reinstate
 // --- Alt+ArrowLeft/Right session-pane cycling (webui-keybindings-p3 Task 1)
 //
 // AppShell registers session.next/session.previous against the keybindings
-// registry (desktop only - the rail.toggle inertness pattern); the actions
+// registry on both hosts; the actions
 // drive workspaceStore.focusPane through shell/sessionCycle.ts. These tests
 // pin the WIRING (real dispatcher, real defaults, real shell); the cycling
 // order/wrap/no-op semantics themselves are sessionCycle.test.ts's.
@@ -522,22 +592,25 @@ test("Alt+Arrow cycling is suppressed from an editable target", async () => {
   }
 });
 
-test("mobile: Alt+Arrow cycling registers nothing and is inert", async () => {
+test("mobile: Alt+Right at the end of history keeps focus on the current reader", async () => {
   installMobileViewport();
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);
   await findShellLandmark("welcome");
 
   let a = "";
+  let b = "";
   act(() => {
     a = workspaceStore.getState().openPane("session", { ref: "local:cycle-a" });
-    workspaceStore.getState().openPane("session", { ref: "local:cycle-b" });
-    workspaceStore.getState().focusPane(a);
+    b = workspaceStore.getState().openPane("session", { ref: "local:cycle-b" });
+    workspaceStore.getState().focusPane(b);
   });
   await waitFor(() => expect(workspaceStore.getState().panes).toHaveLength(2));
 
+  expect(workspaceStore.getState().focusedPaneId).toBe(b);
+  expect(workspaceStore.getState().panes.some((pane) => pane.id === a)).toBe(true);
   await user.keyboard("{Alt>}{ArrowRight}{/Alt}");
-  expect(workspaceStore.getState().focusedPaneId).toBe(a);
+  expect(workspaceStore.getState().focusedPaneId).toBe(b);
   vi.unstubAllGlobals();
 });
 
@@ -597,7 +670,7 @@ test("Alt+Shift+Arrow live-session navigation is suppressed from an editable tar
   }
 });
 
-test("mobile: Alt+Shift+Arrow live-session navigation registers nothing and is inert", async () => {
+test("mobile: Alt+Shift+Arrow live-session navigation opens the next session", async () => {
   installMobileViewport();
   const user = userEvent.setup();
   render(<AppShell client={navClientWithLive([LIVE_CYCLE_A, LIVE_CYCLE_B])} />);
@@ -607,7 +680,23 @@ test("mobile: Alt+Shift+Arrow live-session navigation registers nothing and is i
   expect(window.location.pathname).toBe("/s/local%3Alive-a");
 
   await user.keyboard("{Alt>}{Shift>}{ArrowRight}{/Shift}{/Alt}");
-  expect(window.location.pathname).toBe("/s/local%3Alive-a");
+  expect(window.location.pathname).toBe("/s/local%3Alive-b");
+  vi.unstubAllGlobals();
+});
+
+test("mobile: Ctrl+B toggles Sessions and Ctrl+, opens settings with a hardware keyboard", async () => {
+  installMobileViewport();
+  window.history.pushState({}, "", "/s/local:ref_abc123");
+  installLocationForRoute("local:ref_abc123");
+  const user = userEvent.setup();
+  render(<AppShell client={navClient()} />);
+  await screen.findByRole("button", { name: "Sessions" });
+  await user.keyboard("{Control>}b{/Control}");
+  await screen.findByRole("dialog", { name: "Sessions" });
+  await user.keyboard("{Control>}b{/Control}");
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Sessions" })).toBeNull());
+  await user.keyboard("{Control>},{/Control}");
+  await waitFor(() => expect(window.location.pathname).toBe("/settings"));
   vi.unstubAllGlobals();
 });
 

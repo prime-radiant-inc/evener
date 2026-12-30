@@ -64,7 +64,7 @@ test("edit_file: body renders a synthesized unified-style diff via DiffBlock", (
 
   const newlineOnly = JSON.stringify({ file_path: "a.ts", edits: [{ old_string: "line", new_string: "line\n" }] });
   rerender(<Body item={toolItem({ toolName: "edit_file", argumentsJSON: newlineOnly })} live={false} />);
-  const rows = diffLines(container).slice(2);
+  const rows = diffLines(container);
   expect(rows).toHaveLength(3);
   expect(rows[0]?.classList.contains(diffStyles.del)).toBe(true);
   expect(rows[1]?.classList.contains(diffStyles.meta)).toBe(true);
@@ -117,13 +117,11 @@ test("edit_file: removing a Markdown --- line renders with del class in flat sin
   const flatArgs = JSON.stringify({ file_path: "doc.md", old_string: "--", new_string: "++" });
   const flat = renderToolBody("edit_file", { argumentsJSON: flatArgs });
   const flatLines = diffLines(flat.container);
-  expect(flatLines).toHaveLength(4);
-  expect(flatLines[0]!.classList.contains(diffStyles.header)).toBe(true);
-  expect(flatLines[1]!.classList.contains(diffStyles.header)).toBe(true);
-  expect(flatLines[2]!.classList.contains(diffStyles.del)).toBe(true);
-  expect(flatLines[2]!.querySelector(`.${diffStyles.content}`)?.textContent).toBe("--");
-  expect(flatLines[3]!.classList.contains(diffStyles.add)).toBe(true);
-  expect(flatLines[3]!.querySelector(`.${diffStyles.content}`)?.textContent).toBe("++");
+  expect(flatLines).toHaveLength(2);
+  expect(flatLines[0]!.classList.contains(diffStyles.del)).toBe(true);
+  expect(flatLines[0]!.querySelector(`.${diffStyles.content}`)?.textContent).toBe("--");
+  expect(flatLines[1]!.classList.contains(diffStyles.add)).toBe(true);
+  expect(flatLines[1]!.querySelector(`.${diffStyles.content}`)?.textContent).toBe("++");
   flat.unmount();
 
   const batchArgs = JSON.stringify({
@@ -135,15 +133,13 @@ test("edit_file: removing a Markdown --- line renders with del class in flat sin
   });
   const batch = renderToolBody("edit_file", { argumentsJSON: batchArgs });
   const batchLines = diffLines(batch.container);
-  expect(batchLines).toHaveLength(8);
+  expect(batchLines).toHaveLength(6);
   expect(batchLines[0]!.classList.contains(diffStyles.header)).toBe(true);
-  expect(batchLines[1]!.classList.contains(diffStyles.header)).toBe(true);
-  expect(batchLines[2]!.classList.contains(diffStyles.header)).toBe(true);
-  expect(batchLines[3]!.classList.contains(diffStyles.del)).toBe(true);
-  expect(batchLines[3]!.querySelector(`.${diffStyles.content}`)?.textContent).toBe("--");
-  expect(batchLines[5]!.classList.contains(diffStyles.header)).toBe(true);
-  expect(batchLines[7]!.classList.contains(diffStyles.add)).toBe(true);
-  expect(batchLines[7]!.querySelector(`.${diffStyles.content}`)?.textContent).toBe("++");
+  expect(batchLines[1]!.classList.contains(diffStyles.del)).toBe(true);
+  expect(batchLines[1]!.querySelector(`.${diffStyles.content}`)?.textContent).toBe("--");
+  expect(batchLines[3]!.classList.contains(diffStyles.header)).toBe(true);
+  expect(batchLines[5]!.classList.contains(diffStyles.add)).toBe(true);
+  expect(batchLines[5]!.querySelector(`.${diffStyles.content}`)?.textContent).toBe("++");
 });
 
 // --- write_file -------------------------------------------------------

@@ -57,6 +57,29 @@
   color: var(--ink-mid);
 }
 
+/* The summary owns the visible name. Reveal the alternate keyboard
+ * trigger only while tabbing through the report. */
+.delegateRef:not(:focus-within) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+}
+
+.report {
+  --prose-font-size: var(--font-size-body);
+  --markdown-font: var(--font-sans);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 699px) {
+  .collapsible[data-type="delegate"] .root {
+    box-sizing: border-box;
+    padding-inline-start: var(--speaker-gutter);
+  }
+}
+
 /* A delegate row whose head carries everything (a machinery stop, a failure
  * whose whole error is its ending - mockups 24-delegate-complete §C): the
  * head grammar with no disclosure to open, so it renders as a static line. */
@@ -235,19 +258,12 @@
  * preformatted body as full-width block rows so long attributes cannot turn
  * the summary into a narrow side column. */
 .raw {
+  composes: details from "../tools/toolDetails.module.css";
   display: block;
   width: 100%;
   margin-top: var(--space-2);
   font-size: var(--font-size-caption);
   color: var(--ink-low);
-}
-
-.summary {
-  display: list-item;
-  width: 100%;
-  max-width: 100%;
-  min-width: 0;
-  cursor: pointer;
 }
 
 .rawBody {
@@ -259,4 +275,12 @@
   max-width: 100%;
   min-width: 0;
   margin: var(--space-1) 0 0;
+}
+
+/* Match the summary's touch floor so its opener sits on the same baseline. */
+@media (max-width: 899px), (any-pointer: coarse) {
+  .besideOpen {
+    min-height: var(--tap-min);
+    align-items: center;
+  }
 }

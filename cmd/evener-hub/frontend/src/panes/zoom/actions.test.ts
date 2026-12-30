@@ -6,9 +6,11 @@ import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { waitFor } from "@testing-library/react";
 import type { DockviewApi } from "dockview-core";
 import { afterEach, beforeEach, expect, test } from "vitest";
+import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../../shell/activitybar/activitySidebarStore";
 import { captureAttentionPlacement, presentAttentionTarget } from "../../shell/attentionPlacement";
 import { conversationPaneLifetime } from "../../shell/paneLifetime";
 import {
+  activeAgentColumn,
   consumePaneFocus,
   type OpenPaneRecord,
   recordTranscriptOpenOrigin,
@@ -158,7 +160,7 @@ test("Agents entry keeps the center and Return removes only its secondary inspec
   expect(view.alive).toBe(true);
 });
 
-test("root re-entry reuses its associated inspector after a deeper drill", () => {
+test("root re-entry selects the requested agent without losing its descendants", () => {
   const source = pane(workspaceStore.getState().openPane("session", { ref: "root" }));
   const sourceView = retainedTranscriptReadView(conversationPaneLifetime(source), "root", "session");
   sourceView.setReadable(true);
@@ -169,16 +171,20 @@ test("root re-entry reuses its associated inspector after a deeper drill", () =>
   const grandchildView = retainedTranscriptReadView(lifetime, "grandchild", "cascade");
   workspaceStore.getState().focusPane(source.id);
   expect(enterAgentCascade(rootChild())).toBe(inspectorId);
+  expect(activeAgentColumn(pane(inspectorId))).toBe("child");
   expect(pane(inspectorId).params).toMatchObject({
-    ref: "child",
-    edges: [{ ownerRef: "root", childRef: "child", delegateId: "d1" }],
+    ref: "grandchild",
+    edges: [
+      { ownerRef: "root", childRef: "child", delegateId: "d1" },
+      { ownerRef: "child", childRef: "grandchild", delegateId: "d2" },
+    ],
   });
   expect(pane(source.id)).toBe(source);
   expect(workspaceStore.getState().panes).toHaveLength(2);
   expect(workspaceStore.getState().focusedPaneId).toBe(inspectorId);
   expect(conversationPaneLifetime(pane(inspectorId))).toBe(lifetime);
   expect(childView.alive).toBe(true);
-  expect(grandchildView.alive).toBe(false);
+  expect(grandchildView.alive).toBe(true);
   expect(sourceView.alive).toBe(true);
   expect(sourceView.readable).toBe(true);
 });
@@ -668,4 +674,28 @@ test("an orphaned nested child entered from a cascade column scope reuses that c
     edges: [{ ownerRef: "missing-grandchild-parent", childRef: "deep-leaf", delegateId: "d3" }],
     inspection: { origin: { paneId: source.id, type: "session", ref: "root" } },
   });
+});
+
+test("explicit agent drills restore each inspection while ordinary focus leaves its owner alone", () => {
+  resetActivitySidebarStoreForTests();
+  const workspace = workspaceStore.getState();
+  const sidebar = activitySidebarStore.getState();
+  const rootId = workspace.openPane("session", { ref: "root" });
+  try {
+    sidebar.openFor("root", "agents");
+    const inspector = enterAgentCascade(rootChild(), rootId);
+    expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "child", tab: "agents" });
+    sidebar.setTab("jobs");
+    workspace.focusPane(rootId);
+    expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "child", tab: "jobs" });
+    sidebar.openFor("root");
+    workspace.focusPane(inspector);
+    expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "root", tab: "agents" });
+    enterAgentCascade(rootChild(), inspector);
+    expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "child", tab: "jobs" });
+    returnFromAgentCascade(inspector);
+    expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "root", tab: "agents" });
+  } finally {
+    resetActivitySidebarStoreForTests();
+  }
 });

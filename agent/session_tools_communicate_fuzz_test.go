@@ -218,18 +218,20 @@ func runCommunicateDispatchProgram(t *testing.T, data []byte) communicateDispatc
 		}
 
 		rawOut := buildFuzzRawOutputValue(r)
-		norm := normalizeNodeOutput(rawOut)
-		canonical := canonicalNodeOutputText(rawOut)
-		if !json.Valid([]byte(canonical)) {
-			t.Fatalf("canonicalNodeOutputText produced invalid JSON: %q", canonical)
+		call, err := toolexec.ParseCommunicate(map[string]any{"content": "fallback", "output": rawOut}, false, false)
+		if err != nil {
+			t.Fatal(err)
 		}
-		if hasMeaningfulNodeOutput(norm) {
+		if !json.Valid([]byte(call.StructuredText)) {
+			t.Fatalf("invalid canonical output: %q", call.StructuredText)
+		}
+		if call.Reply != call.Message {
 			normLog.WriteByte('N')
 		}
-		if hasMeaningfulRawOutput(rawOut) {
+		if call.CapturedOutput != nil {
 			normLog.WriteByte('R')
 		}
-		normLog.WriteString(canonical)
+		normLog.WriteString(call.StructuredText)
 		normLog.WriteByte('|')
 	}
 

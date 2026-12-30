@@ -1,7 +1,6 @@
 import { makeTranscriptDisplayConfig } from "@evener/appwire-client";
 import { bindFilePath } from "@evener/appwire-client/docContent";
 import { manifest as navigationManifest } from "@evener/appwire-client/testing/navigation";
-import { testEscalation } from "@evener/appwire-client/testing/reducerTestKit";
 import { subagentCallItems } from "@evener/appwire-client/testing/subagentWireFixtures";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -38,7 +37,6 @@ import {
   activitySummary,
 } from "../../stores/sessionActivityTestUtils";
 import { threadsStore } from "../../stores/threads";
-import { topNotesStore } from "../../stores/topNotes";
 import { initTranscriptDisplay, resetTranscriptDisplayStoreForTests } from "../../stores/transcriptDisplay";
 import { Badge, Dialog, Input } from "../../widgets";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
@@ -53,6 +51,7 @@ import { Rail } from "../rail/Rail";
 import railStyles from "../rail/Rail.module.css";
 import { RailHost } from "../rail/RailHost";
 import { useRailHeaderAction } from "../rail/railHeaderAction";
+import { OVERVIEW_HISTORY_KEY } from "../routing";
 import { openSessionByRef, openTopLevelSession } from "../sessionPlacement";
 import {
   documentPaneState,
@@ -448,7 +447,6 @@ beforeEach(() => {
   resetNavigationStoreForTests();
   resetConnectionStoreForTests();
   resetChromeStoreForTests();
-  topNotesStore.getState().resetForTests();
   closePalette();
   setLastPopstateWasTrustedForTests(false);
 });
@@ -744,6 +742,7 @@ test("the iPhone controls stay above inline Find and follow the focused reader",
     });
   const ref = "remote:header";
   const client = activityClient();
+  client.scriptHandshake({ features: { historyOutlineV1: true } } as never);
   client.on("thread/read", ({ ref }) => {
     const result = activityDetailsThread(ref, {
       turns: [{ id: "t", status: "completed", itemsView: "full", items: [] }],
@@ -761,12 +760,16 @@ test("the iPhone controls stay above inline Find and follow the focused reader",
       </ClientProvider>,
     );
     await waitFor(() => expect(header()).toMatchObject({ id: pane, leading: "sessions", height: 61, needsYou: 3 }));
+    await waitFor(() =>
+      expect(client.calls.filter((c) => c.method === "thread/read").map((c) => c.params)).toEqual([
+        expect.objectContaining({ ref, subscribe: true, includeTurns: true }),
+      ]),
+    );
     const bar = screen.getByTestId("topbar");
     expect(bar.hasAttribute("inert")).toBe(true);
     const scroller = document.querySelector("[data-reading-scroll-host] > *");
     if (!(scroller instanceof HTMLElement)) throw new Error("missing transcript scroller");
-    const notes = screen.getByTestId("top-notes-panel");
-    const foldedHeight = bar.offsetHeight + notes.offsetHeight;
+    expect(screen.queryByTestId("top-notes-panel")).toBeNull();
     Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 2400 });
     dispatchScroll(scroller, 2400);
     act(() => {
@@ -777,8 +780,8 @@ test("the iPhone controls stay above inline Find and follow the focused reader",
       scroller.dispatchEvent(new WheelEvent("wheel", { deltaY: 240, bubbles: true }));
     });
     dispatchScroll(scroller, 240);
-    expect(header()?.collapsed).toBe(true);
-    expect(scroller.scrollTop).toBe(240 - foldedHeight);
+    expect(header()?.collapsed).toBe(false);
+    expect(scroller.scrollTop).toBe(240);
     await press(pane, "find");
     expect(paletteStore.getState()).toMatchObject({ open: true, query: "", searchFirst: true });
     act(() => closePalette());
@@ -876,7 +879,7 @@ test("the inner iPhone window keeps the Board and hands focused pane actions to 
   }
 });
 
-test("a session gaining a valid back-stack destination swaps Sessions for Back", async () => {
+test("a session gaining a valid back-stack destination adds Back alongside Sessions", async () => {
   const user = userEvent.setup();
   const documentPane = workspaceStore.getState().openPane("doc", { ref: "navigation-origin" });
   render(<StackHost />);
@@ -884,7 +887,7 @@ test("a session gaining a valid back-stack destination swaps Sessions for Back",
 
   await act(async () => workspaceStore.getState().openPane("session", { ref: "local:backstack-navigation" }));
 
-  expect(screen.queryByRole("button", { name: "Sessions" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Sessions" })).toBeTruthy();
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(workspaceStore.getState().focusedPaneId).toBe(documentPane);
 });
@@ -986,7 +989,7 @@ test("phone Overview pauses a mounted delegate's history watch until the convers
   }
 });
 
-test.each(["Hide", "Escape"])(
+test.each(["Hide", "Escape", "Browser Back"])(
   "%s returns phone Overview focus to the revealed conversation after child drilling",
   async (dismiss) => {
     const restoreViewport = installMobileViewport();
@@ -996,6 +999,7 @@ test.each(["Hide", "Escape"])(
     const context = (ref: string) => ({
       ...activityContext(ref),
       rootRef: parent,
+      ...(ref === parent ? {} : { parentRef: parent }),
       ancestors: ref === parent ? [] : [{ ref: parent, sessionId: "parent", title: "Parent work" }],
     });
     client.on("thread/read", ({ ref }) =>
@@ -1009,7 +1013,17 @@ test.each(["Hide", "Escape"])(
       context: context(ref),
       scope: scope ?? "session",
       delegates:
-        ref === parent ? [activityDelegate({ ownerRef: parent, childRef: child, description: "Open child" })] : [],
+        ref === parent
+          ? [
+              activityDelegate({ ownerRef: parent, childRef: child, description: "Open child" }),
+              activityDelegate({
+                ownerRef: parent,
+                childRef: "remote:sibling",
+                delegateId: "edge-2",
+                name: "Review taxes",
+              }),
+            ]
+          : [],
       page: { complete: true, issues: [] },
     }));
     connectionStore.getState().connect(client);
@@ -1027,21 +1041,20 @@ test.each(["Hide", "Escape"])(
       const sidebar = await screen.findByTestId("activity-sidebar");
       await user.click(within(sidebar).getByRole("tab", { name: /^Agents,/ }));
       await user.click(await screen.findByRole("button", { name: /Open child/ }));
-      // Drilling changes the inspected scope. The new scope's selected
-      // category must own focus inside the trap before the reader touches
-      // another control.
-      // Entry focus lands in one queued frame, so the short bound reports a
-      // regression as the focus mismatch, not as the test's own deadline.
-      await waitFor(() => expect(document.activeElement).toBe(within(sidebar).getByRole("tab", { name: /Agents/ })), {
-        timeout: 2_000,
-      });
-      await user.click(within(sidebar).getByRole("tab", { name: "About" }));
-      await within(sidebar).findByText("~$1.00");
-      await screen.findByRole("heading", { name: "Child work" });
+      await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+      await within(screen.getByTestId("topbar")).findByText("Child work");
+      expect(await screen.findByRole("option", { name: /Review taxes/ })).toBeTruthy();
+      expect(screen.getByRole("combobox", { name: "Switch agent" }).querySelectorAll("option")).toHaveLength(2);
+      await user.click(screen.getByRole("button", { name: "Overview" }));
+      const reopened = await screen.findByTestId("activity-sidebar");
+      await user.click(within(reopened).getByRole("tab", { name: "About" }));
+      expect(await within(reopened).findByRole("region", { name: "Session" })).toBeTruthy();
       const before = workspaceStore.getState();
       expect(before.focusedPaneId).not.toBe(parentPane);
-      if (dismiss === "Hide") await user.click(within(sidebar).getByRole("button", { name: "Hide Overview" }));
-      else await user.keyboard("{Escape}");
+      if (dismiss === "Hide") await user.click(within(reopened).getByRole("button", { name: "Hide Overview" }));
+      else if (dismiss === "Browser Back") {
+        act(() => window.history.back());
+      } else await user.keyboard("{Escape}");
       // The read-only transcript's ancestor link is gone: the revealed
       // conversation owns the return focus through its own actions control.
       const childActions = await screen.findByRole("button", { name: "Overview" });
@@ -1049,6 +1062,22 @@ test.each(["Hide", "Escape"])(
       await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
       expect(workspaceStore.getState().panes).toEqual(before.panes);
       expect(workspaceStore.getState().focusedPaneId).toBe(before.focusedPaneId);
+      // Closing a sheet via history does not change the owner. A sibling
+      // picked next must put this child on the Back stack, even though the
+      // preceding history step was a trusted browser navigation.
+      if (dismiss === "Escape") {
+        const reader = document.querySelector<HTMLElement>(`[data-pane-scaffold="session:${child}"]`);
+        if (!reader) throw new Error("Missing child conversation");
+        fireEvent.keyDown(reader, { key: "]", code: "BracketRight" });
+      } else {
+        await user.selectOptions(
+          screen.getByRole("combobox", { name: "Switch agent" }),
+          screen.getByRole("option", { name: /Review taxes/ }),
+        );
+      }
+      await waitFor(() => expect(workspaceStore.getState().focusedPaneId).not.toBe(before.focusedPaneId));
+      await user.click(screen.getByRole("button", { name: "Back" }));
+      await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(before.focusedPaneId));
       // The path back to the parent is the retained Back walk.
       await user.click(screen.getByRole("button", { name: "Back" }));
       await waitFor(() => expect(workspaceStore.getState().focusedPaneId).toBe(parentPane));
@@ -1154,8 +1183,8 @@ test("a restored cascade renders only its selected reader on mobile and restores
     act(() => editor.focus());
     act(() => activitySidebarStore.getState().openWith("about"));
     const sidebar = await screen.findByTestId("activity-sidebar");
-    await within(sidebar).findByText("wire-grandchild");
-    expect(within(sidebar).queryByText("wire-child")).toBeNull();
+    expect(await within(sidebar).findByRole("region", { name: "Session" })).toBeTruthy();
+    expect(screen.getByTestId("cascade-column").dataset.scopeRef).toBe("grandchild");
     await userEvent.setup().keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
     expect(document.activeElement).toBe(editor);
@@ -1166,10 +1195,9 @@ test("a restored cascade renders only its selected reader on mobile and restores
       media.dispatchEvent(Object.assign(new Event("change"), { matches: false }));
     });
     expect(screen.getAllByTestId("cascade-column").map((column) => column.getAttribute("data-scope-ref"))).toEqual([
-      "child",
       "grandchild",
     ]);
-    expect(screen.getByTestId("cascade-spine").getAttribute("data-scope-ref")).toBe("root");
+    expect(screen.getByTestId("cascade-spine").getAttribute("data-scope-ref")).toBe("child");
     expect(workspaceStore.getState().panes[0]?.params).toBe(params);
     expect(window.location.pathname).toBe("/s/root");
     expect(
@@ -1654,7 +1682,9 @@ test.each([false, true])(
     const user = userEvent.setup();
     if (!nested) {
       await screen.findByTestId("topbar-title");
-      expect(screen.queryByRole("button", { name: "Sessions" })).toBeNull();
+      await openSessionsPanel(user);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     }
     if (nested) {
       await user.click(screen.getByRole("button", { name: "Back" }));
@@ -2198,6 +2228,47 @@ test("a real session pane's scaffold-published title lands in the top bar", asyn
   await vi.waitFor(() => expect(screen.getByTestId("topbar-title").textContent).toBe("local:ref_titled"));
 });
 
+test.each(["button", "browser", "native"])(
+  "a mobile job log keeps Sessions left and survives Overview dismissal by %s",
+  async (dismiss) => {
+    const restore =
+      dismiss === "native" ? installNativeEdgeHost({ edgeToolbar: true }).restore : installMobileViewport();
+    const previous = window.history.state;
+    const key = OVERVIEW_HISTORY_KEY;
+    const marker = "job:test";
+    try {
+      const workspace = workspaceStore.getState();
+      workspace.openPane("session", { ref: "local:owner" });
+      activitySidebarStore.getState().openFor("local:owner", "jobs");
+      activitySidebarStore.getState().close();
+      const log = workspace.openPane("transcript", { ref: "job:leaf", parentRef: "local:owner" });
+      window.history.replaceState({ [key]: marker }, "");
+      await act(async () => {
+        render(<StackHost />);
+      });
+      const topbar = within(screen.getByTestId("topbar"));
+      expect(topbar.getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual(
+        dismiss === "native" ? ["Overview"] : ["Back", "Sessions", "Search", "Overview"],
+      );
+      const user = userEvent.setup();
+      const overview = topbar.getByRole("button", { name: "Overview" });
+      expect(overview.closest(`.${stackStyles.trailing}`)).toBeTruthy();
+      await user.click(overview);
+      expect(activitySidebarStore.getState()).toMatchObject({ open: true, ref: "local:owner", tab: "jobs" });
+      expect(workspaceStore.getState().focusedPaneId).toBe(log);
+      expect(window.history.state[key]).not.toBe(marker);
+      if (dismiss === "button") await user.click(screen.getByRole("button", { name: "Hide Overview" }));
+      else window.history.back();
+      await waitFor(() => expect(activitySidebarStore.getState().open).toBe(false));
+      await waitFor(() => expect(window.history.state[key]).toBe(marker));
+      expect(workspaceStore.getState().focusedPaneId).toBe(log);
+    } finally {
+      window.history.replaceState(previous, "");
+      restore();
+    }
+  },
+);
+
 // Two session panes can share a ref, so the ref alone cannot say which one
 // opened the job log.
 test("exact Open origin Back: a job log returns to the pane that opened it, not a same-ref sibling", async () => {
@@ -2452,15 +2523,11 @@ function setNeedsYouCount(needsYou: number): void {
   });
 }
 
-test("collapsed tablet Board toggle carries the Needs You badge and count only while hidden with attention waiting", async () => {
+test("collapsed tablet Board toggle announces the Needs You count without a badge only while hidden with attention waiting", async () => {
   const originalMedia = window.matchMedia;
   window.matchMedia = (query) =>
     ({ matches: query === MOBILE_QUERY || query === TABLET_QUERY, media: query }) as MediaQueryList;
   try {
-    const attentionSample = render(<Badge count={3} tone="attention" />);
-    const attentionBadgeClass = attentionSample.container.firstElementChild?.className;
-    attentionSample.unmount();
-
     const user = userEvent.setup();
     setNeedsYouCount(3);
     workspaceStore.getState().openPane("doc", { ref: "tablet_badge" });
@@ -2476,7 +2543,7 @@ test("collapsed tablet Board toggle carries the Needs You badge and count only w
     expect(screen.queryByTestId("board-column")).toBeNull();
     const collapsedToggle = within(screen.getByTestId("topbar")).getByTestId("board-toggle");
     expect(collapsedToggle.getAttribute("aria-expanded")).toBe("false");
-    expect(within(collapsedToggle).getByText("3").className).toBe(attentionBadgeClass);
+    expect(within(collapsedToggle).queryByText("3")).toBeNull();
     expect(within(screen.getByTestId("topbar")).getByRole("button", { name: /\b3\b/ })).toBe(collapsedToggle);
 
     act(() => setNeedsYouCount(0));
@@ -2485,7 +2552,7 @@ test("collapsed tablet Board toggle carries the Needs You badge and count only w
     expect(collapsedToggle.getAttribute("aria-label")).not.toMatch(/\d/);
 
     act(() => setNeedsYouCount(2));
-    expect(within(collapsedToggle).getByText("2").className).toBe(attentionBadgeClass);
+    expect(within(collapsedToggle).queryByText("2")).toBeNull();
     expect(within(screen.getByTestId("topbar")).getByRole("button", { name: /\b2\b/ })).toBe(collapsedToggle);
 
     await user.click(collapsedToggle);
@@ -2725,11 +2792,11 @@ async function mountScrollPane({
   scrollHeight: number | (() => number);
 }) {
   window.history.replaceState({}, "", "/");
-  const restorePane = registerScrollablePaneForTests("session");
+  const restorePane = registerScrollablePaneForTests("transcript");
   try {
     const host = await act(async () => render(<StackHost routeDeferred />));
     await act(async () => {
-      workspaceStore.getState().openPane("session", { ref });
+      workspaceStore.getState().openPane("transcript", { ref });
     });
     const bar = screen.getByTestId("topbar");
     Object.defineProperty(bar, "offsetHeight", { configurable: true, value: barHeight });
@@ -2750,15 +2817,16 @@ async function mountScrollPane({
 async function mountMobileNotes({
   ref,
   scrollHeight,
+  empty = false,
 }: {
   ref: string;
-  scrollHeight: number | ((notes: HTMLElement) => number);
+  scrollHeight: number | (() => number);
+  empty?: boolean;
 }) {
   vi.stubGlobal("ResizeObserver", StubResizeObserver);
   window.history.replaceState({}, "", "/");
   const restoreViewport = installMobileViewport();
   const restore = () => {
-    topNotesStore.getState().resetForTests();
     restoreViewport();
     vi.unstubAllGlobals();
   };
@@ -2766,7 +2834,7 @@ async function mountMobileNotes({
     const client = activityClient();
     client.on("thread/read", ({ ref }) => {
       const result = activityDetailsThread(ref, {
-        turns: [{ id: "t", status: "completed", itemsView: "full", items: [] }],
+        turns: empty ? [] : [{ id: "t", status: "completed", itemsView: "full", items: [] }],
       });
       result.thread.evener.capabilities.sharedNotes = true;
       return result;
@@ -2778,18 +2846,21 @@ async function mountMobileNotes({
         <StackHost />
       </ClientProvider>,
     );
-    const notes = await screen.findByTestId("top-notes-panel");
-    Object.defineProperty(notes, "offsetHeight", { configurable: true, value: 44 });
+    await screen.findByTestId("topbar");
     const bar = screen.getByTestId("topbar");
     Object.defineProperty(bar, "offsetHeight", { configurable: true, value: 56 });
+    if (empty) {
+      const composer = await screen.findByRole("textbox", { name: /^message$/i });
+      return { host, bar, scroller: null, composer, restore };
+    }
     const scroller = document.querySelector("[data-reading-scroll-host] > *");
     if (!(scroller instanceof HTMLElement)) throw new Error("missing transcript scroller");
     if (typeof scrollHeight === "function") {
-      Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => scrollHeight(notes) });
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: scrollHeight });
     } else {
       Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: scrollHeight });
     }
-    return { host, notes, bar, scroller, client, restore };
+    return { host, bar, scroller, restore };
   } catch (error) {
     restore();
     throw error;
@@ -2797,11 +2868,11 @@ async function mountMobileNotes({
 }
 
 test.each([
-  { paneType: "session" as const, params: { ref: "local:a" }, collapses: true },
+  { paneType: "session" as const, params: { ref: "local:a" }, collapses: false },
   {
     paneType: "sessionZoom" as const,
     params: { ref: "local:leaf", source: { type: "session", params: { ref: "local:a" } }, edges: [] },
-    collapses: true,
+    collapses: false,
   },
   { paneType: "transcript" as const, params: { ref: "local:job" }, collapses: true },
   { paneType: "doc" as const, params: { ref: "ref_doc" }, collapses: false },
@@ -2819,19 +2890,19 @@ test.each([
       expect(bar.getAttribute("data-collapsed")).not.toBe("true");
 
       const scroller = await screen.findByTestId("pane-scroll");
+      Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 2400 });
+      fireEvent.scroll(scroller);
       dispatchScroll(scroller, 200);
       if (collapses) {
         await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
         dispatchScroll(scroller, 10);
         await waitFor(() => expect(bar.getAttribute("data-collapsed")).not.toBe("true"));
-        if (paneType === "sessionZoom") {
-          fireEvent.scroll(scroller, { target: { scrollTop: 200 } });
-          expect(bar.getAttribute("data-collapsed")).toBe("true");
-          act(() => topNotesStore.getState().openAndFocus(params.ref));
-          expect(bar.getAttribute("data-collapsed")).not.toBe("true");
-        }
       } else {
         expect(bar.getAttribute("data-collapsed")).not.toBe("true");
+        if (paneType === "sessionZoom") {
+          fireEvent.scroll(scroller, { target: { scrollTop: 200 } });
+          expect(bar.getAttribute("data-collapsed")).not.toBe("true");
+        }
       }
       host.unmount();
     } finally {
@@ -2905,6 +2976,24 @@ test("a downward wheel that mounts a row below the viewport still collapses the 
     expect(scroller.scrollTop).toBe(184);
     host.unmount();
   } finally {
+    restore();
+  }
+});
+
+test("an installed job log has just one Overview action in its edge gutter", async () => {
+  const restore = installMobileViewport();
+  Object.defineProperty(navigator, "standalone", { configurable: true, value: true });
+  document.documentElement.style.setProperty("--home-safe-right", "84px");
+  try {
+    workspaceStore.getState().openPane("session", { ref: "local:owner" });
+    workspaceStore.getState().openPane("transcript", { ref: "job:leaf", parentRef: "local:owner" });
+    render(<StackHost />);
+    const toolbar = await screen.findByRole("toolbar");
+    expect(screen.getByRole("button", { name: "Overview" }).closest('[role="toolbar"]')).toBe(toolbar);
+  } finally {
+    cleanup();
+    document.documentElement.style.removeProperty("--home-safe-right");
+    Reflect.deleteProperty(navigator, "standalone");
     restore();
   }
 });
@@ -3344,197 +3433,60 @@ test("non-edge native iPhone keeps in-header Hide Overview and in-list Rail New 
   }
 });
 
-test("mobile notes tuck in the reading direction and return on reversal or explicit open", async () => {
+test("mobile Notes appear at the top of About and leave the reader clear on dismissal", async () => {
   const ref = "remote:mobile-notes";
-  const { host, notes, bar, scroller, client, restore } = await mountMobileNotes({ ref, scrollHeight: 2400 });
+  const { host, restore } = await mountMobileNotes({ ref, scrollHeight: 2400 });
   try {
-    // The initial end landing can move again with the same measured height.
-    // Neither automatic offset establishes the reader's direction.
-    dispatchScroll(scroller, 1800);
-    dispatchScroll(scroller, 2400);
-    expect(notes.closest("[data-notes-hidden]")).toBeNull();
-    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
-    fireEvent.touchStart(scroller, { touches: [{ clientY: 400 }] });
-    fireEvent.touchMove(scroller, { touches: [{ clientY: 420 }] });
-    dispatchScroll(scroller, 2340);
-    expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
-    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
-    // A composited scroll can rebound after the viewport grows under the
-    // finger. The finger is still moving in the original direction.
-    dispatchScroll(scroller, 2310);
-    expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
-    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
-    fireEvent.touchMove(scroller, { touches: [{ clientY: 400 }] });
-    dispatchScroll(scroller, 2320);
-    expect(notes.closest("[data-notes-hidden]")).toBeNull();
-    fireEvent.touchEnd(scroller);
-    fireEvent.wheel(scroller, { deltaY: -2320 });
-    dispatchScroll(scroller, 0);
-
-    // Hiding the notes summary and floating the title preserves the reading line.
-    dispatchScroll(scroller, 260);
-    await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
-    expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
-    expect(scroller.scrollTop).toBe(160);
-
-    // Another session's notes expanding leaves this session's floating bar alone.
-    act(() => {
-      topNotesStore.getState().setExpanded("local:other", true);
-    });
-    expect(bar.getAttribute("data-collapsed")).toBe("true");
-    expect(scroller.scrollTop).toBe(160);
-
-    // A small reversal is neutral. Continuing upward restores Notes and navigation.
-    dispatchScroll(scroller, 156);
-    expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
-    dispatchScroll(scroller, 140);
-    expect(notes.closest("[data-notes-hidden]")).toBeNull();
-    expect(scroller.scrollTop).toBe(140);
-    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
-    dispatchScroll(scroller, 124);
-    expect(notes.closest("[data-notes-hidden]")).toBeNull();
-
-    // Resuming the original direction tucks the summary. Explicit opening restores it.
-    dispatchScroll(scroller, 140);
-    expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
-    act(() => {
-      topNotesStore.getState().setExpanded(ref, true);
-    });
-    await waitFor(() => expect(bar.getAttribute("data-collapsed")).not.toBe("true"));
-    expect(notes.closest("[data-notes-hidden]")).toBeNull();
-    expect(scroller.scrollTop).toBe(240);
-
-    const editor = within(notes).getByRole<HTMLTextAreaElement>("textbox");
-    await userEvent.type(editor, "draft");
-    dispatchScroll(scroller, 340);
-    expect(document.activeElement).toBe(editor);
-    expect(editor.value).toBe("draft");
-    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
-    expect(scroller.scrollTop).toBe(340);
-
-    // Collapsing the notes leaves the bar solid until the next scroll decides.
-    act(() => {
-      topNotesStore.getState().setExpanded(ref, false);
-    });
-    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
-
-    dispatchScroll(scroller, 400);
-    await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
-    expect(scroller.scrollTop).toBe(300);
-    dispatchScroll(scroller, 5);
-    expect(notes.closest("[data-notes-hidden]")).toBeNull();
-    expect(scroller.scrollTop).toBe(5);
-
-    // Opening at the latest turn can start the first reading gesture upward.
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 3600 });
-    dispatchScroll(scroller, 2500);
-    dispatchScroll(scroller, 2460);
-    expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
-    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
-    expect(scroller.scrollTop).toBe(2360);
-    // Two small reverse steps still count when streaming moves the offset
-    // between them. The content shift itself contributes no travel.
-    dispatchScroll(scroller, 2364);
-    expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 3900 });
-    dispatchScroll(scroller, 2720);
-    expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
-    dispatchScroll(scroller, scroller.scrollTop + 4);
-    expect(notes.closest("[data-notes-hidden]")).toBeNull();
-    expect(bar.getAttribute("data-collapsed")).toBe("true");
-    dispatchScroll(scroller, 0);
-    expect(scroller.scrollTop).toBe(0);
-    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
-    act(() =>
-      client.emitNotification({ method: "evener/sandbox/escalation/requested", params: testEscalation({ ref }) }),
-    );
-    const card = await screen.findByRole("group", { name: "Sandbox approval" });
-    dispatchScroll(scroller, 260);
-    expect(notes.closest("[data-reading-overlay]")).toBeNull();
-    client.on("evener/sandbox/escalation/resolve", () => ({}));
-    await userEvent.click(within(card).getByRole("button", { name: "Deny" }));
-    await waitFor(() => expect(card.isConnected).toBe(false));
-    dispatchScroll(scroller, 340);
-    expect(notes.closest("[data-reading-overlay]")).not.toBeNull();
-    dispatchScroll(scroller, 0);
-
-    // A short history can have room for the summary alone. Keep its title
-    // above the reader throughout the reversal so the viewport stays fixed.
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 600 });
-    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 500 });
-    dispatchScroll(scroller, 100);
-    dispatchScroll(scroller, 80);
-    expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
-    expect(scroller.scrollTop).toBe(36);
-    dispatchScroll(scroller, 46);
-    expect(notes.closest("[data-notes-hidden]")).toBeNull();
-    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
-    expect(scroller.scrollTop).toBe(46);
+    expect(screen.queryByTestId("top-notes-panel")).toBeNull();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Overview" }));
+    const panel = await screen.findByTestId("activity-sidebar");
+    await user.click(within(panel).getByRole("tab", { name: "About" }));
+    const note = await within(panel).findByRole("textbox", { name: "Human note" });
+    expect(
+      within(panel).getByRole("heading", { name: "Notes" }).compareDocumentPosition(note) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await user.click(within(panel).getByRole("button", { name: "Hide Overview" }));
+    await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
+    expect(screen.queryByTestId("top-notes-panel")).toBeNull();
     host.unmount();
   } finally {
     restore();
   }
 });
 
-test("a reversal that arrives with a measurement height change still reveals Notes", async () => {
+test("a reversal that arrives with a measurement height change leaves the session title fixed", async () => {
   const ref = "remote:notes-reversal-coalesced";
   // A measurement below the reader changes the transcript's extent without
   // moving the offset the reader holds.
-  const { host, notes, bar, scroller, restore } = await mountMobileNotes({
+  let extent = 2400;
+  const { host, bar, scroller, restore } = await mountMobileNotes({
     ref,
-    scrollHeight: (notes) => (notes.closest("[data-notes-hidden]") ? 2356 : 2400),
+    scrollHeight: () => extent,
   });
+  if (!scroller) throw new Error("missing transcript scroller");
   try {
-    // A wheel takes the port out of its opening hold, as the browser's first
-    // gesture does; the first event then only observes the opening height.
     fireEvent.wheel(scroller, { deltaY: 240 });
     dispatchScroll(scroller, 0);
-    // Reading down tucks Notes and the chrome compensation moves the reader up.
     dispatchScroll(scroller, 300);
-    await waitFor(() => expect(notes.closest("[data-notes-hidden]")).not.toBeNull());
-    expect(scroller.scrollTop).toBe(200);
-
-    // The reversal's event is also the first one after that height change, so
-    // the change is not the reader's travel and must not swallow it.
-    dispatchScroll(scroller, scroller.scrollTop - 16);
-    await waitFor(() => expect(notes.closest("[data-notes-hidden]")).toBeNull());
-
-    // A row above the reader can measure shorter than its estimate while the
-    // reader reverses upward: the browser re-anchors the offset by the shrink,
-    // so that event's step and its height change agree in direction and size.
-    // The finger's recorded upward direction tells this step from a measurement
-    // landing the reader, and only the part the step exceeds the correction by
-    // is travel. Both events below carry a correction, so the pair shows the
-    // subtraction rather than the offset: 6px of finger keeps the chrome
-    // tucked, and 2px more reaches the documented 8px reveal threshold.
-    let extent = 2356;
-    Object.defineProperty(scroller, "scrollHeight", { configurable: true, get: () => extent });
-    dispatchScroll(scroller, 300);
-    await waitFor(() => expect(notes.closest("[data-notes-hidden]")).not.toBeNull());
-    expect(bar.getAttribute("data-collapsed")).toBe("true");
+    expect(bar.dataset.collapsed).not.toBe("true");
+    expect(scroller.scrollTop).toBe(300);
     fireEvent.touchStart(scroller, { touches: [{ clientY: 300 }] });
     fireEvent.touchMove(scroller, { touches: [{ clientY: 340 }] });
-    // 50px of offset from 44px of shrink and 6px of finger.
-    extent = 2312;
+    // A 44px measurement correction plus 6px of finger travel.
+    extent = 2356;
     dispatchScroll(scroller, 250);
-    expect(notes.closest("[data-notes-hidden]")).not.toBeNull();
-    expect(bar.getAttribute("data-collapsed")).toBe("true");
-    // 42px more offset, again 40px of it layout, brings the finger to 8px.
+    expect(bar.dataset.collapsed).not.toBe("true");
+    // A further 40px correction plus 2px of travel crosses the 8px threshold.
     fireEvent.touchMove(scroller, { touches: [{ clientY: 341 }] });
-    extent = 2272;
+    extent = 2316;
     dispatchScroll(scroller, 208);
-    await waitFor(() => expect(notes.closest("[data-notes-hidden]")).toBeNull());
-    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
-
-    // That recorded direction outlives the finger through momentum, so a row
-    // measuring TALLER is still a pure re-anchor when the step is exactly its
-    // size: nothing but the measurement moved the offset, and content loading
-    // must not tuck the chrome under a direction the reader is no longer using.
+    expect(bar.dataset.collapsed).not.toBe("true");
     fireEvent.touchMove(scroller, { touches: [{ clientY: 300 }] });
-    extent = 2320;
-    dispatchScroll(scroller, 256);
-    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
-    expect(notes.closest("[data-notes-hidden]")).toBeNull();
+    extent += 48;
+    dispatchScroll(scroller, scroller.scrollTop + 48);
+    expect(bar.dataset.collapsed).not.toBe("true");
     host.unmount();
   } finally {
     restore();
@@ -3695,7 +3647,7 @@ test("tablet board column unmounts and reopens immediately without sliding under
   }
 });
 
-test("floated Overview opens outside the collapsed header and Escape restores focus to the header Overview button", async () => {
+test("Overview opens outside the pinned session header and Escape restores focus to the header Overview button", async () => {
   const restoreViewport = installMobileViewport();
   const restoreSession = registerScrollablePaneForTests("session");
   const client = activityClient();
@@ -3716,15 +3668,17 @@ test("floated Overview opens outside the collapsed header and Escape restores fo
     });
     const bar = screen.getByTestId("topbar");
     const scroller = await screen.findByTestId("pane-scroll");
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 2400 });
+    fireEvent.scroll(scroller);
     dispatchScroll(scroller, 200);
-    await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
+    await waitFor(() => expect(bar.getAttribute("data-collapsed")).not.toBe("true"));
 
     const overviewButton = within(bar).getByRole("button", { name: "Overview" });
     await user.click(overviewButton);
 
     const dialog = await screen.findByRole("dialog", { name: "Overview" });
     // Rendered in StackHost's full-viewport activityOverlay sibling, never
-    // inside the collapsed header's blur-capsule containing block or paneColumn.
+    // inside the header or paneColumn.
     expect(document.body.contains(dialog)).toBe(true);
     expect(bar.contains(dialog)).toBe(false);
     expect(bar.parentElement?.contains(dialog)).toBe(false);
@@ -3732,7 +3686,7 @@ test("floated Overview opens outside the collapsed header and Escape restores fo
     await user.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog", { name: "Overview" })).toBeNull());
     expect(document.activeElement).toBe(overviewButton);
-    expect(bar.getAttribute("data-collapsed")).toBe("true");
+    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
   } finally {
     cleanup();
     restoreSession();
@@ -3740,7 +3694,7 @@ test("floated Overview opens outside the collapsed header and Escape restores fo
   }
 });
 
-test("resizing across the tablet breakpoint keeps the mounted scroll body active for header collapse and saved offsets in both directions", async () => {
+test("resizing across the tablet breakpoint keeps the mounted scroll body active for the pinned header and saved offsets in both directions", async () => {
   const originalMedia = window.matchMedia;
   const originalWidth = Object.getOwnPropertyDescriptor(window, "innerWidth");
   const tabletMedia = Object.assign(new EventTarget(), {
@@ -3780,19 +3734,21 @@ test("resizing across the tablet breakpoint keeps the mounted scroll body active
     const bar = screen.getByTestId("topbar");
     const body = stackBody();
     const scroller = await screen.findByTestId("pane-scroll");
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 2400 });
+    fireEvent.scroll(scroller);
     const offsets = scrollOffsetsForTests();
     if (!offsets) throw new Error("StackHost did not expose its scroll offsets");
 
-    // 800px tablet: board scroll never collapses the header or writes reader offsets.
+    // 800px tablet: board scroll never moves the header or writes reader offsets.
     expect(screen.getByTestId("board-column")).toBeTruthy();
     const boardScroller = screen.getByTestId("board-scroll");
     dispatchScroll(boardScroller, 300);
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     expect(offsets.has(boardScroller)).toBe(false);
 
-    // 800px tablet: scrolling the open session collapses the header and records offset.
+    // 800px tablet: scrolling the open session keeps the header and records offset.
     dispatchScroll(scroller, 200);
-    await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
+    await waitFor(() => expect(bar.getAttribute("data-collapsed")).not.toBe("true"));
     expect(offsets.get(scroller)).toEqual([200, 0]);
 
     // 800px tablet -> 400px phone: same mounted body & scroller keep responding.
@@ -3808,7 +3764,7 @@ test("resizing across the tablet breakpoint keeps the mounted scroll body active
     expect(offsets.get(scroller)).toEqual([10, 0]);
 
     dispatchScroll(scroller, 240);
-    await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
+    await waitFor(() => expect(bar.getAttribute("data-collapsed")).not.toBe("true"));
     expect(offsets.get(scroller)).toEqual([240, 0]);
 
     // 400px phone -> 800px tablet: same mounted body & scroller keep responding.
@@ -3824,7 +3780,7 @@ test("resizing across the tablet breakpoint keeps the mounted scroll body active
     expect(offsets.get(scroller)).toEqual([10, 0]);
 
     dispatchScroll(scroller, 180);
-    await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
+    await waitFor(() => expect(bar.getAttribute("data-collapsed")).not.toBe("true"));
     expect(offsets.get(scroller)).toEqual([180, 0]);
 
     host.unmount();
@@ -3884,22 +3840,21 @@ test("scrolling a nested list inside a session pane leaves the top bar and neste
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     expect(nestedRail.scrollTop).toBe(150);
 
-    // Scrolling the primary reading scroller still collapses and compensates.
+    // Scrolling the primary reading scroller keeps the title and offset stable.
     dispatchScroll(reader, 260);
-    await waitFor(() => expect(bar.getAttribute("data-collapsed")).toBe("true"));
-    expect(reader.scrollTop).toBe(204);
+    await waitFor(() => expect(bar.getAttribute("data-collapsed")).not.toBe("true"));
+    expect(reader.scrollTop).toBe(260);
 
-    // While collapsed, scrolling the nested menu upward must keep the bar
-    // collapsed and leave both scroll positions untouched.
+    // Scrolling the nested menu preserves both scroll positions.
     dispatchScroll(nestedMenu, 120);
-    expect(bar.getAttribute("data-collapsed")).toBe("true");
+    expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     expect(nestedMenu.scrollTop).toBe(120);
-    expect(reader.scrollTop).toBe(204);
+    expect(reader.scrollTop).toBe(260);
 
-    // An upward gesture on the primary reading scroller still reveals the bar.
+    // An upward gesture on the primary reading scroller keeps the title in place.
     dispatchScroll(reader, 194);
     await waitFor(() => expect(bar.getAttribute("data-collapsed")).not.toBe("true"));
-    expect(reader.scrollTop).toBe(250);
+    expect(reader.scrollTop).toBe(194);
     host.unmount();
   } finally {
     restoreSession();
@@ -4002,15 +3957,15 @@ test("floating top bar collapse and reveal keep compensated TranscriptBody scrol
       />
     );
   };
-  const restoreSession = registerPaneForTests({
-    id: "session",
+  const restoreTranscript = registerPaneForTests({
+    id: "transcript",
     component: lazy(() => Promise.resolve({ default: SessionPane })),
-    title: () => "session",
+    title: () => "transcript",
   });
   try {
     const host = await act(async () => render(<StackHost routeDeferred />));
     await act(async () => {
-      workspaceStore.getState().openPane("session", { ref: model.ref });
+      workspaceStore.getState().openPane("transcript", { ref: model.ref });
     });
     const bar = screen.getByTestId("topbar");
     topBar = bar;
@@ -4034,14 +3989,12 @@ test("floating top bar collapse and reveal keep compensated TranscriptBody scrol
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
     extraHeightOffset = 0;
     dispatchScroll(scroller, 700);
-    expect(scroller.closest("[data-notes-hidden]")).toBeNull();
 
     // A native scrollbar drag away from the settled end can deliver only
     // scroll events. Its first movement still establishes the reading direction.
     dispatchScroll(scroller, 300);
     await act(async () => geometry.notify());
     expect(scroller.scrollTop).toBe(300);
-    expect(scroller.closest("[data-notes-hidden]")).not.toBeNull();
     expect(bar.getAttribute("data-collapsed")).not.toBe("true");
 
     // Downward scroll collapses the bar: viewportHeight grows by 56 on commit
@@ -4079,7 +4032,7 @@ test("floating top bar collapse and reveal keep compensated TranscriptBody scrol
 
     host.unmount();
   } finally {
-    restoreSession();
+    restoreTranscript();
     geometry.restore();
     frames.restore();
   }

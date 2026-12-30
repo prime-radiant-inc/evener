@@ -347,3 +347,56 @@ func TestSessionActivityReportCaptureBudgetPreservesPageContinuation(t *testing.
 	}
 	t.Fatal("delegate walk did not reach completion")
 }
+
+func TestSessionActivityReportPreviewPreservesPageMembership(t *testing.T) {
+	t.Parallel()
+	s := newActivitySession(t, "no-personal-AGENTS.md")
+	at := time.Unix(100, 0).UTC()
+	report := strings.Repeat("\x01", activityMaxDelegateProseRunes+1)
+	message, err := json.Marshal(report)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: message}
+	for i := range 50 {
+		id := fmt.Sprintf("dlg_report_%02d", i)
+		descriptor := stableToolDescriptor(s, id, "")
+		seedStableReadonlyFinish(t, s, id, descriptor, at, delegateFinish{outcome: delegatestore.OutcomeCompleted, disposition: delegatestore.DispositionReported, endedAt: at.Add(time.Second), packet: &packet}, true)
+	}
+	params := appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Limit: 200}
+	seen := make(map[string]bool)
+	complete := false
+	for pageNumber := range 10 {
+		page, err := s.ListActivityDelegates(t.Context(), params)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pageNumber == 0 && (page.Page.Complete || len(page.Delegates) == 0 || len(page.Delegates) >= 50) {
+			t.Fatalf("byte admission must retain excluded candidates for continuation: rows=%d complete=%v", len(page.Delegates), page.Page.Complete)
+		}
+		encoded, err := json.Marshal(page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(encoded) > activityquery.PageBytes {
+			t.Fatalf("page bytes=%d exceeds cap", len(encoded))
+		}
+		for _, row := range page.Delegates {
+			if seen[row.DelegateID] || row.ReportPreview == "" || !row.ReportPreviewTruncated {
+				t.Fatalf("lost bounded report or duplicated row: %+v", row)
+			}
+			seen[row.DelegateID] = true
+		}
+		if page.Page.Complete {
+			complete = true
+			break
+		}
+		if page.Page.NextCursor == "" || params.Cursor == page.Page.NextCursor {
+			t.Fatal("page did not advance")
+		}
+		params.Cursor = page.Page.NextCursor
+	}
+	if !complete || len(seen) != 50 {
+		t.Fatalf("page membership=%d complete=%v", len(seen), complete)
+	}
+}

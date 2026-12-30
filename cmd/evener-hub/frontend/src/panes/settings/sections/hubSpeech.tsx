@@ -94,7 +94,7 @@ export function HubSpeech({ saved }: { saved: SpeechSettings }) {
       <h3 id={id} className={`${surfaceStyles.settingsSectionHeading} ${surfaceStyles.settingsSectionHeadingBody}`}>
         Dictation
       </h3>
-      <Card variant="outlined">
+      <Card data-settings-surface="" variant="outlined">
         <div className={styles.speech}>
           <SectionStatus
             reason={!saved.provider ? "speech-off" : saved.available ? "speech-configured" : "speech-unavailable"}

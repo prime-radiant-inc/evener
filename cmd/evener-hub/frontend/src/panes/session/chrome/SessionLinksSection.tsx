@@ -1,12 +1,7 @@
 import type { SessionURL, ThreadModel } from "@evener/appwire-client";
 import { fileURLToPath } from "@evener/appwire-client/docContent";
-import {
-  type JSX,
-  type FocusEvent as ReactFocusEvent,
-  type PointerEvent as ReactPointerEvent,
-  useMemo,
-  useState,
-} from "react";
+import Globe from "lucide-react/icons/globe";
+import { type JSX, useMemo, useState } from "react";
 import { EmptyState, Eyebrow, Input, isWebHref, SegmentedControl } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { FileOpenBesideButton, fileBesideReference } from "../transcript/fileOpenBeside";
@@ -56,8 +51,6 @@ const CLASS = {
   row: requireClass(styles.row, "sessionlinkssection.module.css", "row"),
   label: requireClass(styles.label, "sessionlinkssection.module.css", "label"),
   action: requireClass(styles.action, "sessionlinkssection.module.css", "action"),
-  destinationBar: requireClass(styles.destinationBar, "sessionlinkssection.module.css", "destinationBar"),
-  destinationText: requireClass(styles.destinationText, "sessionlinkssection.module.css", "destinationText"),
 };
 
 function linkCategory(rawUrl: string): LinkCategory {
@@ -115,8 +108,8 @@ function prepareLinksByRecency(urls: readonly SessionURL[]): PreparedLink[] {
 /** Dedicated Overview Links view: switch between recency and grouped
  * categories, filter by label/URL/category, render clean hover-underlined
  * labels without multi-line raw URLs underneath, keep Open beside for local
- * files, show relative timestamps in Recent mode when available, and reveal
- * the exact destination on hover or focus. */
+ * files, show relative timestamps in Recent mode when available, and keep
+ * the exact destination in the native tooltip. */
 export function SessionLinksSection({
   sessionRef,
   model,
@@ -128,9 +121,8 @@ export function SessionLinksSection({
   sourcePaneId?: string;
   now?: number;
 }): JSX.Element {
-  const [mode, setMode] = useState<LinksOrderMode>("recent");
+  const [mode, setMode] = useState<LinksOrderMode>("grouped");
   const [query, setQuery] = useState("");
-  const [inspectedUrl, setInspectedUrl] = useState<string | null>(null);
 
   const preparedLinks = useMemo(() => prepareLinksByRecency(model.sessionUrls), [model.sessionUrls]);
 
@@ -167,21 +159,6 @@ export function SessionLinksSection({
     );
   }
 
-  function inspectTargetUrl(target: EventTarget | null) {
-    if (!target || typeof target !== "object" || !("closest" in target)) return;
-    const item = (target as HTMLElement).closest<HTMLElement>("[data-link-url]");
-    setInspectedUrl(item?.dataset.linkUrl ?? null);
-  }
-
-  const inspectHandlers = {
-    onPointerOver: (event: ReactPointerEvent<HTMLElement>) => inspectTargetUrl(event.target),
-    onPointerLeave: () => setInspectedUrl(null),
-    onFocusCapture: (event: ReactFocusEvent<HTMLElement>) => inspectTargetUrl(event.target),
-    onBlurCapture: (event: ReactFocusEvent<HTMLElement>) => {
-      if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setInspectedUrl(null);
-    },
-  };
-
   function renderItem({ entry, addedTime }: PreparedLink, showTime: boolean) {
     const title = entry.label || entry.url;
     const timestamp = showTime && addedTime ? <ActivityTime value={addedTime} now={now} /> : null;
@@ -197,7 +174,11 @@ export function SessionLinksSection({
             target="_blank"
             rel="noopener noreferrer"
           >
-            <span className={CLASS.label}>{title}</span>
+            {/* Saved links can be agent-authored. Inspecting them must stay local. */}
+            <Globe size={16} aria-hidden="true" />
+            <span className={CLASS.label} data-destination={title !== entry.url ? entry.url : undefined}>
+              {title}
+            </span>
             {timestamp}
           </a>
         </li>
@@ -232,13 +213,13 @@ export function SessionLinksSection({
     listContent = <EmptyState size="compact" title="No matching links" />;
   } else if (mode === "recent") {
     listContent = (
-      <ul className={CLASS.list} aria-label="Session links" {...inspectHandlers}>
+      <ul className={CLASS.list} aria-label="Session links">
         {filteredLinks.map((item) => renderItem(item, true))}
       </ul>
     );
   } else {
     listContent = (
-      <section className={CLASS.groups} aria-label="Session links" {...inspectHandlers}>
+      <section className={CLASS.groups} aria-label="Session links">
         {groupedLinks.map(({ category, items }) => (
           <section key={category} className={CLASS.group}>
             <div className={CLASS.groupHeader}>
@@ -276,14 +257,6 @@ export function SessionLinksSection({
       </div>
 
       {listContent}
-
-      {inspectedUrl !== null ? (
-        <div className={CLASS.destinationBar} data-testid="session-links-destination" aria-live="polite">
-          <span className={CLASS.destinationText} title={inspectedUrl}>
-            {inspectedUrl}
-          </span>
-        </div>
-      ) : null}
     </div>
   );
 }

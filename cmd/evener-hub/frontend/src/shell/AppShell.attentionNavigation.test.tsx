@@ -685,7 +685,9 @@ test("generic route placement does not focus a parked same-ref attention reader"
 
 test("focus-only attention departures restore a changed cascade leaf with exactly two pushes", async () => {
   const user = userEvent.setup();
-  installNeedsYouRows(["local:origin", "local:leaf-one", "local:leaf-two", "local:ny2"]);
+  // The primary reader owns the queue while focus moves inside the cascade.
+  // Its successor is ny2. Cycling from the secondary leaf would return origin.
+  installNeedsYouRows(["local:origin", "local:leaf-one", "local:ny2", "local:leaf-two"]);
   window.history.replaceState({}, "", "/s/local%3Aorigin");
   installLocationForRoute("local:origin");
   render(<AppShell client={navClient()} />);
@@ -694,8 +696,8 @@ test("focus-only attention departures restore a changed cascade leaf with exactl
   expect(selectNeedsYouRows(navigationStore.getState()).map((row) => row.ref)).toEqual([
     "local:origin",
     "local:leaf-one",
-    "local:leaf-two",
     "local:ny2",
+    "local:leaf-two",
   ]);
   expect(workspaceStore.getState().focusedPaneId).toBe(workspaceStore.getState().mainPane()?.id);
   expect(focusedSessionRef()).toBe("local:origin");
@@ -753,8 +755,8 @@ test("focus-only attention departures restore a changed cascade leaf with exactl
   expect(selectNeedsYouRows(navigationStore.getState()).map((row) => row.ref)).toEqual([
     "local:origin",
     "local:leaf-one",
-    "local:leaf-two",
     "local:ny2",
+    "local:leaf-two",
   ]);
   const changedLifetime = conversationPaneLifetime(changedCascade);
   const changedView = retainedTranscriptReadView(changedLifetime, "local:leaf-two", "cascade");
@@ -882,6 +884,7 @@ function heldNeedsYouPage(rowRef: string): {
   const entered = new Promise<void>((resolve) => (enteredPage = resolve));
   const client = needsYouClient((params) => {
     reads.push({ offset: params.offset, limit: params.limit });
+    if (params.base) return { status: "not_modified", ...params.base };
     enteredPage();
     return new Promise<NavigationReadResponse>((resolve) => {
       releasePage = () =>
@@ -1013,6 +1016,7 @@ test.each([
   fireEvent.keyDown(window, { key: "j", metaKey: true });
   await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:modal-late" }));
   expect(window.location.pathname).toBe("/s/local%3Amodal-late");
+  // The second shortcut uses the fresh shared page without another read.
   expect(held.reads).toEqual([{ offset: 0, limit: 50 }]);
 });
 

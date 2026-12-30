@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"bytes"
 	"errors"
+	"os"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -573,5 +576,237 @@ func TestReplayDeliveries(t *testing.T) {
 	// Should return empty slice for a delegate with no deliveries.
 	if deliveries == nil {
 		t.Fatal("expected non-nil slice")
+	}
+}
+
+// Settlement recovery needs only the durable log, root identity and clock.
+func reopenSettlingDelegateController(t *testing.T, c *delegateTreeController, path string) *delegateTreeController {
+	t.Helper()
+	if err := c.store.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	reopened, err := delegatestore.Open(path)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	restarted, err := openDelegateTreeController(delegateTreeControllerConfig{store: reopened, rootSessionID: "root-session", now: c.now})
+	if err != nil {
+		t.Fatalf("openDelegateTreeController: %v", err)
+	}
+	return restarted
+}
+
+func TestDelegateControllerCrashAfterNormalSettlementFinishesPreparedOnce(t *testing.T) {
+	c, path := newControllerWithRunningDelegate(t, "dlg_target")
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	if _, _, err := c.prepareSettlementForTest(lease, nil); err != nil {
+		t.Fatalf("BeginRunFinalization: %v", err)
+	}
+	restarted := reopenSettlingDelegateController(t, c, path)
+	if _, err := restarted.Reconcile(emptyDelegateReconcileEvidence(restarted)); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	aggregate := restarted.durable["dlg_target"]
+	if aggregate.Phase != delegatestore.PhaseIdle || aggregate.CurrentRunOpen || aggregate.PreparedTerminal != nil || len(aggregate.PendingDeliveries) != 1 {
+		t.Fatalf("reconciled aggregate = %#v", aggregate)
+	}
+	raw := readDelegateControllerFile(t, path)
+	if got := bytes.Count(raw, []byte(`"delegate_terminal_prepared"`)); got != 1 {
+		t.Fatalf("terminal-prepared event count = %d, want 1\n%s", got, raw)
+	}
+}
+
+func TestDelegateControllerCrashAfterReportedSettlementPreservesPacket(t *testing.T) {
+	c, path := newControllerWithRunningDelegate(t, "dlg_target")
+	lease := delegateLease{delegateID: "dlg_target", generation: 1}
+	want := delegateControllerReportedPacket("accepted")
+	if _, _, err := c.prepareSettlementForTest(lease, &want); err != nil {
+		t.Fatalf("BeginRunFinalization: %v", err)
+	}
+	restarted := reopenSettlingDelegateController(t, c, path)
+	if _, err := restarted.Reconcile(emptyDelegateReconcileEvidence(restarted)); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	aggregate := restarted.durable["dlg_target"]
+	if len(aggregate.PendingDeliveries) != 1 || !reflect.DeepEqual(aggregate.PendingDeliveries[0].Packet, want) {
+		t.Fatalf("reported crash delivery = %#v, want %#v", aggregate.PendingDeliveries, want)
+	}
+}
+
+func TestDelegateControllerRestartFinishesEachPreparedPacketShape(t *testing.T) {
+	tests := []struct {
+		name            string
+		packet          *delegatestore.TerminalPacket
+		wantPacket      delegatestore.TerminalPacket
+		wantOutcome     delegatestore.OutcomeStatus
+		wantReason      string
+		wantDisposition delegatestore.RunDisposition
+	}{
+		{
+			name: "reported",
+			packet: func() *delegatestore.TerminalPacket {
+				packet := delegateControllerReportedPacket("accepted")
+				return &packet
+			}(),
+			wantPacket:      delegateControllerReportedPacket("accepted"),
+			wantOutcome:     delegatestore.OutcomeCompleted,
+			wantDisposition: delegatestore.DispositionReported,
+		},
+		{
+			name:            "missing terminal",
+			wantPacket:      delegateMissingTerminalPacket(),
+			wantOutcome:     delegatestore.OutcomeFailed,
+			wantReason:      "missing_terminal",
+			wantDisposition: delegatestore.DispositionTerminalError,
+		},
+		{
+			name: "terminal error",
+			packet: func() *delegatestore.TerminalPacket {
+				packet := delegateTerminalErrorPacket("provider rejected request")
+				return &packet
+			}(),
+			wantPacket:      delegateTerminalErrorPacket("provider rejected request"),
+			wantOutcome:     delegatestore.OutcomeFailed,
+			wantReason:      "terminal_error",
+			wantDisposition: delegatestore.DispositionTerminalError,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			c, path := newControllerWithRunningDelegate(t, "dlg_target")
+			lease := delegateLease{delegateID: "dlg_target", generation: 1}
+			if _, _, err := c.prepareSettlementForTest(lease, test.packet); err != nil {
+				t.Fatalf("BeginRunFinalization: %v", err)
+			}
+			restarted := reopenSettlingDelegateController(t, c, path)
+			if _, err := restarted.Reconcile(emptyDelegateReconcileEvidence(restarted)); err != nil {
+				t.Fatalf("Reconcile: %v", err)
+			}
+			aggregate := restarted.durable["dlg_target"]
+			if aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != test.wantOutcome || aggregate.LatestOutcome.Reason != test.wantReason {
+				t.Fatalf("restart outcome = %#v, want status=%q reason=%q", aggregate.LatestOutcome, test.wantOutcome, test.wantReason)
+			}
+			if len(aggregate.PendingDeliveries) != 1 || !reflect.DeepEqual(aggregate.PendingDeliveries[0].Packet, test.wantPacket) {
+				t.Fatalf("restart delivery = %#v, want packet %#v", aggregate.PendingDeliveries, test.wantPacket)
+			}
+			if finish := latestDelegateControllerRunFinished(t, restarted, "dlg_target"); finish.Disposition != test.wantDisposition {
+				t.Fatalf("restart disposition = %q, want %q", finish.Disposition, test.wantDisposition)
+			}
+		})
+	}
+}
+
+func TestDelegateControllerRestartStoppingFinishUsesCanonicalPacket(t *testing.T) {
+	live, _ := newControllerWithRunningDelegate(t, "dlg_live")
+	liveLease := delegateLease{delegateID: "dlg_live", generation: 1}
+	liveDiagnostic := delegateControllerReportedPacket("live diagnostic")
+	if _, _, err := live.prepareSettlementForTest(liveLease, &liveDiagnostic); err != nil {
+		t.Fatalf("live BeginRunFinalization: %v", err)
+	}
+	appendDelegateControllerStopRequest(t, live, "dlg_live")
+	if _, err := live.FinishGeneration(liveLease, delegateFinish{outcome: delegatestore.OutcomeCompleted}); err != nil {
+		t.Fatalf("live FinishGeneration: %v", err)
+	}
+	liveAggregate := live.durable["dlg_live"]
+	if len(liveAggregate.PendingDeliveries) != 1 {
+		t.Fatalf("live pending deliveries = %#v, want one", liveAggregate.PendingDeliveries)
+	}
+
+	restarting, path := newControllerWithRunningDelegate(t, "dlg_restart")
+	restartLease := delegateLease{delegateID: "dlg_restart", generation: 1}
+	restartDiagnostic := delegateControllerReportedPacket("restart diagnostic")
+	if _, _, err := restarting.prepareSettlementForTest(restartLease, &restartDiagnostic); err != nil {
+		t.Fatalf("restart BeginRunFinalization: %v", err)
+	}
+	appendDelegateControllerStopRequest(t, restarting, "dlg_restart")
+	restarted := reopenSettlingDelegateController(t, restarting, path)
+	evidence := emptyDelegateReconcileEvidence(restarted)
+	evidence.attention["dlg_restart"] = []string{"hold-stop-open"}
+	if _, err := restarted.Reconcile(evidence); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	restartedAggregate := restarted.durable["dlg_restart"]
+	if len(restartedAggregate.PendingDeliveries) != 1 {
+		t.Fatalf("restart pending deliveries = %#v, want one", restartedAggregate.PendingDeliveries)
+	}
+	if got, want := restartedAggregate.PendingDeliveries[0].Packet, liveAggregate.PendingDeliveries[0].Packet; !reflect.DeepEqual(got, want) {
+		t.Fatalf("restart stopped packet = %#v, want live canonical packet %#v", got, want)
+	}
+	if !reflect.DeepEqual(liveAggregate.PreparedTerminal, &liveDiagnostic) || !reflect.DeepEqual(restartedAggregate.PreparedTerminal, &restartDiagnostic) {
+		t.Fatalf("prepared diagnostics changed: live=%#v restart=%#v", liveAggregate.PreparedTerminal, restartedAggregate.PreparedTerminal)
+	}
+	for name, aggregate := range map[string]*delegatestore.Aggregate{"live": liveAggregate, "restart": restartedAggregate} {
+		if aggregate.Phase != delegatestore.PhaseStopping || aggregate.CurrentRunOpen || aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeStopped || aggregate.LatestOutcome.Reason != "stopped_by_parent" {
+			t.Fatalf("%s stopped aggregate = %#v", name, aggregate)
+		}
+	}
+}
+
+func TestDelegateControllerCrashBeforeCreateCommitLeavesNoChildArtifacts(t *testing.T) {
+	c, path := newDelegateControllerTestHarness(t, 1, 1)
+	reservation, err := c.ReserveCreate(rootDelegateActor("root-session"), delegateControllerCreateDescriptor())
+	if err != nil {
+		t.Fatalf("ReserveCreate: %v", err)
+	}
+	assertDelegateControllerPathAbsent(t, reservation.transcriptPath)
+	assertDelegateControllerPathAbsent(t, reservation.worktreePath)
+	restarted := reopenDelegateController(t, c, path)
+	if len(restarted.durable) != 0 || len(restarted.live) != 0 {
+		t.Fatalf("pre-commit reservation survived restart: durable=%#v live=%#v", restarted.durable, restarted.live)
+	}
+	assertDelegateControllerPathAbsent(t, reservation.transcriptPath)
+	assertDelegateControllerPathAbsent(t, reservation.worktreePath)
+}
+
+func TestDelegateControllerCrashAfterCreateCommitReconcilesOwnedPartialArtifacts(t *testing.T) {
+	c, path := newDelegateControllerTestHarness(t, 1, 1)
+	reservation, err := c.ReserveCreate(rootDelegateActor("root-session"), delegateControllerCreateDescriptor())
+	if err != nil {
+		t.Fatalf("ReserveCreate: %v", err)
+	}
+	started, err := c.CommitStart(reservation)
+	if err != nil {
+		t.Fatalf("CommitStart: %v", err)
+	}
+	if got := c.durable[started.lease.delegateID].Descriptor; got.TranscriptRef != reservation.descriptor.TranscriptRef || got.WorkingDir != reservation.worktreePath {
+		t.Fatalf("committed descriptor = %#v, want reserved deterministic paths", got)
+	}
+	assertDelegateControllerPathAbsent(t, reservation.transcriptPath)
+	assertDelegateControllerPathAbsent(t, reservation.worktreePath)
+	restarted := reopenDelegateController(t, c, path)
+	if _, err := restarted.Reconcile(emptyDelegateReconcileEvidence(restarted)); err != nil {
+		t.Fatalf("Reconcile: %v", err)
+	}
+	aggregate := restarted.durable[started.lease.delegateID]
+	if aggregate == nil || aggregate.Phase != delegatestore.PhaseIdle || aggregate.CurrentRunOpen {
+		t.Fatalf("reconciled aggregate = %#v, want idle closed run", aggregate)
+	}
+	if aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeFailed || aggregate.LatestOutcome.Reason != "runtime_lost" {
+		t.Fatalf("reconciled outcome = %#v, want failed/runtime_lost", aggregate.LatestOutcome)
+	}
+	if aggregate.Descriptor.TranscriptRef != reservation.descriptor.TranscriptRef || aggregate.Descriptor.WorkingDir != reservation.worktreePath {
+		t.Fatalf("reconciled descriptor lost path ownership: %#v", aggregate.Descriptor)
+	}
+	events, err := restarted.store.Load()
+	if err != nil {
+		t.Fatalf("Load restarted store: %v", err)
+	}
+	folded, err := delegatestore.Fold(events)
+	if err != nil {
+		t.Fatalf("Fold restarted store: %v", err)
+	}
+	if !reflect.DeepEqual(folded, restarted.durable) {
+		t.Fatalf("persisted fold differs from controller durable:\n got %#v\nwant %#v", folded, restarted.durable)
+	}
+}
+
+func assertDelegateControllerPathAbsent(t *testing.T, path string) {
+	t.Helper()
+	if path == "" {
+		t.Fatal("expected a deterministic non-empty path")
+	}
+	if _, err := os.Lstat(filepath.Clean(path)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("path %s exists or has unexpected error: %v", path, err)
 	}
 }

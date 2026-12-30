@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"slices"
@@ -19,18 +20,23 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+func seedRetainedFold(t *testing.T, s *Session, prefix string) {
+	t.Helper()
+	if err := s.Rename("Retained fold fixture"); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 20 {
+		turn := schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("%s-%d", prefix, i)))
+		s.recordTurn(turn, turn)
+	}
+}
+
 func TestCompactionRetainedNoteOrder(t *testing.T) {
 	t.Parallel()
 	s := newScriptedSummaryCompactSession(t, "review-note-order", func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nopaque-review-summary\n[END SUMMARY]")}
 	}, withStateDir(t.TempDir()))
-	if err := s.Rename("Retained fold fixture"); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 20 {
-		turn := schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("opaque-input-%d", i)))
-		s.recordTurn(turn, turn)
-	}
+	seedRetainedFold(t, s, "opaque-input")
 	s.setPinnedNote("opaque-note-527")
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatal(err)
@@ -53,13 +59,7 @@ func TestCompactionRetainedRestoreThenFoldKeepsNote(t *testing.T) {
 		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nopaque-review-summary\n[END SUMMARY]")}
 	}
 	s := newScriptedSummaryCompactSession(t, "review-note-repeat", summarize, withStateDir(dir))
-	if err := s.Rename("Retained fold fixture"); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 20 {
-		turn := schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("opaque-input-%d", i)))
-		s.recordTurn(turn, turn)
-	}
+	seedRetainedFold(t, s, "opaque-input")
 	s.setPinnedNote("opaque-note-527")
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatal(err)
@@ -104,16 +104,6 @@ func TestCompactionRetainedRestoreThenFoldKeepsNote(t *testing.T) {
 	}
 }
 
-func retainedNoteCount(turns []schema.Turn) int {
-	n := 0
-	for _, turn := range turns {
-		if turn.SteeringKind == events.SteeringKindNoteHandoff {
-			n++
-		}
-	}
-	return n
-}
-
 func retainedTailTexts(turns []schema.Turn) []string {
 	var out []string
 	for _, turn := range turns {
@@ -130,13 +120,7 @@ func TestCompactionRetainedSnapshotPrivateIdentity(t *testing.T) {
 	s := newScriptedSummaryCompactSession(t, "review-private-snapshot", func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nopaque-summary\n[END SUMMARY]")}
 	}, withStateDir(dir))
-	if err := s.Rename("Retained fold fixture"); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 20 {
-		turn := schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("opaque-padding-%d", i)))
-		s.recordTurn(turn, turn)
-	}
+	seedRetainedFold(t, s, "opaque-padding")
 	call := llm.ToolCallData{ID: "opaque-call-551", Name: "read_transcript", Arguments: []byte(`{"transcript_ref":"opaque-ref-551"}`)}
 	assistant := schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}})
 	s.recordTurn(assistant, assistant)
@@ -217,13 +201,7 @@ func TestCompactionRetainedNoteOrdering(t *testing.T) {
 		calls++
 		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nopaque-review-summary\n[END SUMMARY]")}
 	}, withStateDir(dir))
-	if err := s.Rename("Retained fold fixture"); err != nil {
-		t.Fatal(err)
-	}
-	for i := range 20 {
-		turn := schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprint("opaque-padding-", i)))
-		s.recordTurn(turn, turn)
-	}
+	seedRetainedFold(t, s, "opaque-padding")
 	s.setPinnedNote("opaque-latest-note-927")
 	if err := s.Compact(context.Background()); err != nil {
 		t.Fatal(err)
@@ -280,13 +258,7 @@ func TestCompactionRetainedRepeatedConcurrentNote(t *testing.T) {
 				return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nopaque-review-summary\n[END SUMMARY]")}
 			}
 			s := newScriptedSummaryCompactSession(t, "review-repeat-concurrent-note", summarize, withStateDir(dir))
-			if err := s.Rename("Retained fold fixture"); err != nil {
-				t.Fatal(err)
-			}
-			for i := range 20 {
-				turn := schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprint("opaque-padding-", i)))
-				s.recordTurn(turn, turn)
-			}
+			seedRetainedFold(t, s, "opaque-padding")
 			const note = "opaque-latest-note-928"
 			s.setPinnedNote(note)
 			done := make(chan error, 1)
@@ -400,5 +372,26 @@ func checkRetainedProviderOrder(t *testing.T, s *Session, want []string) {
 	}
 	if calls != 1 {
 		t.Fatalf("actual provider calls=%d, want 1", calls)
+	}
+}
+
+// Compaction may point at the transcript, and trim a long partner message
+// because the transcript keeps it in full, only when the transcript really is
+// being written: a persistent session whose transcript could not be created
+// keeps none.
+func TestBuildCompactionMeta_KeptTranscriptFollowsTheWriter(t *testing.T) {
+	t.Parallel()
+	failed, _ := newFailClosedSession(t, func(point string) error {
+		if point == "new_transcript" {
+			return errors.New("disk full")
+		}
+		return nil
+	})
+	if meta := failed.buildCompactionMeta(); meta.TranscriptKept {
+		t.Fatal("a session whose transcript could not be created reports a kept transcript")
+	}
+	kept, _ := newFailClosedSession(t, func(string) error { return nil })
+	if meta := kept.buildCompactionMeta(); !meta.TranscriptKept {
+		t.Fatal("a persistent session writing its transcript reports none kept")
 	}
 }

@@ -1,3 +1,4 @@
+import { answerReceiptLines } from "./answerReceipt";
 // The userMessage item renderer: the slack-lean speaker treatment
 // (docs/web-ui/specs/2026-07-29-transcript-slack-lean-messages.md, decisions
 // 1, 2, 5). Speaker identity is a one-line header - avatar tile, then "You"
@@ -33,6 +34,7 @@ import { SpeakerHeader } from "./SpeakerHeader";
 import styles from "./usermessageitem.module.css";
 
 const CLASS = {
+  answers: requireClass(styles.answers, "usermessageitem.module.css", "answers"),
   message: requireClass(styles.message, "usermessageitem.module.css", "message"),
   avatar: requireClass(styles.avatar, "usermessageitem.module.css", "avatar"),
   content: requireClass(styles.content, "usermessageitem.module.css", "content"),
@@ -101,6 +103,25 @@ function ForkFromHereButton({ sessionRef, transcriptKey, item }: ForkFromHereBut
   );
 }
 
+// Show submitted choices and notes as a receipt. Keep the original item
+// intact for quoting, copying, and forking. Unrecognized lines, including
+// any free prose added beside the generated reply, go through Markdown.
+function answerReceipt(text: string): ReactNode {
+  const lines = answerReceiptLines(text);
+  if (!lines) return null;
+  return (
+    <dl className={CLASS.answers} data-answer-receipt="">
+      {lines.map(({ ordinal, header, answer, note }) => (
+        <div key={ordinal}>
+          <dt>{header}</dt>
+          <dd>{answer}</dd>
+          {note && <dd>{note}</dd>}
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 export function UserMessageView({
   item,
   actions,
@@ -145,17 +166,21 @@ export function UserMessageView({
   }
   let body: ReactNode = null;
   if (!markdown) body = <div className={CLASS.text}>{item.text}</div>;
-  else if (item.text) body = <AgentMarkdown source={item.text} breaks />;
+  else if (item.text) {
+    const receipt = speaker === "user" ? answerReceipt(item.text) : null;
+    body = receipt ?? <AgentMarkdown source={item.text} breaks />;
+  }
   return (
     <div
       className={provisional === undefined ? CLASS.message : `${CLASS.message} ${CLASS.provisional}`}
       data-testid="user-message-item"
       data-speaker={speaker}
+      data-actor={item.actor?.kind}
       data-opens-exchange={opensExchange ? "true" : undefined}
       data-provisional={provisional !== undefined ? "true" : undefined}
     >
       <span className={CLASS.avatar}>
-        <SpeakerAvatar speaker={speaker} />
+        <SpeakerAvatar speaker={speaker} size={20} />
       </span>
       <div className={CLASS.content}>
         <SpeakerHeader

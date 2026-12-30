@@ -14,6 +14,8 @@
  * Tokens only. */
 .trigger {
   composes: controlField from "./control.module.css";
+  /* biome-ignore lint/suspicious/noDuplicateProperties: one declaration per composed class */
+  composes: tapFloor from "../../styles/tapfloor.module.css";
   display: flex;
   align-items: center;
   gap: var(--space-1);
@@ -21,10 +23,15 @@
   width: 100%;
   height: 32px;
   padding: 0 var(--space-3);
-  --field-radius: var(--radius-pill);
-  font-size: var(--font-size-ui);
+  font-size: var(--font-size-control);
   text-align: left;
   cursor: pointer;
+}
+
+@media (max-width: 899px) {
+  .trigger {
+    font-size: var(--font-size-control);
+  }
 }
 
 .trigger:disabled {

@@ -8,10 +8,11 @@ import {
   goBackInAttentionHistory,
   openAttentionSession,
   restoreCurrentAttentionEntry,
+  stepSessionHistory,
 } from "./attentionHistory";
 import { conversationPaneLifetime } from "./paneLifetime";
 import { type PaneDescriptor, type PaneProps, registerPaneForTests } from "./paneRegistry";
-import { navigate, openSessionRoute } from "./routing";
+import { navigate, openSessionRoute, pushReaderOverlay } from "./routing";
 import { openSessionByRef } from "./sessionPlacement";
 import { type OpenPaneRecord, presentedPanes, resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
 
@@ -49,6 +50,70 @@ function openedRef(ref: string): OpenPaneRecord | undefined {
 function expectPop(): Promise<PopStateEvent> {
   return new Promise((resolve) => window.addEventListener("popstate", resolve, { once: true }));
 }
+
+test("an agent replacing Overview keeps the original reader in shortcut history", async () => {
+  history.replaceState(null, "", "/s/local%3Aroot");
+  pushReaderOverlay("sheet");
+  openSessionRoute("local:agent");
+  const go = vi.spyOn(history, "go");
+  try {
+    stepSessionHistory("next");
+    expect(go).not.toHaveBeenCalled();
+    const back = expectPop();
+    stepSessionHistory("previous");
+    expect(go).toHaveBeenCalledWith(-1);
+    await back;
+    expect(location.pathname).toBe("/s/local%3Aroot");
+    const forward = expectPop();
+    stepSessionHistory("next");
+    await forward;
+    expect(location.pathname).toBe("/s/local%3Aagent");
+  } finally {
+    go.mockRestore();
+  }
+});
+
+test.each(["sheet", "job:log"])("pushing %s after Back retires the forward session", async (marker) => {
+  history.replaceState(null, "", "/s/local%3Afirst");
+  openSessionRoute("local:second");
+  const back = expectPop();
+  history.back();
+  await back;
+  pushReaderOverlay(marker);
+  const closed = expectPop();
+  history.back();
+  await closed;
+  const go = vi.spyOn(history, "go");
+  try {
+    stepSessionHistory("next");
+    expect(go).not.toHaveBeenCalled();
+  } finally {
+    go.mockRestore();
+  }
+});
+
+test("session shortcuts return to the first deep link and stop there", async () => {
+  history.replaceState(null, "", "/s/local%3Ainitial");
+  openSessionRoute("local:second");
+  const go = vi.spyOn(history, "go");
+  try {
+    let popped = expectPop();
+    stepSessionHistory("previous");
+    expect(go).toHaveBeenCalledWith(-1);
+    await popped;
+    expect(location.pathname).toBe("/s/local%3Ainitial");
+    stepSessionHistory("previous");
+    expect(go).toHaveBeenCalledTimes(1);
+
+    popped = expectPop();
+    stepSessionHistory("next");
+    expect(go).toHaveBeenCalledWith(1);
+    await popped;
+    expect(location.pathname).toBe("/s/local%3Asecond");
+  } finally {
+    go.mockRestore();
+  }
+});
 
 test("an attention hop binds the real initiating reader and keeps unrelated history state", () => {
   history.replaceState({ unrelated: "kept" }, "", "/s/local%3Aa");
@@ -578,4 +643,35 @@ test("a new attention hop from Back does not reuse the discarded Forward token",
   expect(
     workspaceStore.getState().panes.some((pane) => pane.params && (pane.params as { ref?: string }).ref === "local:b"),
   ).toBe(false);
+});
+
+test("a job log separates session shortcuts but remains in browser history", async () => {
+  history.replaceState(null, "", "/s/local%3Afirst");
+  pushReaderOverlay("job:log");
+  openSessionRoute("local:second");
+  const go = vi.spyOn(history, "go");
+  try {
+    stepSessionHistory("previous");
+    expect(go).not.toHaveBeenCalled();
+    let popped = expectPop();
+    history.back();
+    await popped;
+    expect(location.pathname).toBe("/s/local%3Afirst");
+    popped = expectPop();
+    history.back();
+    await popped;
+    go.mockClear();
+    stepSessionHistory("next");
+    expect(go).not.toHaveBeenCalled();
+    popped = expectPop();
+    history.forward();
+    await popped;
+    expect(location.pathname).toBe("/s/local%3Afirst");
+    popped = expectPop();
+    history.forward();
+    await popped;
+    expect(location.pathname).toBe("/s/local%3Asecond");
+  } finally {
+    go.mockRestore();
+  }
 });

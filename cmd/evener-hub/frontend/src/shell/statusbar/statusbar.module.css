@@ -35,7 +35,7 @@
 /* Four three-digit fractions cannot fit one 220px pane row at caption size.
  * Keep every control and its full count by using two compact rows rather than
  * shrinking the type or making the footer scroll. The chips themselves drop
- * their labels (600px) and then their glyphs (320px) from within
+ * their labels (600px) and then their glyphs (250px) from within
  * CountButton's own container query. */
 @container statusbar (max-width: 320px) {
   .chips {
@@ -57,3 +57,11 @@
   }
 }
 
+.bar{border-top:none;min-height:36px;background:var(--paper);padding-inline:16px}
+@container statusbar (width > 360px) {
+  .chips { gap: 8px; }
+}
+
+@container statusbar (320px < width <= 360px) {
+  .chips { gap: 0; }
+}

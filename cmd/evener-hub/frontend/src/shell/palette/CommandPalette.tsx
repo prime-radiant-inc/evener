@@ -25,7 +25,7 @@ import {
   resolveEffectiveConfig,
   sessionPluginNames,
 } from "@evener/appwire-client";
-import { keyID } from "@evener/appwire-client/state/navigation";
+import { hostLabeler, keyID } from "@evener/appwire-client/state/navigation";
 import { type KeyboardEvent, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useStore } from "zustand";
 import { isIMECompositionKeydown } from "../../keybindings/dispatcher";
@@ -33,15 +33,20 @@ import { requestComposerFocus } from "../../panes/session/composer/composerFocus
 import { requestQuoteInsert } from "../../panes/session/composer/quoteInsert";
 import { findableItemIds, isOverlay } from "../../panes/session/find/findHits";
 import { useOlderSearchDemand } from "../../panes/session/find/useOlderSearchDemand";
+import { resolveThreadName } from "../../panes/session/threadTitle";
 import { useHydratedThreadModel } from "../../panes/session/transcript/bodyHydration";
 import type { TranscriptReader } from "../../panes/session/transcript/transcriptPaging";
 import { type UseTranscriptResult, useTranscriptReader } from "../../panes/session/transcript/useTranscript";
 import { useCommandCatalog } from "../../stores/commandCatalog";
 import { useConnectionStore } from "../../stores/connection";
 import {
+  relativeAge,
+  selectDisplaySources,
+  selectGlobalRows,
   selectNextSectionOffset,
   selectSectionCanDemand,
   selectSectionRemaining,
+  selectSessionSummary,
 } from "../../stores/navigation/selectors";
 import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
 import { threadsStore, useOutlineHydrator } from "../../stores/threads";
@@ -67,7 +72,9 @@ import { useNeedsYou } from "../NeedsYouProvider";
 import type { NeedsYouChoice, NeedsYouController, NeedsYouSnapshot } from "../needsYouActions";
 import { openInNewTab } from "../openInNewTab";
 import { displayState } from "../rail/railNodes";
+import { RailTickProvider, useRailNow } from "../rail/railNow";
 import { observeRouteHistory } from "../routing";
+import { matchesSessionIdentity, useRemoteHost } from "../sessionIdentity";
 import { openSessionByRef } from "../sessionPlacement";
 import { cadenceStateFor } from "../sessionStatus";
 import { workspaceStore } from "../workspace";
@@ -120,6 +127,7 @@ const CLASS = {
   cmdId: requireClass(styles.cmdId, "commandpalette.module.css", "cmdId"),
   hint: requireClass(styles.hint, "commandpalette.module.css", "hint"),
   project: requireClass(styles.project, "commandpalette.module.css", "project"),
+  metadata: requireClass(styles.metadata, "commandpalette.module.css", "metadata"),
   age: requireClass(styles.age, "commandpalette.module.css", "age"),
   snippet: requireClass(styles.snippet, "commandpalette.module.css", "snippet"),
   snippetLead: requireClass(styles.snippetLead, "commandpalette.module.css", "snippetLead"),
@@ -131,6 +139,7 @@ const CLASS = {
 // the placeholder itself - since a user hunting for the shortcut legend
 // (real-browser report) checked every settings section but never learned
 // this palette even has a "/" command mode or a "?" shortcut view.
+const SEARCH_TITLE = "Search sessions and commands";
 const SEARCH_PLACEHOLDER = "search · / commands · ? help";
 const SEARCH_FIRST_PLACEHOLDER = "search · / commands";
 const SEARCH_DEBOUNCE_MS = 150;
@@ -295,6 +304,15 @@ export function commandErrorMessage(err: unknown): string {
   return msg || "command failed";
 }
 
+// Search supplies a snapshot age, which can be stale for quiet sessions.
+// Prefer the same timestamp and cadence as the rail for loaded sessions.
+function SearchAge({ result }: { result: SearchResult }) {
+  const host = useRemoteHost(result.ref);
+  const updatedAt = useNavigationStore((state) => selectSessionSummary(result.ref, state)?.updated_at);
+  const age = relativeAge(updatedAt, useRailNow()) ?? result.age;
+  return host || age ? <span className={CLASS.age}>{[host, age].filter(Boolean).join(" · ")}</span> : null;
+}
+
 function Highlighted({
   parts,
   hideLead = false,
@@ -414,33 +432,37 @@ export function CommandPalette() {
     // the controller's current choice before closing, so a page that went
     // stale since the last paint is refused with the palette still open.
     if (!controller.getSnapshot().choices.find((choice) => choice.summary.ref === ref)?.selectable) return;
+    const { dismissNavigation } = paletteStore.getState();
     deferNeedsYouAction(controller, pendingSelection, (snapshot) => {
       const choice = snapshot.choices.find((item) => item.summary.ref === ref);
-      if (choice?.selectable) controller.select(ref);
+      if (choice?.selectable) controller.select(ref, dismissNavigation);
     });
   };
   const nextNeedsYou = () => {
+    const { dismissNavigation } = paletteStore.getState();
     deferNeedsYouAction(controller, pendingSelection, () => {
-      void controller.next();
+      void controller.next(undefined, dismissNavigation);
     });
   };
   return (
     <Dialog
       open={open}
       onClose={closePalette}
-      title="Command palette"
+      title={searchFirst ? SEARCH_TITLE : "Command palette"}
       panelClassName={CLASS.dialogPanel}
       bodyClassName={CLASS.dialogBody}
     >
       {open ? (
-        <PaletteHost
-          key={openSeq}
-          initialQuery={query}
-          searchFirst={searchFirst}
-          needsYouChoices={snapshot.choices}
-          onNeedsYouSelect={selectNeedsYou}
-          onNeedsYouNext={nextNeedsYou}
-        />
+        <RailTickProvider>
+          <PaletteHost
+            key={openSeq}
+            initialQuery={query}
+            searchFirst={searchFirst}
+            needsYouChoices={snapshot.choices}
+            onNeedsYouSelect={selectNeedsYou}
+            onNeedsYouNext={nextNeedsYou}
+          />
+        </RailTickProvider>
       ) : null}
     </Dialog>
   );
@@ -634,7 +656,28 @@ function PaletteBody({
       fetchSearch(q, searchClient).then(
         (resp) => {
           if (searchTokenRef.current === token) {
-            setSearchResult({ query: q, resp });
+            // Search can return only the controller's local sessions. Include
+            // loaded host matches once, preserving server order and snippets.
+            const state = navigationStore.getState();
+            const label = hostLabeler(selectDisplaySources(state));
+            const seen = new Set([...resp.live, ...resp.past].map((row) => row.ref));
+            const live = [...resp.live];
+            for (const row of selectGlobalRows(state)) {
+              if (seen.has(row.ref) || !matchesSessionIdentity(q, row, label)) continue;
+              seen.add(row.ref);
+              live.push({
+                ref: row.ref,
+                id: row.session_id,
+                title: row.title,
+                project: row.project,
+                state: row.state,
+                age: relativeAge(row.updated_at, Date.now()) ?? "",
+                askPending: row.ask_pending,
+                approvalPending: row.approval_pending,
+                awaitingAnswer: row.awaiting_answer,
+              });
+            }
+            setSearchResult({ query: q, resp: { ...resp, live } });
             setSearchFailedQuery(null);
           }
         },
@@ -713,7 +756,9 @@ function PaletteBody({
 
   const handoffToFind = useCallback(
     (sessionRef: string, landing: { query?: string; itemId?: string }) => {
+      const { dismissNavigation } = paletteStore.getState();
       closePalette();
+      dismissNavigation?.();
       showFindIn(sessionRef, ctx.sessionPaneId, landing);
     },
     [ctx.sessionPaneId],
@@ -824,9 +869,12 @@ function PaletteBody({
     connectionState === "ready" &&
     searchResp === null &&
     !searchFailed;
+  const sessionTitle = ctx.sessionRef && resolveThreadName(ctx.sessionRef, activeThread?.name, navigation);
   const view = useMemo<ResultsView>(
     () =>
       buildView({
+        searchFirst,
+        sessionTitle,
         mode,
         query,
         inSessionMatches,
@@ -845,6 +893,8 @@ function PaletteBody({
         needsYouChoices,
       }),
     [
+      searchFirst,
+      sessionTitle,
       mode,
       query,
       inSessionMatches,
@@ -921,12 +971,28 @@ function PaletteBody({
     inputRef.current?.focus();
   }
 
-  function finishSuccess(opts: { closeOnSuccess: boolean; rememberId: string }) {
+  function commandCompletion(closeOnSuccess: boolean, rememberId: string) {
+    const { dismissNavigation, openSeq } = paletteStore.getState();
+    const url = window.location.href;
+    const pane = workspaceStore.getState().focusedPaneId;
+    return {
+      closeOnSuccess,
+      rememberId,
+      openSeq,
+      afterNavigation: () => {
+        if (url !== window.location.href || pane !== workspaceStore.getState().focusedPaneId) dismissNavigation?.();
+      },
+    };
+  }
+
+  function finishSuccess(opts: ReturnType<typeof commandCompletion>) {
+    if (paletteStore.getState().openSeq !== opts.openSeq) return;
+    opts.afterNavigation();
     if (opts.rememberId) rememberCommand(opts.rememberId);
     if (opts.closeOnSuccess) closePalette();
   }
 
-  function handleCommandResult(result: unknown, opts: { closeOnSuccess: boolean; rememberId: string }) {
+  function handleCommandResult(result: unknown, opts: ReturnType<typeof commandCompletion>) {
     if (isBlocked(result)) {
       setError(result.message);
       return;
@@ -1000,6 +1066,7 @@ function PaletteBody({
   }
 
   function runArgless(command: Command) {
+    const completion = commandCompletion(!command.stayOpen, rememberableId(command));
     let result: unknown;
     try {
       result = command.run?.(runContext());
@@ -1008,11 +1075,12 @@ function PaletteBody({
       // (search.js:828) - a command that throws still surfaces via its
       // rejected-Promise path if it has one.
     }
-    handleCommandResult(result, { closeOnSuccess: !command.stayOpen, rememberId: rememberableId(command) });
+    handleCommandResult(result, completion);
   }
 
   function runWithArg(command: Command, arg: string | CommandArgsEnumItem) {
     if (!command.args) return;
+    const completion = commandCompletion(true, "");
     let result: unknown;
     try {
       result =
@@ -1022,7 +1090,7 @@ function PaletteBody({
     } catch {
       // Same swallow as runArgless.
     }
-    handleCommandResult(result, { closeOnSuccess: true, rememberId: "" });
+    handleCommandResult(result, completion);
   }
 
   function activateResult(item: PaletteItem, newTab: boolean) {
@@ -1077,7 +1145,9 @@ function PaletteBody({
       return;
     }
     if (item.kind === "live" || item.kind === "past" || item.kind === "message") {
+      const { dismissNavigation } = paletteStore.getState();
       closePalette();
+      if (!newTab) dismissNavigation?.();
       // The AppWire SearchResult contract carries the qualified ref every row
       // uses to open a session. A bare-id URL does not route, and naming a
       // session differently from the rail can open it twice in two panes.
@@ -1228,7 +1298,7 @@ function PaletteBody({
         fill
         padding="roomy"
         role="combobox"
-        aria-label="Command palette"
+        aria-label={searchFirst ? SEARCH_TITLE : "Command palette"}
         aria-expanded="true"
         aria-controls="palette-results"
         aria-activedescendant={activeId}
@@ -1403,6 +1473,8 @@ function pickDefaultActiveIndex(
 // flat nav list. Section headers carry no index; rows carry the flat index
 // matching their position in `items`.
 function buildView(args: {
+  searchFirst: boolean;
+  sessionTitle: string | null | undefined;
   mode: ReturnType<typeof computeMode>;
   query: string;
   inSessionMatches: readonly InSessionMatch[];
@@ -1496,7 +1568,7 @@ function buildView(args: {
     // A slash-prefixed query that reached search mode (such as "//" or "/open"
     // from mobile Search) was already classified as a literal search, so skip
     // command matching for it.
-    if (!trimmed.startsWith("/")) pushCommandMatches(query);
+    if (!args.searchFirst && !trimmed.startsWith("/")) pushCommandMatches(query);
     const grouped = groupSearchResults(searchResp?.live ?? [], searchResp?.past ?? []);
     const snippets = messageSnippets(searchResp);
     const listed = new Set([...grouped.live, ...grouped.past].map((row) => row.result.ref));
@@ -1510,28 +1582,13 @@ function buildView(args: {
       listed.add(ctx.sessionRef);
     }
     const messageRows = messageMatchRows(searchResp, listed);
-    if (grouped.live.length) {
-      entries.push({ type: "header", section: "live", label: "Live" });
-      for (const row of grouped.live) {
-        const snippet = snippets.get(row.result.ref);
-        push(row.nested ? { kind: "past", row, snippet } : { kind: "live", row, snippet });
-      }
-    }
-    if (grouped.past.length) {
-      entries.push({ type: "header", section: "past", label: `Past · ${countSearchMatches(grouped.past)}` });
-      for (const row of grouped.past) {
-        push({ kind: "past", row, snippet: snippets.get(row.result.ref) });
-      }
-    }
-    if (messageRows.length) {
-      entries.push({ type: "header", section: "messages", label: `Found in messages · ${messageRows.length}` });
-      for (const result of messageRows) {
-        push({ kind: "message", result, snippet: snippets.get(result.ref) });
-      }
-    }
-    if (inSessionMatches.length || findInSessionItemId !== null || hasOlder) {
+    const hasLocal = inSessionMatches.length > 0 || findInSessionItemId !== null;
+    const localFirst = args.searchFirst && hasLocal;
+    const pushLocal = () => {
+      if (!onOpenFindInSession && !hasLocal && !hasOlder) return;
       const suffix = hasOlder ? "+" : "";
-      const label = inSessionMatches.length > 0 ? `In session · ${inSessionMatches.length}${suffix}` : "In session";
+      const scope = args.sessionTitle ? `In ${args.sessionTitle}` : "In this session";
+      const label = inSessionMatches.length > 0 ? `${scope} · ${inSessionMatches.length}${suffix}` : scope;
       entries.push({
         type: "header",
         section: "in-session",
@@ -1553,7 +1610,31 @@ function buildView(args: {
         else if (seekingOlder) status = "searching";
         push({ kind: "searchOlder", status });
       }
+    };
+    if (localFirst) pushLocal();
+    if (grouped.live.length) {
+      // A title hit can be the reader's own session, even alongside a local transcript hit.
+      const other = localFirst && grouped.live.every(({ result }) => result.ref !== ctx.sessionRef);
+      entries.push({ type: "header", section: "live", label: other ? "Other sessions · Live" : "Live sessions" });
+      for (const row of grouped.live) {
+        const snippet = snippets.get(row.result.ref);
+        push(row.nested ? { kind: "past", row, snippet } : { kind: "live", row, snippet });
+      }
     }
+    if (grouped.past.length) {
+      entries.push({ type: "header", section: "past", label: `Past · ${countSearchMatches(grouped.past)}` });
+      for (const row of grouped.past) {
+        push({ kind: "past", row, snippet: snippets.get(row.result.ref) });
+      }
+    }
+    if (messageRows.length) {
+      entries.push({ type: "header", section: "messages", label: `Found in messages · ${messageRows.length}` });
+      for (const result of messageRows) {
+        push({ kind: "message", result, snippet: snippets.get(result.ref) });
+      }
+    }
+    if (!localFirst) pushLocal();
+    if (args.searchFirst && !trimmed.startsWith("/")) pushCommandMatches(query);
     return { entries, items };
   }
 
@@ -1628,11 +1709,15 @@ function renderResults(args: {
     );
   }
 
-  if (view.items.length > 0) {
+  if (view.entries.length > 0) {
     const rows = view.entries.map((entry) =>
       entry.type === "header" ? (
         <div className={CLASS.sectionHeader} key={`h-${entry.section}`} data-section={entry.section}>
-          <Eyebrow>{entry.label}</Eyebrow>
+          <Eyebrow>
+            <span title={entry.label} className={styles.sectionLabel}>
+              {entry.label}
+            </span>
+          </Eyebrow>
           {entry.action && (
             <Button variant="link" size="sm" data-testid={entry.action.testId} onClick={entry.action.onClick}>
               {entry.action.label}
@@ -1656,7 +1741,10 @@ function renderResults(args: {
         {rows}
       </>
     ) : (
-      rows
+      <>
+        {rows}
+        {!view.items.length && <EmptyState size="compact" title="No matches" />}
+      </>
     );
   }
 
@@ -1667,9 +1755,7 @@ function renderResults(args: {
     return <EmptyState size="compact" title="No matches" hint="Nothing in live, past, or this session." />;
   }
   if (mode === "command-filter") {
-    return (
-      <EmptyState size="compact" title="No commands match" hint="Try a different keyword or open a session first." />
-    );
+    return <EmptyState size="compact" title="No commands match" />;
   }
   // command-args
   if (selectedCommand?.args?.kind === "enum") {
@@ -1875,7 +1961,7 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
           )}
         </span>
         <span className={CLASS.hint}>subagent</span>
-        {item.row.result.age && <span className={CLASS.age}>{item.row.result.age}</span>}
+        <SearchAge result={item.row.result} />
       </>
     );
   }
@@ -1902,12 +1988,14 @@ function RowContent({ item, query }: { item: PaletteItem; query: string }) {
           </span>
         )}
       </span>
-      {result.project && (
-        <span className={CLASS.project}>
-          <Highlighted parts={highlightParts(result.project, query)} />
-        </span>
-      )}
-      {result.age && <span className={CLASS.age}>{result.age}</span>}
+      <span className={CLASS.metadata}>
+        <SearchAge result={result} />
+        {result.project && (
+          <span className={CLASS.project}>
+            <Highlighted parts={highlightParts(result.project, query)} />
+          </span>
+        )}
+      </span>
     </>
   );
 }

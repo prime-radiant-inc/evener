@@ -1,7 +1,8 @@
 import type { NavigationSessionLocation } from "@evener/appwire-client";
 import * as paneActions from "../../../shell/paneActions";
-import { refParam } from "../../../shell/routing";
+import { OVERVIEW_HISTORY_KEY, pushReaderOverlay, refParam } from "../../../shell/routing";
 import { openTopLevelSession } from "../../../shell/sessionPlacement";
+import { isMobileViewport } from "../../../shell/useIsMobile";
 import {
   conversationOpenParentRef,
   presentedPanes,
@@ -12,6 +13,7 @@ import {
 import { selectLocation } from "../../../stores/navigation/selectors";
 import { navigationStore } from "../../../stores/navigation/store";
 import { OpenButton } from "../../../widgets";
+import { enterAgentLink } from "../../zoom/actions";
 
 function transcriptRefOf(params: unknown): string | undefined {
   return refParam(params) ?? undefined;
@@ -68,16 +70,50 @@ function canonicalTranscriptPane(ref: string, params: { ref: string; parentRef?:
   return exact?.id;
 }
 
+function recordJobHistory(log: string, origin: string | null, ref: string, parentRef: string) {
+  if (!isMobileViewport() || !origin || origin === log || workspaceStore.getState().focusedPaneId !== log) return;
+  // A job has no URL of its own. Reuse the sheet's entry when it opens
+  // the log, or add an entry above the invoking transcript.
+  const previous = window.history.state?.[OVERVIEW_HISTORY_KEY];
+  const marker = `job:${log}`;
+  if (typeof previous !== "string" || previous.startsWith("job:")) pushReaderOverlay(marker);
+  window.history.replaceState(
+    { ...window.history.state, [OVERVIEW_HISTORY_KEY]: marker, __evenerJob: { marker, ref, parentRef } },
+    "",
+  );
+  watchJobReturn(log, origin, marker);
+}
+
+export function watchJobReturn(log: string, origin: string | null, marker: string) {
+  // Native Back already consumed the entry. Toolbar Back moves focus first,
+  // so consume it here only when returning directly to the invoking session.
+  const unsubscribe = workspaceStore.subscribe(({ focusedPaneId }) => {
+    if (focusedPaneId === log) return;
+    unsubscribe();
+    if (focusedPaneId === origin && window.history.state?.[OVERVIEW_HISTORY_KEY] === marker) {
+      window.history.back();
+    }
+  });
+}
+
 // Opens the conversation a row points at. A session ref opens the live
 // conversation pane (the read-only transcript surface no longer exists); a
 // "job:" ref keeps the job-log transcript pane. Both go through the
 // workspace action so desktop beside-placement, mobile fallback, and pane
 // deduplication stay one behavior for every link.
-export function openTranscript(ref: string, parentRef?: string): void {
+export function openTranscript(ref: string, parentRef?: string, delegateId?: string, peer = false): void {
   // Capture before owner placement changes selection. The workspace validates
   // this against parentRef and the surviving pane lifetime.
   const workspace = workspaceStore.getState();
   const origin = presentedPanes(workspace.panes).find((pane) => pane.id === workspace.focusedPaneId);
+  if (
+    !peer &&
+    parentRef &&
+    !ref.startsWith("job:") &&
+    !isMobileViewport() &&
+    enterAgentLink(ref, parentRef, delegateId)
+  )
+    return;
   const params = parentRef === undefined ? { ref } : { ref, parentRef };
   if (parentRef !== undefined) {
     const main = workspaceStore.getState().mainPane();
@@ -128,6 +164,7 @@ export function openTranscript(ref: string, parentRef?: string): void {
       if (retained) {
         recordTranscriptOpenOrigin(retained, origin);
         workspaceStore.getState().focusPane(retained.id);
+        if (parentRef) recordJobHistory(retained.id, origin?.id ?? null, ref, parentRef);
         return;
       }
     }
@@ -138,7 +175,10 @@ export function openTranscript(ref: string, parentRef?: string): void {
     const opened = presentedPanes(workspaceStore.getState().panes).find(
       (pane) => pane.type === "transcript" && sameParams(pane.params, params),
     );
-    if (opened) recordTranscriptOpenOrigin(opened, origin);
+    if (opened) {
+      recordTranscriptOpenOrigin(opened, origin);
+      if (parentRef) recordJobHistory(opened.id, origin?.id ?? null, ref, parentRef);
+    }
     return;
   }
 
@@ -168,11 +208,15 @@ export function openTranscript(ref: string, parentRef?: string): void {
 // the transcript for a job log.
 export function OpenTranscriptButton({
   transcriptRef,
+  delegateId,
+  peer,
   parentRef,
   label,
   tabIndex,
 }: {
   transcriptRef: string;
+  delegateId?: string;
+  peer?: boolean;
   parentRef?: string;
   label?: string;
   tabIndex?: number;
@@ -181,7 +225,7 @@ export function OpenTranscriptButton({
     <OpenButton
       label={label ?? (transcriptRef.startsWith("job:") ? "Open transcript" : "Open conversation")}
       tabIndex={tabIndex}
-      onClick={() => openTranscript(transcriptRef, parentRef)}
+      onClick={() => openTranscript(transcriptRef, parentRef, delegateId, peer)}
     />
   );
 }

@@ -1,17 +1,20 @@
-/* Hidden-sidebar bar (RailHost): when the persisted sidebarHidden boolean is
- * true, the docked rail is replaced by one top-left Show sidebar IconButton
- * that docks it back. It carries the needs-you badge so attention stays
- * visible while the tree is hidden. */
+.toggleAnchor {
+  position: absolute;
+  inset: 0 auto auto 0;
+}
+
 .chipBar {
   composes: chip from "../../styles/dockedEdge.module.css";
   left: 0;
+  background: var(--paper);
   gap: var(--space-2);
-  --chip-padding-left: var(--space-4);
 }
 
-/* Desktop slide frame: inherits the rail's own width so RailResizeHandle's
+/* Desktop frame: inherits the rail's own width so RailResizeHandle's
  * live --rail-width updates stay authoritative. */
 .railFrame {
+  z-index: var(--z-raised);
+  box-shadow: var(--shadow-rail);
   flex: none;
   display: flex;
   min-width: 0;
@@ -19,9 +22,27 @@
   height: 100%;
 }
 
-/* Lift the leaving rail out of flex flow so Show sidebar and the workspace
- * settle immediately, and pass pointer hits through for mid-exit reversal. */
-.railFrameExiting {
-  composes: frameExiting from "../../styles/dockedEdge.module.css";
-  left: 0;
+.backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--z-sticky-bar) + 3);
+  border: 0;
+  padding: 0;
+  background: color-mix(in oklab, var(--ink-hi) 10%, transparent);
+  --quiet-hover: transparent;
+  --quiet-active: transparent;
+}
+
+.overlay {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: calc(var(--z-sticky-bar) + 4);
+  background: var(--paper);
+  box-shadow: var(--shadow-overlay);
+}
+
+.drawerBody {
+  height: 100%;
+  display: flex;
+  min-height: 0;
 }

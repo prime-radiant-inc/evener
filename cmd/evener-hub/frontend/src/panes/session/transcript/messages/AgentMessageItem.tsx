@@ -14,17 +14,8 @@
 // sub-second - the live path must look right even then (see
 // AgentMessageItem.test.tsx's "rapid-settle" cases).
 //
-// Speaker treatment (slack-lean spec, 2026-07-29-transcript-slack-lean-
-// messages.md, decisions 1-2): at exchange boundaries ONLY (opensExchange -
-// the same trigger the old caption eyebrow fired on, never mid-exchange) the
-// message takes the speaker header - avatar tile + "Agent" + meta (model
-// label and relative time, each only when defined). The opener is a flex
-// row [avatar][column(header, prose)]; mid-exchange fragments show their
-// timestamp without a speaker avatar or header and align under the run via
-// TurnBlock's content-column
-// indent, so no indent is added here. The header renders in BOTH the live
-// and settled branches, exactly where the eyebrow appeared, so a stream
-// that starts and settles within a frame keeps the same DOM shape.
+// The opening block carries the agent mark and
+// adds the speaker header and model, both during streaming and at rest.
 
 import { pendingTextJoined } from "@evener/appwire-client";
 import { memo, type ReactNode } from "react";
@@ -65,7 +56,11 @@ export const AgentMessageItem = memo(function AgentMessageItem({
   const meta =
     agentLabel || hasTime ? (
       <>
-        {agentLabel && <span data-slot="label">{agentLabel}</span>}
+        {agentLabel && (
+          <span data-slot="label" title={`Model · ${agentLabel}`}>
+            {agentLabel}
+          </span>
+        )}
         {agentLabel && hasTime ? " · " : null}
         {timestamp}
       </>
@@ -74,21 +69,8 @@ export const AgentMessageItem = memo(function AgentMessageItem({
     <SpeakerHeader name="Agent" meta={meta} className={CLASS.speakerSpacing} testId="agent-speaker-header" />
   ) : null;
 
-  // Openers wrap in a flex row [avatar][column(header, prose)] - the avatar
-  // is decorative (SpeakerAvatar is aria-hidden; the header names the
-  // speaker in words). Mid-exchange items skip the row entirely and render
-  // as they always have: TurnBlock's content-column indent puts them under
-  // the opener's prose. EITHER WAY the prose itself sits in a bubble (the
-  // chat-bubbles spec, decisions 1-3): the SAME wrapper in the live and
-  // settled branches, so a stream that starts and settles within a frame
-  // never changes shape - tailed toward the avatar on openers, fully
-  // rounded on continuations, which have no tile to point at.
+  // Openers and continuations share the same text column while streaming and at rest.
   function wrap(prose: ReactNode, liveFlag: "true" | "false") {
-    // The terminal wash is settled-only: a live tail never closes an
-    // exchange, so applying it mid-stream would flicker the shape on
-    // settle. Failed-turn suppression lives in exchangeClosersFor, which
-    // never names prose on an errored turn; this class is purely the
-    // prose treatment.
     const terminal = !live && closesExchange === true;
     const bubbleClass = opensExchange ? CLASS.bubble : `${CLASS.bubble} ${CLASS.continuation}`;
     const bubble = (
@@ -112,11 +94,7 @@ export const AgentMessageItem = memo(function AgentMessageItem({
     );
     if (!opensExchange)
       return root(
-        // The stamp follows the bubble in DOM order: below the gutter
-        // breakpoint it is an in-flow line snug under the content (right-
-        // justified); above it the stylesheet takes it out of flow into the
-        // right margin, where DOM order is moot (agentmessageitem.module.css's
-        // .stamp). Either way it never adds height ABOVE the prose.
+        // Continuations retain an accessible timestamp without adding a second byline.
         <>
           {bubble}
           {timestamp && <span className={CLASS.stamp}>{timestamp}</span>}
@@ -125,7 +103,7 @@ export const AgentMessageItem = memo(function AgentMessageItem({
       );
     return root(
       <>
-        <SpeakerAvatar speaker="agent" />
+        <SpeakerAvatar speaker="agent" size={20} />
         <div className={CLASS.column}>
           {speaker}
           {bubble}

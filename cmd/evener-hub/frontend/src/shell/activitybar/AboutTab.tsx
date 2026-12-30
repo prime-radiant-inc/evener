@@ -1,11 +1,12 @@
 import { DetailsPanelBody } from "../../panes/session/chrome/DetailsPanel";
+import { NotesPanelBody } from "../../panes/session/chrome/NotesPanel";
 import { useNowTick, WORK_TICK_MS } from "../../panes/session/liveness";
 import { useThreadModel } from "../../stores/useThreadModel";
 import { Skeleton } from "../../widgets";
 import { useClient } from "../clientContext";
 import { useLocalSessionGit } from "../gitLocation";
-import { watchCountLabel } from "../rail/railNodes";
 import type { ActivityScope } from "../statusbar/statusScope";
+import styles from "./aboutdetails.module.css";
 
 export function AboutTab({ scope }: { scope: ActivityScope }) {
   const model = useThreadModel(scope.leaf.ref);
@@ -13,23 +14,20 @@ export function AboutTab({ scope }: { scope: ActivityScope }) {
   const branch = model?.gitBranch || scope.leaf.branch;
   const resolvedGit = useLocalSessionGit(useClient(), scope.leaf.ref, model, branch);
   if (!model) return <Skeleton lines={2} />;
-  const { activeSubagents, delegatesTotal, runningJobs, armedWatches, watchesTotal } = scope.counts;
   return (
-    <DetailsPanelBody
-      model={model}
-      now={now}
-      branch={branch}
-      updatedAt={scope.leaf.updated_at || undefined}
-      resolvedGit={resolvedGit}
-      progress={{
-        agents:
-          activeSubagents !== null && delegatesTotal !== null
-            ? { running: activeSubagents, done: delegatesTotal - activeSubagents }
-            : undefined,
-        tasks: scope.leaf.tasks,
-        jobs: runningJobs,
-        watches: watchesTotal && armedWatches !== null ? watchCountLabel(armedWatches, watchesTotal) : undefined,
-      }}
-    />
+    <div className={styles.about} data-about-view="">
+      <div className={styles.notes} data-about-notes="">
+        <NotesPanelBody key={scope.leaf.ref} sessionRef={scope.leaf.ref} model={model} compact />
+      </div>
+      <div className={styles.details} data-about-details="">
+        <DetailsPanelBody
+          model={model}
+          now={now}
+          branch={branch}
+          updatedAt={scope.leaf.updated_at || undefined}
+          resolvedGit={resolvedGit}
+        />
+      </div>
+    </div>
   );
 }

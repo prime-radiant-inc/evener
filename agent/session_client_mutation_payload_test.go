@@ -1,10 +1,8 @@
 package agent
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
-	"errors"
+	"os"
 	"reflect"
 	"slices"
 	"testing"
@@ -12,6 +10,14 @@ import (
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 )
+
+func newActivePayloadSession(t *testing.T) *Session {
+	t.Helper()
+	sess := newQueuePersistTestSession(t, t.TempDir())
+	t.Cleanup(sess.Close)
+	setTestClientMutationActiveTurn(t, sess, "turn_1")
+	return sess
+}
 
 func TestClientMutation_InputShapesMatchDaemonBoundary(t *testing.T) {
 	t.Parallel()
@@ -26,9 +32,7 @@ func TestClientMutation_InputShapesMatchDaemonBoundary(t *testing.T) {
 	}
 	for _, invalid := range invalidInputs {
 		t.Run(invalid.name, func(t *testing.T) {
-			sess := newQueuePersistTestSession(t, t.TempDir())
-			defer sess.Close()
-			setTestClientMutationActiveTurn(t, sess, "turn_1")
+			sess := newActivePayloadSession(t)
 			calls := []struct {
 				name string
 				call func() error
@@ -52,11 +56,7 @@ func TestClientMutation_InputShapesMatchDaemonBoundary(t *testing.T) {
 			}
 			for _, call := range calls {
 				t.Run(call.name, func(t *testing.T) {
-					err := call.call()
-					var wire appwire.WireError
-					if !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidParams {
-						t.Fatalf("error = %T %v, want InvalidParams", err, err)
-					}
+					requireWireCode(t, call.call(), appwire.CodeInvalidParams)
 				})
 			}
 			if snapshot := sess.clientMutations.Snapshot(); len(snapshot.Journal) != 0 {
@@ -90,8 +90,7 @@ func TestClientMutation_InputShapesMatchDaemonBoundary(t *testing.T) {
 				if len(record.Payload) == 0 {
 					t.Fatal("accepted mutation has no journal payload")
 				}
-				sum := sha256.Sum256(record.Payload)
-				if record.PayloadHash != hex.EncodeToString(sum[:]) {
+				if record.PayloadHash != sha256Hex(record.Payload) {
 					t.Fatalf("journal payload hash = %q, want sha256 of the stored payload", record.PayloadHash)
 				}
 				var decoded struct {
@@ -113,18 +112,14 @@ func TestClientMutation_InputShapesMatchDaemonBoundary(t *testing.T) {
 				assertAccepted(t, sess, "start", sess.clientMutations.Snapshot().PendingExecutions["start"].Input)
 			})
 			t.Run("steer", func(t *testing.T) {
-				sess := newQueuePersistTestSession(t, t.TempDir())
-				defer sess.Close()
-				setTestClientMutationActiveTurn(t, sess, "turn_1")
+				sess := newActivePayloadSession(t)
 				if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: "steer", Input: valid.input}); err != nil {
 					t.Fatalf("AcceptClientMutationSteer: %v", err)
 				}
 				assertAccepted(t, sess, "steer", sess.clientMutations.Snapshot().PendingExecutions["steer"].Input)
 			})
 			t.Run("queue", func(t *testing.T) {
-				sess := newQueuePersistTestSession(t, t.TempDir())
-				defer sess.Close()
-				setTestClientMutationActiveTurn(t, sess, "turn_1")
+				sess := newActivePayloadSession(t)
 				if _, err := sess.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: "queue", Input: valid.input}); err != nil {
 					t.Fatalf("AcceptClientMutationQueue: %v", err)
 				}
@@ -135,9 +130,7 @@ func TestClientMutation_InputShapesMatchDaemonBoundary(t *testing.T) {
 				assertAccepted(t, sess, "queue", snapshot.InputQueue[0].Input)
 			})
 			t.Run("drain", func(t *testing.T) {
-				sess := newQueuePersistTestSession(t, t.TempDir())
-				defer sess.Close()
-				setTestClientMutationActiveTurn(t, sess, "turn_1")
+				sess := newActivePayloadSession(t)
 				if _, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 					ClientMutationID:      "drain",
 					ExpectedQueueRevision: 0,
@@ -167,9 +160,7 @@ func TestClientMutation_SkillInputRoundTrip(t *testing.T) {
 
 func TestClientMutation_DrainRejectsSemanticallyEmptyExtraInputWithEmptyQueue(t *testing.T) {
 	t.Parallel()
-	sess := newQueuePersistTestSession(t, t.TempDir())
-	defer sess.Close()
-	setTestClientMutationActiveTurn(t, sess, "turn_1")
+	sess := newActivePayloadSession(t)
 
 	_, err := sess.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		ClientMutationID:      "empty-drain",
@@ -206,23 +197,115 @@ func TestClientMutation_CanonicalTextAndImagePayloadsArePreserved(t *testing.T) 
 		assertInput(t, sess.clientMutations.Snapshot().PendingExecutions["canonical-start"].Input)
 	})
 	t.Run("steer", func(t *testing.T) {
-		sess := newQueuePersistTestSession(t, t.TempDir())
-		defer sess.Close()
-		setTestClientMutationActiveTurn(t, sess, "turn_1")
+		sess := newActivePayloadSession(t)
 		if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: "canonical-steer", Input: input}); err != nil {
 			t.Fatalf("AcceptClientMutationSteer: %v", err)
 		}
 		assertInput(t, sess.clientMutations.Snapshot().PendingExecutions["canonical-steer"].Input)
 	})
 	t.Run("queue", func(t *testing.T) {
-		sess := newQueuePersistTestSession(t, t.TempDir())
-		defer sess.Close()
-		setTestClientMutationActiveTurn(t, sess, "turn_1")
+		sess := newActivePayloadSession(t)
 		if _, err := sess.AcceptClientMutationQueue(appwire.TurnQueueParams{ClientMutationID: "canonical-queue", Input: input}); err != nil {
 			t.Fatalf("AcceptClientMutationQueue: %v", err)
 		}
 		assertInput(t, sess.clientMutations.Snapshot().InputQueue[0].Input)
 	})
+}
+
+func TestNewSessionMutationSnapshotUsesSnakeCaseStorageKeys(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sess := newQueuePersistTestSession(t, stateDir)
+	defer sess.Close()
+
+	const mutationID = "fresh-session-mutation"
+	_, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: mutationID,
+		Input:            []appwire.InputItem{{Type: "text", Text: "persist me"}},
+	})
+	if err != nil {
+		t.Fatalf("AcceptClientMutationStart: %v", err)
+	}
+	const queuedMutationID = "fresh-session-queue"
+	if _, err := sess.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		Ref:              sess.ID(),
+		ClientMutationID: queuedMutationID,
+		Input:            []appwire.InputItem{{Type: "text", Text: "queue me"}},
+	}); err != nil {
+		t.Fatalf("AcceptClientMutationQueue: %v", err)
+	}
+	const rejectedMutationID = "fresh-session-rejection"
+	if _, err := sess.AcceptClientMutationStart(appwire.TurnStartParams{
+		ClientMutationID: rejectedMutationID,
+		Input:            []appwire.InputItem{{Type: "text", Text: "[answers]\n1. reject me"}},
+	}); err == nil {
+		t.Fatal("a reply behind a waiting start was accepted")
+	}
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		pending := snapshot.PendingExecutions[mutationID]
+		pending.QueueEntryIDs = []string{"queue-1"}
+		snapshot.PendingExecutions[mutationID] = pending
+		return nil
+	}); err != nil {
+		t.Fatalf("add pending queue identity: %v", err)
+	}
+
+	data, err := os.ReadFile(mutationstore.FilePath(stateDir, sess.ID()))
+	if err != nil {
+		t.Fatalf("read fresh session mutation snapshot: %v", err)
+	}
+	var snapshot map[string]any
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		t.Fatalf("decode fresh session mutation snapshot: %v", err)
+	}
+	object := func(scope string, raw any) map[string]any {
+		t.Helper()
+		value, ok := raw.(map[string]any)
+		if !ok {
+			t.Fatalf("%s = %#v, want object", scope, raw)
+		}
+		return value
+	}
+	assertSnakeCaseStorageKeys(t, "snapshot", snapshot)
+	pendingExecutions := object("pending_executions", snapshot["pending_executions"])
+	pending := object("pending execution "+mutationID, pendingExecutions[mutationID])
+	assertSnakeCaseStorageKeys(t, "pending execution", pending)
+	journal := object("journal", snapshot["journal"])
+	for mutationID, raw := range journal {
+		record := object("journal record "+mutationID, raw)
+		assertSnakeCaseStorageKeys(t, "journal record", record)
+		if preconditions, present := record["preconditions"]; present {
+			assertSnakeCaseStorageKeys(t, "journal preconditions", object("preconditions "+mutationID, preconditions))
+		}
+	}
+	rejected := object("journal rejection "+rejectedMutationID, journal[rejectedMutationID])
+	rejection := object("rejection", rejected["rejection"])
+	assertSnakeCaseStorageKeys(t, "rejection", rejection)
+	rejectionData := object("rejection data", rejection["data"])
+	assertSnakeCaseStorageKeys(t, "rejection data", rejectionData)
+	inputQueue, ok := snapshot["input_queue"].([]any)
+	if !ok || len(inputQueue) != 1 {
+		t.Fatalf("input_queue = %#v, want one entry", snapshot["input_queue"])
+	}
+	queueEntry := object("input_queue entry", inputQueue[0])
+	assertSnakeCaseStorageKeys(t, "input queue entry", queueEntry)
+	budgetReservations := object("budget_reservations", snapshot["budget_reservations"])
+	for mutationID, raw := range budgetReservations {
+		reservation := object("budget reservation "+mutationID, raw)
+		assertSnakeCaseStorageKeys(t, "budget reservation", reservation)
+	}
+}
+
+func assertSnakeCaseStorageKeys(t *testing.T, scope string, object map[string]any) {
+	t.Helper()
+	for key := range object {
+		for _, char := range key {
+			if char != '_' && (char < 'a' || char > 'z') && (char < '0' || char > '9') {
+				t.Errorf("%s emitted non-snake-case key %q", scope, key)
+				break
+			}
+		}
+	}
 }
 
 func TestQueuedInputFromClientMutation(t *testing.T) {

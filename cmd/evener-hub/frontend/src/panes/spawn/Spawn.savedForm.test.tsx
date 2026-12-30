@@ -12,7 +12,7 @@ import * as pageReload from "../../shell/pageReload";
 import { connectionStore } from "../../stores/connection";
 import { requestResult } from "../../stores/idbConnection";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
-import { insertEditorTextAt, replaceEditorText } from "../session/testing/editor";
+import { insertEditorTextAt, replaceEditorText, selectEditorText } from "../session/testing/editor";
 import { SignInsCard } from "../settings/sections/signIns";
 import { readAttachmentBytes, savedDrafts } from "./spawnDraftStorage";
 import { resetSpawnDraftsForTests, selectSpawnDirectory, spawnDraftsStore, updateSpawnPrompt } from "./spawnDrafts";
@@ -25,6 +25,7 @@ import {
   installSpawnTestHooks,
   modelValue,
   pastePngInto,
+  pasteTextInto,
   pickModel,
   promptField,
   readyClient,
@@ -180,6 +181,55 @@ test("a new tab opens the form edited last, and a named folder opens its own", a
   expect(draft().fields.getState().prompt).toBe("older");
 });
 
+test("switching folders in one page keeps the shared prompt over another folder's saved form", async () => {
+  const client = capableClient();
+  await openForm(client);
+  type("first folder prompt");
+  await openInNewTab(client, "/new?dir=/tmp/other-form");
+  type("other folder prompt");
+  await openInNewTab(client, `/new?dir=${CWD}`);
+  expect(draft().fields.getState().prompt).toBe("first folder prompt");
+
+  await visitSpawnURL("/new?dir=/tmp/other-form");
+  expectWorkingDir("/tmp/other-form");
+  expect(draft().fields.getState().prompt).toBe("first folder prompt");
+});
+
+test("choosing a folder in the shared page leaves its hidden saved prompt in storage", async () => {
+  seedSources(HOSTS);
+  const client = capableClient();
+  await openForm(client);
+  await chooseHost("buildbox");
+  type("hidden saved prompt");
+  expect(savedDrafts().map((saved) => saved.fields.prompt)).toContain("hidden saved prompt");
+
+  await openInNewTab(client, "/new?dir=/tmp/blank-shared-page");
+  await visitSpawnURL(`/new?dir=${CWD}`);
+  expect(draft().fields.getState().prompt).toBe("");
+  await chooseHost("Local");
+
+  const hidden = savedDrafts().find((saved) => saved.fields.prompt === "hidden saved prompt");
+  expect(hidden?.fields.source).toBe("buildbox");
+});
+
+test("an unscoped form saves edits made after its first directory is assigned", async () => {
+  const user = setupUser();
+  const client = capableClient();
+  window.history.pushState({}, "", "/new");
+  await openForm(client);
+  await setWorkingDir(user, "/tmp/first-directory-saves");
+  type("typed after folder assignment");
+  await pastePicture();
+
+  expect(savedDrafts()).toMatchObject([
+    {
+      cwd: "/tmp/first-directory-saves",
+      fields: { prompt: expect.stringContaining("typed after folder assignment") },
+      attachments: [expect.objectContaining({ stagedId: expect.any(String) })],
+    },
+  ]);
+});
+
 test("a page that dies before the answer starts the same session on the next press", async () => {
   const dying = capableClient((fake) => {
     fake.on("evener/launch/resolve", () => ({
@@ -332,6 +382,264 @@ test("an emptied form leaves nothing", async () => {
   expect(savedDrafts()).toHaveLength(1);
   act(() => updateSpawnPrompt(draft(), ""));
   expect(savedDrafts()).toEqual([]);
+});
+
+test("starting a shared prompt clears saved copies in other folders", async () => {
+  const client = capableClient();
+  window.history.pushState({}, "", "/new?dir=/tmp/shared-copy-a");
+  await openForm(client);
+  type("sent from the shared composer");
+  await pastePicture();
+  await waitFor(async () => expect(await storedBytes()).toBe(1));
+  const prompt = draft().fields.getState().prompt;
+
+  await visitSpawnURL("/new?dir=/tmp/shared-copy-b");
+  expect(draft().fields.getState().prompt).toBe(prompt);
+  await pressStart();
+  await waitFor(() => expect(savedDrafts()).toEqual([]));
+  await waitFor(async () => expect(await storedBytes()).toBe(0));
+
+  await openInNewTab(client, "/new?dir=/tmp/shared-copy-a");
+  expect(draft().fields.getState().prompt).toBe("");
+});
+
+test("starting a saved prompt leaves another folder's independent copy of the same text", async () => {
+  const client = capableClient();
+  await openInNewTab(client, "/new?dir=/tmp/independent-copy-a");
+  type("same saved message");
+  await openInNewTab(client, "/new?dir=/tmp/independent-copy-b");
+  type("same saved message");
+
+  await openInNewTab(client, "/new?dir=/tmp/independent-copy-a");
+  expect(draft().fields.getState().prompt).toBe("same saved message");
+  await pressStart();
+  await waitFor(() =>
+    expect(savedDrafts().map((saved) => ({ cwd: saved.cwd, prompt: saved.fields.prompt }))).toEqual([
+      { cwd: "/tmp/independent-copy-b", prompt: "same saved message" },
+    ]),
+  );
+});
+
+test("starting a form whose duplicate skill lost one occurrence leaves an earlier folder's saved copy", async () => {
+  const user = setupUser();
+  const client = capableClient();
+  window.history.pushState({}, "", "/new?dir=/tmp/skill-occurrence-a");
+  await openForm(client);
+  act(() =>
+    draft().fields.setState({
+      prompt: "/same and /same",
+      skillNames: ["same"],
+      mentions: [
+        { kind: "skill", name: "same", offset: 0 },
+        { kind: "skill", name: "same", offset: 10 },
+      ],
+    }),
+  );
+  await waitFor(() => expect(savedDrafts().some((saved) => saved.cwd === "/tmp/skill-occurrence-a")).toBe(true));
+
+  await visitSpawnURL("/new?dir=/tmp/skill-occurrence-b");
+  selectEditorText(promptField(), 0, 5);
+  await user.paste("/same");
+  expect(draft().fields.getState()).toMatchObject({
+    prompt: "/same and /same",
+    skillNames: ["same"],
+    mentions: [{ kind: "skill", name: "same", offset: 10 }],
+  });
+
+  await pressStart();
+  await waitFor(() =>
+    expect(
+      savedDrafts().map((saved) => ({
+        cwd: saved.cwd,
+        prompt: saved.fields.prompt,
+        skillNames: saved.fields.skillNames,
+      })),
+    ).toEqual([
+      {
+        cwd: "/tmp/skill-occurrence-a",
+        prompt: "/same and /same",
+        skillNames: ["same"],
+      },
+    ]),
+  );
+});
+
+test("returning to an earlier folder keeps its saved prompt when the shared prompt changed", async () => {
+  const client = capableClient();
+  await openForm(client);
+  type("folder A saved prompt");
+
+  await visitSpawnURL("/new?dir=/tmp/shared-prompt-other");
+  type("shared prompt changed");
+
+  await visitSpawnURL(`/new?dir=${CWD}`);
+  expect(draft().fields.getState().prompt).toBe("shared prompt changed");
+  expect(savedDrafts().map((saved) => saved.fields.prompt)).toContain("folder A saved prompt");
+});
+
+test("a timed-out start in another folder keeps its saved prompt", async () => {
+  const answer = deferred<ThreadStartResponse>();
+  const client = capableClient((fake) => fake.on("thread/start", () => answer.promise));
+  window.history.pushState({}, "", "/new?dir=/tmp/timeout-saved-a");
+  await openForm(client);
+  type("timeout saved prompt");
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+
+  await visitSpawnURL("/new?dir=/tmp/timeout-saved-b");
+  act(() => updateSpawnPrompt(draft(), ""));
+  await act(async () => answer.reject(new RequestTimeoutError("no answer")));
+
+  const saved = savedDrafts().find((record) => record.cwd === "/tmp/timeout-saved-a");
+  expect(saved?.fields.prompt).toBe("timeout saved prompt");
+  expect(saved?.pendingStart?.clientMutationId).toBe(starts(client)[0]?.clientMutationId);
+});
+
+test("starting a newer shared prompt keeps another folder's different saved prompt", async () => {
+  const client = capableClient();
+  window.history.pushState({}, "", "/new?dir=/tmp/kept-copy-a");
+  await openForm(client);
+  type("older folder prompt");
+
+  await visitSpawnURL("/new?dir=/tmp/kept-copy-b");
+  type("newer shared prompt");
+  await pressStart();
+  await waitFor(() => expect(savedDrafts().map((saved) => saved.fields.prompt)).toEqual(["older folder prompt"]));
+});
+
+test("starting one folder leaves another folder's unanswered start saved", async () => {
+  const first = deferred<ThreadStartResponse>();
+  const client = capableClient((fake) =>
+    fake.on("thread/start", ({ cwd }) =>
+      cwd === "/tmp/unanswered-copy-a" ? first.promise : startResponse("local:answered-b"),
+    ),
+  );
+  window.history.pushState({}, "", "/new?dir=/tmp/unanswered-copy-a");
+  await openForm(client);
+  type("same shared prompt");
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+
+  await visitSpawnURL("/new?dir=/tmp/unanswered-copy-b");
+  await pressStart();
+  await waitFor(() => expect(savedDrafts().map((saved) => saved.cwd)).toEqual(["/tmp/unanswered-copy-a"]));
+  expect(savedDrafts()[0]?.pendingStart?.clientMutationId).toBe(starts(client)[0]?.clientMutationId);
+  await act(async () => first.resolve(startResponse("local:answered-a")));
+  await waitFor(() => expect(savedDrafts()).toEqual([]));
+});
+
+test("an earlier folder's success keeps a still-waiting shared start saved", async () => {
+  const first = deferred<ThreadStartResponse>();
+  const second = deferred<ThreadStartResponse>();
+  const client = capableClient((fake) =>
+    fake.on("thread/start", ({ cwd }) => (cwd === "/tmp/earlier-success-a" ? first.promise : second.promise)),
+  );
+  window.history.pushState({}, "", "/new?dir=/tmp/earlier-success-a");
+  await openForm(client);
+  type("same shared prompt");
+  await pastePicture();
+  await waitFor(async () => expect(await storedBytes()).toBe(1));
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+
+  await visitSpawnURL("/new?dir=/tmp/earlier-success-b");
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(2));
+  await act(async () => first.resolve(startResponse("local:answered-a")));
+
+  await waitFor(() =>
+    expect(savedDrafts().map((saved) => ({ cwd: saved.cwd, prompt: saved.fields.prompt }))).toEqual([
+      { cwd: "/tmp/earlier-success-b", prompt: "same shared prompt[image 1]" },
+    ]),
+  );
+  expect(savedDrafts()[0]?.pendingStart?.clientMutationId).toBe(starts(client)[1]?.clientMutationId);
+  expect(draft().fields.getState().prompt).toBe("same shared prompt[image 1]");
+  expect(await storedBytes()).toBe(1);
+
+  await act(async () => second.resolve(startResponse("local:answered-b")));
+  await waitFor(() => expect(savedDrafts()).toEqual([]));
+  expect(draft().fields.getState().prompt).toBe("");
+  await waitFor(async () => expect(await storedBytes()).toBe(0));
+});
+
+test("an earlier folder's success does not save another folder's newer prompt under the settled folder", async () => {
+  const first = deferred<ThreadStartResponse>();
+  const client = capableClient((fake) => fake.on("thread/start", () => first.promise));
+  window.history.pushState({}, "", "/new?dir=/tmp/settled-copy-a");
+  await openForm(client);
+  type("prompt from a");
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+
+  await visitSpawnURL("/new?dir=/tmp/settled-copy-b");
+  type("newer prompt in b");
+  await act(async () => first.resolve(startResponse("local:answered-a")));
+
+  await waitFor(() =>
+    expect(
+      savedDrafts()
+        .map((saved) => `${saved.cwd}:${saved.fields.prompt}`)
+        .sort(),
+    ).toEqual(["/tmp/settled-copy-b:newer prompt in b"]),
+  );
+});
+
+test("an earlier folder's success keeps a sibling unanswered start with the same image after its text edit", async () => {
+  const first = deferred<ThreadStartResponse>();
+  const second = deferred<ThreadStartResponse>();
+  const client = capableClient((fake) =>
+    fake.on("thread/start", ({ cwd }) => (cwd === "/tmp/edited-pending-a" ? first.promise : second.promise)),
+  );
+  window.history.pushState({}, "", "/new?dir=/tmp/edited-pending-a");
+  await openForm(client);
+  type("prompt a");
+  await pastePicture();
+  await waitFor(async () => expect(await storedBytes()).toBe(1));
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+
+  await visitSpawnURL("/new?dir=/tmp/edited-pending-b");
+  act(() => insertEditorTextAt(promptField(), 0, "edited "));
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(2));
+  await act(async () => first.resolve(startResponse("local:edited-answered-a")));
+
+  await waitFor(() =>
+    expect(savedDrafts().map((saved) => ({ cwd: saved.cwd, prompt: saved.fields.prompt }))).toEqual([
+      { cwd: "/tmp/edited-pending-b", prompt: "edited prompt a[image 1]" },
+    ]),
+  );
+  expect(savedDrafts()[0]?.pendingStart?.clientMutationId).toBe(starts(client)[1]?.clientMutationId);
+  expect(draft().fields.getState().prompt).toBe("edited prompt a[image 1]");
+  expect(await storedBytes()).toBe(1);
+
+  await act(async () => second.resolve(startResponse("local:edited-answered-b")));
+  await waitFor(() => expect(savedDrafts()).toEqual([]));
+  expect(draft().fields.getState().prompt).toBe("");
+  await waitFor(async () => expect(await storedBytes()).toBe(0));
+});
+
+test("a pasted literal marker under an ACP harness stays prose across reload", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const client = capableClient((fake) =>
+    fake.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  window.history.pushState({}, "", "/new?dir=/tmp/acp-literal-marker");
+  await openForm(client);
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  act(() => pasteTextInto(promptField(), "[image 1]"));
+  expect(draft().fields.getState().prompt).toBe("[image 1]");
+  expect(draft().fields.getState().stagedImageRanges).toEqual([]);
+  await waitFor(() => expect(savedDrafts()).toHaveLength(1));
+
+  await reload(client);
+  expect(screen.queryByTestId("spawn-unbacked-attachment")).toBeNull();
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
 });
 
 test("refused storage leaves the form working and startable", async () => {

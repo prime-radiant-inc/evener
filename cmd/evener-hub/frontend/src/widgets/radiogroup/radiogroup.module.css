@@ -5,14 +5,14 @@
 }
 
 .legend {
-  font-size: var(--font-size-ui);
-  font-weight: var(--font-weight-medium);
+  font-size: var(--font-size-body);
+  font-weight: var(--font-weight-semibold);
   color: var(--ink-hi);
 }
 
 .options {
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
   gap: var(--space-1);
 }
 
@@ -34,6 +34,7 @@
 .option {
   composes: tapFloor from "../../styles/tapfloor.module.css";
   display: inline-flex;
+  max-width: 100%;
   align-items: center;
   gap: var(--space-2);
   border: none;
@@ -45,6 +46,10 @@
   font-size: var(--font-size-ui);
   cursor: pointer;
   transition: background-color var(--motion-duration-hover) var(--motion-easing-standard);
+}
+
+.option[aria-checked="true"] {
+  background: var(--accent-bg);
 }
 
 .option:not([aria-checked="true"]):hover:not(:disabled) {
@@ -69,7 +74,7 @@
   height: 16px;
   flex-shrink: 0;
   border-radius: 50%;
-  border: 1px solid var(--edge);
+  border: 1px solid var(--ink-low);
   background: var(--surface-1);
 }
 
@@ -95,5 +100,59 @@
 }
 
 .optionLabel {
-  composes: truncate from "../../styles/text.module.css";
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+
+/* Segmented choices retain the same roving focus and preview semantics. */
+[data-choice-layout="outlined"] .root {
+  display:grid;
+  grid-template-columns:minmax(0,1fr);
+  gap:6px;
+}
+[data-choice-layout="outlined"] .options {
+  display:grid;
+  grid-auto-columns:var(--choice-column,minmax(0,1fr));
+  grid-template-columns:var(--choice-columns,none);
+  grid-auto-flow:var(--choice-flow,column);
+  gap:var(--space-half);
+  padding:var(--space-half);
+  border-radius:var(--radius-control);
+  background:var(--segment-track);
+}
+[data-choice-layout="outlined"] .dot {display:none;}
+[data-choice-layout="outlined"] .option {
+  justify-content:center;
+  padding:5px;
+  min-height:max(33px,var(--tap-min,0px));
+  border-radius:var(--radius-chip);
+  font-size:var(--font-size-activity);
+  color:var(--ink-mid);
+  font-weight:var(--font-weight-medium);
+}
+[data-choice-layout="outlined"] .optionLabel {
+  text-align:center;
+  text-wrap:balance;
+  overflow-wrap:var(--choice-wrap,anywhere);
+}
+[data-choice-layout="outlined"] .option[aria-checked=true] {
+  background:var(--segment-selected);
+  color:var(--segment-ink);
+  font-weight:var(--font-weight-semibold);
+}
+[data-choice-layout="outlined"] .option:focus-visible {position:relative;z-index:1;}
+[data-choice-layout="outlined"] .description {
+  font-size:var(--font-size-activity);
+  line-height:calc(1.45 * var(--density-scale, 1));
+  color:var(--ink-mid);
+}
+@container (min-width:720px) {
+  [data-choice-layout="outlined"] .root {grid-template-columns:minmax(0,1fr) 56%;column-gap:20px;row-gap:4px;}
+  [data-choice-layout="outlined"] .options {grid-area:1 / 2 / 3;align-self:center;}
+}
+@container (max-width:619px) {
+  [data-choice-layout="outlined"] .description {font-size:var(--font-size-ui);}
+}
+@media (forced-colors:active) {
+  [data-choice-layout="outlined"] .option[aria-checked=true] {outline:2px solid Highlight;}
 }

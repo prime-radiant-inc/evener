@@ -5,7 +5,7 @@
 // patch/web fetch+search/delegate/job_*/ask_user/sandbox escalation).
 
 import type { ItemModel, ThreadModel } from "@evener/appwire-client";
-import { hasItemFailure, parseArgs, prettyJSON, toolStepSummary } from "@evener/appwire-client";
+import { hasItemFailure, parseAnsiLines, parseArgs, prettyJSON, toolStepSummary } from "@evener/appwire-client";
 import { type ComponentType, createElement, Fragment } from "react";
 import type { ToolIconKind } from "../../../widgets";
 import { MCPToolArguments } from "./MCPToolArguments";
@@ -139,9 +139,7 @@ export interface ToolRendererDescriptor {
   // ToolCallItem derives from ItemModel.error/status. It exists because a
   // clean tool RESULT can still report a failed action whose failure lives in
   // the shape of its own output, not in error/status. A nonzero exit is NOT
-  // such a signal (Jesse, 2026-10-16): it is common and expected, so exit
-  // alone is never failure - the row shows the inline exit mark instead (see
-  // ToolCallItem's shared toolExitCode read).
+  // such a signal. It belongs in the expanded output.
   failed?(item: ItemModel): boolean;
   // suppress removes the whole tool-call row from the transcript when true -
   // no summary, no body, nothing (ToolCallItem renders null). Used for a
@@ -158,20 +156,6 @@ export interface ToolRendererDescriptor {
   // ToolCallItem turns a non-undefined path into an "open beside" affordance
   // (relativized against the session cwd, out-of-cwd gated - fileOpenBeside.tsx).
   openBesidePath?(item: ItemModel): string | undefined;
-  // openBesideInline moves the "open beside" control from the END of the
-  // summary to INLINE, right after the target text inside it - the one case
-  // today is read_file, whose summary quotes the path verbatim ("Read <path>
-  // · lines N-M"), so the control lands between the file name and the line
-  // range it opens. Returns the COMPLETE PREFIX of summary()'s own text up
-  // to and including the anchor (e.g. "Read " + the path) - ToolRow verifies
-  // this with summary.startsWith(...), never searches for it, because a bare
-  // substring (the path alone) is ambiguous whenever it also recurs
-  // elsewhere in the summary (kata ledger #97: a file bare-named "lines"
-  // collides with readLineRange's own literal "lines" meta text). Undefined
-  // means no inline anchor; a value that isn't a
-  // literal prefix of summary() falls back to the end placement (same
-  // "never a dead anchor" contract as summaryLink).
-  openBesideInline?(item: ItemModel): string | undefined;
   // openTranscriptRef returns the transcript ref of the child session this
   // tool call targets, or undefined when it targets none - the one case today
   // is delegate_send, whose raw state carries the messaged delegate's
@@ -193,7 +177,7 @@ export interface ToolRendererDescriptor {
   // words that describe it. Returns the COMPLETE PREFIX of summary()'s own
   // text up to and including the anchor (e.g. "Sent a message to delegate
   // <id>") - ToolRow verifies this with summary.startsWith(...), never
-  // searches for it, following the openBesideInline contract. Undefined means
+  // searches for it. Undefined means
   // no inline anchor; a value that isn't a literal prefix of summary() falls
   // back to the end placement (the same "never a dead anchor" contract as
   // summaryLink).
@@ -299,6 +283,15 @@ function hasSummary(d: ToolRendererDescriptor): d is ResolvedToolRendererDescrip
 
 export function defaultToolBody(props: ToolRenderProps) {
   return createElement(Fragment, null, createElement(MCPToolArguments, props), createElement(RawToolOutput, props));
+}
+
+/** Tool output as a reader sees it: terminal control codes interpreted away,
+ * so words split by a colour change still read as one phrase. */
+export function outputAsShown(text: string): string {
+  if (!text.includes("\u001b")) return text;
+  return parseAnsiLines(text)
+    .map((line) => line.map((run) => run.text).join(""))
+    .join("\n");
 }
 
 // The texts the generic body paints: its pretty-printed output (else the raw

@@ -368,6 +368,11 @@ describe("active tab", () => {
     askDockStore.setActive("ref_a", batchId, "call_1:1");
     fake.on("turn/start", () => new Promise(() => {}));
 
+    askDockStore.setAnswer("ref_a", "call_1:0", { kind: "free", text: " " });
+    askDockStore.setAnswer("ref_a", "call_1:1", { kind: "option", labels: ["c"] });
+    await askDockStore.sendBatch("ref_a", batchId);
+    expect(activeFor(batchId)).toBeDefined();
+    askDockStore.setAnswer("ref_a", "call_1:0", { kind: "free", text: "confirmed" });
     await askDockStore.sendBatch("ref_a", batchId);
 
     expect(activeFor(batchId)).toBeUndefined();

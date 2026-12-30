@@ -25,32 +25,12 @@ import { type ItemModel, PROMPT_EVENT_KINDS, SYSTEM_PRELUDE_TURN_ID } from "@eve
 // component so importing it never triggers a renderer registration.
 export const SYSTEM_PROMPT_ITEM_ID = "item_system_prompt";
 
-// model.turns is never actually empty for a real evener session:
-// apptranscript.go's PreludeTurn (and, live, appprojector's bundled
-// SESSION_START announcements) always synthesize one turn - the prelude
-// above - from the session's system prompt, which agent/session_config
-// guarantees is never blank. Left unhandled, that made Session.tsx's own
-// EmptyTranscript unreachable for any real dormant session (kata bz2z): the
-// transcript branch rendered instead, with nothing in it to show but that
-// one collapsed "System prompt · NK chars" disclosure - real information,
-// but not a conversation, and not the invitation to start one. A
-// transcript whose only turn is the prelude counts as empty for exactly
-// the reason zero turns does: nothing has happened here yet that a user
-// would call content. The instant a real turn joins it, the prelude turn
-// stops being the WHOLE transcript and renders exactly as it always has -
-// the scaffold, then the conversation.
-//
-// Exported (not Session.tsx-local) so useTranscriptScroll.ts can key its
-// own "has the real, scrollable transcript actually mounted" signal off
-// the SAME definition Session.tsx's render branch uses, rather than a
-// second, independently-drifting approximation - turns.length > 0 alone
-// agrees with this everywhere EXCEPT a dormant session's first real turn
-// arriving (turns.length goes 1 -> 2, both "content" under that cruder
-// check), which is exactly the gap that left the mount effect never
-// re-running for that transition and the scroll/follow machinery stuck
-// uninitialized for the rest of the pane's life (kata cmjb).
-export function isDormantTranscript(turns: readonly { id: string }[]): boolean {
-  return turns.length === 0 || (turns.length === 1 && turns[0]?.id === SYSTEM_PRELUDE_TURN_ID);
+// Startup normally contains only routine notices. A failed hook needs the
+// real transcript even before a prompt arrives. Rendering, scroll mounting
+// and seen-divider placement must all make the same decision.
+export function isDormantTranscript(turns: readonly { id: string; items?: readonly ItemModel[] }[]): boolean {
+  const first = turns[0];
+  return !first || (turns.length === 1 && first.id === SYSTEM_PRELUDE_TURN_ID && !first.items?.some(isHookFailure));
 }
 
 // A hook's own process exit status arrives as ThreadItem.exitCode on the
@@ -76,6 +56,12 @@ function isHookExitItem(item: ItemModel): boolean {
   return item.eventKind === HOOK_EXIT_EVENT_KIND;
 }
 
+// Exit detail controls ordinary hook notices. A failed hook always needs
+// its own row, even when every successful exit is shown alongside it.
+export function isHookFailure(item: ItemModel): boolean {
+  return isHookExitItem(item) && typeof item.exitCode === "number" && item.exitCode !== 0;
+}
+
 function isPromptItem(item: ItemModel): boolean {
   if (item.eventKind !== undefined && item.eventKind !== "") return PROMPT_EVENT_KINDS.has(item.eventKind);
   return item.id === SYSTEM_PROMPT_ITEM_ID;
@@ -86,15 +72,12 @@ function isPromptItem(item: ItemModel): boolean {
  * Anything no toggle governs is always visible - these settings hide
  * specific, named system events, never anything else.
  *
- * Hook exits: hookExitsAll shows every one; hookExitsNormal shows only those
- * that exited 0. Both on is the same as all-on (all subsumes normal, which is
- * what the setting's copy promises); both off hides every hook exit. An
- * unknown exit code is honestly unknown, so normal-only withholds it rather
- * than claiming it exited cleanly.
+ * Nonzero exits are always visible. Normal adds successful exits, while
+ * All also shows exits whose status is unknown.
  */
 export function isItemVisible(item: ItemModel, prefs: TranscriptVisibilityPrefs): boolean {
   if (isHookExitItem(item)) {
-    return prefs.hookExitsAll || (prefs.hookExitsNormal && item.exitCode === 0);
+    return isHookFailure(item) || prefs.hookExitsAll || (prefs.hookExitsNormal && item.exitCode === 0);
   }
   if (isPromptItem(item)) return prefs.promptLoaded;
   if (item.eventKind === ROUND_TIMINGS_EVENT_KIND) return prefs.roundTimings;

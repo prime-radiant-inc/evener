@@ -283,6 +283,36 @@ func projectedClientMutation(sess *Session, clientMutationID string) (appwire.Pe
 	return appwire.PendingMutation{}, false
 }
 
+// fileInputMutation builds the input of one text+file mutation.
+func fileInputMutation(text, name string, data []byte, marker string) []appwire.InputItem {
+	return []appwire.InputItem{
+		{Type: "text", Text: text},
+		{Type: "file", Name: name, MediaType: "text/csv", Data: data, Metadata: map[string]string{"marker": marker}},
+	}
+}
+
+// projectedPendingFiles returns the pending projection's {type:"file"} items
+// for one mutation, keyed by name, failing when an expected name is absent.
+func projectedPendingFiles(t *testing.T, s *Session, clientMutationID string, want ...string) map[string]appwire.InputItem {
+	t.Helper()
+	mutation, ok := projectedClientMutation(s, clientMutationID)
+	if !ok {
+		t.Fatalf("no pending projection for %q", clientMutationID)
+	}
+	files := make(map[string]appwire.InputItem)
+	for _, item := range mutation.Input {
+		if item.Type == "file" {
+			files[item.Name] = item
+		}
+	}
+	for _, name := range want {
+		if _, ok := files[name]; !ok {
+			t.Fatalf("pending input carries no %s item: %+v", name, files)
+		}
+	}
+	return files
+}
+
 func assertUserInputEventIdentity(t *testing.T, sess *Session, mutationID, stableTurnID string) {
 	t.Helper()
 	for {

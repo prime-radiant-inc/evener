@@ -6,12 +6,15 @@ import { keyID, type ResourceState } from "@evener/appwire-client/state/navigati
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { capability, manifest, wireSnapshot } from "@evener/appwire-client/testing/navigation";
 import { afterEach, expect, test, vi } from "vitest";
+import { connectionStore } from "../stores/connection";
 import { navigationStore, resetNavigationStoreForTests } from "../stores/navigation/store";
 import { threadsStore } from "../stores/threads";
+import "../panes/doc";
 import "../panes/session";
 import "../panes/transcript";
 import "../panes/zoom";
 import { enterAgentCascade, popAgentCascade, reconcileCascadeBinding } from "../panes/zoom/actions";
+import { prefsStore } from "../stores/prefs";
 import { activityDelegate } from "../stores/sessionActivityTestUtils";
 import { chromeStore, resetChromeStoreForTests } from "./chromeStore";
 import { focusedSessionRef } from "./focusedSession";
@@ -68,6 +71,7 @@ const seedSectionPage = (offset: number, refs: string[], patch: Partial<Resource
 type NeedsYouPageSpec = {
   sessions?: Array<string | NavigationSessionSummary>;
   remaining?: number;
+  revision?: number;
   error?: Error;
 };
 
@@ -113,8 +117,8 @@ function needsYouClient(
         sessions: (page.sessions ?? []).map((session) => (typeof session === "string" ? { ref: session } : session)),
         remaining: page.remaining ?? 0,
       },
-      '"page"',
-      1,
+      `"page-${page.revision ?? 1}"`,
+      page.revision ?? 1,
       generationId,
     );
   });
@@ -367,7 +371,14 @@ test("next and select navigate the exact server-ordered reader while More leaves
   document.body.append(editor);
   editor.focus();
   const beforeNext = window.history.length;
-  await controller.next();
+  const previous = connectionStore.getState().client;
+  connectionStore.setState({ client });
+  try {
+    await controller.next();
+    expect(pageReads).toEqual([0]);
+  } finally {
+    connectionStore.setState({ client: previous });
+  }
   expect(window.location.pathname).toBe("/s/local%3Ab");
   const b = workspaceStore
     .getState()
@@ -402,6 +413,40 @@ test("next and select navigate the exact server-ordered reader while More leaves
     historyLength: window.history.length,
   }).toEqual(beforeMore);
   controller.dispose();
+});
+
+test("Next advances when the new page sorts before the reader with more pages remaining", async () => {
+  const row = (name: string, day: number) => ({
+    ...needsYouRow(`local:${name}`),
+    updated_at: `2026-05-0${day}T00:00:00Z`,
+  });
+  const { client, offsets } = needsYouClient(
+    {
+      0: { sessions: [row("a", 1)], remaining: 3 },
+      1: { sessions: [row("b", 2), row("c", 3)], remaining: 1 },
+    },
+    { generationId: "recent-wrap", count: 4 },
+  );
+  navigationStore.init(client, capability("recent-wrap"));
+  await whenSectionSettled();
+  window.history.replaceState({}, "", "/s/local%3Aa");
+  workspaceStore.getState().openPane("session", { ref: "local:a" });
+  const oldOrder = prefsStore.getState().liveSessionOrder;
+  prefsStore.setState({ liveSessionOrder: "lastActivity" });
+  const controller = createNeedsYouController();
+  try {
+    await controller.next();
+    expect(offsets).toEqual([0, 1]);
+    expect(window.location.pathname).toBe("/s/local%3Ac");
+    expect(controller.getSnapshot().choices.map((choice) => choice.summary.ref)).toEqual([
+      "local:c",
+      "local:b",
+      "local:a",
+    ]);
+  } finally {
+    controller.dispose();
+    prefsStore.setState({ liveSessionOrder: oldOrder });
+  }
 });
 
 test("an incomplete last-loaded row demands one page before any wrap", async () => {
@@ -597,6 +642,49 @@ test("a stale resource blocks selection until its actual refreshed response rest
     .panes.find((pane) => (pane.params as { ref?: string } | undefined)?.ref === "local:b");
   expect(workspaceStore.getState().focusedPaneId).toBe(b?.id);
   expect(window.history.length).toBe(before + 1);
+  controller.dispose();
+});
+
+test.each([
+  { read: "refresh", returned: "local:c", expected: "local:a" },
+  { read: "retry", returned: "local:c", expected: "local:a" },
+  { read: "refresh", returned: "local:b", expected: "local:b" },
+  { read: "retry", returned: "local:b", expected: "local:b" },
+])("a press on local:b keeps its target when a $read returns $returned", async ({ read, returned, expected }) => {
+  const generationId = "pressed-target";
+  let firstPageReads = 0;
+  const { client } = needsYouClient(
+    (offset) => {
+      if (offset !== 0) return { sessions: [] };
+      if (++firstPageReads === 1) return { sessions: ["local:b"] };
+      if (read === "retry" && firstPageReads === 2) return { error: new Error("refresh failed") };
+      return { sessions: [returned], revision: 2 };
+    },
+    { generationId, count: 1 },
+  );
+  navigationStore.init(client, capability(generationId));
+  await whenSectionSettled();
+  window.history.replaceState({}, "", "/s/local%3Aa");
+  workspaceStore.getState().openPane("session", { ref: "local:a" });
+  const controller = createNeedsYouController();
+  client.emitNotification({
+    method: "evener/navigation/invalidated",
+    params: { generationId, sequence: 1, targets: [{ kind: "section", section: "needs_you", revision: 2 }] },
+  } as never);
+  if (read === "retry") {
+    await whenSectionFailed();
+  } else {
+    await whenNavigation((state) =>
+      [...state.resources.values()].some((page) => page.key.kind === "section" && page.stale && page.loading),
+    );
+  }
+  expect(controller.getSnapshot().choices[0]).toMatchObject({ summary: { ref: "local:b" }, selectable: false });
+
+  await controller.next("local:b");
+
+  expect(controller.getSnapshot().choices[0]).toMatchObject({ summary: { ref: returned }, selectable: true });
+  expect(focusedSessionRef()).toBe(expected);
+  expect(window.location.pathname).toBe(`/s/${encodeURIComponent(expected)}`);
   controller.dispose();
 });
 
@@ -1614,4 +1702,23 @@ test("a modal in an unfocused popout stops blocking after focus returns", async 
   await whenBlocked(controller, false);
   expect(controller.getSnapshot().blocked).toBe(false);
   controller.dispose();
+});
+
+test("explicit selection focuses the conversation beside a file while cycling skips it", async () => {
+  const page = await heldNeedsYouPage("local:a");
+  page.release();
+  await whenSectionSettled();
+  window.history.replaceState({}, "", "/s/local%3Aa");
+  const main = workspaceStore.getState().openPane("session", { ref: "local:a" });
+  const preview = workspaceStore.getState().openPane("doc", { session: "local:a", path: "README.md" });
+  const controller = createNeedsYouController();
+  try {
+    expect(workspaceStore.getState().focusedPaneId).toBe(preview);
+    expect(controller.getSnapshot().nextRef).toBeNull();
+    controller.select("local:a");
+    expect(workspaceStore.getState().focusedPaneId).toBe(main);
+    expect(pane(preview).slot).toBe("secondary");
+  } finally {
+    controller.dispose();
+  }
 });

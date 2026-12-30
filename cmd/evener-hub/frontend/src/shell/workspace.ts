@@ -20,7 +20,7 @@ import {
   writePaneComposerSeat,
 } from "../panes/session/composer/draft";
 import { zoomParamsColumnRefs } from "../panes/zoom/cascadeCoverage";
-import { parseZoomParams } from "../panes/zoom/intent";
+import { parseZoomParams, type SessionZoomParams } from "../panes/zoom/intent";
 import { createSecureUUID } from "../stores/secureUUID";
 import { type PaneTypeId, paneFor } from "./paneRegistry";
 import { paramString, refParam, sameParams } from "./routing";
@@ -78,6 +78,100 @@ export interface DocumentPaneState {
   readonly reference: FileReference | undefined;
   readonly origin: OpenPaneRecord | undefined;
   readonly reopen: number;
+}
+
+// Reopen only the review owned by this root. Store declarative intent,
+// never DOM, transcript contents, live pane records or composer ownership.
+interface ReviewState {
+  files: { params: unknown; fromAgent: boolean; reference: FileReference | undefined }[];
+  cascade?: { intent: SessionZoomParams; selected: string | null; focused: boolean };
+}
+const reviews = new Map<string, ReviewState>();
+const resumedAgents = new WeakSet<OpenPaneRecord>();
+
+// A detached review is still mounted in its own window. Keep its pane
+// lifetime across primary navigation and never snapshot a duplicate.
+function detachedReview(pane: OpenPaneRecord): boolean {
+  return pane.slot === "secondary" && dockviewApi?.getPanel?.(pane.id)?.group?.api?.location?.type === "popout";
+}
+
+function rememberReview(main: OpenPaneRecord, ref: string, state: WorkspaceStoreState) {
+  const review: ReviewState = { files: [] };
+  let cascade: OpenPaneRecord | undefined;
+  for (const pane of state.panes) {
+    if (pane.slot !== "secondary" || detachedReview(pane)) continue;
+    if (pane.type !== "sessionZoom") continue;
+    const intent = parseZoomParams(pane.params);
+    const origin = intent?.inspection?.origin;
+    if (!intent || origin?.paneId !== main.id || origin.ref !== ref || intent.source.params.ref !== ref) continue;
+    cascade = pane;
+    review.cascade = { intent, selected: activeAgentColumn(pane), focused: pane.id === state.focusedPaneId };
+  }
+  // A child file belongs to this review through its inspector, regardless of tab order.
+  for (const pane of state.panes) {
+    if (pane.type !== "doc" || pane.slot !== "secondary" || detachedReview(pane)) continue;
+    const binding = documentPaneState(pane);
+    const fromAgent = cascade !== undefined && binding?.origin === cascade;
+    if (fromAgent || (pane.params as { session?: string })?.session === ref) {
+      review.files.push({ params: pane.params, fromAgent, reference: binding?.reference });
+    }
+  }
+  reviews.delete(ref);
+  if (review.files.length || review.cascade) reviews.set(ref, review);
+  if (reviews.size > 64) reviews.delete(reviews.keys().next().value ?? "");
+}
+
+function restoreReview(main: OpenPaneRecord, focusRoot = false) {
+  const ref = main.type === "session" ? refParam(main.params) : null;
+  const panes = [main, ...workspaceStore.getState().panes.filter(detachedReview)];
+  let focusedPaneId = main.id;
+  const review = ref && !isMobileViewport() ? reviews.get(ref) : undefined;
+  if (!ref || !review) return { panes, focusedPaneId };
+  reviews.delete(ref);
+  let cascade: OpenPaneRecord | undefined;
+  if (review.cascade) {
+    const { intent, selected, focused } = review.cascade;
+    const params: SessionZoomParams = { ...intent, inspection: { origin: { paneId: main.id, type: "session", ref } } };
+    const pane: OpenPaneRecord = {
+      id: nextPaneId("sessionZoom"),
+      type: "sessionZoom",
+      params,
+      slot: "secondary",
+      composerSeatId: createSecureUUID(),
+    };
+    cascade = pane;
+    if (selected) agentColumns.set(pane, selected);
+    if (focused && !focusRoot) {
+      resumedAgents.add(pane);
+      focusedPaneId = pane.id;
+    }
+  }
+  for (const { params, fromAgent, reference } of review.files) {
+    const doc: OpenPaneRecord = { id: nextPaneId("doc"), type: "doc", params, slot: "secondary" };
+    panes.push(doc);
+    documentPaneStates.set(doc, { reference, origin: fromAgent ? cascade : main, reopen: 0 });
+  }
+  if (cascade) {
+    panes.push(cascade);
+    // Bind Return to the new root lifetime before publishing either pane.
+    for (const listener of workspaceRestoreListeners) listener(panes);
+  }
+  return { panes, focusedPaneId };
+}
+
+// The URL settles after a rail press. A second placement of the same
+// root must not pull focus away from the agent we just restored.
+export function reviewingAgent(main: OpenPaneRecord): boolean {
+  const { panes, focusedPaneId } = workspaceStore.getState();
+  return (
+    main.slot === "main" &&
+    panes.some(
+      (p) =>
+        p.id === focusedPaneId &&
+        resumedAgents.has(p) &&
+        parseZoomParams(p.params)?.inspection?.origin?.paneId === main.id,
+    )
+  );
 }
 
 const documentPaneStates = new Map<OpenPaneRecord, DocumentPaneState>();
@@ -189,7 +283,7 @@ export interface WorkspaceStoreState {
   // its id, and everything mounted under it) only when it is already the same
   // primary - which for a session means the same ref. See primaryMatches for
   // why the identity is derived here rather than named by the caller.
-  replacePrimary(type: PrimaryPaneType, params: unknown): string;
+  replacePrimary(type: PrimaryPaneType, params: unknown, options?: { focusRoot: boolean }): string;
   promotePane(paneId: string): void;
   retypePane(expected: OpenPaneRecord, type: PaneTypeId, params: unknown): boolean;
   closePane(paneId: string): void;
@@ -228,6 +322,14 @@ export function isPaneOpen(state: WorkspaceStoreState, type: PaneTypeId, params:
 // session on its own.
 const JOB_REF_PREFIX = "job:";
 
+/** A job log can inspect its owner without opening the conversation or
+ * replacing the log. Ordinary transcripts must keep their own identity. */
+export function jobLogOwnerRef(pane: OpenPaneRecord | null | undefined): string | undefined {
+  if (pane?.type !== "transcript" || !refParam(pane.params)?.startsWith(JOB_REF_PREFIX)) return undefined;
+  const owner = paramString(sourcePaneSessionRef(pane));
+  return owner && !owner.startsWith(JOB_REF_PREFIX) ? owner : undefined;
+}
+
 // Conversation sources retain raw owner fields, callers decide whether they
 // match a requested session. Job transcripts name that owner in parentRef.
 export function sourcePaneSessionRef(pane: OpenPaneRecord): unknown {
@@ -245,9 +347,22 @@ export function sourcePaneSessionRef(pane: OpenPaneRecord): unknown {
 // `parentRef` when that subject is a job; a doc names its session under
 // `session` (panes/doc/openDoc.ts). Every other pane (welcome, settings,
 // spawn) names no session at all.
+// Keep the full drilled path while moving the reading column. A changed
+// path gets a new pane record, so the new leaf takes focus on every drill.
+const agentColumns = new WeakMap<OpenPaneRecord, string>();
+export function activeAgentColumn(pane: OpenPaneRecord) {
+  return agentColumns.get(pane) ?? refParam(pane.params);
+}
+export function selectAgentColumn(id: string, ref: string, focus = true) {
+  const pane = workspaceStore.getState().panes.find((p) => p.id === id && p.type === "sessionZoom");
+  if (!pane) return;
+  agentColumns.set(pane, ref);
+  workspaceStore.setState((state) => ({ panes: [...state.panes], focusedPaneId: focus ? id : state.focusedPaneId }));
+}
+
 function paneSessionRef(pane: OpenPaneRecord | undefined): string | null {
   const params = pane?.params as { ref?: unknown; parentRef?: unknown; session?: unknown } | null | undefined;
-  const ref = refParam(params);
+  const ref = pane?.type === "sessionZoom" ? activeAgentColumn(pane) : refParam(params);
   if (ref !== null) return ref.startsWith(JOB_REF_PREFIX) ? paramString(params?.parentRef) : ref;
   return paramString(params?.session);
 }
@@ -770,7 +885,7 @@ export const workspaceStore = createStore<WorkspaceStoreState>((set, get) => ({
     return { paneId, opened: true };
   },
 
-  replacePrimary(type, params) {
+  replacePrimary(type, params, options) {
     paneFor(type);
     const state = get();
     const main = state.panes.find((pane) => pane.slot === "main") ?? null;
@@ -791,15 +906,24 @@ export const workspaceStore = createStore<WorkspaceStoreState>((set, get) => ({
       const seatChanged = seat !== main.composerSeatId;
       // Attach in place so object-keyed edges keep their pane identity.
       if (seatChanged && seat !== undefined) main.composerSeatId = seat;
-      if (!paramsChanged && !duplicatesRemoved && !seatChanged && state.focusedPaneId === main.id) return main.id;
+      // A restored agent keeps focus. Match the no-op check to the focus
+      // we actually publish, or routing can keep observing fresh pane arrays.
+      const nextFocusedPaneId = !options?.focusRoot && reviewingAgent(main) ? state.focusedPaneId : main.id;
+      if (!paramsChanged && !duplicatesRemoved && !seatChanged && state.focusedPaneId === nextFocusedPaneId)
+        return main.id;
       const mainWithParams = paramsChanged ? { ...main, params } : main;
       const nextPanes = panes.map((pane) => (pane.id === main.id ? mainWithParams : pane));
-      const nextFocusedPaneId = main.id;
       set({ panes: nextPanes, focusedPaneId: nextFocusedPaneId });
       return main.id;
     }
 
     const ref = isConversationPaneType(type) ? refParam(params) : null;
+    if (main?.type === "session" && (type === "session" || type === "settings") && !isMobileViewport()) {
+      const departing = refParam(main.params);
+      if (departing && departing !== ref) {
+        rememberReview(main, departing, state);
+      }
+    }
     // A session link opens its pane before the route settles. Reuse that exact
     // pane as the new primary instead of discarding and remounting the view;
     // every other pane still clears, as a primary replacement always did.
@@ -812,16 +936,24 @@ export const workspaceStore = createStore<WorkspaceStoreState>((set, get) => ({
       // Attach in place: paneLifetime keys by the record object, so publishing
       // a copy would dispose the retained transcript and staged attachments.
       reusable.slot = "main";
-      set({ panes: [reusable], focusedPaneId: reusable.id });
+      set(restoreReview(reusable, options?.focusRoot));
       return reusable.id;
     }
 
     const id = nextPaneId(type);
     const composerSeatId = ref === null ? undefined : placeComposerSeat(params, []);
-    set({
-      panes: [{ id, type, params, slot: "main", ...(composerSeatId === undefined ? {} : { composerSeatId }) }],
-      focusedPaneId: id,
-    });
+    set(
+      restoreReview(
+        {
+          id,
+          type,
+          params,
+          slot: "main",
+          ...(composerSeatId === undefined ? {} : { composerSeatId }),
+        },
+        options?.focusRoot,
+      ),
+    );
     return id;
   },
 
@@ -1213,6 +1345,7 @@ export function useHasSessionPane(): boolean {
 // keep them isolated. No production code should ever call this (mirrors
 // threads.ts's resetThreadsStoreForTests precedent).
 export function resetWorkspaceStoreForTests(): void {
+  reviews.clear();
   dockviewApi = null;
   workspaceHasMounted = false;
   nextPaneSeq = 0;

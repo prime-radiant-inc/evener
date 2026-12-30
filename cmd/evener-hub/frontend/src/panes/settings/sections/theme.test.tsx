@@ -1,4 +1,4 @@
-import { act, cleanup, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { MOBILE_QUERY, resetMobileViewportForTests, TABLET_QUERY } from "../../../shell/useIsMobile";
@@ -21,19 +21,13 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-/** Waits for a success toast naming the theme value just chosen. */
-async function themeToasted(value: string): Promise<void> {
-  await waitFor(() => expect(getToasts().at(-1)).toMatchObject({ kind: "success" }));
-  expect(getToasts().at(-1)?.text).toContain(value);
-}
-
 describe("Color theme", () => {
   test("defaults to the System option checked", () => {
     renderWithToasts(<ThemeSection />);
     expect(screen.getByRole("radio", { name: "System" }).getAttribute("aria-checked")).toBe("true");
   });
 
-  test("choosing Light persists the pref, applies data-theme, and toasts 'Theme: light'", async () => {
+  test("choosing Light persists the pref, applies data-theme, without a toast", async () => {
     const user = userEvent.setup();
     renderWithToasts(<ThemeSection />);
 
@@ -41,7 +35,7 @@ describe("Color theme", () => {
 
     expect(prefsStore.getState().theme).toBe("light");
     expect(document.documentElement.getAttribute("data-theme")).toBe("light");
-    await themeToasted("light");
+    expect(getToasts()).toHaveLength(0);
   });
 
   test("choosing System after a concrete theme removes data-theme and does not toast a stale value", async () => {
@@ -51,18 +45,18 @@ describe("Color theme", () => {
     const user = userEvent.setup();
     renderWithToasts(<ThemeSection />);
     await user.click(screen.getByRole("radio", { name: "Dark" }));
-    await themeToasted("dark");
+    expect(getToasts()).toHaveLength(0);
 
     await user.click(screen.getByRole("radio", { name: "System" }));
 
     expect(prefsStore.getState().theme).toBe("system");
     expect(document.documentElement.hasAttribute("data-theme")).toBe(false);
-    await themeToasted("system");
+    expect(getToasts()).toHaveLength(0);
   });
 });
 
 describe("Phone density", () => {
-  test("defaults to Compact and does not toast on change (unlike Color theme)", async () => {
+  test("defaults to Compact and does not toast on change", async () => {
     const user = userEvent.setup();
     renderWithToasts(<ThemeSection />);
     expect(screen.getByRole("radio", { name: "Compact" }).getAttribute("aria-checked")).toBe("true");

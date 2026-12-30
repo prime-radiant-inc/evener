@@ -62,7 +62,7 @@ export function SignInsCard() {
 
   const pendingName = pending === null || pending.current ? "this browser" : signInName(pending);
   return (
-    <Card>
+    <Card data-settings-surface="">
       <h3 className={HEADING}>Signed-in browsers and devices</h3>
       <p className={CLASS.intro}>Sign out a browser, phone or other device you no longer use or have lost.</p>
       <div className={CLASS.facts}>

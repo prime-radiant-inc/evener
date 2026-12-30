@@ -68,6 +68,37 @@ function layoutLabel(layout: ViewportClass): string {
   return layout === "desktop" ? "Desktop" : "Mobile";
 }
 
+// Keep the deterministic test fixture untouched. Anchor each mounted example
+// to a recent turn and leave timings absent where the example has no measurement.
+function createSampleConversation() {
+  const model = makeTranscriptPreviewModel();
+  const end = Date.now() - 60_000;
+  const startedAt = new Date(end - model.workMillis).toISOString();
+  const completedAt = new Date(end).toISOString();
+  model.createdAt = startedAt;
+  model.updatedAt = completedAt;
+  model.lastFrameAt = end;
+  for (const turn of model.turns) {
+    turn.startedAt = startedAt;
+    turn.completedAt = completedAt;
+    for (const item of turn.items) {
+      if (item.type === "reasoning") {
+        delete item.startedAt;
+        delete item.completedAt;
+      } else {
+        item.startedAt = item.type === "userMessage" ? startedAt : completedAt;
+        item.completedAt = item.startedAt;
+      }
+      if (item.eventKind === "hook_completed") {
+        const hook = item.exitCode === 0 ? "format" : "lint";
+        if (item.raw && typeof item.raw === "object") item.raw = { ...item.raw, hook };
+        item.text = item.exitCode === 0 ? "Formatting hook passed." : "Lint hook failed (exit 2).";
+      }
+    }
+  }
+  return model;
+}
+
 /**
  * A hub-default editor and production-shaped preview. The preview model is
  * created once per card so disclosure interactions remain local to this card,
@@ -86,7 +117,7 @@ export function TranscriptDisplayCard({
   onClearLocal,
 }: TranscriptDisplayCardProps) {
   const [technicalOpen, setTechnicalOpen] = useState(false);
-  const [previewModel] = useState(makeTranscriptPreviewModel);
+  const [previewModel] = useState(createSampleConversation);
   const config = draft ?? confirmed.config;
   const inventory = visibleCategoryInventory(config);
   const name = layoutLabel(layout);
@@ -94,7 +125,7 @@ export function TranscriptDisplayCard({
 
   return (
     <article data-testid={cardId} aria-labelledby={`${cardId}-heading`}>
-      <Card>
+      <Card data-settings-surface="">
         <div className={CLASS.content}>
           <header className={CLASS.heading}>
             <h2 id={`${cardId}-heading`}>{name} default</h2>
@@ -102,17 +133,16 @@ export function TranscriptDisplayCard({
 
           {localOverride === undefined ? (
             <p className={CLASS.scope} data-testid="transcript-display-scope" data-state="hub-default">
-              Editing the shared {name.toLowerCase()} default. This browser follows it until you choose a local live
-              view.
+              This browser uses the shared {name.toLowerCase()} default.
             </p>
           ) : (
             <div className={CLASS.scope} data-testid="transcript-display-scope" data-state="local-override">
               <p>
-                Editing the shared {name.toLowerCase()} default. This browser uses a local live view (
-                {contentSummary(localOverride.content)}). Changes here keep that local choice.
+                This browser uses {contentSummary(localOverride.content)}. Editing the shared default keeps that local
+                choice.
               </p>
               <Button variant="secondary" onClick={onClearLocal}>
-                Use the shared default
+                Use shared default
               </Button>
             </div>
           )}
@@ -140,8 +170,8 @@ export function TranscriptDisplayCard({
               className={layout === "mobile" ? `${CLASS.example} ${CLASS.mobileCanvas}` : CLASS.example}
               data-testid={`transcript-display-preview-canvas-${layout}`}
             >
-              <h3 id={`${cardId}-example-heading`}>Example only—not your data</h3>
-              <div data-testid={`transcript-display-preview-${layout}`}>
+              <h3 id={`${cardId}-example-heading`}>Sample conversation</h3>
+              <div data-conversation-preview="" data-testid={`transcript-display-preview-${layout}`}>
                 <TranscriptBody
                   model={previewModel}
                   config={config}

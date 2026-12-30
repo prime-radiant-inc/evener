@@ -18,6 +18,7 @@ import {
   rootsToText,
 } from "@evener/appwire-client";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ResponsiveModal } from "../../../shell/ResponsiveModal";
 import { useIsMobile } from "../../../shell/useIsMobile";
 import { connectionStore, readyConnectionTransition } from "../../../stores/connection";
 import {
@@ -50,7 +51,6 @@ import {
   ConfirmDialog,
   Dialog,
   Disclosure,
-  EmptyState,
   FormRow,
   InlineNotice,
   Input,
@@ -467,7 +467,15 @@ export function HostsSection(_props: HostsSectionProps) {
 
   return (
     <div className={CLASS.root}>
-      <div className={CLASS.buttonRow}>
+      <div className={styles.hostIntro}>
+        <div>
+          <h3>Remote hosts</h3>
+          <p>
+            {load.hosts.length
+              ? "Manage the hubs connected to this controller."
+              : "Connect another hub to start and follow sessions on a remote machine."}
+          </p>
+        </div>
         <Button size="sm" onClick={() => setDialog({ mode: "add" })}>
           Add host
         </Button>
@@ -486,9 +494,7 @@ export function HostsSection(_props: HostsSectionProps) {
           )}
         </span>
       </VisuallyHidden>
-      {load.hosts.length === 0 ? (
-        <EmptyState title="No hosts yet" hint="Add a host to attach this controller to a remote hub." />
-      ) : (
+      {load.hosts.length > 0 && (
         <ul className={CLASS.list}>
           {listOperationViews.map(({ row, operation, operationView }) => (
             <li key={row.name} data-operation={operation?.state}>
@@ -501,7 +507,7 @@ export function HostsSection(_props: HostsSectionProps) {
                     {remnantOpen(row) && <Chip tone="attention">teardown pending</Chip>}
                   </>
                 }
-                meta={rowMeta(row, isConnecting(row), operationView)}
+                meta={<span className={styles.hostDetail}>{rowMeta(row, isConnecting(row), operationView)}</span>}
                 onSelect={() => setSelectedName(row.name)}
               />
             </li>
@@ -965,7 +971,7 @@ function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps)
   const prefix = `hosts-${mode}`;
   const submitLabel = mode === "add" ? "Add & provision" : "Save";
   return (
-    <Dialog
+    <ResponsiveModal
       open
       onClose={() => {
         if (!busy) onClose();
@@ -1081,7 +1087,7 @@ function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps)
           </InlineNotice>
         )}
       </div>
-    </Dialog>
+    </ResponsiveModal>
   );
 }
 

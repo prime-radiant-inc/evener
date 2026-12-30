@@ -6,7 +6,6 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, expect, test, vi } from "vitest";
 import { connectionStore } from "../../../stores/connection";
 import { threadsStore } from "../../../stores/threads";
-import { makeTranscriptPreviewModel } from "../../../transcriptDisplay/previewFixture";
 import { resetDisclosureStoreForTests } from "../../../widgets/disclosure/disclosureStore";
 import { getToasts } from "../../../widgets/toast/store";
 import { TranscriptDisplayCard } from "./TranscriptDisplayCard";
@@ -231,9 +230,15 @@ test("shows local override, saving, and retryable failure without claiming succe
   expect(getToasts()).toEqual([]);
 });
 
-test("uses a fresh deterministic preview model for the card", () => {
-  const first = makeTranscriptPreviewModel();
-  const second = makeTranscriptPreviewModel();
-  expect(first).not.toBe(second);
-  expect(first.turns[0]?.items[0]?.startedAt).toBe(second.turns[0]?.items[0]?.startedAt);
+test("anchors the example to a recent turn without inventing a thinking duration", () => {
+  const now = Date.parse("2030-06-12T12:00:00Z");
+  vi.spyOn(Date, "now").mockReturnValue(now);
+  renderCard();
+  const turn = capturedPreviewBodies[0]?.model.turns[0];
+  expect(turn?.completedAt).toBe(new Date(now - 60_000).toISOString());
+  const thought = turn?.items.find((item) => item.type === "reasoning");
+  expect(thought).toBeDefined();
+  expect(thought?.startedAt).toBeUndefined();
+  expect(thought?.completedAt).toBeUndefined();
+  expect(screen.getByTestId("transcript-display-preview-desktop").textContent).toContain("Lint hook failed");
 });

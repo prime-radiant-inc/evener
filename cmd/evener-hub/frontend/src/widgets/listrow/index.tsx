@@ -131,7 +131,11 @@ export const ListRow = forwardRef<HTMLElement, ListRowProps>(function ListRow(
         {chips !== undefined && <span className={CLASS.chips}>{chips}</span>}
         {value !== undefined && <span className={CLASS.value}>{value}</span>}
       </span>
-      {meta !== undefined && <span className={CLASS.meta}>{meta}</span>}
+      {meta !== undefined && (
+        <span className={CLASS.meta} title={typeof meta === "string" ? meta : undefined}>
+          {meta}
+        </span>
+      )}
     </>
   );
   if (interactive) {

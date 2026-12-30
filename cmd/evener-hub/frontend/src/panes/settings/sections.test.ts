@@ -51,7 +51,28 @@ test.each([
 });
 
 test.each([
+  ["  BUILT‑IN   agents  ", "agents"],
+  [" agent   roles ", "agents"],
+  ["built-in", "agents"],
+  ["built in agents", "agents"],
+  ["builtin", "agents"],
+  ["agent file", "agents"],
+  ["roles", "agents"],
+  ["sub agent", "agents"],
+  ["roster", "agents"],
+  ["delegated task", "agents"],
+  ["OAuth", "credentials"],
+  ["endpoint", "credentials"],
+  ["token", "credentials"],
+  ["sign in", "credentials"],
   ["Desktop notifications", "notifications"],
+  ["Title bar count", "notifications"],
+  ["Browser tab indicator", "notifications"],
+  ["badge", "notifications"],
+  ["Loud for", "notifications"],
+  ["Alert for", "notifications"],
+  ["approval", "notifications"],
+  ["questions", "notifications"],
   ["Phone density", "theme"],
   ["mobile layout", "transcript"],
   ["desktop layout", "transcript"],
@@ -132,3 +153,41 @@ test.each([
 ] as const)("resolves explicit %s and remembered %s to %s", (explicit, remembered, expected) => {
   expect(resolveSettingsSection(explicit, remembered)).toBe(expected);
 });
+
+test("Input & shortcuts can be found by either switch label", () => {
+  const section = SETTINGS_SECTIONS.find((s) => s.id === "keybindings")!;
+  for (const query of ["Character-key shortcuts", "character key", "Enter sends", "steer"]) {
+    expect(matchesSettingsSection(section, query)).toBe(true);
+  }
+});
+
+test.each(["Hold alerts", "haptics", "in-app alerts"])("only offers native controls on iPhone for %s", (query) => {
+  const matches = (native: boolean) =>
+    SETTINGS_SECTIONS.filter((section) => matchesSettingsSection(section, query, native)).map((section) => section.id);
+  expect(matches(true)).toContain("notifications");
+  expect(matches(false)).not.toContain("notifications");
+});
+
+test.each(["default", "explorer", "subagent", "doctor"])("agent role %s finds the roster", (query) => {
+  const agents = SETTINGS_SECTIONS.find((section) => section.id === "agents")!;
+  expect(matchesSettingsSection(agents, query)).toBe(true);
+});
+
+test.each([
+  ["model", "credentials"],
+  ["custom model", "credentials"],
+  ["defaults", "launch-evener"],
+])("routes %s to the control owner, outside the roster", (query, owner) => {
+  expect(
+    SETTINGS_SECTIONS.filter((section) => matchesSettingsSection(section, query)).map((section) => section.id),
+  ).toEqual([owner]);
+});
+
+test.each(["agents md", "AGENTS.md", "instructions", "personal instructions", "agent instructions"])(
+  "%s leads to the instructions file alone",
+  (query) => {
+    expect(
+      SETTINGS_SECTIONS.filter((section) => matchesSettingsSection(section, query)).map((section) => section.id),
+    ).toEqual(["agents-md"]);
+  },
+);

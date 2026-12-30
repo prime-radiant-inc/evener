@@ -14,11 +14,14 @@
 // each piece shown once, and the whole row renders nothing at all when there
 // is truly nothing to show.
 
-import { isInformationalWarning, warningWords } from "@evener/appwire-client";
+import { type ItemModel, isInformationalWarning, scopedDisclosureId, warningWords } from "@evener/appwire-client";
 import { memo } from "react";
-import { Chip, VisuallyHidden } from "../../../../widgets";
+import { disclosureScopeForSession, useTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
+import { Chip, Disclosure, VisuallyHidden } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
+import { stableItemKey } from "../stableEntryKey";
 import { type ItemRenderProps, ignoringTurn, registerItemRenderer } from "../types";
+import { SUMMARY_RATE_LIMITED } from "./systemGrouping";
 import styles from "./warningitem.module.css";
 
 const CLASS = {
@@ -32,7 +35,7 @@ const CLASS = {
 // component never reads `turn` at all (only `item`, destructured below), so
 // a fresh turn object on every streaming delta targeting a DIFFERENT item
 // must not re-render an already-settled warning row.
-export const WarningItem = memo(function WarningItem({ item }: ItemRenderProps) {
+export const WarningItem = memo(function WarningItem({ item, sessionRef }: ItemRenderProps) {
   // warningWords reads each field with the package's own "is this actually
   // content" check (a non-blank string) — the same one the reducer's
   // raw-frame fallback decides against, so a blank-but-present
@@ -62,7 +65,7 @@ export const WarningItem = memo(function WarningItem({ item }: ItemRenderProps) 
     );
   }
 
-  return <WarningBlock title={title} message={message} hint={hint} />;
+  return <WarningBlock item={item} sessionRef={sessionRef} title={title} message={message} hint={hint} />;
 }, ignoringTurn);
 
 /**
@@ -71,15 +74,22 @@ export const WarningItem = memo(function WarningItem({ item }: ItemRenderProps) 
  * daemon's warning notice (SystemNoticeItem, #3387) render through it, so the
  * two kinds of warning look the same. data-fallback marks the generic chip.
  */
-export function WarningBlock({ title, message, hint }: { title?: string; message: string; hint?: string }) {
-  return (
-    <div
-      className={CLASS.row}
-      data-testid="warning-item"
-      data-message-body=""
-      data-fallback={title ? undefined : "true"}
-    >
-      <Chip tone="attention">{title || "Warning"}</Chip>
+export function WarningBlock({
+  item,
+  sessionRef,
+  title,
+  message,
+  hint,
+}: {
+  item: ItemModel;
+  sessionRef?: string;
+  title?: string;
+  message: string;
+  hint?: string;
+}) {
+  const scope = disclosureScopeForSession(useTranscriptRenderContext(), sessionRef);
+  const details = (
+    <>
       <div className={CLASS.message} data-testid="warning-message">
         {message}
       </div>
@@ -87,6 +97,25 @@ export function WarningBlock({ title, message, hint }: { title?: string; message
         <div className={CLASS.hint} data-testid="warning-hint">
           {hint}
         </div>
+      )}
+    </>
+  );
+  return (
+    <div
+      className={CLASS.row}
+      data-testid="warning-item"
+      data-message-body=""
+      data-fallback={title ? undefined : "true"}
+    >
+      {title === SUMMARY_RATE_LIMITED ? (
+        <Disclosure variant="quiet" id={scopedDisclosureId(scope, stableItemKey(item))} summary={title}>
+          {details}
+        </Disclosure>
+      ) : (
+        <>
+          <Chip tone="attention">{title || "Warning"}</Chip>
+          {details}
+        </>
       )}
     </div>
   );

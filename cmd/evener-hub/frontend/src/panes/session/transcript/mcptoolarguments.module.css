@@ -1,0 +1,4 @@
+/* Separate input from output only if the call actually returned content. */
+[data-tool-body] .arguments:not(:last-child) {
+  border-block-end: 1px solid var(--edge);
+}

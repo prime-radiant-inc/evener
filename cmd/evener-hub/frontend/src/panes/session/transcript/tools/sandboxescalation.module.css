@@ -8,18 +8,12 @@
   gap: var(--space-2);
 }
 
-/* The rail is a sibling above VirtualList's own scroller (Session.tsx), not
- * part of the transcript's scroll body - it is always on screen by ordinary
- * document position, no position/sticky needed. The real risk is several
- * pending escalations at once squeezing the transcript itself down to
- * nothing, so this caps the rail's own height and scrolls internally past
- * that point instead. */
 .rail {
+  max-height: 40vh;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  max-height: 40vh;
-  overflow-y: auto;
 }
 
 .label {
@@ -36,3 +30,8 @@
   display: flex;
   gap: var(--space-2);
 }
+.rail{margin-block:var(--space-4);overflow-wrap:anywhere}
+.rail [data-sandbox-escalation-card]{background:var(--paper);box-shadow:none;border-radius:0;border:0;border-top:1px solid var(--edge);padding:var(--space-4) 0}
+.rail .label{color:var(--attention-ink);font-size:var(--font-size-ui)}
+.rail .body{font-size:var(--font-size-body);line-height:var(--line-height-prose);color:var(--ink-hi)}
+.rail .actions{flex-wrap:wrap}

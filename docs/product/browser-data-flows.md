@@ -53,6 +53,9 @@ flowchart LR
   pane identities, parameters, focus, slots and document bindings. `DockHost`
   restores layout from local storage. Dockview popouts share the workspace;
   new tabs boot their own. `StackHost` owns the mobile stack.
+  [Session shortcuts](../web-ui/keybindings.md#phase-3-session-pane-cycling)
+  use an in-memory list of routes visited since page load. The first
+  navigation from a session records its initial URL alongside the destination.
   AppShell sets `data-workspace-viewport` on the document root before panels
   measure their layout. The workspace and the portaled Sessions drawer use
   that same committed viewport. A streaming transcript update cannot change
@@ -422,9 +425,11 @@ for the background queue.
 ## Sending and recovering work
 
 - **Start.** [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
-  keeps a draft by working directory and saves each one with something to lose:
-  text, choices and the launch ID of an unanswered Start in local storage,
-  attachment bytes in IndexedDB. Environment values and inline MCP server
+  keeps one first-message composition in page memory across working directories
+  and hosts while the page is open: the prompt, staged attachments and pending
+  shares stay together. Launch settings stay keyed by working directory, and
+  each draft with something to lose is saved: text, choices and the launch ID of
+  an unanswered Start in local storage, attachment bytes in IndexedDB. Environment values and inline MCP server
   definitions stay in the page's memory: the record leaves them out, says so, and
   keeps only a one-way digest of the whole form. A reload, a new tab or a return opens
   [the saved form](message-recovery.md#the-new-session-form), and only Start sends
@@ -464,7 +469,9 @@ for the background queue.
   retry reuses the launch ID, also after a reload once left-out settings are
   entered again, and after the hub refuses a
   retry because it cannot reach the host while an earlier attempt's outcome is
-  unknown. Success clears the saved form and returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
+  unknown. Success clears the saved form and the copies of the sent shared
+  message this page wrote or held, keeping independent forms and unanswered
+  Starts, and returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
   supply branch details for launch and local sessions when available.
   A Start or Resume error can include a full [harness report](../internals/acp-diagnostics.md).
   The [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
@@ -564,13 +571,15 @@ for the background queue.
   ref; the store moves affected work and checks the resumed session.
 - **Questions and approvals.** The [answer dock](../../cmd/evener-hub/frontend/src/panes/session/composer/askDock/askDockStore.ts)
   follows pending [questions](session-questions.md) in thread models and
-  hydrated tool results. It keeps choices by ref and sends ordinary text. It
+  hydrated tool results. It keeps choices by ref. Each question retains custom text in memory while the user changes choices. Submission rejects blank custom answers and sends only the selected answer and any note. It
   remembers in page memory which outbox row carried which answers, and offers
   them again when the thread store reports that this page
   [took that row back](session-questions.md#an-answer-that-is-taken-back)
   before it left the browser, or that the hub refused it for good.
   Sandbox and [ACP](../../cmd/evener-hub/frontend/src/panes/session/ACPPermissionCard.tsx)
-  decisions resolve the named request directly. The session owns pending state.
+  decisions resolve the named request directly. The conversation keeps the
+  pending choice and any submission error when the card scrolls out of view.
+  A failed submission re-enables the choices for that request.
   An older daemon's status frames
   [leave out what the session waits for](session-questions.md#live-ownership).
   The thread store then reads that session once when it starts to wait, and once
@@ -596,7 +605,12 @@ for the background queue.
   resolves the path against session roots. [Same-origin HTTP](../../cmd/evener-hub/doc_serve.go)
   serves a capped preview or whole download at `/doc/file` and inline images
   at `/doc/image`. The pane renders Markdown or text locally. Reopening or
-  reloading can issue another read; superseded results cannot replace it.
+  reloading can issue another read. A visible mutable text file is checked
+  every three seconds while its pane and owning window are visible. If a
+  previously readable file briefly disappears, the pane keeps its last copy
+  and checks again on the same schedule until the file returns. Moving
+  it to a separate window transfers visibility tracking to that window.
+  Superseded results cannot replace the current file.
   [Transcript images](../../cmd/evener-hub/web_workspace.go) use a separate
   content-addressed route, `/s/<ref>/images/<sha>`. That route re-derives the
   media type from the stored bytes and serves only allowlisted raster image
@@ -642,6 +656,11 @@ for the background queue.
   scopes configuration reads and writes. Launch settings, [extensions](../../cmd/evener-hub/frontend/src/stores/extensions.ts)
   and agent instructions keep host-specific views. Change notifications,
   including forwarded host events, and reconnects refresh those views.
+  AGENTS.md, Session defaults and Project overrides retain unsaved edits in
+  memory for the current browser client and host registration. The file path
+  or project directory further scopes each draft. Save or discard clears it.
+  Reloading the page ends this in-memory lifetime. These drafts are never
+  written to web storage.
   The schema-driven [launch settings form](../../cmd/evener-hub/frontend/src/panes/settings/sections/launchServer.tsx)
   saves the global-only `sessionSpawning` Boolean default to the selected host's
   global launch layer with `evener/launch/setLayer`; project settings render no
@@ -696,3 +715,15 @@ for the background queue.
   again every ten seconds while they reconnect. A browser
   that signs itself out reloads. After an update the [restart watcher](../../cmd/evener-hub/frontend/src/stores/hubUpdate.ts)
   probes `/api/health` independently of the socket.
+
+### Agents and provider setup
+
+Settings reads the Hub’s built-in agent names from the same embedded role
+definitions used by the runtime. The roster is read-only. A session can
+also receive plugin roles and different tool permissions at launch.
+
+While an endpoint edit is
+pending, save or discard it before entering credentials. Discarding the edit
+restores any unsaved credential for the original endpoint. Changing a new
+connection’s URL clears the credential draft before creation. The provider list
+shows the credential source without exposing the key.

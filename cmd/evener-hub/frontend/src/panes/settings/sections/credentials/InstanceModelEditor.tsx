@@ -18,7 +18,6 @@ import {
   FormRow,
   InlineNotice,
   Input,
-  SegmentedControl,
   Select,
   Skeleton,
   Switch,
@@ -31,6 +30,7 @@ import type { FormError } from "./formError";
 import styles from "./InstanceSheet.module.css";
 import {
   ALL_EFFORT_LEVELS,
+  activeEffortLevels,
   aliasOfPlaceholder,
   compactionThresholdPlaceholder,
   defaultEffortOptions,
@@ -188,6 +188,11 @@ export function InstanceModelEditor({
   const [submitAttempted, setSubmitAttempted] = useState(false);
   const [formError, setFormError] = useState<FormError<ModelFormErrorReason> | null>(null);
 
+  const errorRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (formError?.reason === "save-failed") errorRef.current?.scrollIntoView?.({ block: "nearest" });
+  }, [formError]);
+
   const modelIdFieldId = `${ids}-model-id`;
 
   useLayoutEffect(() => {
@@ -274,7 +279,7 @@ export function InstanceModelEditor({
     return loadModelForInstance(instance, { clearError: true });
   }, [instance.name, mode, model]);
 
-  const errors = validateModelDraft(draft, detail, instance.models ?? [], mode, initial);
+  const errors = validateModelDraft(draft, detail, instance.models ?? [], mode, initial, instance.name);
   const dirty = isModelDraftDirty(initial, draft, mode);
   const canSave = !loading && (mode === "create" || detail !== null) && dirty && !hasModelValidationErrors(errors);
 
@@ -283,6 +288,7 @@ export function InstanceModelEditor({
   }, [busy, canSave, onStateChange]);
 
   function update(patch: Partial<ModelDraft>): void {
+    if (formError?.reason === "save-failed") setFormError(null);
     setDraft((current) => ({ ...current, ...patch }));
   }
 
@@ -374,8 +380,9 @@ export function InstanceModelEditor({
       const message = errorText(err);
       if (viewTokenRef.current === tokenAtStart) {
         setFormError({ reason: "save-failed", message });
+      } else {
+        toast.push("error", `${options.failurePrefix}: ${message}`);
       }
-      toast.push("error", `${options.failurePrefix}: ${message}`);
     } finally {
       if (viewTokenRef.current === tokenAtStart) {
         setBusy(false);
@@ -440,7 +447,7 @@ export function InstanceModelEditor({
   const activeModelId = mode === "edit" ? (detail?.model ?? model) : draft.model.trim();
   const listedModel = instance.models?.find((m) => m.id === activeModelId);
   const isDisabled = listedModel !== undefined ? Boolean(listedModel.disabled) : (detail?.disabled ?? false);
-  const activeEffortValues = draft.effortValues ?? detail?.effective.effortValues ?? [];
+  const activeEffortValues = activeEffortLevels(draft, detail);
   const activeModalities = draft.inputModalities ?? detail?.effective.inputModalities ?? ["text"];
   const toggleKey = `${instance.name}/${activeModelId}`;
   const toggleError = toggleErrors?.get(toggleKey);
@@ -448,6 +455,7 @@ export function InstanceModelEditor({
   const compactionThresholdId = `${ids}-compaction-threshold`;
   const contextWindowId = `${ids}-context-window`;
   const maxOutputTokensId = `${ids}-max-output-tokens`;
+  const reasoningId = `${ids}-reasoning`;
   const defaultEffortId = `${ids}-default-effort`;
   const toolsId = `${ids}-tools`;
   const protocolId = `${ids}-model-protocol`;
@@ -564,20 +572,20 @@ export function InstanceModelEditor({
             onReset={() => update({ maxOutputTokens: "" })}
           />
 
-          <FormRow label="Reasoning">
-            <SegmentedControl
-              label="Reasoning"
-              hideLabel
+          <FormRow label="Reasoning" htmlFor={reasoningId}>
+            <Select
+              id={reasoningId}
               value={draft.reasoning === null ? "" : draft.reasoning ? "true" : "false"}
               options={reasoningOptions(detail)}
-              onChange={(value) => update({ reasoning: value === "" ? null : value === "true" })}
+              onChange={({ target: { value } }) => update({ reasoning: value === "" ? null : value === "true" })}
               disabled={busy}
             />
           </FormRow>
 
-          <FormRow label="Default effort" htmlFor={defaultEffortId}>
+          <FormRow label="Default effort" htmlFor={defaultEffortId} error={errors.defaultEffort}>
             <Select
               id={defaultEffortId}
+              aria-describedby={errors.defaultEffort ? `${defaultEffortId}-error` : undefined}
               value={draft.defaultEffort}
               options={defaultEffortOptions(detail)}
               onChange={(event) => update({ defaultEffort: event.target.value })}
@@ -598,7 +606,7 @@ export function InstanceModelEditor({
                     disabled={busy}
                     onClick={() =>
                       update({
-                        effortValues: toggleEffortValue(draft.effortValues, detail?.effective.effortValues, level),
+                        effortValues: toggleEffortValue(draft.effortValues, activeEffortValues, level),
                       })
                     }
                   >
@@ -723,17 +731,19 @@ export function InstanceModelEditor({
                 value={draft.aliasOf}
                 initialValue={initial.aliasOf}
                 placeholder={aliasOfPlaceholder(detail)}
+                error={errors.aliasOf}
                 disabled={busy}
                 onChange={(aliasOf) => update({ aliasOf })}
                 onReset={() => update({ aliasOf: "" })}
               />
             </div>
           </Disclosure>
+          {!routingOpen && errors.aliasOf && <InlineNotice tone="danger">{errors.aliasOf}</InlineNotice>}
         </form>
       )}
 
       {formError !== null && (
-        <InlineNotice tone="danger" data-reason={formError.reason}>
+        <InlineNotice ref={errorRef} tone="danger" data-reason={formError.reason}>
           {formError.message}
         </InlineNotice>
       )}

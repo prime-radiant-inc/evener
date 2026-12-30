@@ -62,6 +62,14 @@ func writeDocFile(t *testing.T, path, content string) {
 	}
 }
 
+func skillRootWithCompanion(t *testing.T, content string) string {
+	t.Helper()
+	root := skillFixtureRoot(t)
+	writeSkillMD(t, root, "alpha", "---\nname: alpha\ndescription: fixture\n---\nBODY\n")
+	writeDocFile(t, filepath.Join(root, "skills", "alpha", "references", "doc.md"), content)
+	return root
+}
+
 func newSkillDocSession(t *testing.T, cfg SessionConfig, opts ...sessionOpt) *Session {
 	t.Helper()
 	cfg.MaxSubagentDepth = 2
@@ -283,9 +291,7 @@ func TestUseSkillDoc_ProjectOverrideUsesReadFilePipeline(t *testing.T) {
 // the session has no read_file authorization.
 func TestUseSkillDoc_FilesystemSkillRequiresReadFile(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	writeSkillMD(t, root, "alpha", "---\nname: alpha\ndescription: fixture\n---\nBODY\n")
-	writeDocFile(t, filepath.Join(root, "skills", "alpha", "references", "doc.md"), "DOC_a1\n")
+	root := skillRootWithCompanion(t, "DOC_a1\n")
 	s := newSkillDocSession(t, SessionConfig{}, withDir(root))
 	s.reg.Remove("read_file")
 
@@ -301,9 +307,7 @@ func TestUseSkillDoc_FilesystemSkillRequiresReadFile(t *testing.T) {
 // installReadHook registers one command hook for read_file's Claude name.
 func installReadHook(t *testing.T, event plugin.HookEvent, command string) *Session {
 	t.Helper()
-	root := skillFixtureRoot(t)
-	writeSkillMD(t, root, "alpha", "---\nname: alpha\ndescription: fixture\n---\nBODY\n")
-	writeDocFile(t, filepath.Join(root, "skills", "alpha", "references", "doc.md"), "FIRST_d922\nSECOND_f013\n")
+	root := skillRootWithCompanion(t, "FIRST_d922\nSECOND_f013\n")
 	s := newSkillDocSession(t, SessionConfig{}, withDir(root))
 	runner := hooks.NewRunner(nil, "")
 	runner.Add(event, plugin.RegisteredHook{Matcher: "Read", Type: "command", Command: command, Timeout: 5})
@@ -376,10 +380,8 @@ func TestUseSkillDoc_PreToolUseUpdatedInputAddsLimit(t *testing.T) {
 // travels in Notice instead of splitting the rendered body.
 func TestUseSkillDoc_FilesystemMarkdownIsUnnumberedAndNoticeDistinct(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	writeSkillMD(t, root, "alpha", "---\nname: alpha\ndescription: fixture\n---\nBODY\n")
 	const markdown = "# Title\n\n```go\nfunc main() {}\n```\nline5\nline6\n"
-	writeDocFile(t, filepath.Join(root, "skills", "alpha", "references", "doc.md"), markdown)
+	root := skillRootWithCompanion(t, markdown)
 
 	s := newSkillDocSession(t, SessionConfig{}, withDir(root))
 	res := callUseSkillDoc(s, "alpha", "references/doc.md")
@@ -429,9 +431,7 @@ func TestUseSkillDoc_FilesystemMarkdownIsUnnumberedAndNoticeDistinct(t *testing.
 // the limit the envelope decodes with no activation state.
 func TestUseSkillDoc_OutputLimitEnforcesCompleteEnvelope(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	writeSkillMD(t, root, "alpha", "---\nname: alpha\ndescription: fixture\n---\nBODY\n")
-	writeDocFile(t, filepath.Join(root, "skills", "alpha", "references", "doc.md"), strings.Repeat("DOC_CONTENT_4f1d\n", 20))
+	root := skillRootWithCompanion(t, strings.Repeat("DOC_CONTENT_4f1d\n", 20))
 
 	configFor := func(t *testing.T, skillName string, maxChars int) SessionConfig {
 		t.Helper()
@@ -506,9 +506,7 @@ func TestUseSkillDoc_PostToolUseHooksMatchReadFile(t *testing.T) {
 func TestUseSkillDoc_PostToolUseFailureMatchesReadFile(t *testing.T) {
 	t.Parallel()
 	failMarker := filepath.Join(t.TempDir(), "failure-hook-ran")
-	root := skillFixtureRoot(t)
-	writeSkillMD(t, root, "alpha", "---\nname: alpha\ndescription: fixture\n---\nBODY\n")
-	writeDocFile(t, filepath.Join(root, "skills", "alpha", "references", "doc.md"), "DOC_1e0c\n")
+	root := skillRootWithCompanion(t, "DOC_1e0c\n")
 	s := newSkillDocSession(t, SessionConfig{}, withDir(root))
 	runner := hooks.NewRunner(nil, "")
 	runner.Add(plugin.HookPreToolUse, plugin.RegisteredHook{
@@ -531,9 +529,7 @@ func TestUseSkillDoc_PostToolUseFailureMatchesReadFile(t *testing.T) {
 
 func TestUseSkillDoc_RejectsUnsafeCompanionPaths(t *testing.T) {
 	t.Parallel()
-	root := skillFixtureRoot(t)
-	writeSkillMD(t, root, "alpha", "---\nname: alpha\ndescription: fixture\n---\nBODY\n")
-	writeDocFile(t, filepath.Join(root, "skills", "alpha", "references", "doc.md"), "DOC_7721\n")
+	root := skillRootWithCompanion(t, "DOC_7721\n")
 	s := newSkillDocSession(t, SessionConfig{}, withDir(root))
 
 	for _, doc := range []string{"../escape.md", "/abs.md", `references\doc.md`, "SKILL.md", "   ", ".", "references"} {

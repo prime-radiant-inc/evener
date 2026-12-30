@@ -44,6 +44,7 @@ function isUnsaved(draft: HumanNoteDraft | undefined): boolean {
 export interface NotesPanelBodyProps {
   sessionRef: string;
   model: ThreadModel;
+  compact?: boolean;
   editorRef?: React.Ref<HTMLTextAreaElement>;
 }
 
@@ -96,7 +97,7 @@ function HumanStatus({
   return null;
 }
 
-export function NotesPanelBody({ sessionRef, model, editorRef }: NotesPanelBodyProps) {
+export function NotesPanelBody({ sessionRef, model, editorRef, compact }: NotesPanelBodyProps) {
   const owner = useRef(Symbol("notes editor"));
   const state = useHumanNoteDraft(sessionRef);
   const draft = state?.text ?? model.humanNote;
@@ -130,7 +131,7 @@ export function NotesPanelBody({ sessionRef, model, editorRef }: NotesPanelBodyP
 
   return (
     <div data-testid="shared-notes-section">
-      <PanelSection title="Your note">
+      <PanelSection title={compact ? "Notes" : "Your note"}>
         {live ? (
           <div className={CLASS.editorGroup}>
             <div data-testid="shared-notes-editor">
@@ -141,9 +142,9 @@ export function NotesPanelBody({ sessionRef, model, editorRef }: NotesPanelBodyP
                 onFocus={() => focusHumanNote(sessionRef, owner.current)}
                 onBlur={() => blurHumanNote(sessionRef, owner.current)}
                 aria-label="Human note"
-                placeholder="Make a note…"
+                placeholder={compact ? "Share a note with the agent…" : "Make a note…"}
                 autoGrow
-                rows={4}
+                minLines={compact ? 2 : 4}
                 fill
               />
             </div>
@@ -164,8 +165,8 @@ export function NotesPanelBody({ sessionRef, model, editorRef }: NotesPanelBodyP
           </div>
         ) : null}
       </PanelSection>
-      {(hasNoteText(model.agentNote) || live) && (
-        <PanelSection title="Agent">
+      {(hasNoteText(model.agentNote) || (live && !compact)) && (
+        <PanelSection title={compact ? "From the agent" : "Agent"}>
           {hasNoteText(model.agentNote) ? (
             <p className={CLASS.prose} data-testid="shared-notes-agent">
               {model.agentNote}

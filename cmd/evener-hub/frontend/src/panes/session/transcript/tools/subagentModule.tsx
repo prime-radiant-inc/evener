@@ -21,16 +21,7 @@ import { usePaneVisible } from "../../../../shell/paneVisibility";
 import { threadsStore, useThreadsStore } from "../../../../stores/threads";
 import { useDelegateLookupDemand, useEntityOwnerRef, useEntityViews } from "../../../../transcriptDisplay/entityViews";
 import { useTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
-import {
-  Chevron,
-  EmptyState,
-  Eyebrow,
-  IconButton,
-  InlineNotice,
-  Timestamp,
-  Tooltip,
-  VisuallyHidden,
-} from "../../../../widgets";
+import { Chevron, EmptyState, Eyebrow, IconButton, Timestamp, Tooltip, VisuallyHidden } from "../../../../widgets";
 import { isDisclosureOpen, toggleDisclosure } from "../../../../widgets/disclosure/disclosureStore";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { formatUsagePair } from "../../chrome/activityFormat";
@@ -296,12 +287,10 @@ function SubagentCard({
     <div ref={card} className={CLASS.card} data-testid="subagent-row" data-kind={displayKind}>
       <VisuallyHidden>{`Delegate ${row.delegateId ?? row.rowKey.replace(/^[^:]+:/, "")}`}</VisuallyHidden>
       <VisuallyHidden>{`Status: ${displayKind}`}</VisuallyHidden>
-      {/* The card's FIRST line is the status line: the lifecycle word leads,
-          and the turn/call counts and run clock ride WITH it on one line. The
-          child's latest words (the quote) follow below, secondary. */}
-      {/* The line's numbers ride as data too (turns, calls, the clock's
-          milliseconds, the token pair), beside the words that show them. */}
+      {/* Keep diagnostics behind the activity disclosure. Failures and requests
+          for attention remain visible alongside the latest words. */}
       <ToolMeta
+        hidden={!open && (childRunning || displayKind === "done")}
         className={CLASS.stats}
         data-testid="subagent-stats"
         data-status-line="delegate"
@@ -329,42 +318,36 @@ function SubagentCard({
           })),
         ]}
         trailing={
-          <>
-            {clockMs !== undefined && (
-              <span className={CLASS.clock} data-segment="clock">
-                {formatElapsed(clockMs)}
-              </span>
-            )}
-            <Tooltip label={open ? "Hide recent activity" : "Show recent activity"}>
-              <IconButton
-                label={open ? "Hide recent activity" : "Show recent activity"}
-                icon={<Chevron direction={open ? "down" : "right"} />}
-                variant="quiet"
-                size="xs"
-                aria-expanded={open}
-                aria-controls={disclosureId}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  toggleDisclosure(disclosureId, false);
-                }}
-              />
-            </Tooltip>
-          </>
+          clockMs !== undefined ? (
+            <span className={CLASS.clock} data-segment="clock">
+              {formatElapsed(clockMs)}
+            </span>
+          ) : undefined
         }
       />
-      {quoteText ? (
-        <em className={CLASS.quote} data-testid="subagent-quote">
-          {quoteText}
-        </em>
-      ) : detail ? (
-        <div data-testid="subagent-quotes-empty">
-          <EmptyState size="compact" title="No activity yet" reason="empty" />
-        </div>
-      ) : (
-        <InlineNotice tone="neutral" live="off" data-testid="subagent-quotes-empty" data-reason="unavailable">
-          Child activity unavailable
-        </InlineNotice>
-      )}
+      <div className={styles.preview}>
+        {quoteText ? (
+          <em className={CLASS.quote} data-testid="subagent-quote">
+            {quoteText}
+          </em>
+        ) : (
+          <span>Recent activity</span>
+        )}
+        <Tooltip label={open ? "Hide recent activity" : "Show recent activity"}>
+          <IconButton
+            label={open ? "Hide recent activity" : "Show recent activity"}
+            icon={<Chevron direction={open ? "down" : "right"} />}
+            variant="quiet"
+            size="xs"
+            aria-expanded={open}
+            aria-controls={disclosureId}
+            onClick={(event) => {
+              event.stopPropagation();
+              toggleDisclosure(disclosureId, false);
+            }}
+          />
+        </Tooltip>
+      </div>
       {open && (
         <section
           id={disclosureId}

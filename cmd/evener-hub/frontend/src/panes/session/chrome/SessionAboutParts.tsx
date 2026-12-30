@@ -279,7 +279,17 @@ export function SessionTimingGroup({
   work?: Pick<ThreadModel, "workMillis" | "activeTurnStartedAt">;
   now: number;
 }) {
-  const started = formatTimestamp(createdAt);
+  const fullDate = formatTimestamp(createdAt);
+  const started =
+    fullDate && createdAt && Number.isFinite(Date.parse(createdAt))
+      ? new Date(createdAt).toLocaleString(undefined, {
+          month: "short",
+          day: "numeric",
+          hour: "numeric",
+          minute: "2-digit",
+          year: new Date(createdAt).getFullYear() === new Date(now).getFullYear() ? undefined : "numeric",
+        })
+      : fullDate;
   const updated = Date.parse(updatedAt ?? "");
   const workMs = work ? totalWorkMillis(work.workMillis, work.activeTurnStartedAt, now) : 0;
   return (
@@ -287,9 +297,15 @@ export function SessionTimingGroup({
       label="Timing"
       rows={[
         started
-          ? sessionDetailRow("Started", <time dateTime={createdAt}>{started}</time>, {
-              testId: "session-details-created",
-            })
+          ? sessionDetailRow(
+              "Started",
+              <time title={fullDate ?? undefined} dateTime={createdAt}>
+                {started}
+              </time>,
+              {
+                testId: "session-details-created",
+              },
+            )
           : null,
         Number.isFinite(updated)
           ? sessionDetailRow("Updated", <Timestamp value={updated} now={now} />, { testId: "session-details-updated" })
@@ -443,11 +459,13 @@ export function sessionGitRows(
   const { repo, head } = sessionGitIdentity(branch, originUrl, local);
   if (!repo && !head) return [];
   return [
-    sessionDetailRow("Repo", repo ?? "Unavailable", {
-      testId: "session-details-repo",
-      mono: !!repo,
-      clampLines: compact ? 1 : undefined,
-    }),
+    repo
+      ? sessionDetailRow("Repo", repo, {
+          testId: "session-details-repo",
+          mono: !!repo,
+          clampLines: compact ? 1 : undefined,
+        })
+      : null,
     head
       ? sessionDetailRow("Branch", head, {
           testId: "session-details-branch",

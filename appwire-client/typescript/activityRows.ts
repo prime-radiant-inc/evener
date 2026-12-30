@@ -195,7 +195,7 @@ function eventCadenceDetail(watch: SessionWatch): string {
 // and the count it has earned. The next fire is worded "next ~4m" (never
 // "about", never an exact clock time) and omitted entirely for output/event
 // watches.
-export function watchMeta(watch: SessionWatch, now?: number): string {
+export function watchMeta(watch: SessionWatch, now?: number, stateLabel = watchStateLabel(watch)): string {
   // Every configured trigger source is named, not just one condition kind: a
   // watch can carry an output match, an event trigger, and a clock cadence at
   // once, and naming only the first would hide the rest. Derive each condition
@@ -217,21 +217,24 @@ export function watchMeta(watch: SessionWatch, now?: number): string {
   // The state leads the line so the row's meta slot cannot truncate it away:
   // a recurring watch with deliveries is still armed, and an ended watch's
   // count is historical, so the count alone cannot tell them apart.
-  const parts = [watchStateLabel(watch), ...conditions];
+  const parts = [stateLabel, ...conditions];
   if (watch.watch.deliveries > 0) parts.push(deliveryCountLabel(watch.watch.deliveries));
   return parts.filter((part) => part !== "").join(" · ");
 }
 
 // A watch's one facts sentence, built only from real fields. The state segment
 // reports the watch's real state: an inactive watch is never called armed.
-export function watchFacts(watch: SessionWatch, now: number, targetLabel?: string): string {
+export function watchFacts(watch: SessionWatch, now: number, targetLabel?: string, underSummary = false): string {
+  // The sidebar summary already supplies state and delivery count. A finished
+  // watch describes its configured triggers without implying a future run.
+  const ended = underSummary && watch.state === "ended";
   const segments: string[] = [];
   // Each condition the watch actually carries gets its own segment, so a
   // multi-trigger watch reads as all of what it waits on rather than only the
   // first condition kind.
   if ((watch.watch.outputMatch ?? "").trim() !== "") {
     const target = targetLabel || watch.watch.target?.trim() || watch.watch.source;
-    segments.push(`Waiting on ${target}, matching ${watch.watch.outputMatch ?? ""}`);
+    segments.push(`${ended ? "Watched" : "Waiting on"} ${target}, matching ${watch.watch.outputMatch ?? ""}`);
   }
   const clockCadence = clockCadenceLabels(watch).join(" · ");
   // The "last at" instant below stays keyed to the clock labels alone; this
@@ -240,15 +243,15 @@ export function watchFacts(watch: SessionWatch, now: number, targetLabel?: strin
     .filter((part) => part !== "")
     .join(" · ");
   if (cadenceText !== "") {
-    segments.push(`Fires ${cadenceText}`);
+    segments.push(`${ended ? "Schedule:" : "Fires"} ${cadenceText}`);
   }
   if (watch.watch.wildcardEvents === true || (watch.watch.events?.length ?? 0) > 0) {
-    const waiting = `Waiting on ${eventLabel(watch)}`;
+    const waiting = `${ended ? "Watched" : "Waiting on"} ${eventLabel(watch)}`;
     const detail = eventCadenceDetail(watch);
     segments.push(detail === "" ? waiting : `${waiting} ${detail}`);
   }
   if (watch.state !== "armed") {
-    segments.push(watchStateLabel(watch));
+    if (!underSummary) segments.push(watchStateLabel(watch));
   } else {
     const age = armedAgeLabel(watch, now);
     // An unparseable created_at leaves no age to show, but the sentence still
@@ -256,7 +259,7 @@ export function watchFacts(watch: SessionWatch, now: number, targetLabel?: strin
     segments.push(age === undefined ? watchStateLabel(watch) : `armed ${age} ago`);
   }
   if (watch.watch.deliveries > 0) {
-    segments.push(deliveryCountLabel(watch.watch.deliveries));
+    if (!underSummary) segments.push(deliveryCountLabel(watch.watch.deliveries));
     // Only a watch with a clock cadence has a drawable timeline, so only it
     // reports the newest instant that timeline plots.
     if (clockCadence !== "") {
@@ -264,7 +267,7 @@ export function watchFacts(watch: SessionWatch, now: number, targetLabel?: strin
       if (last !== undefined) segments.push(`last at ${last}`);
     }
   } else {
-    segments.push("no deliveries yet");
+    segments.push(ended ? "No deliveries" : "no deliveries yet");
   }
   return segments.join(" · ");
 }

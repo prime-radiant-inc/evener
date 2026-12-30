@@ -691,3 +691,49 @@ test("a pathless pending file renders a non-interactive marker, not a button", (
   expect(marker.textContent).toContain(formatBytes(512));
   expect(screen.queryByTestId("file-attachment-button")).toBeNull();
 });
+
+test("free text keeps its line break and note in the receipt", () => {
+  const text = '[answers]\n1. [Timing] → free text: "Before\\nmidnight" — note: "Verify"';
+  render(<UserMessageView item={item({ text })} />);
+  expect(Array.from(screen.getByTestId("user-bubble").querySelectorAll("dd"), (node) => node.textContent)).toEqual([
+    "Before\nmidnight",
+    "Note · Verify",
+  ]);
+});
+
+test("answer receipts pair each choice with its question and preserve notes", () => {
+  const text = '[answers]\n1. [Timing] → "Keep the cutoff" — note: "Verify midnight"\n2. [Delivery] → "Review"';
+  render(<UserMessageView item={item({ text })} />);
+  const receipt = screen.getByTestId("user-bubble").querySelector("dl");
+  expect(Array.from(receipt?.querySelectorAll("dt,dd") ?? [], (node) => node.textContent)).toEqual([
+    "Timing",
+    "Keep the cutoff",
+    "Note · Verify midnight",
+    "Delivery",
+    "Review",
+  ]);
+});
+
+test("answer receipts distinguish a single label containing commas or quotes from separate choices", () => {
+  const text = String.raw`[answers]
+1. [Single] → "Build, test"
+2. [Multiple] → "Build", "test"
+3. [Literal list] → "\"Build\", \"test\""
+4. [Quoted label] → "Build, \"test\"", "verify" — note: "Say \"hi\""`;
+  render(<UserMessageView item={item({ text })} />);
+  expect(Array.from(screen.getByTestId("user-bubble").querySelectorAll("dd"), (node) => node.textContent)).toEqual([
+    '"Build, test"',
+    "Build, test",
+    String.raw`"\"Build\", \"test\""`,
+    String.raw`"Build, \"test\"", verify`,
+    'Note · Say "hi"',
+  ]);
+});
+
+test("an answer followed by commentary keeps the whole message in the transcript", () => {
+  const text = '[answers]\n1. [Timing] → "Keep"\nCheck this with the owner.';
+  render(<UserMessageView item={item({ text })} />);
+  const body = screen.getByTestId("user-bubble");
+  expect(body.querySelector("dl")).toBeNull();
+  expect(body.textContent).toContain("Check this with the owner.");
+});

@@ -209,7 +209,7 @@ func headlessSteeringInputs(snapshot *mutationstore.Snapshot, askPending bool) [
 			Source:               origin.Source(),
 			SteeringKind:         origin.SteeringKind(),
 			ConversationInputIDs: slices.Clone(snapshot.Journal[id].ConversationInputIDs),
-			Provenance:           peerMessageProvenance(snapshot.Journal[id]),
+			Provenance:           admission.PeerMessageProvenance(snapshot.Journal[id]),
 		})
 	}
 	for _, entry := range snapshot.DaemonSteering {

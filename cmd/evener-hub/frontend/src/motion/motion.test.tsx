@@ -47,6 +47,19 @@ describe("spatialTransition", () => {
     expect(spatialTransition().duration).toBeCloseTo(0.24);
   });
 
+  test("honors minified seconds and reduced motion", () => {
+    const style = document.documentElement.style;
+    try {
+      style.setProperty("--motion-duration-spatial", ".21s");
+      style.setProperty("--motion-duration-spatial-exit", "0s");
+      expect(spatialTransition().duration).toBe(0.21);
+      expect(spatialExitTransition().duration).toBe(0);
+    } finally {
+      style.removeProperty("--motion-duration-spatial");
+      style.removeProperty("--motion-duration-spatial-exit");
+    }
+  });
+
   test("uses the standard easing", () => {
     expect(spatialTransition().ease).toBe("easeOut");
   });

@@ -425,7 +425,18 @@ describe("signal gutter", () => {
     expect(screen.queryByTestId("rail-row-signal")).toBeNull();
   });
 
-  test("a three-line row keeps its signal when it has no age, project, or host metadata", () => {
+  test("live rows move project metadata into the third line when selected", () => {
+    const node = sessionRailNode(apiNode({ state: "active", project: "ledger" }), { live: "working" });
+    const row = <RailRow node={node} info={info()} actions={actions()} />;
+    const view = render(<RailFlatContext.Provider value={false}>{row}</RailFlatContext.Provider>);
+    expect(screen.getByTestId("rail-row-status").textContent).toContain("ledger");
+    view.rerender(<RailFlatContext.Provider value={true}>{row}</RailFlatContext.Provider>);
+    expect(screen.getByTestId("rail-row-status").textContent).not.toContain("ledger");
+    expect(screen.getByTestId("rail-row-title").textContent).toContain("ledger");
+    expect(within(screen.getByTestId("rail-row-status")).getByTestId("rail-row-signal")).toBeTruthy();
+  });
+
+  test("a live row keeps the spinner beside its status when it has no age, project, or host metadata", () => {
     const node = sessionRailNode(apiNode({ state: "active", project: "", updated_at: undefined }), {
       live: "working",
     });
@@ -1219,7 +1230,10 @@ describe("session context card rail fields", () => {
     const sessionRegion = within(panel).getByRole("region", { name: "Session" });
     expect(within(sessionRegion).getByTestId("session-details-id").textContent).toBe(session.session_id);
     const started = within(panel).getByTestId("session-details-created");
-    expect(started.textContent).toBe(new Date(createdAt).toLocaleString());
+    const time = started.querySelector("time");
+    expect(time?.dateTime).toBe(createdAt);
+    expect(time?.title).toBe(new Date(createdAt).toLocaleString());
+    expect(time?.textContent?.trim()).toBeTruthy();
     expect(started.closest("section")).not.toBe(sessionRegion);
   });
 });
@@ -1492,9 +1506,9 @@ describe("session context card hydration", () => {
     expect(within(offlinePanel).getByTestId("rail-context-tasks").textContent).toBe("1 / 3");
     expect(within(offlinePanel).queryByTestId("session-details-goal")).toBeNull();
     expect(within(offlinePanel).getByTestId("session-details-branch").textContent).toBe("branch-on-rail");
-    const unavailable = within(offlinePanel).getByTestId("session-details-repo").textContent;
-    expect(unavailable?.trim()).toBeTruthy();
-    expect(unavailable).not.toBe("rail-project");
+    // The project is known, but the repository cannot be inferred from it.
+    expect(within(offlinePanel).getByText("rail-project")).toBeTruthy();
+    expect(within(offlinePanel).queryByTestId("session-details-repo")).toBeNull();
     cleanup();
 
     seedSources([
@@ -1561,7 +1575,7 @@ describe("session context card hydration", () => {
 
       const panel = hoverForTooltip(screen.getByText("Fix flaky test"));
       expect(within(panel).getByTestId("session-details-branch").textContent).toBe("on-rail");
-      expect(within(panel).getByTestId("session-details-repo").textContent?.trim()).toBeTruthy();
+      expect(within(panel).queryByTestId("session-details-repo")).toBeNull();
       expect(client.calls).toHaveLength(0);
     },
   );
@@ -2325,10 +2339,7 @@ describe("session row", () => {
     expect(screen.getByRole("menuitem", { name: "Overview" })).toBeTruthy();
   });
 
-  test("a pure focus move refreshes the Activity check (the ✓ names the session the sidebar shows)", async () => {
-    // The sidebar's scope follows workspace focus. Subscribing to the sidebar
-    // store alone leaves the ✓ on the session the sidebar showed BEFORE the
-    // focus move - and clicking it re-scopes where a close was implied.
+  test("the Overview check follows the sidebar owner across pane focus changes", async () => {
     workspaceStore.getState().openPane("session", { ref: "local:a" });
     activitySidebarStore.getState().openWith();
     renderRow();
@@ -2337,7 +2348,10 @@ describe("session row", () => {
     act(() => {
       workspaceStore.getState().openPane("session", { ref: "local:other" });
     });
-    // The row re-rendered on the focus change: the item is plain again.
+    expect(screen.getByRole("menuitem", { name: "Overview ✓" })).toBeTruthy();
+    act(() => {
+      activitySidebarStore.getState().openFor("local:other");
+    });
     expect(await screen.findByRole("menuitem", { name: "Overview" })).toBeTruthy();
   });
 
@@ -3551,7 +3565,7 @@ describe("band row counts", () => {
     expect(rowInfo.toggle).toHaveBeenCalledTimes(1);
   });
 
-  test("a desktop Live row uses the three-line reading target: title, status, then age and project", () => {
+  test("a Live row keeps the host before the age and the project beside the question", () => {
     const rowInfo = info();
     const node = sessionRailNode(
       apiNode({
@@ -3571,15 +3585,17 @@ describe("band row counts", () => {
     expect(within(title).getByTestId("rail-row-time").textContent).toBe("1m");
     expect(within(title).getByText("prime-radiant")).toBeTruthy();
     expect(within(title).getByTestId("rail-row-why-host").textContent).toBe("Build box");
+    expect(within(screen.getByTestId("rail-row-status")).getByText("prime-radiant")).toBeTruthy();
+    expect(within(screen.getByTestId("rail-row-status")).getByTestId("rail-row-signal")).toBe(signal);
     const signalLabel = within(signal).getByRole("img").getAttribute("aria-label");
-    expect(accessibleName(title)).toBe(
-      `Fix flaky test, ${why.textContent}, ${signalLabel}, ${age.textContent} · prime-radiant, Build box`,
+    expect(accessibleName(title).replace(/\s*·\s*/, " · ")).toBe(
+      `Fix flaky test, ${signalLabel}, prime-radiant · ${why.textContent}, Build box, ${age.textContent}`,
     );
     fireEvent.click(row?.firstElementChild as HTMLElement);
     expect(rowInfo.activate).toHaveBeenCalledTimes(1);
   });
 
-  test("an idle Live row shows its project in the three-line metadata", () => {
+  test("an idle Live row shows its project beside the status", () => {
     const node = sessionRailNode(
       apiNode({ state: "idle", project: "evener", updated_at: new Date(Date.now() - 2 * 60_000).toISOString() }),
       { live: "idle" },

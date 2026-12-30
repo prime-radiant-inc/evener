@@ -2,13 +2,13 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -141,9 +141,7 @@ func TestClientMutation_BudgetSerializesDirectTurnAgainstQueuedFinalSlot(t *test
 func TestClientMutation_CancelPublicPathReleasesDurableReservation(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
-	if err := sess.Enqueue(context.Background(), "cancel me"); err != nil {
-		t.Fatalf("Enqueue: %v", err)
-	}
+	enqueueTexts(t, sess, "cancel me")
 	id := sess.QueueIDs()[0]
 
 	removed, images, err := sess.CancelQueued(context.Background(), 0, id)
@@ -165,12 +163,7 @@ func TestClientMutation_CancelPublicPathReleasesDurableReservation(t *testing.T)
 func TestClientMutation_DrainPublicPathReleasesDurableReservations(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
-	if err := sess.Enqueue(context.Background(), "alpha"); err != nil {
-		t.Fatalf("Enqueue alpha: %v", err)
-	}
-	if err := sess.Enqueue(context.Background(), "bravo"); err != nil {
-		t.Fatalf("Enqueue bravo: %v", err)
-	}
+	enqueueTexts(t, sess, "alpha", "bravo")
 	markProcessing(sess)
 
 	if err := sess.DrainAsSteer(context.Background()); err != nil {
@@ -191,9 +184,7 @@ func TestClientMutation_DrainPublicPathReleasesDurableReservations(t *testing.T)
 func TestClientMutation_PromotePublicPathReleasesDurableReservation(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
-	if err := sess.Enqueue(context.Background(), "promote me"); err != nil {
-		t.Fatalf("Enqueue: %v", err)
-	}
+	enqueueTexts(t, sess, "promote me")
 	id := sess.QueueIDs()[0]
 	markProcessing(sess)
 
@@ -214,17 +205,27 @@ func TestClientMutation_PromotePublicPathReleasesDurableReservation(t *testing.T
 
 func newIdleStartSession(t *testing.T) *Session {
 	t.Helper()
-	dir := t.TempDir()
-	s := newSkillSelectionDiskSession(t, dir, &agenttest.ScriptedAdapter{Provider: "anthropic"})
+	s := newSkillSelectionDiskSession(t, t.TempDir(), &agenttest.ScriptedAdapter{Provider: "anthropic"})
+	t.Cleanup(s.Close)
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)
 	}
 	return s
 }
 
+func newIdleStartSessionWithEscalation(t *testing.T) *Session {
+	t.Helper()
+	s := newIdleStartSession(t)
+	s.mu.Lock()
+	s.pendingEscalations = map[string]*escalationWaiter{"esc-1": {ch: make(chan sandbox.EscalationDecision, 1)}}
+	s.syncIdleBlockedLocked()
+	s.mu.Unlock()
+	return s
+}
+
 func requireIdleStartBusy(t *testing.T, err error) appwire.ErrorData {
 	t.Helper()
-	wire := requireWireCode(t, err, appwire.CodeConflict)
+	wire := assertClientMutationConflict(t, err)
 	data, ok := appwire.ErrorDataOf(wire.Data)
 	if !ok || data.EvenerErrorInfo != appwire.ErrorTargetBusy {
 		t.Fatalf("wire.Data = %#v, want EvenerErrorInfo == %q", wire.Data, appwire.ErrorTargetBusy)
@@ -269,12 +270,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 	t.Run("rejects when interrupt fence is pending", func(t *testing.T) {
 		t.Parallel()
 		s := newIdleStartSession(t)
-		if err := s.clientMutations.Mutate(func(snap *mutationstore.Snapshot) error {
-			snap.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "stop-1"}
-			return nil
-		}); err != nil {
-			t.Fatalf("mutate: %v", err)
-		}
+		armTestInterruptFence(t, s, "stop-1")
 		_, err := s.AcceptClientMutationStart(idleStartParams("mut-fence"))
 		requireIdleStartBusy(t, err)
 	})
@@ -331,11 +327,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 
 	t.Run("rejects pending escalation", func(t *testing.T) {
 		t.Parallel()
-		s := newIdleStartSession(t)
-		s.mu.Lock()
-		s.pendingEscalations = map[string]*escalationWaiter{"esc-1": {}}
-		s.syncIdleBlockedLocked()
-		s.mu.Unlock()
+		s := newIdleStartSessionWithEscalation(t)
 		_, err := s.AcceptClientMutationStart(idleStartParams("mut-esc"))
 		requireIdleStartBusy(t, err)
 	})
@@ -412,16 +404,13 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 			t.Fatalf("mutate: %v", err)
 		}
 		_, err := s.AcceptClientMutationStart(idleStartParams("mut-budget"))
-		var wire appwire.WireError
-		if !errors.As(err, &wire) {
-			t.Fatalf("err = %v, want WireError", err)
-		}
+		wire := assertClientMutationConflict(t, err)
 		data, ok := appwire.ErrorDataOf(wire.Data)
 		if !ok || data.EvenerErrorInfo != appwire.ErrorConflict {
 			t.Fatalf("wire.Data = %#v, want EvenerErrorInfo == %q", wire.Data, appwire.ErrorConflict)
 		}
-		if wire.Code != appwire.CodeConflict || data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
-			t.Fatalf("wire.Code = %d outcome = %q, want conflict + not accepted", wire.Code, data.MutationOutcome)
+		if data.MutationOutcome != appwire.MutationOutcomeNotAccepted {
+			t.Fatalf("outcome = %q, want not accepted", data.MutationOutcome)
 		}
 		if data.Cause != appwire.JournaledRejectionCause {
 			t.Fatalf("Cause = %q, want %q", data.Cause, appwire.JournaledRejectionCause)
@@ -449,19 +438,9 @@ func TestAcceptClientMutationStart_RequireIdleRefusalsAreNotJournaled(t *testing
 	t.Run("interrupt fence retries after clear", func(t *testing.T) {
 		t.Parallel()
 		s := newIdleStartSession(t)
-		if err := s.clientMutations.Mutate(func(snap *mutationstore.Snapshot) error {
-			snap.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "stop-1"}
-			return nil
-		}); err != nil {
-			t.Fatalf("mutate fence: %v", err)
-		}
+		armTestInterruptFence(t, s, "stop-1")
 		assertBusyAndNotJournaled(t, s, "mut-fence-retry")
-		if err := s.clientMutations.Mutate(func(snap *mutationstore.Snapshot) error {
-			snap.InterruptFence = nil
-			return nil
-		}); err != nil {
-			t.Fatalf("clear fence: %v", err)
-		}
+		disarmTestInterruptFence(t, s)
 		res, err := s.AcceptClientMutationStart(idleStartParams("mut-fence-retry"))
 		if err != nil || res.Turn.ID == "" {
 			t.Fatalf("retry after fence clear = (%+v, %v), want accepted turn", res, err)
@@ -470,11 +449,7 @@ func TestAcceptClientMutationStart_RequireIdleRefusalsAreNotJournaled(t *testing
 
 	t.Run("idle blocked escalation retries after clear", func(t *testing.T) {
 		t.Parallel()
-		s := newIdleStartSession(t)
-		s.mu.Lock()
-		s.pendingEscalations = map[string]*escalationWaiter{"esc-1": {}}
-		s.syncIdleBlockedLocked()
-		s.mu.Unlock()
+		s := newIdleStartSessionWithEscalation(t)
 		assertBusyAndNotJournaled(t, s, "mut-escalation-retry")
 		s.mu.Lock()
 		s.pendingEscalations = nil
@@ -489,19 +464,9 @@ func TestAcceptClientMutationStart_RequireIdleRefusalsAreNotJournaled(t *testing
 	t.Run("active turn retries after idle", func(t *testing.T) {
 		t.Parallel()
 		s := newIdleStartSession(t)
-		if err := s.clientMutations.Mutate(func(snap *mutationstore.Snapshot) error {
-			snap.ActiveTurnID = "turn-live"
-			return nil
-		}); err != nil {
-			t.Fatalf("set active turn: %v", err)
-		}
+		setTestClientMutationActiveTurn(t, s, "turn-live")
 		assertBusyAndNotJournaled(t, s, "mut-active-retry")
-		if err := s.clientMutations.Mutate(func(snap *mutationstore.Snapshot) error {
-			snap.ActiveTurnID = ""
-			return nil
-		}); err != nil {
-			t.Fatalf("clear active turn: %v", err)
-		}
+		setTestClientMutationActiveTurn(t, s, "")
 		res, err := s.AcceptClientMutationStart(idleStartParams("mut-active-retry"))
 		if err != nil || res.Turn.ID == "" {
 			t.Fatalf("retry after turn idle = (%+v, %v), want accepted turn", res, err)

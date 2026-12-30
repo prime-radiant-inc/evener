@@ -110,3 +110,54 @@
   border: none;
   border-top: 1px solid var(--edge);
 }
+
+.groupHeaderName {
+  flex: 0 1 auto;
+  overflow-wrap: anywhere;
+}
+@container settingsContent (max-width: 599px) {
+  .filterRow {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+  }
+  .filterRow button {
+    align-self: flex-start;
+    color: var(--accent-ink);
+  }
+  .groupHeaderLine {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+  }
+  .groupHeaderLine button {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  .groupHeaderSource {
+    grid-column: 1 / -1;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    margin: 0;
+    text-align: left;
+  }
+  .groupHeaderName {
+    font-size: var(--font-size-activity);
+    color: var(--ink-hi);
+    overflow-wrap: anywhere;
+  }
+  .groupHeaderLine [data-variant] {
+    grid-row: 2;
+    justify-self: start;
+  }
+}
+
+.filterRow button {
+  flex: none;
+  white-space: nowrap;
+  color: var(--accent-ink);
+}
+.groupHeaderName {
+  font-size: var(--font-size-activity);
+  color: var(--ink-hi);
+}

@@ -812,7 +812,14 @@ test("an expanded tool run keeps the reading call in place when an older page pr
   const mounted = await mountReadingBodyTracked({
     geometry,
     turns: [turnWithItems(["b", "c", "d"], (id) => toolItem(id, "read_file"))],
-    config: makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }),
+    config: makeTranscriptDisplayConfig({
+      kind: "custom",
+      toolIntent: true,
+      toolCalls: true,
+      reasoning: false,
+      expandByDefault: false,
+      thinkingOpenByDefault: false,
+    }),
     disclosureScope: "run-prepend",
     viewId: "run-prepend",
   });
@@ -860,7 +867,14 @@ test("an expanded tool run keeps the reading call when the prepend also inserts 
   const mounted = await mountReadingBodyTracked({
     geometry,
     turns: [turnWithItems(["b", "c", "d"], (id) => toolItem(id, "read_file"))],
-    config: makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }),
+    config: makeTranscriptDisplayConfig({
+      kind: "custom",
+      toolIntent: true,
+      toolCalls: true,
+      reasoning: false,
+      expandByDefault: false,
+      thinkingOpenByDefault: false,
+    }),
     disclosureScope: "run-prepend-shift",
     viewId: "run-prepend-shift",
   });
@@ -2427,17 +2441,17 @@ test.each([
     // Switching display levels publishes through the real view transition,
     // which holds the pre-switch reading point while the closed alias rows
     // measure at the old width, then resolves it on the width reflow.
-    let intentOpenAfterClick: boolean | undefined;
+    let openAfterClick: boolean | undefined;
     transitionTranscriptViews(() => {
       mounted.rerender({ config: makeTranscriptDisplayConfig({ kind: "preset", level }) });
-      if (level === "intent") {
+      {
         const summary = port.querySelector('details[data-testid="intent-group"] > summary');
         if (!summary) throw new Error("Intent alias has no real summary");
         fireEvent.click(summary);
-        intentOpenAfterClick = summary.parentElement?.hasAttribute("open");
+        openAfterClick = summary.parentElement?.hasAttribute("open");
       }
     }, `Transcript display ${level}`);
-    if (level === "intent") expect(intentOpenAfterClick).toBe(false);
+    expect(openAfterClick).toBe(false);
     // The mode switch mounts its new rows first: their observer registrations
     // attach in a microtask, which a browser finishes before it delivers the
     // next observation. Flush that before the reflow arrives.
@@ -2460,16 +2474,14 @@ test.each([
       await act(async () => mounted.notify());
     }
     await waitFor(() => expect(port.scrollTop).toBe(0));
-    const closed = port.querySelector<HTMLDetailsElement>(
-      `details[data-testid="${level === "tools" ? "tool-run" : "intent-group"}"]`,
-    );
+    const closed = port.querySelector<HTMLDetailsElement>('details[data-testid="intent-group"]');
     expect(closed?.open).toBe(false);
     expect(closed?.querySelector("summary")?.getBoundingClientRect().top).toBe(0);
     expect(closed?.querySelector("summary")?.getBoundingClientRect().height).toBe(40);
     expect(document.activeElement).toBe(outside);
     // The restore completes on its landing's scroll event, a frame after it lands.
     await waitFor(() =>
-      expect(captureTranscriptView("alias-reflow")?.anchorId).toBe(level === "tools" ? "run:a" : "intent:a"),
+      expect(captureTranscriptView("alias-reflow")?.anchorId).toBe(level === "tools" ? "a" : "intent:a"),
     );
   },
 );
@@ -2504,7 +2516,14 @@ test.each([
         },
         readingRow("tail"),
       ],
-      config: makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }),
+      config: makeTranscriptDisplayConfig({
+        kind: "custom",
+        toolIntent: true,
+        toolCalls: true,
+        reasoning: false,
+        expandByDefault: false,
+        thinkingOpenByDefault: false,
+      }),
       disclosureScope: "summary-change",
       viewId: "summary-change",
     });
@@ -2574,7 +2593,7 @@ test("a display change that keeps an expanded run open clears the restore", asyn
   });
   await act(async () => mounted.notify(() => false));
   expect(captureTranscriptView("open-change")).toMatchObject({ anchorId: "run:a", anchorOffset: -900 });
-  setDisclosureOpen(scopedDisclosureId("open-change", "run:a"), true);
+
   // Publish and arm the restore in one React update, before the new layout commits.
   await act(async () => {
     transitionTranscriptViews(() => {
@@ -2582,20 +2601,20 @@ test("a display change that keeps an expanded run open clears the restore", asyn
     }, "Transcript display tools");
   });
   await act(async () => mounted.notify());
-  expect(port.querySelector<HTMLDetailsElement>('[data-view-anchor-id="run:a"] > details')?.open).toBe(true);
+  expect(port.querySelector<HTMLDetailsElement>('details[data-testid="intent-group"]')?.open).toBe(true);
   expect(port.scrollTop).toBe(900);
   await act(async () => {
     port.scrollTop = 1200;
     fireEvent.scroll(port);
   });
-  expect(captureTranscriptView("open-change")).toMatchObject({ anchorId: "run:a", anchorOffset: -1200 });
+  expect(captureTranscriptView("open-change")).toMatchObject({ anchorId: "a", anchorOffset: -1200 });
 });
 
 test.each(["tools", "chat"] as const)("display store reveals the %s summary before reflow", async (level) => {
   resetTranscriptDisplayStoreForTests();
   const full = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
   const target = makeTranscriptDisplayConfig({ kind: "preset", level });
-  const anchorId = level === "tools" ? "run:a" : "intent:a";
+  const anchorId = level === "tools" ? "a" : "intent:a";
   transcriptDisplayStore.getState().setLocal("desktop", full);
   function useDisplayConfig() {
     return useStore(transcriptDisplayStore, (state) => state.local.desktop ?? full);
@@ -2633,6 +2652,7 @@ test.each(["tools", "chat"] as const)("display store reveals the %s summary befo
     });
     expect(captureTranscriptView("store-reflow")).toMatchObject({ anchorId: "run:a", anchorOffset: -900 });
     await act(async () => {
+      if (level === "tools") setDisclosureOpen(scopedDisclosureId("store-reflow", "intent-group:a"), false);
       transcriptDisplayStore.getState().setLocal("desktop", target);
     });
     geometry.rowHeights = [80, 2000, 100];

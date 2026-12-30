@@ -14,9 +14,11 @@ func TestPrimaryGroupSequence(t *testing.T) {
 	chain := []string{"second"}
 	missing := llm.ErrorFromHTTPStatus("openai", 404, "previous_response resp_anchor not found", nil, nil)
 	delta := continuationRecoveryRequest()
-	noImage := func() bool { return false }
-	rejected := GroupResult{Err: missing, ToolImageRejected: noImage}
-	denial := GroupResult{Err: denied, ToolImageRejected: noImage}
+	delta.Messages = append(delta.Messages, toolImageMessage())
+	rejected := GroupResult{Err: missing, Request: &delta}
+	denial := GroupResult{Err: denied, Request: &delta}
+	tooLarge := llm.ErrorFromHTTPStatus("openai", 413, "previous_response resp_anchor not found", nil, nil)
+	unsupported := llm.ErrorFromHTTPStatus("openai", 400, "image input unsupported", nil, nil)
 	for _, tc := range []struct {
 		name      string
 		result    GroupResult
@@ -24,17 +26,18 @@ func TestPrimaryGroupSequence(t *testing.T) {
 		fallbacks []string
 		want      GroupAction
 	}{
-		{"recover before fallback", GroupResult{Err: missing}, true, chain, RetryFullHistory},
-		{"recover without fallbacks", GroupResult{Err: missing}, true, nil, RetryFullHistory},
+		{"recover before fallback", rejected, true, chain, RetryFullHistory},
+		{"recover without fallbacks", rejected, true, nil, RetryFullHistory},
 		{"no empty retry", rejected, false, chain, TryFallback},
-		{"context before recovery", GroupResult{Err: missing, ProviderContextLength: true}, true, chain, FinishSequence},
-		{"primary image recovery", GroupResult{Err: denied, ToolImageRejected: func() bool { return true }}, true, chain, FinishSequence},
+		{"context before recovery", GroupResult{Err: tooLarge, Request: &delta}, true, chain, FinishSequence},
+		{"primary image recovery", GroupResult{Err: unsupported, Request: &delta}, true, chain, FinishSequence},
+		{"no primary image to recover", GroupResult{Err: unsupported, Request: &llm.Request{}}, false, chain, TryFallback},
 		{"retry failed permanently", denial, false, chain, TryFallback},
-		{"retry failed transiently", GroupResult{Err: busy, ToolImageRejected: noImage}, false, chain, FinishSequence},
+		{"retry failed transiently", GroupResult{Err: busy, Request: &delta}, false, chain, FinishSequence},
 		{"no fallback", denial, false, nil, FinishSequence},
 		{"answered", GroupResult{}, true, chain, FinishSequence},
 	} {
-		if got := tc.result.AfterPrimary(&delta, tc.history, tc.fallbacks, llm.DefaultRetryPolicy()); got != tc.want {
+		if got := tc.result.AfterPrimary(tc.history, tc.fallbacks, llm.DefaultRetryPolicy()); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
 		}
 	}
@@ -43,17 +46,20 @@ func TestPrimaryGroupSequence(t *testing.T) {
 func TestFallbackGroupSequence(t *testing.T) {
 	t.Parallel()
 	busy := llm.ErrorFromHTTPStatus("openai", 503, "busy", nil, nil)
-	noImage := func() bool { return false }
+	req := llm.Request{Messages: []llm.Message{toolImageMessage()}}
+	tooLarge := llm.ErrorFromHTTPStatus("openai", 413, "payload too large", nil, nil)
+	capErr := llm.ErrorFromHTTPStatus("openai", 400, "too many images", nil, nil)
 	for _, tc := range []struct {
 		name   string
 		result GroupResult
 		want   GroupAction
 	}{
 		{"answered", GroupResult{}, UseFallback},
-		{"compact on the fallback", GroupResult{Err: busy, ProviderContextLength: true}, UseFallback},
-		{"recover images on the fallback", GroupResult{Err: busy, ToolImageRejected: func() bool { return true }}, UseFallback},
-		{"halt on unhealthy", GroupResult{Err: &llm.ProviderUnhealthyError{LastErr: busy}, ToolImageRejected: noImage}, FinishSequence},
-		{"keep walking after transient failure", GroupResult{Err: busy, ToolImageRejected: noImage}, TryFallback},
+		{"compact on the fallback", GroupResult{Err: tooLarge, Request: &req}, UseFallback},
+		{"recover images on the fallback", GroupResult{Err: capErr, Request: &req}, UseFallback},
+		{"no fallback image to recover", GroupResult{Err: capErr, Request: &llm.Request{}}, TryFallback},
+		{"halt on unhealthy", GroupResult{Err: &llm.ProviderUnhealthyError{LastErr: busy}, Request: &req}, FinishSequence},
+		{"keep walking after transient failure", GroupResult{Err: busy, Request: &req}, TryFallback},
 	} {
 		if got := tc.result.AfterFallback(); got != tc.want {
 			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)

@@ -11,6 +11,7 @@ import { isLocalHost, normalizeHost } from "@evener/appwire-client";
 import { createSecureUUID } from "../stores/secureUUID";
 import type { PaneTypeId } from "./paneRegistry";
 
+export const OVERVIEW_HISTORY_KEY = "__evenerOverview";
 const ROUTE_ENTRY_KEY = "__evenerRouteEntry";
 // A history entry can also be owned by an attention hop (see attentionHistory):
 // its own reader/placement pair outranks ordinary route placement while the
@@ -182,7 +183,7 @@ type RouteHistoryObserver = (
   nextState: unknown,
   previousURL: string,
   nextURL: string,
-  transition: "push" | "replace",
+  transition: "push" | "replace" | "overlay",
 ) => void;
 const routeHistoryObservers = new Set<RouteHistoryObserver>();
 // True while navigate() is dispatching its own popstate. The placement effect
@@ -193,6 +194,15 @@ let appDrivenDispatch = false;
 
 export function isAppDrivenNavigation(): boolean {
   return appDrivenDispatch;
+}
+
+/** Same-URL overlays discard browser Forward without adding a session. */
+export function pushReaderOverlay(marker: string): void {
+  const previous = window.history.state;
+  const next = { ...previous, [OVERVIEW_HISTORY_KEY]: marker };
+  const url = window.location.pathname + window.location.search + window.location.hash;
+  window.history.pushState(next, "");
+  for (const observer of routeHistoryObservers) observer(previous, next, url, url, "overlay");
 }
 
 /** Observe accepted app history changes without becoming a second navigation authority. */
@@ -257,6 +267,44 @@ function withSettingsHost(target: string): string {
   return `${path}?${params.toString()}${hash}`;
 }
 
+// The address bar can name the main reader while a peer has focus.
+// AppShell supplies the reader without making URL helpers import the workspace.
+let settingsSession: (() => string | null) | undefined;
+export function setSettingsSessionReader(read: () => string | null) {
+  settingsSession = read;
+}
+function settingsOpener(current: string) {
+  const ref = settingsSession?.();
+  const route = urlToPane(splitURL(current).path);
+  if (ref && !(route?.type === "session" && refParam(route.params) === ref)) return paneToURL("session", { ref });
+  return returnableRoute(current);
+}
+
+// Bind the opener to this settings visit, including section switches and
+// host changes. A directly opened settings URL has no return destination.
+function returnableRoute(value: unknown): string | null {
+  if (typeof value !== "string" || !value.startsWith("/") || value.startsWith("//")) return null;
+  try {
+    const route = urlToPane(splitURL(value).path);
+    return route && route.type !== "settings" && route.type !== "welcome" ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+// Jobs share the owner URL. Return through the actual entry, including
+// after visiting multiple Settings sections.
+export function backToSettingsJob(): boolean {
+  const depth = window.history.state?.__evenerSettingsJobDepth;
+  if (!Number.isSafeInteger(depth) || depth <= 0 || depth >= window.history.length) return false;
+  window.history.go(-depth);
+  return true;
+}
+
+export function settingsReturnURL(): string | null {
+  return returnableRoute(window.history.state?.__evenerSettingsReturn);
+}
+
 // navigate pushes or replaces a pathname in browser history and notifies same-tab
 // listeners without a full reload. pushState alone does not fire popstate
 // (only real back/forward navigation does), so this dispatches one itself -
@@ -292,17 +340,35 @@ export function navigate(
   const leavesAttention = sameURL && options.ordinary === true && attentionBound(window.history.state);
   if (sameURL && !options.attentionEntry && !leavesAttention) return;
   const priorState = window.history.state && typeof window.history.state === "object" ? window.history.state : {};
+  // A job inherits the sheet's history slot, but is a reader of its own.
+  // Neither kind of marker belongs to the next attention destination.
+  const { [OVERVIEW_HISTORY_KEY]: marker, ...readerState } = priorState;
+  const replacesSheet = !!marker && !(typeof marker === "string" && marker.startsWith("job:"));
+  const settingsReturn = isSettingsPath(splitURL(target).path)
+    ? isSettingsPath(window.location.pathname)
+      ? settingsReturnURL()
+      : settingsOpener(current)
+    : null;
+  const replace = options.replace === true || leavesAttention || replacesSheet;
+  const depth = isSettingsPath(window.location.pathname)
+    ? priorState.__evenerSettingsJobDepth
+    : !replace && marker && priorState.__evenerJob?.marker === marker
+      ? 0
+      : undefined;
   const state = {
-    ...(options.attentionEntry ? { ...priorState, __evenerAttention: options.attentionEntry } : {}),
+    ...(settingsReturn && Number.isSafeInteger(depth) && { __evenerSettingsJobDepth: depth + (replace ? 0 : 1) }),
+    ...(settingsReturn && { __evenerSettingsReturn: settingsReturn }),
+    ...(options.attentionEntry ? { ...readerState, __evenerAttention: options.attentionEntry } : {}),
     // Guarded: an ordinary HTTP origin outside localhost is not a secure
     // context, and crypto.randomUUID() does not exist there.
     [ROUTE_ENTRY_KEY]: createSecureUUID(),
   };
-  const replace = options.replace === true || leavesAttention;
   if (replace) window.history.replaceState(state, "", target);
   else window.history.pushState(state, "", target);
   for (const observer of routeHistoryObservers) {
-    observer(priorState, state, current, target, replace ? "replace" : "push");
+    // Overview pushed a same-URL entry outside the router. Replacing that
+    // overlay adds a destination above the reader in our tracked history.
+    observer(priorState, state, current, target, replace && !replacesSheet ? "replace" : "push");
   }
   // Mirror the settings selection onto the route the app just chose, before any
   // listener runs: an app-built navigation drops a remote selection it leaves

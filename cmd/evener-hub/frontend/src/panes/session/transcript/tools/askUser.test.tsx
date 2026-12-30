@@ -231,11 +231,12 @@ test("body resolves a file:// report link in the question into a document reques
   ]);
 });
 
-test("body notes the answer happens in the composer (this wave is read-only)", () => {
+test("question history stays read-only without directing users to the composer", () => {
   const d = toolRendererFor("ask_user");
   const Body = d.body!;
   render(<Body item={item({ toolName: "ask_user", argumentsJSON: askUserArgs(ONE_ASK_QUESTION) })} live={false} />);
-  expect(screen.getByTestId("ask-user-answer-hint")).toBeTruthy();
+  expect(screen.queryByText(/answer in the composer/i)).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
 });
 
 test("body shows a multi_select note when the question allows multiple answers", () => {

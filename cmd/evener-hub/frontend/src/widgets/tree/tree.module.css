@@ -57,7 +57,7 @@
   padding-left: var(--space-2);
   /* The nested-level guide rail: one hairline per level, just inside the
    * level's own indentation, compounding as groups nest. */
-  border-left: 1px solid var(--edge);
+  border-left: var(--tree-guide-width, 1px) solid var(--edge);
 }
 
 .flatTree {

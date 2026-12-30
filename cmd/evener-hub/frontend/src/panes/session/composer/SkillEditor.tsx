@@ -5,6 +5,7 @@ import {
   isFileMentionSuffixBoundary,
   isValidFileMentionBoundary,
   markerText,
+  type TextSplice,
   validMarkerRanges,
 } from "@evener/appwire-client";
 import { baseKeymap, deleteSelection } from "prosemirror-commands";
@@ -71,7 +72,7 @@ export interface SkillEditorProps {
   onChange(
     value: SkillEditorValue,
     cursor: number,
-    meta?: { isPaste?: boolean; replacedRange?: { start: number; end: number } },
+    meta?: { isPaste?: boolean; replacedRange?: { start: number; end: number }; splice?: TextSplice },
   ): void;
   onSelectionChange?: (cursor: number) => void;
   onKeyDown?: HTMLAttributes<HTMLDivElement>["onKeyDown"];
@@ -581,6 +582,7 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
 
   useLayoutEffect(() => {
     if (!host.current) return;
+    let revealFrame: number | undefined;
     const view = new EditorView(
       { mount: host.current },
       {
@@ -590,21 +592,55 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
           view.updateState(next);
           view.dom.dataset.empty = String(view.state.doc.content.size === 0);
           if (transaction.docChanged && !transaction.getMeta(externalSync)) {
-            let replacedRange: { start: number; end: number } | undefined;
-            if (transaction.mapping.maps.length === 1) {
-              transaction.mapping.maps[0]?.forEach((from, to) => {
-                if (from < to) {
-                  replacedRange = {
-                    start: documentPositionToTextOffset(transaction.before, from),
-                    end: documentPositionToTextOffset(transaction.before, to),
-                  };
-                }
+            const serialized = serializeSkillDocument(view.state.doc);
+            // An edit that unfolds the composer can move the caret below the
+            // editor after ProseMirror's first scroll. Reveal the tail locally
+            // after layout, leaving the transcript and manual selections alone.
+            if (next.selection.empty && next.selection.head === next.doc.content.size && revealFrame === undefined) {
+              revealFrame = requestAnimationFrame(() => {
+                revealFrame = undefined;
+                if (view.isDestroyed || !view.hasFocus() || view.composing) return;
+                const { selection, doc } = view.state;
+                if (
+                  selection.empty &&
+                  selection.head === doc.content.size &&
+                  view.dom.scrollHeight > view.dom.clientHeight
+                )
+                  view.dom.scrollTop = view.dom.scrollHeight;
               });
             }
+            let replacedRange: { start: number; end: number } | undefined;
+            let splice: TextSplice | undefined;
+            if (transaction.mapping.maps.length === 1) {
+              let changeStart: number | undefined;
+              let changeEnd: number | undefined;
+              let changeCount = 0;
+              transaction.mapping.maps[0]?.forEach((from, to) => {
+                const start = documentPositionToTextOffset(transaction.before, from);
+                const end = documentPositionToTextOffset(transaction.before, to);
+                changeStart ??= start;
+                changeEnd = end;
+                changeCount += 1;
+                if (from < to) replacedRange = { start, end };
+              });
+              if (
+                transaction.steps.length === 1 &&
+                changeCount === 1 &&
+                changeStart !== undefined &&
+                changeEnd !== undefined
+              ) {
+                const beforeText = serializeSkillDocument(transaction.before).text;
+                splice = {
+                  start: changeStart,
+                  end: changeEnd,
+                  insertedLength: serialized.text.length - beforeText.length + (changeEnd - changeStart),
+                };
+              }
+            }
             latest.current.onChange(
-              serializeSkillDocument(view.state.doc),
+              serialized,
               documentPositionToTextOffset(view.state.doc, view.state.selection.head),
-              { isPaste: Boolean(transaction.getMeta("paste")), replacedRange },
+              { isPaste: Boolean(transaction.getMeta("paste")), replacedRange, splice },
             );
           } else if (transaction.selectionSet && !transaction.docChanged && !transaction.getMeta(externalSync)) {
             latest.current.onSelectionChange?.(documentPositionToTextOffset(view.state.doc, view.state.selection.head));
@@ -647,6 +683,7 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
     viewRef.current = view;
     return () => {
       viewRef.current = null;
+      if (revealFrame !== undefined) cancelAnimationFrame(revealFrame);
       view.destroy();
     };
   }, []);
@@ -672,6 +709,15 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
       const atoms = skillAtomOffsets(view.state.doc);
       const prefixAtom = interiorAtomKindAt(atoms, prefix);
       const endAtom = interiorAtomKindAt(atoms, end);
+      // A value that names different active selections is a different document
+      // even when its text still spells the same token, as a plain-text ACP
+      // composer drops chips the shared prompt retains. A change that also
+      // edits the text stays surgical so a removed attachment can still repair
+      // the token it joined.
+      const identityChanged =
+        !sameStrings(current.skillNames, props.value.skillNames) ||
+        !sameStrings(current.commandNames ?? [], props.value.commandNames ?? []) ||
+        !sameMentions(current.mentions ?? [], props.value.mentions ?? []);
       // A boundary strictly inside an atom cannot be mapped to a surgical
       // position. A skill, command, or file atom needs the authoritative
       // rebuild its mention identity comes from - so does a restore or a
@@ -686,7 +732,13 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
       const splitsIdentityAtom =
         (prefixAtom !== undefined && prefixAtom !== "attachment") ||
         (endAtom !== undefined && endAtom !== "attachment");
-      if (authoritative || splitsIdentityAtom || (prefix === 0 && end === current.text.length)) {
+      const sameText = prefix === current.text.length && end === current.text.length;
+      if (
+        authoritative ||
+        (identityChanged && sameText) ||
+        splitsIdentityAtom ||
+        (prefix === 0 && end === current.text.length)
+      ) {
         const replacement = parseSkillDocument(props.value);
         if (!replacement.eq(view.state.doc)) {
           const { doc, selection } = view.state;

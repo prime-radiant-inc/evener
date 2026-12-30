@@ -12,6 +12,7 @@ import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../../s
 import { ClientProvider } from "../../shell/clientContext";
 import { StackHost } from "../../shell/mobile/StackHost";
 import { NeedsYouProvider } from "../../shell/NeedsYouProvider";
+import * as StatusBarModule from "../../shell/statusbar/StatusBar";
 import { resetMobileViewportForTests } from "../../shell/useIsMobile";
 import { type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "../../shell/workspace";
 import { resetConnectionStoreForTests } from "../../stores/connection";
@@ -26,6 +27,7 @@ import { readDraft, writeComposerDraft } from "./composer/draft";
 import { resetPendingTurnsStoreForTests } from "./composer/queue/pendingTurnsStore";
 import { flushPendingTurnsProjectionForTests } from "./composer/queue/testing/flushPendingTurnsProjection";
 import type { SessionPaneParams } from "./Session";
+import { resetRecentPositionsForTests } from "./transcript/transcriptReadView";
 import "./index";
 import { CommittedSession as Session } from "./testing/CommittedSession";
 import { replaceEditorText } from "./testing/editor";
@@ -197,6 +199,7 @@ beforeEach(() => {
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
   resetTranscriptPagingForTests();
+  resetRecentPositionsForTests();
   resetAskDockStoreForTests();
   resetNavigationStoreForTests();
   resetActivitySidebarStoreForTests();
@@ -467,9 +470,10 @@ test("a reconnect does not flash an empty needs-you control while its manifest r
   }
 });
 
-test("a focused draft stays visible and composition suppression clears without losing the draft", async ({
+test("mobile: a focused draft stays visible and composition suppression clears without losing the draft", async ({
   onTestFinished,
 }) => {
+  onTestFinished(installMobileViewport());
   vi.mocked(ComposerModule.Composer).mockRestore();
   onTestFinished(() => {
     vi.restoreAllMocks();
@@ -490,8 +494,7 @@ test("a focused draft stays visible and composition suppression clears without l
   // A saved draft does not hide the control, focused or not.
   await waitFor(() => expect(screen.getByTestId("next-needs-you")).toBeTruthy());
   expect(editor.textContent).toContain("keep this draft");
-  const overlay = screen.getByTestId("flow-overlay-attention");
-  expect(overlay.contains(screen.getByTestId("next-needs-you"))).toBe(true);
+  expect(screen.getByTestId("flow-overlay-attention")).toBeTruthy();
   const composerForm = screen.getByTestId("composer-form");
   expect(
     screen.getByTestId("next-needs-you").compareDocumentPosition(composerForm) & Node.DOCUMENT_POSITION_FOLLOWING,
@@ -510,13 +513,12 @@ test("a focused draft stays visible and composition suppression clears without l
   expect(screen.queryByTestId("flow-overlay-attention")).toBeNull();
   fireEvent.compositionEnd(editor);
   await waitFor(() => expect(screen.getByTestId("next-needs-you")).toBeTruthy());
-  expect(screen.getByTestId("flow-overlay-attention").contains(screen.getByTestId("next-needs-you"))).toBe(true);
+  expect(within(screen.getByTestId("flow-overlay-attention")).getByTestId("next-needs-you")).toBeTruthy();
   expect(readDraft("ref_a")).toBe("keep this draft");
 });
 
-test("the measured attention control becomes transcript end clearance without growing for the new-content pill", async ({
-  onTestFinished,
-}) => {
+test("mobile: the queue stays above the composer when the scroll arrow appears", async ({ onTestFinished }) => {
+  onTestFinished(installMobileViewport());
   vi.mocked(ComposerModule.Composer).mockRestore();
   onTestFinished(() => {
     vi.restoreAllMocks();
@@ -525,9 +527,7 @@ test("the measured attention control becomes transcript end clearance without gr
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => attentionRead("ref_a"));
   installNeedsYouRows(["ref_a", "ref_b"]);
-  // Give the floating attention slot a 96 px clearance and the full stack a
-  // taller 148 px box when New Content mounts above it. End clearance must stay
-  // pinned to Next's top (96 px) rather than growing when the pill appears.
+  // A tall overlay must never add a second composer reserve.
   const originalRect = HTMLElement.prototype.getBoundingClientRect;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
     if (this.dataset.testid === "flow-overlay-attention") return { top: -96, bottom: 0, height: 96 } as DOMRect;
@@ -542,28 +542,13 @@ test("the measured attention control becomes transcript end clearance without gr
   await screen.findByRole("textbox", { name: "Message" });
   await flushPendingTurnsProjectionForTests();
   await waitFor(() => expect(screen.getByTestId("next-needs-you")).toBeTruthy());
-  // Both stack slots must carry real content for the ordering claim below to
-  // mean anything, and the pill slot mounts only while the pill would render:
-  // put the reader away from the bottom so the pill offers its jump to latest.
+  // Only the persistent queue adds clearance at the end of the transcript.
   stubScrolledAway(scrollRootOf(view.container));
   fireEvent.scroll(scrollRootOf(view.container));
-  await waitFor(() => expect(screen.getByTestId("transcript-end-clearance")).toBeTruthy());
+  await screen.findByTestId("flow-overlay-pill");
+  expect(within(screen.getByTestId("flow-overlay-attention")).getByTestId("next-needs-you")).toBeTruthy();
+  expect(screen.getByTestId("transcript-end-clearance").style.height).toBe("96px");
 
-  // The stack's committed measurement reaches the synthetic trailing row
-  // unchanged.
-  const clearance = screen.getByTestId("transcript-end-clearance");
-  expect(clearance.style.height).toBe("96px");
-  expect(clearance.closest('[data-row-id="live-edge"]')).toBeTruthy();
-  // The same measurement sizes the phone's composer reserve: the column
-  // publishes it so the end inset row takes the larger of the two reserves
-  // instead of stacking a second full composer band above the stack.
-  const reserveOwner = [...view.container.querySelectorAll<HTMLElement>("[style]")].find(
-    (node) => node.style.getPropertyValue("--overlay-clearance") !== "",
-  );
-  expect(reserveOwner?.style.getPropertyValue("--overlay-clearance")).toBe("96px");
-  const pill = screen.getByTestId("flow-overlay-pill");
-  const attention = screen.getByTestId("flow-overlay-attention");
-  expect(pill.compareDocumentPosition(attention) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   view.unmount();
 });
 
@@ -631,27 +616,43 @@ test("nothing floating: the stack and its slots stay unmounted", async () => {
   expect(screen.queryByTestId("transcript-end-clearance")).toBeNull();
 });
 
-test("a visible Next control mounts its slot without an empty pill slot above it", async () => {
+test("desktop keeps the same queue and goal mounted between tasks", async () => {
+  vi.mocked(ComposerModule.Composer).mockRestore();
   const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => attentionRead("ref_a"));
+  const snapshot = attentionRead("ref_a");
+  // A change to goal availability triggers a tool-surface refresh.
+  snapshot.thread.evener.goal = { objective: "Verify totals", status: "active", iterations: 0 };
+  fake.on("thread/read", () => snapshot);
   installNeedsYouRows(["ref_a", "ref_b"]);
   const pane = attentionSession("next-only-pane");
   workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
   window.history.replaceState({}, "", "/s/ref_a");
 
   renderAttentionSession(fake, pane);
-  await screen.findByTestId("composer-slot");
+  await screen.findByTestId("composer-form");
   await flushPendingTurnsProjectionForTests();
 
-  await waitFor(() => expect(screen.getByTestId("next-needs-you")).toBeTruthy());
-  const stack = screen.getByTestId("flow-overlay-stack");
-  const attention = screen.getByTestId("flow-overlay-attention");
-  expect(stack.contains(attention)).toBe(true);
-  // The reader is at the bottom with nothing new, so the pill renders
-  // nothing: its slot stays unmounted rather than padding the stack's
-  // measured height with an empty row and the flex gap it carries.
-  expect(screen.queryByTestId("new-content-pill")).toBeNull();
-  expect(within(stack).queryByTestId("flow-overlay-pill")).toBeNull();
+  const queue = await screen.findByTestId("next-needs-you");
+  expect(queue.closest("[data-composer-footer]")).toBeTruthy();
+  const target = { ref: "ref_a", threadId: "thr_ref_a" };
+  const goal = await screen.findByTestId("current-work-goal");
+  for (const done of [0, 1]) {
+    act(() => {
+      fake.emitNotification({
+        method: "evener/task/updated",
+        params: { ...target, total: 1, done, current: done ? undefined : { id: 1, description: "Check tax" } },
+      });
+    });
+    await waitFor(() => expect(Boolean(screen.queryByTestId("current-work-task"))).toBe(!done));
+    expect(screen.getByTestId("current-work-goal")).toBe(goal);
+    expect(screen.getByTestId("next-needs-you")).toBe(queue);
+  }
+  delete snapshot.thread.evener.goal;
+  act(() => {
+    fake.emitNotification({ method: "evener/goal/updated", params: { ...target, goal: null } });
+  });
+  await waitFor(() => expect(screen.queryByTestId("current-work")).toBeNull());
+  expect(screen.getByTestId("next-needs-you")).toBe(queue);
 });
 
 test("a visible pill mounts its slot without an empty attention slot below it or extra end clearance", async ({
@@ -700,9 +701,10 @@ test("a visible pill mounts its slot without an empty attention slot below it or
 // navigation the reader armed before suppression began must not land after
 // the gate unmounts the control, exactly as the control's own visible-to-
 // hidden effect enforced while it stayed mounted.
-test("a navigation armed before suppression does not land once suppression unmounts the control", async ({
+test("mobile: a navigation armed before suppression does not land once suppression unmounts the control", async ({
   onTestFinished,
 }) => {
+  onTestFinished(installMobileViewport());
   vi.mocked(ComposerModule.Composer).mockRestore();
   onTestFinished(() => {
     vi.restoreAllMocks();
@@ -789,9 +791,51 @@ test("a navigation armed before suppression does not land once suppression unmou
   }
 });
 
-test("the measured clearance does not toggle New Content or move an end-following reader", async ({
+test("a direct leaf session counts the whole agent tree in its footer", async ({ onTestFinished }) => {
+  vi.mocked(StatusBarModule.StatusBar).mockRestore();
+  onTestFinished(() => {
+    vi.restoreAllMocks();
+    stubSessionSlots();
+  });
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () => attentionRead("ref_a"));
+  fake.on("evener/thread/activity/read", ({ ref, scope }) => {
+    const data = activitySummary(ref, scope);
+    return {
+      ...data,
+      context: ref === "ref_a" ? { ...data.context, parentRef: "parent", rootRef: "root" } : data.context,
+      delegates: {
+        known: true,
+        total: ref === "root" ? 4 : 0,
+        active: 0,
+        failed: 0,
+        completed: ref === "root" ? 4 : 0,
+      },
+    };
+  });
+  const pane = attentionSession("tree-pane");
+  workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
+  renderAttentionSession(fake, pane);
+  await screen.findByText("attention content");
+  await waitFor(() => expect(screen.getByTitle(/Agents/).title).toContain("4"));
+});
+
+test("pressing a different transcript retargets the dismissed Overview without opening it", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () => attentionRead("ref_a"));
+  const pane = attentionSession("owner-pane");
+  workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
+  renderAttentionSession(fake, pane);
+  const transcript = await screen.findByTestId("transcript-virtual-list");
+  act(() => activitySidebarStore.setState({ open: false, dismissed: { ref: "ref_b", tab: "jobs" } }));
+  await userEvent.setup().pointer({ target: transcript, keys: "[MouseLeft]" });
+  expect(activitySidebarStore.getState()).toMatchObject({ open: false, dismissed: { ref: "ref_a" } });
+});
+
+test("mobile: the measured clearance does not toggle New Content or move an end-following reader", async ({
   onTestFinished,
 }) => {
+  onTestFinished(installMobileViewport());
   vi.mocked(ComposerModule.Composer).mockRestore();
   onTestFinished(() => {
     vi.restoreAllMocks();
@@ -800,13 +844,11 @@ test("the measured clearance does not toggle New Content or move an end-followin
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => attentionRead("ref_a"));
   installNeedsYouRows(["ref_a", "ref_b"]);
-  // The floating stack's own measured height is what FlowOverlay reports and
-  // ConversationBody turns into the synthetic trailing row. It starts
-  // unmeasured (no clearance row), then appears at 96 px and disappears.
+  // The measured footer changes independently of the transcript.
   let stackHeight = 0;
   const originalRect = HTMLElement.prototype.getBoundingClientRect;
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
-    if (this.dataset.testid === "flow-overlay-attention") {
+    if (this.hasAttribute("data-composer-footer")) {
       return { top: -stackHeight, bottom: 0, height: stackHeight } as DOMRect;
     }
     return originalRect.call(this);
@@ -852,13 +894,8 @@ test("the measured clearance does not toggle New Content or move an end-followin
 
     stackHeight = 96;
     await act(async () => geometry.notify());
-    await act(async () => geometry.notify());
-    // The clearance really arrived as the synthetic trailing row, and the
-    // reader was carried to the new end rather than left short of it.
-    const clearance = screen.getByTestId("transcript-end-clearance");
-    expect(clearance.style.height).toBe("96px");
-    expect(clearance.closest('[data-row-id="live-edge"]')).toBeTruthy();
-    expect(port.scrollTop).toBe(296);
+    expect(screen.queryByTestId("transcript-end-clearance")).toBeNull();
+    expect(port.scrollTop).toBe(200);
     // No transcript item or turn left the projection for the clearance.
     expect(renderedTurnIds()).toEqual(["turn_attention"]);
     expectEndUnchanged();
@@ -874,7 +911,8 @@ test("the measured clearance does not toggle New Content or move an end-followin
   }
 });
 
-test("a pending question suppresses the control and returns automatically", async ({ onTestFinished }) => {
+test("mobile: a pending question suppresses the control and returns automatically", async ({ onTestFinished }) => {
+  onTestFinished(installMobileViewport());
   vi.mocked(ComposerModule.Composer).mockRestore();
   onTestFinished(() => {
     vi.restoreAllMocks();
@@ -893,7 +931,8 @@ test("a pending question suppresses the control and returns automatically", asyn
   await waitFor(() => expect(screen.getByTestId("next-needs-you")).toBeTruthy());
 
   act(() => startAskTurn(fake, "ref_a"));
-  await waitFor(() => expect(screen.queryByTestId("next-needs-you")).toBeNull());
+  expect(await screen.findByRole("button", { name: "Skip for now" })).toBeTruthy();
+  expect(screen.queryByTestId("next-needs-you")).toBeNull();
   act(() =>
     fake.emitNotification({
       method: "thread/status/changed",
@@ -901,9 +940,11 @@ test("a pending question suppresses the control and returns automatically", asyn
     } as never),
   );
   await waitFor(() => expect(screen.getByTestId("next-needs-you")).toBeTruthy());
+  expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
 });
 
-test("a pending approval suppresses the control and returns when it resolves", async ({ onTestFinished }) => {
+test("mobile: a pending approval suppresses the control and returns when it resolves", async ({ onTestFinished }) => {
+  onTestFinished(installMobileViewport());
   vi.mocked(ComposerModule.Composer).mockRestore();
   onTestFinished(() => {
     vi.restoreAllMocks();
@@ -924,13 +965,15 @@ test("a pending approval suppresses the control and returns when it resolves", a
   // counts as suppression, or this case can pass while the model is still
   // loading and then resolve an approval the read installs afterwards.
   await screen.findByRole("group", { name: "Sandbox approval" });
-  await waitFor(() => expect(screen.queryByTestId("next-needs-you")).toBeNull());
+  expect(await screen.findByRole("button", { name: "Skip for now" })).toBeTruthy();
+  expect(screen.queryByTestId("next-needs-you")).toBeNull();
 
   await act(async () => {
     await threadsStore.getState().resolveEscalation("ref_a", "esc_1", true);
   });
   await waitFor(() => expect(screen.queryByRole("group", { name: "Sandbox approval" })).toBeNull());
   await waitFor(() => expect(screen.getByTestId("next-needs-you")).toBeTruthy());
+  expect(screen.queryByRole("button", { name: "Skip for now" })).toBeNull();
 });
 
 test("a dormant transcript gets the same attention affordance without a fake transcript", async ({
@@ -954,8 +997,7 @@ test("a dormant transcript gets the same attention affordance without a fake tra
   await waitFor(() => expect(screen.getByTestId("next-needs-you")).toBeTruthy());
 
   expect(screen.queryByTestId("transcript-virtual-list")).toBeNull();
-  const dock = screen.getByTestId("attention-dock");
-  expect(dock.contains(screen.getByTestId("next-needs-you"))).toBe(true);
+  expect(screen.getByTestId("next-needs-you").closest("[data-composer-footer]")).toBeTruthy();
 });
 
 // The real browser guard measured the floating control's absence at every
@@ -965,32 +1007,36 @@ test("a dormant transcript gets the same attention affordance without a fake tra
 // one pane, its focused session, through the same pane registry. This mounts
 // that host shape over a focused session and asks the same question the
 // browser did: is Next there?
-test("the mobile stack host offers attention navigation over its focused session", async ({ onTestFinished }) => {
-  vi.mocked(ComposerModule.Composer).mockRestore();
-  onTestFinished(() => {
-    vi.restoreAllMocks();
-    stubSessionSlots();
-  });
-  onTestFinished(installMobileViewport());
-  const fake = connectReadyFakeClient();
-  fake.on("thread/read", () => attentionRead("ref_a"));
-  installNeedsYouRows(["ref_a", "ref_b"]);
-  const pane = attentionSession("mobile-attention-pane");
-  workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
-  window.history.replaceState({}, "", "/s/ref_a");
+test.for(["main", "secondary"] as const)(
+  "the mobile stack offers attention navigation over its focused %s session",
+  async (slot, { onTestFinished }) => {
+    vi.mocked(ComposerModule.Composer).mockRestore();
+    onTestFinished(() => {
+      vi.restoreAllMocks();
+      stubSessionSlots();
+    });
+    onTestFinished(installMobileViewport());
+    const fake = connectReadyFakeClient();
+    fake.on("thread/read", () => attentionRead("ref_a"));
+    installNeedsYouRows(["ref_a", "ref_b"]);
+    const pane = { ...attentionSession("mobile-attention-pane"), slot };
+    const panes = slot === "main" ? [pane] : [attentionSession("source", "ref_source"), pane];
+    workspaceStore.setState({ panes, focusedPaneId: pane.id });
+    window.history.replaceState({}, "", "/s/ref_a");
 
-  render(
-    <ClientProvider client={fake}>
-      <NeedsYouProvider>
-        <StackHost />
-      </NeedsYouProvider>
-    </ClientProvider>,
-  );
-  await act(async () => await vi.dynamicImportSettled());
-  await screen.findByRole("textbox", { name: "Message" });
-  await flushPendingTurnsProjectionForTests();
-  await waitFor(() => expect(screen.getByTestId("next-needs-you-next")).toBeTruthy());
-});
+    render(
+      <ClientProvider client={fake}>
+        <NeedsYouProvider>
+          <StackHost />
+        </NeedsYouProvider>
+      </ClientProvider>,
+    );
+    await act(async () => await vi.dynamicImportSettled());
+    await screen.findByRole("textbox", { name: "Message" });
+    await flushPendingTurnsProjectionForTests();
+    await waitFor(() => expect(screen.getByTestId("next-needs-you-next")).toBeTruthy());
+  },
+);
 
 // The phone layout leaves the bottom surface to the composer.
 test("the phone session opens its live Jobs count from Overview above a composer-only footer", async ({
@@ -1124,7 +1170,7 @@ test("Next needs you lists an awaited answer as needing you", async ({ onTestFin
   });
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => attentionRead("ref_a"));
-  installNeedsYouRows(["ref_a", "ref_b"], 0, { ref_b: { awaiting_answer: true } });
+  installNeedsYouRows(["ref_a", "ref_b", "ref_c"], 0, { ref_b: { awaiting_answer: true } });
   const pane = attentionSession("awaited-answer-pane");
   workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
   window.history.replaceState({}, "", "/s/ref_a");
@@ -1137,4 +1183,76 @@ test("Next needs you lists an awaited answer as needing you", async ({ onTestFin
   fireEvent.click(screen.getByTestId("next-needs-you-more"));
   const listed = screen.getAllByTestId("next-needs-you-row").find((item) => item.getAttribute("data-ref") === "ref_b");
   expect(listed?.getAttribute("data-reason")).toBe("awaitingAnswer");
+});
+
+test("an ACP choice stays pending across transcript virtualization and a rejection allows retry", async () => {
+  const geometry = installTranscriptGeometry(() => ({
+    width: 760,
+    viewportHeight: 400,
+    rowHeights: Array(100).fill(100),
+  }));
+  try {
+    const fake = connectReadyFakeClient();
+    const ref = "host:workspace";
+    const pane = attentionSession("acp", ref);
+    const read = versionedReadResponse(ref, {
+      turns: Array.from({ length: 32 }, (_, i) => ({
+        id: `turn_${i}`,
+        status: "completed" as const,
+        itemsView: "full" as const,
+        items: [
+          {
+            id: `item_${i}`,
+            turnId: `turn_${i}`,
+            type: "agentMessage" as const,
+            text: String(i),
+            status: "completed" as const,
+          },
+        ],
+      })),
+    });
+    const deny = { optionId: "deny", name: "Deny", kind: "reject_once" };
+    const allow = { optionId: "allow", name: "Allow", kind: "allow_once" };
+    const permission = { requestId: "boot.17", title: "Save report", options: [deny, allow] };
+    fake.on("thread/read", () => read);
+    const reply = deferred<void>();
+    const choices: unknown[] = [];
+    fake.on("evener/acp/permission/resolve", async (params) => {
+      choices.push(params);
+      if (choices.length === 1) await reply.promise;
+      return {};
+    });
+    workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
+    renderAttentionSession(fake, pane);
+    const port = (await screen.findByTestId("transcript-virtual-list")).firstElementChild as HTMLElement;
+    act(() =>
+      fake.emitNotification({
+        method: "evener/acp/permissions/changed",
+        params: { ref, threadId: `thr_${ref}`, permissions: [permission] },
+      }),
+    );
+    const scroll = async (top: number) => {
+      await act(async () => {
+        port.scrollTop = top;
+        geometry.notify();
+      });
+    };
+    await scroll(port.scrollHeight);
+    const button = await screen.findByRole("button", { name: deny.name });
+    fireEvent.click(button);
+    await waitFor(() => expect(choices).toHaveLength(1));
+    await scroll(0);
+    await waitFor(() => expect(button.isConnected).toBe(false));
+    await scroll(port.scrollHeight);
+    const other = (await screen.findByRole("button", { name: allow.name })) as HTMLButtonElement;
+    expect(other.disabled).toBe(true);
+    fireEvent.click(other);
+    expect(choices).toHaveLength(1);
+    await act(async () => reply.reject(new Error("failed")));
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: deny.name }));
+    await waitFor(() => expect(choices).toHaveLength(2));
+  } finally {
+    geometry.restore();
+  }
 });

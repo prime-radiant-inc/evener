@@ -4,7 +4,11 @@ import type { Virtualizer } from "@tanstack/react-virtual";
 import { useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import { conversationPaneLifetime } from "../../shell/paneLifetime";
+import { useScopeTitle } from "../../shell/statusbar/ScopeCrumbs";
+import { useIsMobile } from "../../shell/useIsMobile";
 import { workspaceStore } from "../../shell/workspace";
+import { useConnectionStore } from "../../stores/connection";
+import { sessionActivitySnapshot } from "../../stores/sessionActivity";
 import {
   AnsiLineContent,
   Button,
@@ -19,8 +23,10 @@ import {
 } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { authoredIntentOf, firstCommandLine, jobStatusStrip } from "../session/chrome/activityFormat";
+import { DesktopOverviewButton } from "../session/chrome/SessionInspectionActions";
 import { useNowTick } from "../session/liveness";
 import { isAtBottom } from "../session/transcript/flow/scrollMetrics";
+import { useAgentName } from "../zoom/agentName";
 import { type JobLogReader, type JobLogScrollCapture, retainedJobLogReader } from "./jobLogReader";
 import {
   type JobLogRow,
@@ -169,6 +175,7 @@ export function JobLog({ jobRef, parentRef, paneId }: { jobRef: string; parentRe
   return (
     <JobLogBody
       key={JSON.stringify([lifetime.serial, parentRef, jobId])}
+      ownerRef={parentRef}
       reader={reader}
       jobId={jobId}
       paneId={paneId}
@@ -176,7 +183,26 @@ export function JobLog({ jobRef, parentRef, paneId }: { jobRef: string; parentRe
   );
 }
 
-function JobLogBody({ reader, jobId, paneId }: { reader: JobLogReader; jobId: string; paneId?: string }) {
+function JobLogBody({
+  reader,
+  jobId,
+  paneId,
+  ownerRef,
+}: {
+  reader: JobLogReader;
+  jobId: string;
+  paneId?: string;
+  ownerRef: string;
+}) {
+  // The owning session stays attached to the log even if the adjacent
+  // agent column or the independently scoped Overview switches away.
+  const session = useScopeTitle(ownerRef, "");
+  // A job reader owns its output pages only. Reuse a delegate name from
+  // an existing activity reader without opening its owner's transcript.
+  const client = useConnectionStore((state) => state.client);
+  const hasActivity = client && sessionActivitySnapshot(client, ownerRef, "session");
+  const owner = useAgentName(hasActivity ? ownerRef : null) || session;
+  const mobile = useIsMobile();
   const snapshot = useSyncExternalStore(reader.subscribe, reader.getSnapshot);
   const job = snapshot.job;
   // The command is the log's preamble: a synthetic first row of the same
@@ -375,7 +401,17 @@ function JobLogBody({ reader, jobId, paneId }: { reader: JobLogReader; jobId: st
         window.bytes[end - window.offsetBytes - 1] === 10,
     );
   return (
-    <PaneScaffold title={title} paneId={paneId}>
+    <PaneScaffold
+      title={owner ? `${owner} · Job log` : title}
+      actions={
+        !mobile && paneId ? (
+          <DesktopOverviewButton sessionRef={ownerRef} paneId={paneId} ownerName={owner} />
+        ) : undefined
+      }
+      mobileTitle={owner ? `${owner} · Job` : undefined}
+      tabTitle={owner ? `${owner} · ${title}` : title}
+      paneId={paneId}
+    >
       <div className={CLASS.body}>
         {intent !== undefined && (
           <div className={CLASS.joblogIntent} data-testid="joblog-intent">
@@ -391,7 +427,7 @@ function JobLogBody({ reader, jobId, paneId }: { reader: JobLogReader; jobId: st
           <Button variant="quiet" size="sm" onClick={() => reader.refresh()}>
             Refresh
           </Button>
-          <CopyButton text={jobId} label="Copy job ID" />
+          <CopyButton text={jobId} label="Copy job ID" presentation="text" size="sm" />
           <Button
             variant="quiet"
             size="sm"
@@ -449,7 +485,8 @@ function JobLogBody({ reader, jobId, paneId }: { reader: JobLogReader; jobId: st
                     // the reader back to the virtual end.
                     data-joblog-kind="command"
                   >
-                    <ShellCommandBlock command={item.command} />
+                    <ShellCommandBlock command={item.command} chromeless />
+                    <CopyButton text={item.command} label="Copy command" />
                   </div>
                 );
               if (item.kind === "empty")

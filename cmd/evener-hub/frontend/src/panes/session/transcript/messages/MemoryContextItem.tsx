@@ -37,7 +37,6 @@ const CLASS = {
   content: requireClass(styles.content, "memorycontextitem.module.css", "content"),
   fallback: requireClass(styles.fallback, "memorycontextitem.module.css", "fallback"),
   source: requireClass(styles.source, "memorycontextitem.module.css", "source"),
-  sourceSummary: requireClass(styles.sourceSummary, "memorycontextitem.module.css", "sourceSummary"),
   sourceText: requireClass(styles.sourceText, "memorycontextitem.module.css", "sourceText"),
 };
 
@@ -46,7 +45,7 @@ const CLASS = {
 function MemorySource({ text }: { text: string }) {
   return (
     <details className={CLASS.source} data-testid="memory-context-source">
-      <summary className={CLASS.sourceSummary}>Source</summary>
+      <summary>Source</summary>
       <pre className={CLASS.sourceText} data-testid="memory-context-source-text">
         {text}
       </pre>

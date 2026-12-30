@@ -56,19 +56,19 @@ export function StorageSection() {
         ]}
       />
       <Disclosure summary="Technical details" open={detailsOpen} onOpenChange={setDetailsOpen}>
-        <p className={CLASS.help}>Paths and file locations used by the hub at runtime.</p>
+        <p className={CLASS.help}>Where the hub stores its configuration, running processes and session index.</p>
         <PropertyList
           layout="stacked"
           rows={
             [
               {
-                label: "State dir",
+                label: "State directory",
                 value: data.storage?.stateDir ?? "",
                 help: "Evener derives this path from the project state pattern. The hub can store its token elsewhere.",
                 rowProps: { "data-field": "state-dir" },
               },
               {
-                label: "Run dir",
+                label: "Runtime directory",
                 value: hub?.runDir ?? "",
                 help: "The hub watches this directory for files that identify running sessions.",
                 rowProps: { "data-field": "run-dir" },

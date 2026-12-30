@@ -510,9 +510,10 @@ test.each([false, true])(
       expect(entityLinks(container)).toEqual([delegate]);
       expect(delegate.getAttribute("href")).toBe(`agent:${DELEGATE}`);
       fireEvent.click(delegate);
-      expect(workspaceStore.getState().panes).toEqual(
-        expect.arrayContaining([expect.objectContaining({ type: "session", params: { ref: "local:child" } })]),
-      );
+      expect(workspaceStore.getState().panes.find((pane) => pane.type === "sessionZoom")).toMatchObject({
+        slot: "secondary",
+        params: { edges: [{ ownerRef: thread.ref, childRef: "local:child", delegateId: DELEGATE }] },
+      });
     } else {
       expect(entityLinks(container)).toHaveLength(0);
       expect(screen.getByTestId("agent-bubble").textContent?.trim()).toBe(body);

@@ -34,15 +34,9 @@ func nameAnotherRepository(t *testing.T, path string) {
 func TestLaneStateComesFromTheRegistry(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	remove := func(t *testing.T, path string) {
-		t.Helper()
-		if err := os.Remove(filepath.Join(path, ".git")); err != nil {
-			t.Fatalf("remove .git: %v", err)
-		}
-	}
 	for name, rewrite := range map[string]func(*testing.T, string){
 		"another repository": nameAnotherRepository,
-		"no .git":            remove,
+		"no .git":            removeLaneGitFile,
 	} {
 		for _, dirty := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, dirty=%t", name, dirty), func(t *testing.T) {
@@ -124,9 +118,7 @@ func TestSweepKeepsTheRegistrationOfALaneWithoutItsGitFile(t *testing.T) {
 		t.Fatalf("write: %v", err)
 	}
 	wtGit(t, path, "add", "staged.txt")
-	if err := os.Remove(filepath.Join(path, ".git")); err != nil {
-		t.Fatalf("remove .git: %v", err)
-	}
+	removeLaneGitFile(t, path)
 
 	res, err := r.s.worktreeSweep(context.Background(), 0)
 	if err != nil {
@@ -256,5 +248,66 @@ func TestCreateFromAWorktreeGitDoesNotKnowSaysSo(t *testing.T) {
 	wtGit(t, moved, "worktree", "repair")
 	if _, err := inside.s.worktreeCreate(ctx, "next", ""); err != nil {
 		t.Errorf("create after the repair: %v", err)
+	}
+}
+
+// git lists a worktree by its resolved path, so a record written through a
+// symlinked state dir has to match it even after the directory is gone.
+func TestSweepMatchesAVanishedWorktreeThroughASymlinkedStateDir(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	link := filepath.Join(packageFixtureTempDir(t, "worktree-link-*"), "state")
+	if err := os.Symlink(r.stateDir, link); err != nil {
+		t.Skipf("symlink: %v", err)
+	}
+	r.s.stateDir, r.s.cfg.StateDir, r.s.delegateController.stateDir = link, link, link
+	path := r.createAndLeave(t, "vanished")
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatalf("remove worktree dir: %v", err)
+	}
+	// Another setting leaves the record as the only thing that claims the lane.
+	r.s.cfg.WorktreeDir = packageFixtureTempDir(t, "worktree-dir-*")
+	// git's stale entry is dropped only when every prunable entry is evener's.
+	if _, err := r.s.worktreeSweep(context.Background(), 0); err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if out := wtGit(t, r.mainRoot, "worktree", "list", "--porcelain"); strings.Contains(out, "vanished") {
+		t.Fatalf("git still lists the vanished worktree:\n%s", out)
+	}
+}
+
+// REAL git: a worktree beside the records is deleted together with its record when
+// the directory of both goes. What git still lists of it does not keep prune from
+// the rest, and commits only its detached HEAD holds stay reachable.
+func TestSweepAfterTheRecordsDirectoryWasDeleted(t *testing.T) {
+	t.Parallel()
+	for name, detached := range map[string]bool{"on its branch": false, "with commits on a detached HEAD": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newWorktreeRepo(t)
+			r.useStandardStateLayout(t)
+			beside := r.addManagedWorktreeFixture(t, "older")
+			if detached {
+				wtGit(t, beside, "checkout", "-q", "--detach")
+				commitInWorktree(t, beside, "only-here.txt", "kept\n", "only here")
+			}
+			if err := os.RemoveAll(filepath.Dir(beside)); err != nil {
+				t.Fatalf("remove the records directory: %v", err)
+			}
+			vanished := r.createAndLeave(t, "vanished")
+			if err := os.RemoveAll(vanished); err != nil {
+				t.Fatalf("remove worktree dir: %v", err)
+			}
+
+			if _, err := r.s.worktreeSweep(context.Background(), 0); err != nil {
+				t.Fatalf("prune: %v", err)
+			}
+			listed := wtGit(t, r.mainRoot, "worktree", "list", "--porcelain")
+			for _, path := range []string{beside, vanished} {
+				if got := strings.Contains(listed, path); got != detached {
+					t.Errorf("git lists %s = %v, want %v:\n%s", path, got, detached, listed)
+				}
+			}
+		})
 	}
 }

@@ -28,17 +28,64 @@
 // not a transcript - a different renderer's job. It has its own descriptor
 // (worktreeTool.tsx's findSessionsSummary registration), not this one.
 
-import { clip, readTranscriptEnvelope, readTranscriptSummary, TOOL_BODY_MAX_CHARS } from "@evener/appwire-client";
-import { CodeBlock } from "../../../../widgets";
+import {
+  clip,
+  type ItemModel,
+  readTranscriptEnvelope,
+  readTranscriptSummary,
+  TOOL_BODY_MAX_CHARS,
+  toolJSONResult,
+} from "@evener/appwire-client";
+import { useState } from "react";
+import { Button, CodeBlock, codeBlockPreviewText, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
+import { markdownAsRead } from "../../find/messageText";
 import { MCPToolArguments } from "../MCPToolArguments";
 import type { ToolRenderProps } from "../toolRenderers";
-import { registerToolRenderer } from "../toolRenderers";
+import { outputAsShown, registerToolRenderer } from "../toolRenderers";
 import styles from "./readtranscript.module.css";
 
 const CLASS = {
   elision: requireClass(styles.elision, "readtranscript.module.css", "elision"),
 };
+
+function markdownResult(output: string) {
+  const result = toolJSONResult(output);
+  return result?.format === "markdown" && result.content_type === "text/markdown";
+}
+
+function excerpt(text: string) {
+  if (text.length <= 1000) return text;
+  const end = text.lastIndexOf("\n\n", 550);
+  return end > 160 ? text.slice(0, end) : clip(text, 500);
+}
+
+function transcriptTexts(item: ItemModel, preview: boolean) {
+  const output = item.output ?? "";
+  const content = readTranscriptEnvelope(item)?.content;
+  if (!content) return preview ? [] : [outputAsShown(output)];
+  const text = clip(content, TOOL_BODY_MAX_CHARS);
+  const markdown = markdownResult(output);
+  if (preview) return [markdown ? markdownAsRead(excerpt(text)) : codeBlockPreviewText(text)];
+  const texts = [content, outputAsShown(output)];
+  if (markdown) texts.unshift(markdownAsRead(text));
+  return texts;
+}
+
+function TranscriptExcerpt({ text }: { text: string }) {
+  const [expanded, setExpanded] = useState(false);
+  const preview = excerpt(text);
+  return (
+    <div className={styles.prose}>
+      <Markdown source={expanded ? text : preview} />
+      {preview !== text && (
+        <Button variant="quiet" size="sm" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+          {expanded ? "Show less" : "Show more"}
+        </Button>
+      )}
+    </div>
+  );
+}
 
 function ReadTranscriptBody(props: ToolRenderProps) {
   const { item } = props;
@@ -54,16 +101,41 @@ function ReadTranscriptBody(props: ToolRenderProps) {
         <CodeBlock text={output} copyLabel="Copy output" />
       </>
     );
+  const markdown = markdownResult(output);
+  const text = clip(envelope.content, TOOL_BODY_MAX_CHARS);
   const elided = envelope.elidedTurns ?? 0;
   return (
     <div>
-      <MCPToolArguments {...props} />
+      {item.argumentsJSON?.trim() && (
+        <details className={styles.details}>
+          <summary>Arguments</summary>
+          <MCPToolArguments {...props} />
+        </details>
+      )}
       {elided > 0 && (
         <div className={CLASS.elision} data-testid="read-transcript-elision">
           {elided} turn{elided === 1 ? "" : "s"} elided by the read's own budget
         </div>
       )}
-      <CodeBlock text={clip(envelope.content, TOOL_BODY_MAX_CHARS)} copyLabel="Copy transcript" />
+      {markdown ? (
+        <>
+          <TranscriptExcerpt text={text} />
+          <details className={styles.details}>
+            <summary>Transcript source</summary>
+            <CodeBlock
+              text={text}
+              copyText={envelope.content}
+              copyLabel={elided > 0 ? "Copy excerpt" : "Copy transcript"}
+            />
+          </details>
+        </>
+      ) : (
+        <CodeBlock
+          text={text}
+          copyText={envelope.content}
+          copyLabel={elided > 0 ? "Copy excerpt" : "Copy transcript"}
+        />
+      )}
     </div>
   );
 }
@@ -75,4 +147,6 @@ registerToolRenderer({
   // Says what was read and how much, never a dump of the call.
   summary: readTranscriptSummary,
   body: ReadTranscriptBody,
+  bodyTexts: (item) => transcriptTexts(item, false),
+  bodyPreviewTexts: (item) => transcriptTexts(item, true),
 });

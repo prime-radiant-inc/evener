@@ -1,4 +1,4 @@
-import type { TurnModel } from "@evener/appwire-client";
+import type { ThreadItemPosition, TurnModel } from "@evener/appwire-client";
 import type { PaneLifetime } from "../../../shell/paneLifetime";
 import type { OutlineSession } from "../../../stores/outlineTranscriptSync";
 import { type CapturedTranscriptView, captureTranscriptView } from "./flow/transcriptViewRegistry";
@@ -15,8 +15,19 @@ export interface TranscriptReaderPage {
   readonly requestedOlder?: "older" | "fill";
   readonly offEnd: boolean;
 }
+// A range is a bookmark, never a live session, transcript body or pane.
+export interface ReaderRange {
+  readonly cacheKey: string;
+  readonly incarnation: string;
+  readonly epoch: OutlineSession["storedAuthority"]["epoch"];
+  readonly first: ThreadItemPosition;
+  readonly last: ThreadItemPosition;
+}
 export interface TranscriptReadView {
+  getRange(): ReaderRange | undefined;
+  setRange(range: ReaderRange): void;
   readonly id: string;
+  readonly reviewScope?: string;
   readonly paneId: string;
   readonly requestedRef: string;
   readonly role: TranscriptReadRole;
@@ -34,6 +45,11 @@ export interface TranscriptReadView {
   dispose(): void;
 }
 
+const recentPositions = new Map<string, { capture: CapturedTranscriptView; range?: ReaderRange }>();
+export function resetRecentPositionsForTests(): void {
+  recentPositions.clear();
+}
+
 export function retainedTranscriptReadView(
   lifetime: PaneLifetime,
   ref: string,
@@ -44,7 +60,16 @@ export function retainedTranscriptReadView(
   if (existing?.alive) return existing;
   let alive = lifetime.alive;
   let readable = false;
-  let capture: CapturedTranscriptView | undefined;
+  const reviewScope =
+    role === "session"
+      ? JSON.stringify(["session-review", ref])
+      : role === "cascade" && lifetime.sourceType === "session"
+        ? JSON.stringify(["agent-review", lifetime.sourceRef, ref])
+        : undefined;
+  const saved = reviewScope ? recentPositions.get(reviewScope) : undefined;
+  let capture = saved?.capture;
+  let range = saved?.range;
+  if (reviewScope) recentPositions.delete(reviewScope);
   let readerPage: TranscriptReaderPage | undefined;
   let positioningRevision = 0;
   const listeners = new Set<(beforeOffset?: number) => void>();
@@ -52,6 +77,7 @@ export function retainedTranscriptReadView(
     for (const listener of listeners) listener(beforeOffset);
   };
   const view: TranscriptReadView = {
+    reviewScope,
     id: JSON.stringify(["read", lifetime.paneId, lifetime.serial, ref, role]),
     paneId: lifetime.paneId,
     requestedRef: ref,
@@ -81,6 +107,10 @@ export function retainedTranscriptReadView(
         listeners.delete(listener);
       };
     },
+    getRange: () => range,
+    setRange(value) {
+      if (alive) range = value;
+    },
     getCapture: () => capture,
     setCapture: (value) => {
       if (alive && (value.positioningRevision === undefined || value.positioningRevision === positioningRevision))
@@ -98,6 +128,14 @@ export function retainedTranscriptReadView(
     },
     dispose() {
       if (!alive) return;
+      if (reviewScope) {
+        const last = captureTranscriptView(view.id) ?? capture;
+        recentPositions.delete(reviewScope);
+        if (last && !last.followingBottom) {
+          recentPositions.set(reviewScope, { capture: { ...last, positioningRevision: 0 }, range });
+          if (recentPositions.size > 64) recentPositions.delete(recentPositions.keys().next().value ?? "");
+        }
+      }
       alive = false;
       readable = false;
       positioningRevision += 1;

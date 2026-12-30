@@ -270,7 +270,7 @@ test("exhausting older history with no matches clears searchOlder and stops pagi
 
   await user.click(paletteRowsOfKind("searchOlder")[0] as HTMLElement);
   await waitFor(() => expect(paletteRowsOfKind("searchOlder")).toHaveLength(0));
-  expect(paletteSection("in-session")).toBeNull();
+  expect(screen.getByTestId("palette-open-find")).toBeTruthy();
   expect(script.requests).toBe(2);
 });
 

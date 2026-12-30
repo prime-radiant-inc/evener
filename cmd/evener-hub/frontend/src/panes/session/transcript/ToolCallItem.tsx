@@ -1,4 +1,4 @@
-import { htmlDisplayID } from "@evener/appwire-client";
+import { filePathArg, htmlDisplayID } from "@evener/appwire-client";
 import { useEntityOwnerRef, useEntityViews } from "../../../transcriptDisplay/entityViews";
 import { DisplayBody } from "./tools/displayHtml";
 // ToolCallItem is the item renderer for tool-call items - the wire's
@@ -9,15 +9,7 @@ import { DisplayBody } from "./tools/displayHtml";
 // descriptors registered under tools/.
 
 import type { ItemModel, ThreadModel } from "@evener/appwire-client";
-import {
-  hasErrorText,
-  isExitOnly,
-  parseArgs,
-  qualifySessionRef,
-  scopedDisclosureId,
-  str,
-  toolExitCode,
-} from "@evener/appwire-client";
+import { hasErrorText, parseArgs, qualifySessionRef, scopedDisclosureId, str } from "@evener/appwire-client";
 import { memo, useEffect, useId, useLayoutEffect, useState } from "react";
 import { useThreadsStore } from "../../../stores/threads";
 import {
@@ -35,11 +27,13 @@ import {
   displayedSummaryOf,
   excerptAround,
   FIND_EXCERPT_MAX_CHARS,
+  hidesToolIntent,
   holdsNeedle,
   toolCallTexts,
 } from "../find/toolCallHits";
 import { MissingBody, useBodyHydration, useBodyMissing, useHydratedItem } from "./bodyHydration";
 import { clipCodePoints } from "./clipCodePoints";
+import { fileCallOutcome } from "./fileCallOutcome";
 import { FileOpenBesideButton, fileBesideReference } from "./fileOpenBeside";
 import { ImageGallery } from "./flow/ImageGallery";
 import { OpenTranscriptButton } from "./openTranscript";
@@ -84,6 +78,11 @@ function delegateIntentOf(item: ItemModel): string | undefined {
 export function displayedIntentOf(item: ItemModel, projectedSummary?: string): string | undefined {
   if (item.toolName === "delegate") return delegateIntentOf(item);
   const stated = statedIntentOf(item);
+  if (item.toolName === "read_file" && stated !== undefined) {
+    const path = filePathArg(item);
+    const operand = /^read(?:ing)?\s+(.+)$/i.exec(stated.trim())?.[1]?.replace(/\.$/, "");
+    if (path && operand && (operand === path || operand === path.split("/").pop())) return undefined;
+  }
   if (projectedSummary !== undefined && stated !== undefined) return projectedSummary;
   return stated;
 }
@@ -145,13 +144,11 @@ function callWhen(when: ToolRendererDescriptor["summaryWhenExpanded"], item: Ite
   return typeof when === "function" ? when(item) : when;
 }
 
-// Memoized ignoring `turn` identity (types.ts's ignoringTurn): this
-// component never reads `turn` at all (only `item`/`live`, destructured
-// below - the descriptor's Body only ever gets `item`/`live` too, see
-// toolRenderers.ts's ToolRenderProps), so a fresh turn object on every
-// streaming delta targeting a DIFFERENT item must not re-render an
-// already-settled tool call.
-interface ToolCallItemBodyProps extends ItemRenderProps {
+// File rows use the same-turn structured approval decision. Only the
+// derived state, never a streaming sibling's identity, affects the row.
+type ToolProps = ItemRenderProps & { grouped?: boolean };
+
+interface ToolCallItemBodyProps extends ToolProps {
   renderContext: TranscriptRenderContextValue;
   thread?: ThreadModel;
 }
@@ -164,7 +161,8 @@ function ToolCallItemBody(props: ToolCallItemBodyProps) {
   const entities = useEntityViews(isDelegate);
   const entityOwner = useEntityOwnerRef() ?? sessionRef;
   const delegateKind = isDelegate ? delegateStableState(item, live, entityOwner, thread, entities).kind : undefined;
-  return <ToolCallContent {...props} delegateKind={delegateKind} />;
+  const outcome = fileCallOutcome(item, props.turn, thread?.cwd, live);
+  return <ToolCallContent {...props} delegateKind={delegateKind} outcome={outcome} />;
 }
 
 const ToolCallContent = memo(function ToolCallContent({
@@ -172,10 +170,12 @@ const ToolCallContent = memo(function ToolCallContent({
   live,
   sessionRef,
   projectedSummary,
+  grouped,
   renderContext,
   thread,
   delegateKind,
-}: ToolCallItemBodyProps & { delegateKind?: SubagentRowKind }) {
+  outcome,
+}: ToolCallItemBodyProps & { delegateKind?: SubagentRowKind; outcome?: ReturnType<typeof fileCallOutcome> }) {
   const context = renderContext;
   const { config } = context;
   const disclosureScope = disclosureScopeForSession(context, sessionRef);
@@ -199,7 +199,8 @@ const ToolCallContent = memo(function ToolCallContent({
 
   // Bind the referenced path once for both the row gate and the control, so
   // ToolRow never sees a trailing anchor for a control that renders nothing.
-  const openBesidePath = descriptor.openBesidePath?.(item);
+  const failedEdit = item.toolName === "edit_file" && outcome?.state === "failed";
+  const openBesidePath = !outcome || failedEdit ? descriptor.openBesidePath?.(item) : undefined;
   // Snapshot-only ThreadModel state; one by-ref subscription serves binding and summary().
   const cwd = thread?.cwd;
   const served = { artifactsDir: thread?.artifactsDir, scratchDir: thread?.scratchDir };
@@ -208,15 +209,6 @@ const ToolCallContent = memo(function ToolCallContent({
     openBesideReference !== undefined && sessionRef !== undefined ? (
       <FileOpenBesideButton reference={openBesideReference} sessionRef={sessionRef} />
     ) : null;
-  const canOpenBeside = openBesideButton !== null;
-  // read_file (openBesideInline) quotes its path verbatim inside the summary,
-  // so the control rides INLINE between the file name and the line range
-  // rather than at the end of the line; openBesideInline hands ToolRow the
-  // complete summary prefix through the anchor (not a bare path fragment -
-  // ToolRow verifies it with startsWith, never searches, kata ledger #97).
-  // ToolRow falls back to the end placement when the value isn't a literal
-  // prefix of the summary.
-  const trailingAfterBase = canOpenBeside ? descriptor.openBesideInline?.(item) : undefined;
   // A child-targeting tool (delegate_send today) exposes its target's
   // transcript ref via descriptor.openTranscriptRef; ToolCallItem turns that
   // into the same "open ⤢" control delegate rows use, riding the
@@ -233,18 +225,16 @@ const ToolCallContent = memo(function ToolCallContent({
           : targetRef;
   const openTranscriptButton =
     openTranscriptRef !== undefined ? (
-      <OpenTranscriptButton transcriptRef={openTranscriptRef} parentRef={sessionRef} />
+      <OpenTranscriptButton
+        transcriptRef={openTranscriptRef}
+        parentRef={sessionRef}
+        peer={descriptor.openTranscriptIsPeerSession?.(item)}
+        delegateId={isDelegate ? rowFromDelegateItem(item, live)?.row.delegateId : undefined}
+      />
     ) : null;
-  // The summary quotes the delegate target verbatim before the status meta
-  // ("Sent a message to delegate <id> · <status>"), so the control rides
-  // INLINE between the delegate it opens and the running-state words via the
-  // descriptor's openTranscriptInline anchor (the trailingAfter mechanism
-  // read_file's openBesideInline uses) - never off after the status meta.
-  // Gated on a defined ref like trailingAfterBase's own canOpenBeside gate:
-  // ToolRow must never see a truthy trailingAfter for a button that will
-  // render nothing.
-  const trailingAfter =
-    trailingAfterBase ?? (openTranscriptRef !== undefined ? descriptor.openTranscriptInline?.(item) : undefined);
+  // File controls follow the complete path and range. A delegate link sits
+  // immediately beside the named recipient, before its activity status.
+  const trailingAfter = openTranscriptRef !== undefined ? descriptor.openTranscriptInline?.(item) : undefined;
   const trailingControls =
     openBesideButton !== null || openTranscriptButton !== null ? (
       <>
@@ -260,19 +250,8 @@ const ToolCallContent = memo(function ToolCallContent({
   const hasOutputImages = (item.outputImages?.length ?? 0) > 0;
   // The row is failed when the generic wire signal (non-blank error text, a
   // failed/interrupted status - protocol/itemFailure.ts) or the descriptor's
-  // own failure signal says so. A nonzero exit is NOT a failure (Jesse,
-  // 2026-10-16): exit alone reads as a small inline mark instead, below.
-  const failed = toolCallFailed(item);
-  // The exit code, read through the SHARED resolver (typed field first, the
-  // shell tool's own output footer as the old-daemon fallback) so the phone
-  // draws the mark on exactly the same calls. Resolved only on a NON-failed row:
-  // a failed row discards the mark, and on an old-daemon shell row the resolver
-  // scans the whole output for the footer, so there is no reason to pay that on
-  // a row whose failure already shows. The guard's second job is the descriptor
-  // half of toolCallFailed (a future descriptor's own failed signal) - error
-  // text and status are already negated by isExitOnly.
-  const exitCode = failed ? undefined : toolExitCode(item);
-  const exitOnly = !failed && isExitOnly({ error: item.error, status: item.status, exitCode });
+  // own failure signal says so. Shell exit codes belong in the output.
+  const failed = outcome?.state !== "denied" && toolCallFailed(item);
   const showErrorText = hasErrorText(item);
 
   // summarySuffix (kata h70z) reads the FULL thread model, not just this
@@ -285,16 +264,14 @@ const ToolCallContent = memo(function ToolCallContent({
   // cwd (subscribed once above) is threaded into summary() as
   // ToolSummaryContext so shell's own descriptor can strip a redundant
   // "cd <cwd> && " prefix from its summary.
-  const statedIntent = statedIntentOf(item);
   // The descriptor's own summary (read_file's "Read <path> · lines N-M", shell's
   // "Ran <cmd>", …) is the row's summary at every verbosity level. The projected
   // summary is only a fallback for a descriptor that renders nothing — never a
   // replacement for a real one. Overriding a real summary with the projected
   // neutral text is what showed "Action summary unavailable" for every
   // intent-less tool call, including read_file rows that clearly read a file.
-  const descriptorSummary = descriptor.summary(item, { cwd }) + (summarySuffix ?? "");
+  const descriptorSummary = outcome?.summary ?? descriptor.summary(item, { cwd }) + (summarySuffix ?? "");
   const useProjectedSummary = projectedSummary !== undefined && descriptorSummary.trim() === "";
-  const intent = displayedIntentOf(item, projectedSummary);
   // kata xw3t: the URL, if any, embedded in this row's own summary text -
   // web_fetch's only descriptor with one today. Read directly off the item
   // (not the thread model): unlike summarySuffix, nothing about which URL a
@@ -392,7 +369,7 @@ const ToolCallContent = memo(function ToolCallContent({
   // fallback the same way the descriptor's own summary does: a real line
   // about the call beats a neutral "unavailable" one while the open body
   // below shows the command whole.
-  const expandedSummary = expanded ? callWhen(descriptor.summaryWhenExpanded, item) : undefined;
+  const expandedSummary = expanded && !outcome ? callWhen(descriptor.summaryWhenExpanded, item) : undefined;
   const summary =
     expandedSummary !== undefined ? expandedSummary : useProjectedSummary ? projectedSummary : descriptorSummary;
   // The summary text the row would actually SHOW once its summary line is
@@ -405,6 +382,11 @@ const ToolCallContent = memo(function ToolCallContent({
   // stray empty line).
   const rowSummaryText = displayedSummaryOf(item, summary);
   const hasSummaryText = rowSummaryText.trim() !== "";
+  // Summary-only calls still need a disclosure. Keep the sole identifying
+  // line for cards such as delegates that have no separate summary.
+  const callsOnly = hidesToolIntent(rowSummaryText, config);
+  const intent = callsOnly ? undefined : displayedIntentOf(item, projectedSummary);
+  const statedIntent = intent === undefined ? undefined : statedIntentOf(item);
 
   // Two-level disclosure: the summary line has its own open/closed state,
   // independent of the body disclosure. At verbosity levels where toolCalls is
@@ -418,7 +400,10 @@ const ToolCallContent = memo(function ToolCallContent({
   // The summary line follows the level's own default (and any explicit reader
   // toggle) exactly like a clean call's: a failure does not carry it open, so a
   // failed row at chat/intent stays intent-only until the reader opens it.
-  const summaryFallback = summaryOpenByDefault(config);
+  // Opening a folded run reveals intents first. Explicit detail presets,
+  // custom settings and per-call disclosure choices retain precedence.
+  const intentFirst = grouped && config.content.kind === "preset" && config.content.level === "tools";
+  const summaryFallback = !intentFirst && summaryOpenByDefault(config);
   const summaryDisclosureOpen = isDisclosureOpen(summaryDisclosureKey, summaryFallback);
   const summaryOpen = statedIntent === undefined ? true : summaryDisclosureOpen;
   const bodyless = (!Body || descriptor.hasBody?.(item) === false) && !hasOutputImages && !failed;
@@ -456,7 +441,6 @@ const ToolCallContent = memo(function ToolCallContent({
           icon={descriptor.icon}
           monoSummary={descriptor.monoSummary}
           failed={false}
-          exitCode={exitOnly ? exitCode : undefined}
           status={delegateStatus}
           expandable={false}
           expanded={false}
@@ -494,6 +478,7 @@ const ToolCallContent = memo(function ToolCallContent({
       // search the legacy shell tagged failed rows with (parity §11's
       // dataset.attention="error"); a clean row carries neither attribute so it
       // recedes (success is glyph-less).
+      data-file-outcome={outcome?.state}
       data-failed={failed ? "true" : undefined}
       data-attention={failed ? "error" : undefined}
     >
@@ -509,7 +494,7 @@ const ToolCallContent = memo(function ToolCallContent({
         icon={descriptor.icon}
         monoSummary={descriptor.monoSummary}
         failed={failed}
-        exitCode={exitOnly ? exitCode : undefined}
+        intentLabelPrefix={outcome?.state === "denied" ? "Denied" : undefined}
         status={delegateStatus}
         expandable
         expanded={expanded}
@@ -542,7 +527,7 @@ const ToolCallContent = memo(function ToolCallContent({
           Rendered only when open: an unmounted body can animate in on the next
           open, and a collapsed row costs nothing to render. */}
       {expanded && (
-        <div id={bodyId} className={CLASS.body} data-testid="tool-call-body">
+        <div id={bodyId} className={CLASS.body} data-testid="tool-call-body" data-tool-body={item.toolName ?? ""}>
           {hydrating && !outlinedDelegate ? (
             bodyMissing ? (
               <MissingBody />
@@ -572,21 +557,29 @@ const ToolCallContent = memo(function ToolCallContent({
   );
 });
 
-function ProviderToolCallItem(props: ItemRenderProps) {
+function ProviderToolCallItem(props: ToolProps) {
   const context = props.renderContext;
   if (context === undefined) throw new Error("provider-backed ToolCallItem requires render context");
   return <ToolCallItemBody {...props} renderContext={context} thread={props.thread} />;
 }
 
-function LegacyToolCallItem(props: ItemRenderProps) {
+function LegacyToolCallItem(props: ToolProps) {
   const context = useTranscriptRenderContext();
   const thread = useThreadsStore((state) => state.threads.get(props.sessionRef ?? ""));
   return <ToolCallItemBody {...props} renderContext={context} thread={thread} />;
 }
 
-export const ToolCallItem = memo(function ToolCallItem(props: ItemRenderProps) {
-  if (htmlDisplayID(props.item)) return <DisplayBody {...props} />;
-  return props.renderContext === undefined ? <LegacyToolCallItem {...props} /> : <ProviderToolCallItem {...props} />;
-}, ignoringTurn);
+export const ToolCallItem = memo(
+  function ToolCallItem(props: ToolProps) {
+    if (htmlDisplayID(props.item)) return <DisplayBody {...props} />;
+    return props.renderContext === undefined ? <LegacyToolCallItem {...props} /> : <ProviderToolCallItem {...props} />;
+  },
+  (before, after) =>
+    before.grouped === after.grouped &&
+    ignoringTurn(before, after) &&
+    (before.turn === after.turn ||
+      fileCallOutcome(before.item, before.turn, before.thread?.cwd)?.state ===
+        fileCallOutcome(after.item, after.turn, after.thread?.cwd)?.state),
+);
 
 registerItemRenderer("commandExecution", ToolCallItem);

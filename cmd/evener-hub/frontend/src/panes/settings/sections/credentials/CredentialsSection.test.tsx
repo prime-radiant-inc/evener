@@ -394,6 +394,7 @@ test("a replaced connection's warnings stay hidden until its own listing lands",
     await restored.promise;
   });
   expect(await screen.findByTestId("diagnostics")).toBeTruthy();
+  await userEvent.setup().click(screen.getByText("Provider warning"));
   expect(screen.getByText(/user layer/)).toBeTruthy();
 });
 
@@ -2354,6 +2355,9 @@ describe("diagnostics and writesRefused", () => {
       ],
     }));
     render(<CredentialsSection sectionId="credentials" />);
+    const warnings = await screen.findByText("Provider warnings");
+    expect(screen.queryByText(/providers\.toml: unknown key "type"/)).toBeNull();
+    await userEvent.setup().click(warnings);
     await screen.findByText(/providers\.toml: unknown key "type"/);
     expect(screen.getByText("user layer: none (EVENER_PROVIDERS_CONFIG is empty)")).toBeTruthy();
   });

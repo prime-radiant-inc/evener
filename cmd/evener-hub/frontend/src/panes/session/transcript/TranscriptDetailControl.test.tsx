@@ -6,9 +6,10 @@ import {
 import { cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, onTestFinished, test, vi } from "vitest";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import sheetStyles from "../../../widgets/sheet/sheet.module.css";
+import { installMobileViewport } from "../testing/mobileViewport";
 import { TranscriptDetailControl } from "./TranscriptDetailControl";
 
 const hubDesktop: HubTranscriptDisplayDefault = {
@@ -49,7 +50,7 @@ function ControlledDetail({
   return (
     <>
       <button type="button" onClick={() => setOpen(true)}>
-        Open verbosity
+        Open conversation display
       </button>
       <TranscriptDetailControl
         open={open}
@@ -85,25 +86,25 @@ test("renders a controlled desktop Dialog with full editor, scope, reset, and hu
   const onEditHubDefaults = vi.fn();
   render(<TranscriptDetailControl open onClose={() => {}} layout="desktop" onEditHubDefaults={onEditHubDefaults} />);
 
-  const dialog = screen.getByRole("dialog", { name: "Verbosity" });
+  const dialog = screen.getByRole("dialog", { name: "Conversation display" });
   expect(dialog.getAttribute("aria-modal")).toBe("true");
   expect(dialog.getAttribute("aria-labelledby")).not.toBeNull();
-  expect(screen.getByRole("heading", { name: "Verbosity" })).toBeTruthy();
+  expect(screen.getByRole("heading", { name: "Conversation display" })).toBeTruthy();
 
   expect(screen.getByRole("radio", { name: "Tools" })).toBeTruthy();
   expect(detailScope()).toBe("hub");
-  expect(screen.queryByRole("button", { name: "Use hub default" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Use shared default" })).toBeNull();
 
-  const editButton = screen.getByRole("button", { name: "Edit hub defaults" });
+  const editButton = screen.getByRole("button", { name: "Edit shared defaults" });
   expect(editButton.className).toMatch(/quiet/);
-  await user.click(screen.getByRole("button", { name: "Edit hub defaults" }));
+  await user.click(screen.getByRole("button", { name: "Edit shared defaults" }));
   expect(onEditHubDefaults).toHaveBeenCalledOnce();
 });
 
 test("keeps the desktop Dialog body as the container for compact descendants", () => {
   render(<TranscriptDetailControl open onClose={() => {}} layout="desktop" onEditHubDefaults={() => {}} />);
 
-  const dialog = screen.getByRole("dialog", { name: "Verbosity" });
+  const dialog = screen.getByRole("dialog", { name: "Conversation display" });
   expect(dialog.querySelector('[class*="detailPanel"]')).toBeTruthy();
 });
 
@@ -115,10 +116,10 @@ test("sets and clears only the browser-local value for the selected layout", asy
   expect(transcriptDisplayStore.getState().local.desktop).toEqual(config("activity"));
   expect(transcriptDisplayStore.getState().hub.desktop).toEqual(hubDesktop);
   expect(detailScope()).toBe("local");
-  const useDefaultButton = screen.getByRole("button", { name: "Use hub default" });
+  const useDefaultButton = screen.getByRole("button", { name: "Use shared default" });
   expect(useDefaultButton.className).toMatch(/secondary/);
 
-  await user.click(screen.getByRole("button", { name: "Use hub default" }));
+  await user.click(screen.getByRole("button", { name: "Use shared default" }));
   expect(transcriptDisplayStore.getState().local.desktop).toBeUndefined();
   expect(transcriptDisplayStore.getState().hub.desktop).toEqual(hubDesktop);
   expect(detailScope()).toBe("hub");
@@ -195,42 +196,44 @@ test("controlled close requests dismissal without owning open state", async () =
 
   await user.keyboard("{Escape}");
   expect(onClose).toHaveBeenCalledOnce();
-  expect(screen.getByRole("dialog", { name: "Verbosity" })).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "Conversation display" })).toBeTruthy();
 });
 
 test("uses a controlled bottom mobile Sheet and restores focus to the external trigger", async () => {
+  onTestFinished(installMobileViewport());
   const user = userEvent.setup();
   seedStore({ local: { mobile: config("intent") } });
   render(<ControlledDetail layout="mobile" />);
 
-  const trigger = screen.getByRole("button", { name: "Open verbosity" });
+  const trigger = screen.getByRole("button", { name: "Open conversation display" });
   await user.click(trigger);
 
-  const dialog = screen.getByRole("dialog", { name: "Verbosity" });
+  const dialog = screen.getByRole("dialog", { name: "Conversation display" });
   expect(dialog).toBeTruthy();
   expect(dialog.getAttribute("aria-modal")).toBe("true");
   expect(dialog.className).toContain("bottom");
   expect(dialog.className.split(" ")).toContain(sheetStyles.wide);
-  expect(screen.getByRole("radio", { name: "Intent" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Use hub default" }).className).toMatch(/secondary/);
-  expect(screen.getByRole("button", { name: "Edit hub defaults" }).className).toMatch(/quiet/);
+  expect(screen.getByRole("combobox", { name: "Transcript detail" })).toHaveProperty("value", "intent");
+  expect(screen.getByRole("button", { name: "Use shared default" }).className).toMatch(/secondary/);
+  expect(screen.getByRole("button", { name: "Edit shared defaults" }).className).toMatch(/quiet/);
 
   await user.keyboard("{Escape}");
-  expect(screen.queryByRole("dialog", { name: "Verbosity" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Conversation display" })).toBeNull();
   expect(document.activeElement).toBe(trigger);
 });
 
-test("exits the mobile Sheet through Edit hub defaults", async () => {
+test("exits the mobile Sheet through Edit shared defaults", async () => {
+  onTestFinished(installMobileViewport());
   const user = userEvent.setup();
   const onEditHubDefaults = vi.fn();
   seedStore({ local: { mobile: config("activity") } });
   render(<ControlledDetail layout="mobile" onEditHubDefaults={onEditHubDefaults} />);
 
-  await user.click(screen.getByRole("button", { name: "Open verbosity" }));
-  await user.click(screen.getByRole("button", { name: "Edit hub defaults" }));
+  await user.click(screen.getByRole("button", { name: "Open conversation display" }));
+  await user.click(screen.getByRole("button", { name: "Edit shared defaults" }));
 
   expect(onEditHubDefaults).toHaveBeenCalledOnce();
-  expect(screen.queryByRole("dialog", { name: "Verbosity" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Conversation display" })).toBeNull();
 });
 
 test("keeps Desktop focus after reset so Escape closes and restores external trigger focus", async () => {
@@ -238,49 +241,51 @@ test("keeps Desktop focus after reset so Escape closes and restores external tri
   seedStore({ local: { desktop: config("activity") } });
   render(<ControlledDetail layout="desktop" />);
 
-  const trigger = screen.getByRole("button", { name: "Open verbosity" });
+  const trigger = screen.getByRole("button", { name: "Open conversation display" });
   await user.click(trigger);
-  const useDefault = screen.getByRole("button", { name: "Use hub default" });
-  const edit = screen.getByRole("button", { name: "Edit hub defaults" });
+  const useDefault = screen.getByRole("button", { name: "Use shared default" });
+  const edit = screen.getByRole("button", { name: "Edit shared defaults" });
   await user.click(useDefault);
 
   expect(document.activeElement).toBe(edit);
   await user.keyboard("{Escape}");
-  expect(screen.queryByRole("dialog", { name: "Verbosity" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Conversation display" })).toBeNull();
   expect(document.activeElement).toBe(trigger);
 });
 
 test("keeps Mobile focus after reset so Escape closes and restores external trigger focus", async () => {
+  onTestFinished(installMobileViewport());
   const user = userEvent.setup();
   seedStore({ local: { mobile: config("activity") } });
   render(<ControlledDetail layout="mobile" />);
 
-  const trigger = screen.getByRole("button", { name: "Open verbosity" });
+  const trigger = screen.getByRole("button", { name: "Open conversation display" });
   await user.click(trigger);
-  const useDefault = screen.getByRole("button", { name: "Use hub default" });
-  const edit = screen.getByRole("button", { name: "Edit hub defaults" });
+  const useDefault = screen.getByRole("button", { name: "Use shared default" });
+  const edit = screen.getByRole("button", { name: "Edit shared defaults" });
   await user.click(useDefault);
 
   expect(document.activeElement).toBe(edit);
   await user.keyboard("{Escape}");
-  expect(screen.queryByRole("dialog", { name: "Verbosity" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Conversation display" })).toBeNull();
   expect(document.activeElement).toBe(trigger);
 });
 
 test("sets and resets only Mobile local state when Desktop local state already exists", async () => {
+  onTestFinished(installMobileViewport());
   const user = userEvent.setup();
   const desktopLocal = config("tools");
   seedStore({ local: { desktop: desktopLocal } });
   render(<TranscriptDetailControl open onClose={() => {}} layout="mobile" onEditHubDefaults={() => {}} />);
 
-  expect(screen.queryByRole("button", { name: "Use hub default" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Edit hub defaults" }).className).toMatch(/quiet/);
-  await user.click(screen.getByRole("radio", { name: "Activity" }));
+  expect(screen.queryByRole("button", { name: "Use shared default" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Edit shared defaults" }).className).toMatch(/quiet/);
+  await user.selectOptions(screen.getByRole("combobox", { name: "Transcript detail" }), "activity");
   expect(transcriptDisplayStore.getState().local.mobile).toEqual(config("activity"));
   expect(transcriptDisplayStore.getState().local.desktop).toEqual(desktopLocal);
   expect(transcriptDisplayStore.getState().hub).toEqual({ desktop: hubDesktop, mobile: hubMobile });
 
-  await user.click(screen.getByRole("button", { name: "Use hub default" }));
+  await user.click(screen.getByRole("button", { name: "Use shared default" }));
   expect(transcriptDisplayStore.getState().local.mobile).toBeUndefined();
   expect(transcriptDisplayStore.getState().local.desktop).toEqual(desktopLocal);
   expect(transcriptDisplayStore.getState().hub).toEqual({ desktop: hubDesktop, mobile: hubMobile });

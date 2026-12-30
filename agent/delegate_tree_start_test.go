@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -243,114 +242,22 @@ func TestDelegateControllerCreateCommitIsOneAtomicBatch(t *testing.T) {
 	}
 }
 
-func TestDelegateControllerCrashBeforeCreateCommitLeavesNoChildArtifacts(t *testing.T) {
-	c, path := newDelegateControllerTestHarness(t, 1, 1)
-	reservation, err := c.ReserveCreate(rootDelegateActor("root-session"), delegateControllerCreateDescriptor())
+func commitUnattachedDelegateStart(t *testing.T, c *delegateTreeController, id string) delegateStartCommit {
+	t.Helper()
+	reservation, err := c.ReserveStart(rootDelegateActor("root-session"), id)
 	if err != nil {
-		t.Fatalf("ReserveCreate: %v", err)
-	}
-	assertDelegateControllerPathAbsent(t, reservation.transcriptPath)
-	assertDelegateControllerPathAbsent(t, reservation.worktreePath)
-	if err := c.store.Close(); err != nil {
-		t.Fatalf("Close store: %v", err)
-	}
-
-	reopened, err := delegatestore.Open(path)
-	if err != nil {
-		t.Fatalf("reopen store: %v", err)
-	}
-	t.Cleanup(func() { _ = reopened.Close() })
-	restarted, err := openDelegateTreeController(delegateTreeControllerConfig{
-		store:         reopened,
-		rootSessionID: "root-session",
-		stateDir:      c.stateDir,
-		worktreeRoot:  c.worktreeRoot,
-		turnLimit:     1,
-		driveLimit:    1,
-		now:           c.now,
-	})
-	if err != nil {
-		t.Fatalf("restart controller: %v", err)
-	}
-	if len(restarted.durable) != 0 || len(restarted.live) != 0 {
-		t.Fatalf("pre-commit reservation survived restart: durable=%#v live=%#v", restarted.durable, restarted.live)
-	}
-	assertDelegateControllerPathAbsent(t, reservation.transcriptPath)
-	assertDelegateControllerPathAbsent(t, reservation.worktreePath)
-}
-
-func TestDelegateControllerCrashAfterCreateCommitReconcilesOwnedPartialArtifacts(t *testing.T) {
-	c, path := newDelegateControllerTestHarness(t, 1, 1)
-	reservation, err := c.ReserveCreate(rootDelegateActor("root-session"), delegateControllerCreateDescriptor())
-	if err != nil {
-		t.Fatalf("ReserveCreate: %v", err)
+		t.Fatalf("reserve %s start: %v", id, err)
 	}
 	started, err := c.CommitStart(reservation)
 	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
+		t.Fatalf("commit %s start: %v", id, err)
 	}
-	if got := c.durable[started.lease.delegateID].Descriptor; got.TranscriptRef != reservation.descriptor.TranscriptRef || got.WorkingDir != reservation.worktreePath {
-		t.Fatalf("committed descriptor = %#v, want reserved deterministic paths", got)
-	}
-	assertDelegateControllerPathAbsent(t, reservation.transcriptPath)
-	assertDelegateControllerPathAbsent(t, reservation.worktreePath)
-	if err := c.store.Close(); err != nil {
-		t.Fatalf("Close store: %v", err)
-	}
-
-	reopened, err := delegatestore.Open(path)
-	if err != nil {
-		t.Fatalf("reopen store: %v", err)
-	}
-	t.Cleanup(func() { _ = reopened.Close() })
-	restarted, err := openDelegateTreeController(delegateTreeControllerConfig{
-		store:         reopened,
-		rootSessionID: "root-session",
-		stateDir:      c.stateDir,
-		worktreeRoot:  c.worktreeRoot,
-		turnLimit:     1,
-		driveLimit:    1,
-		now:           c.now,
-	})
-	if err != nil {
-		t.Fatalf("restart controller: %v", err)
-	}
-	if _, err := restarted.Reconcile(emptyDelegateReconcileEvidence(restarted)); err != nil {
-		t.Fatalf("Reconcile: %v", err)
-	}
-	aggregate := restarted.durable[started.lease.delegateID]
-	if aggregate == nil || aggregate.Phase != delegatestore.PhaseIdle || aggregate.CurrentRunOpen {
-		t.Fatalf("reconciled aggregate = %#v, want idle closed run", aggregate)
-	}
-	if aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeFailed || aggregate.LatestOutcome.Reason != "runtime_lost" {
-		t.Fatalf("reconciled outcome = %#v, want failed/runtime_lost", aggregate.LatestOutcome)
-	}
-	if aggregate.Descriptor.TranscriptRef != reservation.descriptor.TranscriptRef || aggregate.Descriptor.WorkingDir != reservation.worktreePath {
-		t.Fatalf("reconciled descriptor lost path ownership: %#v", aggregate.Descriptor)
-	}
-	events, err := reopened.Load()
-	if err != nil {
-		t.Fatalf("Load restarted store: %v", err)
-	}
-	folded, err := delegatestore.Fold(events)
-	if err != nil {
-		t.Fatalf("Fold restarted store: %v", err)
-	}
-	if !reflect.DeepEqual(folded, restarted.durable) {
-		t.Fatalf("persisted fold differs from controller durable:\n got %#v\nwant %#v", folded, restarted.durable)
-	}
+	return started
 }
 
 func TestDelegateControllerCommittedUnreadyStartAdmitsOnlyStopOrFinish(t *testing.T) {
 	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
-	reservation, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_target")
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	started, err := c.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
+	started := commitUnattachedDelegateStart(t, c, "dlg_target")
 	if _, err := c.BeginModelRequest(started.lease); !errors.Is(err, errDelegateTargetBusy) {
 		t.Fatalf("BeginModelRequest unready error = %v, want busy", err)
 	}
@@ -375,16 +282,9 @@ func TestDelegateControllerCommittedUnreadyStartAdmitsOnlyStopOrFinish(t *testin
 
 func TestDelegateControllerExactFinishSettlesStoppingGeneration(t *testing.T) {
 	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
-	reservation, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_target")
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	started, err := c.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
+	started := commitUnattachedDelegateStart(t, c, "dlg_target")
 	c.mu.Lock()
-	_, err = c.appendLocked(delegatestore.Event{
+	_, err := c.appendLocked(delegatestore.Event{
 		Kind:       delegatestore.EventDelegateSubtreeStopRequested,
 		DelegateID: "dlg_target",
 		SubtreeStopRequested: &delegatestore.SubtreeStopRequested{
@@ -480,14 +380,7 @@ func TestDelegateControllerRuntimeAttachmentIsOneToOne(t *testing.T) {
 		}
 		reportFinalizeTailDone(t, c, first.lease, retained)
 
-		reservation, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_target")
-		if err != nil {
-			t.Fatalf("ReserveStart: %v", err)
-		}
-		second, err := c.CommitStart(reservation)
-		if err != nil {
-			t.Fatalf("CommitStart: %v", err)
-		}
+		second := commitUnattachedDelegateStart(t, c, "dlg_target")
 		if err := c.AttachRuntime(second.lease, &Session{}); !errors.Is(err, errDelegateTargetBusy) {
 			t.Fatalf("AttachRuntime replacement error = %v, want busy", err)
 		}
@@ -504,22 +397,8 @@ func TestDelegateControllerRuntimeAttachmentIsOneToOne(t *testing.T) {
 		c, _ := newDelegateControllerTestHarness(t, 2, 1)
 		seedDelegateControllerIdle(t, c, "dlg_first", "")
 		seedDelegateControllerIdle(t, c, "dlg_second", "")
-		firstReservation, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_first")
-		if err != nil {
-			t.Fatalf("ReserveStart first: %v", err)
-		}
-		first, err := c.CommitStart(firstReservation)
-		if err != nil {
-			t.Fatalf("CommitStart first: %v", err)
-		}
-		secondReservation, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_second")
-		if err != nil {
-			t.Fatalf("ReserveStart second: %v", err)
-		}
-		second, err := c.CommitStart(secondReservation)
-		if err != nil {
-			t.Fatalf("CommitStart second: %v", err)
-		}
+		first := commitUnattachedDelegateStart(t, c, "dlg_first")
+		second := commitUnattachedDelegateStart(t, c, "dlg_second")
 
 		runtime := &Session{}
 		if err := c.AttachRuntime(first.lease, runtime); err != nil {
@@ -682,16 +561,6 @@ func TestDelegateControllerReservationReceiptCannotRedirectCommit(t *testing.T) 
 	}
 	if turns, drives := c.capacityInUse(); turns != 1 || drives != 0 {
 		t.Fatalf("capacity after authoritative commit = (%d,%d), want (1,0)", turns, drives)
-	}
-}
-
-func assertDelegateControllerPathAbsent(t *testing.T, path string) {
-	t.Helper()
-	if path == "" {
-		t.Fatal("expected a deterministic non-empty path")
-	}
-	if _, err := os.Lstat(filepath.Clean(path)); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("path %s exists or has unexpected error: %v", path, err)
 	}
 }
 

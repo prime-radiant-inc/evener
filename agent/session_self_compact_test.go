@@ -3,20 +3,13 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/agenttest"
-	"primeradiant.com/evener/agent/internal/attentionfold"
-	"primeradiant.com/evener/agent/internal/hooks"
-	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
-	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
@@ -52,290 +45,12 @@ func TestRequestForceCompact_OnePerRound(t *testing.T) {
 	}
 }
 
-// makeSteeringSeed builds a slice of n ordinary (non-steering) turns for use as
-// the history seed in runPreCompactHook tests.
-func makeSteeringSeed(n int) []schema.Turn {
-	turns := make([]schema.Turn, n)
-	for i := range turns {
-		turns[i] = schema.NewTurn(schema.TurnUserInput, llm.User("turn"))
-	}
-	return turns
-}
-
-// indexOfSteering returns the index of the first TurnSteering turn whose text
-// contains substr, or -1 if not found.
-func indexOfSteering(history []schema.Turn, substr string) int {
-	for i, t := range history {
-		if t.Kind == schema.TurnSteering && strings.Contains(t.Message.Text(), substr) {
-			return i
-		}
-	}
-	return -1
-}
-
-// countSteering counts TurnSteering turns whose text contains substr.
-func countSteering(history []schema.Turn, substr string) int {
-	n := 0
-	for _, t := range history {
-		if t.Kind == schema.TurnSteering && strings.Contains(t.Message.Text(), substr) {
-			n++
-		}
-	}
-	return n
-}
-
-// kindOfSteeringRecord returns the kind of the first record whose text
-// contains substr, or "" if none match.
-func kindOfSteeringRecord(records []steeringTurnRecord, substr string) string {
-	for _, r := range records {
-		if strings.Contains(r.text, substr) {
-			return r.kind
-		}
-	}
-	return ""
-}
-
-// TestRunPreCompactHook_StampsNoteBeforeObjective verifies that when both a
-// pinned note and an active goal are set, runPreCompactHook appends a note
-// steering turn that (a) is present, and (b) precedes the goal objective turn
-// so the objective stays in the trailing/strongest-recency position. The
-// note's actual clearing is staged into the returned commit (a losing fold
-// must not have already consumed it) rather than happening eagerly inside
-// the hook call — this asserts BOTH that the note survives until commit
-// runs, and that it's gone once commit does.
-func TestRunPreCompactHook_HandsOffNoteBeforeObjective(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	s.setPinnedNote("REMEMBER: do X")
-	s.getOrCreateGoalStore().Set("Ship the feature", time.Now())
-
-	hist := makeSteeringSeed(4)
-	_, commit := s.runPreCompactHook(context.Background(), &hist, triggerAuto, "")
-
-	noteIdx := indexOfSteering(hist, noteHandoffPrefix)
-	goalIdx := indexOfSteering(hist, "Ship the feature")
-	if noteIdx < 0 {
-		t.Fatal("note not handed off")
-	}
-	if goalIdx < 0 {
-		t.Fatal("goal objective not injected by runPreCompactHook")
-	}
-	if noteIdx > goalIdx {
-		t.Fatal("note must precede the goal objective (objective stays trailing)")
-	}
-	if s.pinnedNote() == "" {
-		t.Fatal("note must NOT be cleared before commit runs — a losing fold must be able to leave it intact")
-	}
-	if commit == nil {
-		t.Fatal("expected a non-nil commit: the hook consumed a pinned note, so there's a deferred side effect to commit")
-	}
-	commit()
-	if s.pinnedNote() != "" {
-		t.Fatalf("note must be cleared once commit runs (the one-shot handoff), still have %q", s.pinnedNote())
-	}
-}
-
-// TestRunPreCompactHook_HandoffIsOneShot verifies the note is consumed by the
-// compaction it rides on: once a hook pass's commit runs (simulating that
-// fold winning publication), a second hook pass (no new note set) injects
-// nothing, leaving exactly one handoff turn.
-func TestRunPreCompactHook_HandoffIsOneShot(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	s.setPinnedNote("REMEMBER: do X")
-	hist := makeSteeringSeed(4)
-	_, commit := s.runPreCompactHook(context.Background(), &hist, triggerAuto, "")
-	if commit == nil {
-		t.Fatal("expected a non-nil commit from the first pass")
-	}
-	commit()
-	_, commit = s.runPreCompactHook(context.Background(), &hist, triggerAuto, "")
-	if commit != nil {
-		t.Fatal("second pass found no pinned note (already committed-cleared) — expected a nil commit, nothing to defer")
-	}
-	if n := countSteering(hist, noteHandoffPrefix); n != 1 {
-		t.Fatalf("expected exactly one handoff turn, got %d", n)
-	}
-}
-
-// TestRunPreCompactHook_StampsEachSourceItsOwnKind is the plugin-less case
-// (no hookRunner): runPreCompactHook merges the pinned-note handoff and the
-// goal objective into one messages slice, and each record must carry the kind
-// of the source that produced it.
-func TestRunPreCompactHook_StampsEachSourceItsOwnKind(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	s.setPinnedNote("REMEMBER: do X")
-	s.getOrCreateGoalStore().Set("Ship the feature", time.Now())
-
-	hist := makeSteeringSeed(4)
-	records, _ := s.runPreCompactHook(context.Background(), &hist, triggerAuto, "")
-
-	if got := kindOfSteeringRecord(records, noteHandoffPrefix); got != events.SteeringKindNoteHandoff {
-		t.Errorf("note handoff kind = %q, want %q", got, events.SteeringKindNoteHandoff)
-	}
-	if got := kindOfSteeringRecord(records, "Ship the feature"); got != events.SteeringKindGoalObjective {
-		t.Errorf("goal objective kind = %q, want %q", got, events.SteeringKindGoalObjective)
-	}
-	for _, r := range records {
-		if r.kind == events.SteeringKindPrecompactHook {
-			t.Errorf("no plugin ran, but record %q was stamped %q", r.text, events.SteeringKindPrecompactHook)
-		}
-	}
-}
-
-// TestRunPreCompactHook_PersistsKindOnTheTurn verifies runPreCompactHook sets
-// schema.Turn.SteeringKind on the turns it appends directly to hist — not
-// only on the steeringTurnRecord.kind used for the live emit — so a reload
-// labels a pre-compact steering turn the same way the live transcript did
-// (this direct-append site bypasses the
-// steerKind/consumeSteeringMessage queue path that already persisted its
-// kind).
-func TestRunPreCompactHook_PersistsKindOnTheTurn(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	s.setPinnedNote("REMEMBER: do X")
-	s.getOrCreateGoalStore().Set("Ship the feature", time.Now())
-
-	hist := makeSteeringSeed(4)
-	s.runPreCompactHook(context.Background(), &hist, triggerAuto, "")
-
-	noteIdx := indexOfSteering(hist, noteHandoffPrefix)
-	goalIdx := indexOfSteering(hist, "Ship the feature")
-	if noteIdx < 0 || goalIdx < 0 {
-		t.Fatal("expected both note and goal steering turns in history")
-	}
-	if got := hist[noteIdx].SteeringKind; got != events.SteeringKindNoteHandoff {
-		t.Errorf("note turn SteeringKind = %q, want %q", got, events.SteeringKindNoteHandoff)
-	}
-	if got := hist[goalIdx].SteeringKind; got != events.SteeringKindGoalObjective {
-		t.Errorf("goal turn SteeringKind = %q, want %q", got, events.SteeringKindGoalObjective)
-	}
-}
-
-// TestRunPreCompactHook_PluginModelContextKeepsPrecompactHookKind verifies
-// the one source of the three that legitimately keeps the precompact-hook
-// kind: a plugin PreCompact hook's ModelContext output.
-func TestRunPreCompactHook_PluginModelContextKeepsPrecompactHookKind(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-
-	hookClient := llm.NewClient()
-	hookClient.Register(newFakeAdapter("openai", func(llm.Request) llm.Response {
-		return llm.Response{Message: llm.Assistant(`{"hookSpecificOutput":{"additionalContext":"plugin context"}}`)}
-	}))
-	runner := hooks.NewRunner(hookClient, "gpt-5.2")
-	runner.Add(plugin.HookPreCompact, plugin.RegisteredHook{Matcher: "*", Type: "prompt", Prompt: "compact"})
-	s.hookRunner = runner
-
-	hist := makeSteeringSeed(2)
-	records, _ := s.runPreCompactHook(context.Background(), &hist, triggerAuto, "")
-
-	if got := kindOfSteeringRecord(records, "plugin context"); got != events.SteeringKindPrecompactHook {
-		t.Errorf("plugin ModelContext kind = %q, want %q", got, events.SteeringKindPrecompactHook)
-	}
-}
-
-// TestEmitSteeringTurnRecords_EmitsPerRecordKind pins the mechanism:
-// emitSteeringTurnRecords must emit each record's OWN kind, not one constant
-// shared across the whole batch. Uses
-// collectEvents (session_parity_test.go) rather than reading s.Events()
-// directly since NewSession itself emits onto the channel (SESSION_START)
-// before this test's own sends, so a fixed read-order assumption would pick
-// up the wrong event.
-func TestEmitSteeringTurnRecords_EmitsPerRecordKind(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	evs, mu, doneCh := collectEvents(s)
-
-	hist := []schema.Turn{}
-	records := appendSteeringMessagesToHistory(&hist, []preCompactMessage{
-		{text: "hook context", kind: events.SteeringKindPrecompactHook},
-		{text: "note handoff", kind: events.SteeringKindNoteHandoff},
-		{text: "goal objective", kind: events.SteeringKindGoalObjective},
-	})
-	if len(records) != 3 {
-		t.Fatalf("records = %d, want 3", len(records))
-	}
-	s.emitSteeringTurnRecords(records)
-	s.Close()
-	<-doneCh
-
-	mu.Lock()
-	defer mu.Unlock()
-	got := map[string]string{}
-	for _, ev := range *evs {
-		if data, ok := ev.Data.(events.SteeringInjectedData); ok {
-			got[data.Text] = data.Kind
-		}
-	}
-	want := map[string]string{
-		"hook context":   events.SteeringKindPrecompactHook,
-		"note handoff":   events.SteeringKindNoteHandoff,
-		"goal objective": events.SteeringKindGoalObjective,
-	}
-	for text, wantKind := range want {
-		if got[text] != wantKind {
-			t.Errorf("emitted kind for %q = %q, want %q", text, got[text], wantKind)
-		}
-	}
-}
-
-// seedSessionHistory appends n ordinary TurnUserInput turns to s.history under
-// s.mu. This gives the compaction layers enough history to exercise the
-// checkpoint path (checkpoint preserves only the recent PreserveRecentTurns).
-func seedSessionHistory(t *testing.T, s *Session, n int) {
-	t.Helper()
-	s.mu.Lock()
-	for range n {
-		s.history = append(s.history, schema.NewTurn(schema.TurnUserInput, llm.User("turn")))
-	}
-	s.mu.Unlock()
-}
-
-// seedNumberedSessionHistory appends n distinctly-numbered TurnUserInput turns
-// (text "turn 0".."turn N-1") to s.history under s.mu. Unlike
-// seedSessionHistory's identical placeholder turns, the unique text lets a
-// test locate one specific pre-fold turn's actual post-fold position by
-// content — ground truth — instead of trusting a hand-derived index formula
-// for it (issue #634's baseline math has a checkpoint/summarize interaction
-// subtle enough that a formula is easy to get wrong).
-func seedNumberedSessionHistory(t *testing.T, s *Session, n int) {
-	t.Helper()
-	s.mu.Lock()
-	for i := range n {
-		s.history = append(s.history, schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("turn %d", i))))
-	}
-	s.mu.Unlock()
-}
-
-// indexOfTurnText returns the index of the first turn whose message text
-// equals want, or -1 if none matches.
-func indexOfTurnText(history []schema.Turn, want string) int {
-	for i, t := range history {
-		if t.Message.Text() == want {
-			return i
-		}
-	}
-	return -1
-}
-
-// currentHistory returns a snapshot of s.history under s.mu.
-func currentHistory(t *testing.T, s *Session) []schema.Turn {
-	t.Helper()
-	s.mu.Lock()
-	turns := append([]schema.Turn{}, s.history...)
-	s.mu.Unlock()
-	// A turn past the preserve tail carries a stub between turns, so a fold's
-	// assertions read the history hydrated.
-	return s.hydration.HydrateTurnsBestEffort(s.TranscriptPath(), s.stateDir, turns)
-}
-
 func TestApplyPendingForceCompact_CompactsWithNote(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
 	seedSessionHistory(t, s, 14) // >PreserveRecentTurns ordinary turns
-	s.setPinnedNote("REMEMBER: API is Foo(ctx, id)")
+	const note = "REMEMBER: API is Foo(ctx, id)"
+	s.setPinnedNote(note)
 	if err := s.requestForceCompact("drop the file dumps"); err != nil {
 		t.Fatal(err)
 	}
@@ -349,9 +64,7 @@ func TestApplyPendingForceCompact_CompactsWithNote(t *testing.T) {
 	if len(h) >= 14 {
 		t.Fatalf("history not compacted: %d turns remain", len(h))
 	}
-	if countSteering(h, noteHandoffPrefix) != 1 || indexOfSteering(h, "REMEMBER: API is Foo(ctx, id)") < 0 {
-		t.Fatal("pinned note not handed off exactly once after force compaction")
-	}
+	requireNoteHandoffs(t, h, note, 1)
 	if s.pinnedNote() != "" {
 		t.Fatalf("note must be cleared after the compaction consumed it, still have %q", s.pinnedNote())
 	}
@@ -453,19 +166,11 @@ func TestApplyPendingForceCompact_PreservesConcurrentAppendDuringSlowFold(t *tes
 	const blockingProvider = "apfc-blocking-cheap"
 	entered := make(chan struct{})
 	proceed := make(chan struct{})
-	client := llm.NewClient()
-	client.Register(&fakeAdapter{name: "openai"})
-	client.Register(&agenttest.ScriptedAdapter{
-		Provider: blockingProvider,
-		Responder: func(req llm.Request) llm.Response {
-			close(entered)
-			<-proceed
-			return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nsummary\n[END SUMMARY]")}
-		},
+	s := newScriptedSummaryCompactSession(t, blockingProvider, func(llm.Request) llm.Response {
+		close(entered)
+		<-proceed
+		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nsummary\n[END SUMMARY]")}
 	})
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), blockingProvider+"/model")
-
-	s := newSession(t, withClient(client), withProfile(profile))
 	seedNumberedSessionHistory(t, s, 12) // > PreserveRecentTurns(6): forces an actual checkpoint fold, and ForceCompact always attempts Layer 2 given a real client
 
 	if err := s.requestForceCompact("drop the file dumps"); err != nil {
@@ -556,19 +261,11 @@ func TestSessionCompact_PreservesConcurrentAppendDuringSlowFold(t *testing.T) {
 	const blockingProvider = "compact-blocking-cheap"
 	entered := make(chan struct{})
 	proceed := make(chan struct{})
-	client := llm.NewClient()
-	client.Register(&fakeAdapter{name: "openai"})
-	client.Register(&agenttest.ScriptedAdapter{
-		Provider: blockingProvider,
-		Responder: func(req llm.Request) llm.Response {
-			close(entered)
-			<-proceed
-			return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nsummary\n[END SUMMARY]")}
-		},
+	s := newScriptedSummaryCompactSession(t, blockingProvider, func(llm.Request) llm.Response {
+		close(entered)
+		<-proceed
+		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nsummary\n[END SUMMARY]")}
 	})
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), blockingProvider+"/model")
-
-	s := newSession(t, withClient(client), withProfile(profile))
 	seedNumberedSessionHistory(t, s, 12) // > PreserveRecentTurns(6): forces an actual checkpoint fold, and ForceCompact always attempts Layer 2 given a real client
 
 	compactErr := make(chan error, 1)
@@ -622,19 +319,11 @@ func TestSessionCompact_DoesNotClobberConcurrentCompaction(t *testing.T) {
 	const blockingProvider = "compact-race-blocking-cheap"
 	entered := make(chan struct{})
 	proceed := make(chan struct{})
-	client := llm.NewClient()
-	client.Register(&fakeAdapter{name: "openai"})
-	client.Register(&agenttest.ScriptedAdapter{
-		Provider: blockingProvider,
-		Responder: func(req llm.Request) llm.Response {
-			close(entered)
-			<-proceed
-			return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nA's stale first-attempt summary\n[END SUMMARY]")}
-		},
+	s := newScriptedSummaryCompactSession(t, blockingProvider, func(llm.Request) llm.Response {
+		close(entered)
+		<-proceed
+		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nA's stale first-attempt summary\n[END SUMMARY]")}
 	})
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), blockingProvider+"/model")
-
-	s := newSession(t, withClient(client), withProfile(profile))
 	seedNumberedSessionHistory(t, s, 12) // > PreserveRecentTurns(6): forces an actual checkpoint fold
 
 	errA := make(chan error, 1)
@@ -711,21 +400,13 @@ func TestSessionCompact_DoesNotResurrectConcurrentlyRemovedAttentionTurn(t *test
 	entered := make(chan struct{})
 	proceed := make(chan struct{})
 	var callCount atomic.Int32
-	client := llm.NewClient()
-	client.Register(&fakeAdapter{name: "openai"})
-	client.Register(&agenttest.ScriptedAdapter{
-		Provider: blockingProvider,
-		Responder: func(req llm.Request) llm.Response {
-			if callCount.Add(1) == 1 {
-				close(entered)
-				<-proceed
-			}
-			return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nsummary\n[END SUMMARY]")}
-		},
+	s := newScriptedSummaryCompactSession(t, blockingProvider, func(llm.Request) llm.Response {
+		if callCount.Add(1) == 1 {
+			close(entered)
+			<-proceed
+		}
+		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nsummary\n[END SUMMARY]")}
 	})
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), blockingProvider+"/model")
-
-	s := newSession(t, withClient(client), withProfile(profile))
 	seedNumberedSessionHistory(t, s, 12) // > PreserveRecentTurns(6): forces an actual checkpoint fold; the removed turn below (appended last) survives the fold as a distinct, preserved turn
 
 	unverified := schema.NewTurn(schema.TurnSteering, llm.User("unverified delegate attention turn"))
@@ -785,32 +466,25 @@ func TestFoldConflict_LosingAttemptDoesNotConsumeSideEffects(t *testing.T) {
 	entered := make(chan struct{})
 	proceed := make(chan struct{})
 	var callCount atomic.Int32
-	client := llm.NewClient()
-	client.Register(&fakeAdapter{name: "openai"})
-	client.Register(&agenttest.ScriptedAdapter{
-		Provider: blockingProvider,
-		Responder: func(req llm.Request) llm.Response {
-			if callCount.Add(1) == 1 {
-				close(entered)
-				<-proceed
-			}
-			return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nsummary\n[END SUMMARY]")}
-		},
-	})
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), blockingProvider+"/model")
-
 	dir := t.TempDir()
-	s := newSession(t, withClient(client), withProfile(profile), withStateDir(dir))
+	s := newScriptedSummaryCompactSession(t, blockingProvider, func(llm.Request) llm.Response {
+		if callCount.Add(1) == 1 {
+			close(entered)
+			<-proceed
+		}
+		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nsummary\n[END SUMMARY]")}
+	}, withStateDir(dir))
 	seedNumberedSessionHistory(t, s, 12) // > PreserveRecentTurns(6): forces an actual checkpoint fold for the first (losing) attempt
 
-	s.setPinnedNote("REMEMBER: the API signature")
+	const note = "REMEMBER: the API signature"
+	s.setPinnedNote(note)
 
-	recordedHandoffs := func() int {
-		n := 0
+	recordedTurns := func() []schema.Turn {
+		var turns []schema.Turn
 		for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
-			n += countSteering([]schema.Turn{entry.Turn}, noteHandoffPrefix)
+			turns = append(turns, entry.Turn)
 		}
-		return n
+		return turns
 	}
 
 	errA := make(chan error, 1)
@@ -825,9 +499,7 @@ func TestFoldConflict_LosingAttemptDoesNotConsumeSideEffects(t *testing.T) {
 	if s.pinnedNote() == "" {
 		t.Fatal("the pinned note was cleared before any fold won publication -- a losing attempt's side effects must not commit eagerly")
 	}
-	if n := recordedHandoffs(); n != 0 {
-		t.Fatalf("expected no transcript writes before any fold has published, got %d", n)
-	}
+	requireNoteHandoffs(t, recordedTurns(), note, 0)
 
 	// Force the in-flight attempt to lose: a competing fold publishes first,
 	// directly through publishFoldedHistory -- the same seam any real
@@ -854,125 +526,8 @@ func TestFoldConflict_LosingAttemptDoesNotConsumeSideEffects(t *testing.T) {
 	if s.pinnedNote() != "" {
 		t.Fatalf("note must be consumed by the winning retry, still have %q", s.pinnedNote())
 	}
-	if n := countSteering(currentHistory(t, s), noteHandoffPrefix); n != 1 {
-		t.Fatalf("expected exactly one note handoff turn in the published history, got %d", n)
-	}
-	if n := recordedHandoffs(); n != 1 {
-		t.Fatalf("expected exactly one transcript write (the winning retry's), got %d", n)
-	}
-}
-
-// forcePressureAbove drives the context manager's reported pressure to at least
-// frac by recording a large exact input-token count for the current history
-// length. The compaction layers reset lastInputTokens to 0, so this must be
-// re-applied after each compaction to re-arm pressure.
-func forcePressureAbove(t *testing.T, s *Session, frac float64) {
-	t.Helper()
-	cw := s.contextMgr.EstimateUsage(nil, 0).Window
-	if cw <= 0 {
-		t.Fatalf("context window size is %d; cannot force pressure", cw)
-	}
-	s.mu.Lock()
-	histLen := len(s.history)
-	s.mu.Unlock()
-	tokens := int(frac*float64(cw)) + 1
-	s.contextMgr.RecordInputTokens(tokens, histLen, "")
-	if got := s.contextMgr.Pressure(currentHistory(t, s), 0); got < frac {
-		t.Fatalf("forcePressureAbove: pressure %.3f < target %.3f", got, frac)
-	}
-}
-
-func TestNudge_FiresOnceUntilCompaction(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	forcePressureAbove(t, s, s.contextMgr.WarnThreshold)
-
-	if !s.maybeNudgeSelfCompact(0) {
-		t.Fatal("nudge should fire when pressure crosses WarnThreshold and latch is clear")
-	}
-	// The nudge must reach the model: it is queued as steering, which the round
-	// loop drains into history before the next model call.
-	if got := s.SteeringQueueSnapshot(); len(got) != 1 || !strings.Contains(got[0].Text, "compact_context") {
-		t.Fatalf("nudge did not queue a steering message naming the compact_context tool: %+v", got)
-	}
-	if s.maybeNudgeSelfCompact(0) {
-		t.Fatal("nudge must not re-fire until after a compaction")
-	}
-
-	// A compaction resets the latch.
-	if err := s.requestForceCompact(""); err != nil {
-		t.Fatal(err)
-	}
-	s.applyPendingForceCompact(context.Background())
-	forcePressureAbove(t, s, s.contextMgr.WarnThreshold)
-	if !s.maybeNudgeSelfCompact(0) {
-		t.Fatal("nudge should fire again after a compaction reset the latch")
-	}
-}
-
-// TestNudge_ResetsOnSessionCompact verifies Session.Compact (the idle/explicit
-// path, distinct from applyPendingForceCompact) also clears the latch so the
-// nudge can fire again afterward.
-func TestNudge_ResetsOnSessionCompact(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	forcePressureAbove(t, s, s.contextMgr.WarnThreshold)
-	if !s.maybeNudgeSelfCompact(0) {
-		t.Fatal("nudge should fire on first crossing")
-	}
-	if err := s.Compact(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	forcePressureAbove(t, s, s.contextMgr.WarnThreshold)
-	if !s.maybeNudgeSelfCompact(0) {
-		t.Fatal("nudge should fire again after Session.Compact reset the latch")
-	}
-}
-
-// TestNudge_ResetsOnAutomaticCompaction verifies that the nudge latch resets via
-// the shared compactionEmitFunc path — the same emit site used by ALL compaction
-// paths (auto ManageContext, content-filter recovery, and both force paths).
-// Driving the shared emit site directly is the correct test: it proves the reset
-// is wired to the mechanism that every path flows through, not just the force paths.
-func TestNudge_ResetsOnAutomaticCompaction(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-
-	// Arm the latch as if a nudge already fired.
-	s.mu.Lock()
-	s.nudgedSinceCompact = true
-	s.mu.Unlock()
-
-	// Invoke compactionEmitFunc and fire EventContextCompaction through it.
-	// This is the shared emit site that all compaction paths (auto, content-filter,
-	// and force) route through; the latch reset must live here.
-	hist := makeSteeringSeed(2)
-	_, emitFn, flush, _ := s.compactionEmitFunc(context.Background(), &hist)
-	emitFn(events.EventContextCompaction, events.ContextCompactionData{Layer: "test"})
-	flush()
-
-	s.mu.Lock()
-	stuck := s.nudgedSinceCompact
-	s.mu.Unlock()
-	if stuck {
-		t.Fatal("nudge latch must reset when EventContextCompaction flows through compactionEmitFunc (auto-compaction path)")
-	}
-}
-
-// TestNudge_SilentBelowThreshold verifies no nudge fires when pressure is below
-// WarnThreshold and the latch stays clear.
-func TestNudge_SilentBelowThreshold(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	if s.maybeNudgeSelfCompact(0) {
-		t.Fatal("nudge must not fire below WarnThreshold")
-	}
-	s.mu.Lock()
-	latched := s.nudgedSinceCompact
-	s.mu.Unlock()
-	if latched {
-		t.Fatal("latch must stay clear when pressure is below threshold")
-	}
+	requireNoteHandoffs(t, currentHistory(t, s), note, 1)
+	requireNoteHandoffs(t, recordedTurns(), note, 1)
 }
 
 // TestPinnedNote_MetaRoundTrip verifies that setPinnedNote is captured by Meta()
@@ -1025,133 +580,5 @@ func TestPinnedNote_SurvivesResume(t *testing.T) {
 
 	if got := restored.pinnedNote(); got != "REMEMBER: resume me" {
 		t.Fatalf("PinnedNote after resume = %q, want %q", got, "REMEMBER: resume me")
-	}
-}
-
-func TestMaybeElicitNoteBeforeCompaction_FiresWhenEnabledAndHighPressure(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	// on by default (no flag needed)
-	s.elicitNoteFn = func(ctx context.Context, h []schema.Turn) (string, error) { return "STUB elicited note", nil }
-	seedSessionHistory(t, s, 10)
-	forcePressureAbove(t, s, s.contextMgr.CheckpointThreshold)
-
-	s.maybeElicitNoteBeforeCompaction(context.Background(), currentHistory(t, s), 0)
-	if got := s.pinnedNote(); got != "STUB elicited note" {
-		t.Fatalf("expected elicited note pinned, got %q", got)
-	}
-}
-
-func TestMaybeElicitNoteBeforeCompaction_NoopWhenLowPressure(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	s.elicitNoteFn = func(ctx context.Context, h []schema.Turn) (string, error) { return "SHOULD NOT FIRE", nil }
-	seedSessionHistory(t, s, 10)
-
-	// low pressure (below CheckpointThreshold) — no compaction imminent
-	s.contextMgr.RecordInputTokens(1, len(currentHistory(t, s)), "") // ~0 pressure
-	s.maybeElicitNoteBeforeCompaction(context.Background(), currentHistory(t, s), 0)
-	if s.pinnedNote() != "" {
-		t.Fatal("low pressure: no compaction imminent, should not elicit")
-	}
-}
-
-func TestMaybeElicitNoteBeforeCompaction_AttentionResolutionDoesNotCreateFoldableHistory(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	called := false
-	s.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) {
-		called = true
-		return "should not be elicited", nil
-	}
-	history := []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.User("must stay")),
-		schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent answer")),
-	}
-	for i := range 6 {
-		marker := delegateAttentionResolutionTurn(fmt.Sprintf("private-%d", i), attentionfold.Consumed)
-		history = append(history, marker)
-	}
-	history = append(history, schema.NewTurn(schema.TurnUserInput, llm.User("latest")))
-	s.contextMgr.RecordInputTokens(s.contextMgr.EstimateUsage(nil, 0).Window, len(history), "")
-	s.maybeElicitNoteBeforeCompaction(context.Background(), history, 0)
-	if called {
-		t.Fatal("private resolution markers created a lossy foldable prefix")
-	}
-}
-
-// TestMaybeElicitNoteBeforeCompaction_SkipsWhenNoteAlreadySet proves the
-// don't-overwrite rule: with a note already set (e.g. the agent's compact-tool
-// note), high pressure must NOT trigger elicitation — the agent's note wins, and
-// the side LLM call is skipped (the per-compaction latch).
-func TestMaybeElicitNoteBeforeCompaction_SkipsWhenNoteAlreadySet(t *testing.T) {
-	t.Parallel()
-	s := newTestSession(t)
-	called := false
-	s.elicitNoteFn = func(ctx context.Context, h []schema.Turn) (string, error) {
-		called = true
-		return "ELICITED — SHOULD NOT REPLACE", nil
-	}
-	s.setPinnedNote("AGENT'S OWN NOTE")
-	seedSessionHistory(t, s, 10)
-	forcePressureAbove(t, s, s.contextMgr.CheckpointThreshold)
-
-	s.maybeElicitNoteBeforeCompaction(context.Background(), currentHistory(t, s), 0)
-	if called {
-		t.Fatal("elicitor must not be called when a note is already set")
-	}
-	if got := s.pinnedNote(); got != "AGENT'S OWN NOTE" {
-		t.Fatalf("agent note must be preserved, got %q", got)
-	}
-}
-
-// muteNoteElicitation replaces the note elicitor with a no-op so tests that script
-// exact model steps are not perturbed by the default-on elicitation call.
-func muteNoteElicitation(s *Session) {
-	s.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) { return "", nil }
-}
-
-func TestForceCompact_EnqueuesSingleTaskListReminder(t *testing.T) {
-	t.Parallel()
-	sess, _ := newCompactableSession(t)
-	muteNoteElicitation(sess)
-	if _, err := sess.getOrCreateTaskStore().Append([]taskpkg.TaskInput{{
-		Type:        taskpkg.TaskTypeImplement,
-		Description: "Fix compaction dedupe",
-		Prompt:      "Ensure single task reminder",
-	}}); err != nil {
-		t.Fatalf("seed taskStore: %v", err)
-	}
-
-	seedNumberedSessionHistory(t, sess, 12)
-	if err := sess.requestForceCompact("summarize earlier rounds"); err != nil {
-		t.Fatalf("requestForceCompact: %v", err)
-	}
-	sess.applyPendingForceCompact(context.Background())
-
-	sess.mu.Lock()
-	queued := sess.inbox.SteeringSnapshot()
-	sess.mu.Unlock()
-	var taskReminders int
-	for _, msg := range queued {
-		if msg.Kind == events.SteeringKindTaskList {
-			taskReminders++
-		}
-	}
-	if taskReminders != 1 {
-		t.Fatalf("ForceCompact enqueued %d SteeringKindTaskList reminders across checkpoint+summary layers, want 1", taskReminders)
-	}
-
-	sess.mu.Lock()
-	sess.inbox.ReplaceSteering(nil)
-	sess.mu.Unlock()
-	sess.handleCompactionTurn(schema.NewTurn(schema.TurnUserInput, llm.User("ordinary turn")))
-	sess.mu.Lock()
-	afterNonCompaction := sess.inbox.SteeringSnapshot()
-	sess.mu.Unlock()
-	for _, msg := range afterNonCompaction {
-		if msg.Kind == events.SteeringKindTaskList {
-			t.Fatalf("non-compaction turn passed to handleCompactionTurn enqueued SteeringKindTaskList: %+v", msg)
-		}
 	}
 }

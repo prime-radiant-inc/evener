@@ -1,16 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
+import { ArrowDown, ArrowUp } from "lucide-react";
 import { expect, test, vi } from "vitest";
 import { accessibleName } from "../../../../accessibleNameTestUtils";
-import { Chevron, type ChevronDirection } from "../../../../widgets";
 import { NewContentPill } from "./NewContentPill";
-
-// The path the shared Chevron draws for `direction`, read off a standalone render.
-function chevronPath(direction: ChevronDirection): string | null | undefined {
-  const { container, unmount } = render(<Chevron direction={direction} />);
-  const d = container.querySelector("path")?.getAttribute("d");
-  unmount();
-  return d;
-}
 
 test("renders nothing when count is 0 and not needsYou", () => {
   render(<NewContentPill count={0} needsYou={false} onClick={() => {}} />);
@@ -25,7 +17,7 @@ test("renders the plain jump-to-latest form when visible with count 0 - scrolled
   expect(pill.textContent).not.toMatch(/\d/);
 });
 
-test("visible with count 0 and needsYou reads 'needs you' (an awaiting flip can land after the reader scrolled away)", () => {
+test("visible with count 0 and needsYou names the jump destination (an awaiting flip can land after the reader scrolled away)", () => {
   render(<NewContentPill visible count={0} needsYou={true} onClick={() => {}} />);
   const pill = screen.getByTestId("new-content-pill");
   expect(pill.getAttribute("data-kind")).toBe("needs-you");
@@ -50,14 +42,12 @@ test("shows the plain count via Badge when not needsYou", () => {
   expect(pill.textContent).toContain("5");
 });
 
-test("reads 'needs you' instead of the plain count when needsYou is true, per the pinned pill-upgrade contract", () => {
+test("names the jump destination instead of the plain count when needsYou is true, without duplicating the session queue", () => {
   render(<NewContentPill count={5} needsYou={true} onClick={() => {}} />);
   const pill = screen.getByTestId("new-content-pill");
   expect(pill.getAttribute("data-kind")).toBe("needs-you");
-  // The raw count is not shown once upgraded - matches
-  // docs/web-ui/parity/contracts-transcript-scroll-liveness.md: "New content
-  // arriving under an awaiting/attention state reads '↓ needs you' instead
-  // of a plain count".
+  expect(accessibleName(pill)).toBe("Jump to latest");
+  expect(pill.textContent).toBe("");
   expect(pill.textContent).not.toContain("5");
 });
 
@@ -82,26 +72,6 @@ test("caps a very large count via Badge's own 99+ display, without the pill inve
   expect(screen.getByTestId("new-content-pill").textContent).toContain("99+");
 });
 
-// The error variant (contracts-transcript-scroll-liveness.md §5, lines
-// 113-114): a failed turn the reader hasn't seen outranks both the plain
-// count and the needs-you upgrade. Danger treatment rides Chip's own tone
-// prop (chip is pre-allowlisted in token-contract.test.ts) - same
-// Chip-carries-the-hue pattern WarningItem/NewContentPill's own needsYou
-// branch already use, so this file's own CSS module needs no new
-// --danger reference.
-// CORRECTION (review finding): count is 0 whenever a failed turn's own
-// wire settle stamp carries no items (turn/completed's EventError path -
-// itemsView:"", no items array; see reducer.test.ts's own failed-turn
-// coverage and useTranscriptScroll.test.ts's matching wire-true tests) -
-// an unseen failure is itself the news, independent of whether any item
-// ever rendered for that turn. count=0+error=true is therefore a REAL,
-// reachable combination - and so is count=0+needsYou=true now that the
-// pill is a scroll-position affordance (visible while scrolled back even
-// with nothing new): the hook gates needsYou on pill visibility, not on a
-// nonzero count, so an awaiting flip that lands after the reader scrolled
-// away reaches here. needsYou WITHOUT visible and count 0 remains the one
-// combination the real hook never produces - that case stays (defensively)
-// null below.
 test("renders the pill when count is 0 but error is true - an itemless failed turn is itself the news", () => {
   render(<NewContentPill count={0} needsYou={false} error={true} onClick={() => {}} />);
   const pill = screen.getByTestId("new-content-pill");
@@ -154,16 +124,24 @@ test("error defaults to false - existing count/needsYou-only callers are unaffec
   expect(pill.getAttribute("data-kind")).toBe("needs-you");
 });
 
-test("renders a chevron pointing down by default", () => {
-  render(<NewContentPill count={5} needsYou={false} onClick={() => {}} />);
-  const chevron = screen.getByTestId("new-content-pill").querySelector("svg");
-  expect(chevron).toBeTruthy();
-  expect(chevron?.querySelector("path")?.getAttribute("d")).toBe(chevronPath("down"));
+test.each(["down", "up"] as const)("keeps the %s arrow when a count arrives", (direction) => {
+  const Arrow = direction === "up" ? ArrowUp : ArrowDown;
+  const { container, unmount } = render(<Arrow />);
+  const expected = container.querySelector("path")?.getAttribute("d");
+  unmount();
+  const props = { visible: true, needsYou: false, pillArrowDirection: direction, onClick: vi.fn() };
+  const { rerender } = render(<NewContentPill {...props} count={0} />);
+  const button = screen.getByRole("button", { name: "Jump to latest message" });
+  expect(button.querySelector("path")?.getAttribute("d")).toBe(expected);
+  rerender(<NewContentPill {...props} count={5} />);
+  expect(screen.getByRole("button", { name: "Jump to latest, 5 new items" })).toBe(button);
+  expect(button.querySelector("path")?.getAttribute("d")).toBe(expected);
 });
 
-test("renders a chevron pointing up when pillArrowDirection is 'up'", () => {
-  render(<NewContentPill count={5} needsYou={false} pillArrowDirection="up" onClick={() => {}} />);
-  const chevron = screen.getByTestId("new-content-pill").querySelector("svg");
-  expect(chevron).toBeTruthy();
-  expect(chevron?.querySelector("path")?.getAttribute("d")).toBe(chevronPath("up"));
-});
+test.each(["question", "approval"] as const)(
+  "names the pending %s without repeating the queue label",
+  (destination) => {
+    render(<NewContentPill visible count={0} needsYou destination={destination} onClick={() => {}} />);
+    expect(screen.getByRole("button", { name: `Jump to ${destination}` })).toBeTruthy();
+  },
+);

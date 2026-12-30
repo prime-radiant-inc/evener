@@ -31,10 +31,7 @@ export function installKeybindings(): void {
   installed = true;
   registerDefaultBindings(keybindingsRegistry);
   // The "?" character-key trigger's pref-conditional registration (the WCAG
-  // 2.1.4 turn-off). Installed here, not by the overlay component, so the
-  // invariant holds on mobile too - where the overlay never mounts and the
-  // binding is inert for lack of an action - keeping the settings section's
-  // customized-marker comparison truthful there as well.
+  // 2.1.4 turn-off) is shared by both hosts and the shortcut editor.
   installCharacterKeyTriggerReconcile();
   const dispatcher = createKeybindingDispatcher({
     isModalOpen: (event) => paletteStore.getState().open || isModalOpenTarget(event),

@@ -1,6 +1,5 @@
-import { Button, Eyebrow, VisuallyHidden } from "../../../widgets";
+import { Button, VisuallyHidden } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
-import { GoalGlyph } from "../GoalGlyph";
 import styles from "./currentwork.module.css";
 
 export interface CurrentWorkProps {
@@ -18,8 +17,6 @@ const CLASS = {
   currentWork: requireClass(styles.currentWork, "currentwork.module.css", "currentWork"),
   task: requireClass(styles.task, "currentwork.module.css", "task"),
   goal: requireClass(styles.goal, "currentwork.module.css", "goal"),
-  dot: requireClass(styles.dot, "currentwork.module.css", "dot"),
-  flag: requireClass(styles.flag, "currentwork.module.css", "flag"),
   status: requireClass(styles.status, "currentwork.module.css", "status"),
   statusBlocked: requireClass(styles.statusBlocked, "currentwork.module.css", "statusBlocked"),
   divider: requireClass(styles.divider, "currentwork.module.css", "divider"),
@@ -71,8 +68,7 @@ export function CurrentWork({
         <div className={CLASS.currentWork} data-testid="current-work">
           {currentTask && (
             <div className={CLASS.task} data-testid="current-work-task">
-              <span className={CLASS.dot} aria-hidden="true" />
-              <Eyebrow as="span">Task</Eyebrow>
+              <span>Task</span>
               <Button
                 variant="link"
                 data-testid="current-work-task-value"
@@ -89,8 +85,7 @@ export function CurrentWork({
           )}
           {currentGoal && (
             <div className={CLASS.goal} data-testid="current-work-goal">
-              <GoalGlyph className={CLASS.flag} />
-              <Eyebrow as="span">Goal</Eyebrow>
+              <span>Goal</span>
               <Button
                 variant="link"
                 data-testid="current-work-goal-value"

@@ -7,7 +7,7 @@
  * fixed facts out. The value's own quietValue ellipsis finishes the job; this
  * is the button-level half of the contract. */
 .trigger.triggerShrink {
-  min-width: 0;
+  min-width: var(--tap-min, 0px);
   max-width: 100%;
   overflow: hidden;
 }
@@ -19,7 +19,7 @@
  * Keyed to shrink so a hugging trigger keeps its padding at every width. */
 @container (max-width: 399px) {
   .trigger.triggerShrink {
-    padding-inline: 0;
+    padding-inline: var(--quiet-padding-inline, 0);
   }
 
   .triggerShrink > .value {
@@ -38,6 +38,11 @@
   font-variant-numeric: tabular-nums;
 }
 
+.triggerShrink > .value {
+  color: var(--ink-hi);
+  font-weight: var(--font-weight-medium);
+}
+
 .chevron {
   composes: quietChevron from "../../../widgets/internal/quietTrigger.module.css";
 }
@@ -47,7 +52,7 @@
  * hug its content (sessionchrome.module.css). Sits after .value/.chevron so
  * the folded overrides keep ascending specificity. */
 :global([data-folded="true"]) .trigger.triggerShrink {
-  padding-inline: 0;
+  padding-inline: var(--quiet-padding-inline, 0);
 }
 
 :global([data-folded="true"]) .triggerShrink > .value {
@@ -82,4 +87,15 @@
   .trigger {
     min-height: var(--tap-min);
   }
+}
+
+.recovery {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-1);
+}
+.recovery button {
+  color: var(--accent-ink);
 }

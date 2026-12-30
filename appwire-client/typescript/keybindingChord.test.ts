@@ -222,6 +222,11 @@ describe("chordsOverlap", () => {
     // tinykeys matches a string key against event.key OR event.code, so a
     // code-named chord and a key-named chord claim the same physical press.
     // Overlap must fold the aliases or validation passes a shadowing override.
+    ["touch Shift+Slash conflicts with Help", "Shift+Slash", "[Shift]+?", true],
+    ["optional Shift can match the physical key in either order", "[Shift]+?", "Shift+Slash", true],
+    ["an unshifted Slash remains distinct", "Slash", "[Shift]+?", false],
+    ["other shifted punctuation overlaps", "Shift+Digit1", "Shift+!", true],
+    ["different physical keys stay distinct", "Shift+Slash", "Shift+Period", false],
     ["code-name spellings overlap their key spellings", "Control+Slash", "Control+/", true],
     ["code-name spellings overlap their key spellings", "Meta+KeyW", "Meta+W", true],
     ["code-name spellings overlap their key spellings", "Control+Digit7", "Control+7", true],

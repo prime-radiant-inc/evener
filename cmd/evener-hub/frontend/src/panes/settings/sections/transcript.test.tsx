@@ -115,8 +115,12 @@ function successToasts(): string[] {
   return toastKinds().filter((kind) => kind === "success");
 }
 
-async function savedOnce(): Promise<void> {
-  await waitFor(() => expect(successToasts()).toHaveLength(1));
+async function expectSaved(): Promise<void> {
+  await waitFor(() => {
+    expect(transcriptDisplayStore.getState().drafts).toEqual({});
+    expect(screen.queryByText("Saving hub default…")).toBeNull();
+  });
+  expect(successToasts()).toEqual([]);
 }
 
 type PatchResult = { layout: "desktop"; revision: number; config: ReturnType<typeof toWireConfig> };
@@ -176,7 +180,7 @@ test("open at unread replies is off by default and persists without the hub", as
   expect(prefsStore.getState().openAtUnreadReplies).toBe(true);
   expect(localStorage.getItem("evener.prefs.openAtUnreadReplies")).toBe("1");
   expect(control.getAttribute("aria-checked")).toBe("true");
-  await savedOnce();
+  expect(successToasts()).toEqual([]);
 });
 
 test("clearing the selected browser override follows shared defaults without writing them", async () => {
@@ -188,7 +192,7 @@ test("clearing the selected browser override follows shared defaults without wri
     transcriptDisplayStore.getState().setLocal("mobile", override);
   });
   const hub = transcriptDisplayStore.getState().hub;
-  await userEvent.setup().click(screen.getByRole("button", { name: "Use the shared default" }));
+  await userEvent.setup().click(screen.getByRole("button", { name: "Use shared default" }));
   expect(transcriptDisplayStore.getState().local.desktop).toBeUndefined();
   expect(transcriptDisplayStore.getState().local.mobile).toEqual(override);
   expect(transcriptDisplayStore.getState().effective("desktop")).toEqual(hub.desktop?.config);
@@ -212,7 +216,7 @@ test("scope and its clear action precede editing, while shared changes preserve 
   });
   const user = userEvent.setup();
   await user.click(screen.getByRole("radio", { name: "Full detail" }));
-  await savedOnce();
+  await expectSaved();
   expect(transcriptDisplayStore.getState().local).toEqual({ desktop, mobile });
   expect(transcriptDisplayStore.getState().effective("desktop")).toEqual(desktop);
   const scope = screen.getByTestId("transcript-display-scope");
@@ -325,7 +329,7 @@ test("keeps the preview on the draft until the hub acknowledges the canonical re
   expect(within(screen.getByTestId("transcript-display-card-desktop")).getByRole("status")).toBeTruthy();
 
   releasePatch(patchResult);
-  await savedOnce();
+  await expectSaved();
   expect(transcriptDisplayStore.getState().drafts.desktop).toBeUndefined();
   expect(transcriptDisplayStore.getState().hub.desktop?.revision).toBe(2);
 });
@@ -393,9 +397,10 @@ test("reverts a failed hub mutation and retries the last draft", async () => {
   expect(screen.getAllByRole("status")).toHaveLength(1);
   expect(screen.queryByRole("alert")).toBeNull();
   retryResponse.resolve({ layout: "desktop", revision: 2, config: toWireConfig(draft) });
-  await savedOnce();
+  await expectSaved();
   const notifications = screen.getByRole("region", { name: "Notifications" });
-  await waitFor(() => expect(notifications.textContent).toMatch(/\S/));
+  expect(notifications.textContent).toBe("");
+  expect(transcriptDisplayStore.getState().hub.desktop?.config).toEqual(draft);
   alertInsertions.stop();
   expect(patchCalls).toBe(2);
 });
@@ -450,7 +455,7 @@ test("acknowledges an ordinary same-config response after the store clears its d
   await waitFor(() => expect(transcriptDisplayStore.getState().hubLoading).toBe(false));
 
   await userEvent.setup().click(screen.getAllByRole("radio", { name: "Activity" })[0]!);
-  await savedOnce();
+  await expectSaved();
   expect(transcriptDisplayStore.getState().drafts.desktop).toBeUndefined();
 });
 
@@ -485,7 +490,7 @@ test("acknowledges an older hub's four-field resolution of a custom save", async
   await user.click(screen.getByText(/Customize & advanced/));
   await user.click(screen.getByRole("switch", { name: "Thinking open by default" }));
 
-  await savedOnce();
+  await expectSaved();
   expect(patched).toHaveBeenCalledWith(
     "desktop",
     expect.objectContaining({
@@ -504,7 +509,7 @@ test("acknowledges an older hub's four-field resolution of a custom save", async
       thinkingOpenByDefault: true,
     },
   });
-  expect(successToasts()).toHaveLength(1);
+  expect(successToasts()).toEqual([]);
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
@@ -540,7 +545,7 @@ test("keeps an existing browser-local choice through a downgraded hub save", asy
   await user.click(screen.getByText(/Customize & advanced/));
   await user.click(screen.getByRole("switch", { name: "Thinking open by default" }));
 
-  await savedOnce();
+  await expectSaved();
   // The downgraded hub save must not replace the reader's local choice.
   expect(transcriptDisplayStore.getState().local.desktop).toEqual(localChoice);
 });
@@ -574,11 +579,11 @@ test("does not add a local override when the hub acknowledges the request exactl
   await user.click(screen.getByText(/Customize & advanced/));
   await user.click(screen.getByRole("switch", { name: "Thinking open by default" }));
 
-  await savedOnce();
+  await expectSaved();
   expect(transcriptDisplayStore.getState().local.desktop).toBeUndefined();
 });
 
-test("allows the winner-first concurrent save to toast exactly once", async () => {
+test("keeps the winner-first concurrent save quiet", async () => {
   const client = new FakeClient("ready");
   const firstDraft = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
   const winnerDraft = makeTranscriptDisplayConfig({ kind: "preset", level: "activity" });
@@ -590,12 +595,12 @@ test("allows the winner-first concurrent save to toast exactly once", async () =
   await waitFor(() => expect(responses).toHaveLength(2));
 
   responses[1]?.resolve({ layout: "desktop", revision: 2, config: toWireConfig(winnerDraft) });
-  await savedOnce();
+  await expectSaved();
   await act(async () => {
     responses[0]?.resolve({ layout: "desktop", revision: 2, config: toWireConfig(firstDraft) });
     await responses[0]?.promise;
   });
-  expect(successToasts()).toHaveLength(1);
+  expect(successToasts()).toEqual([]);
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
@@ -615,14 +620,14 @@ test("does not let a stale A response duplicate the current A success after an A
     responses[2]?.resolve({ layout: "desktop", revision: 2, config: toWireConfig(firstA) });
     await responses[2]?.promise;
   });
-  await savedOnce();
+  await expectSaved();
 
   await act(async () => {
     responses[0]?.resolve({ layout: "desktop", revision: 2, config: toWireConfig(firstA) });
     responses[1]?.resolve({ layout: "desktop", revision: 2, config: toWireConfig(middleB) });
     await Promise.all([responses[0]?.promise, responses[1]?.promise]);
   });
-  expect(successToasts()).toHaveLength(1);
+  expect(successToasts()).toEqual([]);
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
@@ -640,7 +645,7 @@ test("does not insert a transient alert for the loser-first concurrent save", as
 
   responses[0]?.resolve({ layout: "desktop", revision: 2, config: toWireConfig(firstDraft) });
   responses[1]?.resolve({ layout: "desktop", revision: 2, config: toWireConfig(winnerDraft) });
-  await savedOnce();
+  await expectSaved();
   expect(alertInsertions.messages).toEqual([]);
   alertInsertions.stop();
 });
@@ -663,7 +668,7 @@ test("acknowledges a notification received before its matching save response", a
     await response.promise;
   });
 
-  await savedOnce();
+  await expectSaved();
 });
 
 test("does not acknowledge a save from a stale client generation", async () => {
@@ -709,7 +714,7 @@ test("does not acknowledge a save from a stale client generation", async () => {
   expect(successToasts()).toEqual([]);
 });
 
-test("keeps Desktop and Mobile pending saves, failures, retry, and Toasts independent", async () => {
+test("keeps Desktop and Mobile pending saves, failures and retry independent", async () => {
   const client = new FakeClient("ready");
   const draft = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
   type PatchResult = { layout: "desktop" | "mobile"; revision: number; config: ReturnType<typeof toWireConfig> };
@@ -743,7 +748,7 @@ test("keeps Desktop and Mobile pending saves, failures, retry, and Toasts indepe
     .find((entry) => entry.layout === "mobile")
     ?.response.resolve({ layout: "mobile", revision: 2, config: toWireConfig(draft) });
   responses[2]?.response.resolve({ layout: "desktop", revision: 2, config: toWireConfig(draft) });
-  await waitFor(() => expect(successToasts()).toHaveLength(2));
+  await expectSaved();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(transcriptDisplayStore.getState().drafts).toEqual({});
 });

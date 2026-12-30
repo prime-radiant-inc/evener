@@ -753,7 +753,7 @@ export function useCanceledMutationEntries(ref: string): MutationOutboxRecord[] 
 
 // The notes panel's own writes never count as undelivered user messages:
 // a notes/human/set row is panel state with its own failure surface
-// (TopNotesPanel), not a message the transcript's pending rows render. The
+// (About), not a message the transcript's pending rows render. The
 // message-row variants below bake the exclusion in; the unfiltered
 // selectors above stay for the consumers that read the whole families (the
 // announcements region, the composer's fences and notices).

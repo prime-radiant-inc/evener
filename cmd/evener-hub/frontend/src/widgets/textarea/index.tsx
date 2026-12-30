@@ -60,6 +60,8 @@ export interface TextareaProps {
    * composer whose only visual cue is a placeholder (which screen readers
    * must not rely on alone). */
   "aria-label"?: string;
+  "aria-labelledby"?: string;
+  "aria-describedby"?: string;
   /** Drop the field's own box - border, background, radius, inset padding,
    * and focus ring - so an enclosing card that already draws one reads as a
    * single control rather than a box inside a box (panes/session/composer's
@@ -155,6 +157,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
     monospace = false,
     fill = false,
     spellCheck,
+    ...attributes
   },
   forwardedRef,
 ) {
@@ -231,6 +234,7 @@ export const Textarea = forwardRef<HTMLTextAreaElement, TextareaProps>(function 
       onBlur={onBlur}
       placeholder={placeholder}
       spellCheck={spellCheck}
+      {...attributes}
       aria-label={ariaLabel}
       disabled={disabled}
       // An inline custom property, not an inline height: the stylesheet's

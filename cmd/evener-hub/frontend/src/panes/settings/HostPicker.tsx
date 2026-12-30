@@ -11,9 +11,10 @@
 import { HOST_POLL_MS, isLocalHost, LOCAL_HOST } from "@evener/appwire-client";
 import { useConnectionStore } from "../../stores/connection";
 import { hostsStore, isConfiguredHost, selectableHostRows, useHostsStore } from "../../stores/hosts";
-import { FormRow, Select, type SelectOption } from "../../widgets";
+import { Select, type SelectOption } from "../../widgets";
 import { useConnectedEffect } from "./sections/useConnectedEffect";
 import { useSettingsPoll } from "./sections/useSettingsPoll";
+import styles from "./settings.module.css";
 import { useSettingsHost } from "./settingsHost";
 
 export const HOST_SELECT_ID = "settings-host";
@@ -48,12 +49,9 @@ export function HostPicker() {
   }
 
   return (
-    <FormRow
-      label="Host"
-      htmlFor={HOST_SELECT_ID}
-      help="Whose settings to show: this hub's own, or a remote host's own. A remote host's settings are always shown as that host's, never as this hub's."
-    >
+    <div className={styles.hostPicker}>
+      <label htmlFor={HOST_SELECT_ID}>Host</label>
       <Select id={HOST_SELECT_ID} value={host} onChange={(event) => selectHost(event.target.value)} options={options} />
-    </FormRow>
+    </div>
   );
 }

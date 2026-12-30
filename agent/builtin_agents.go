@@ -3,6 +3,8 @@ package agent
 import (
 	"fmt"
 	"io/fs"
+	"maps"
+	"slices"
 	"strings"
 	"sync"
 
@@ -15,6 +17,16 @@ var builtinAgentsCache struct {
 	once   sync.Once
 	agents map[string]plugin.Agent
 	err    error
+}
+
+// BuiltinAgentNames returns the embedded role names in display order.
+// Session-specific roles contributed by plugins are resolved separately.
+func BuiltinAgentNames() ([]string, error) {
+	roles, err := builtinAgents()
+	if err != nil {
+		return nil, err
+	}
+	return slices.Sorted(maps.Keys(roles)), nil
 }
 
 // builtinAgents parses and returns the core agents embedded directly into the

@@ -7,7 +7,10 @@
 // theirs). global.css - not a .module.css - because it targets dockview's own
 // tab-strip class and an accessible-name attribute, which hashed module classes
 // can't address (same rationale as shell/dockview-theme.css).
+import { createContext } from "react";
 import "./singlePane/global.css";
+
+export const SinglePaneContext = createContext(false);
 
 // Single-pane layout mode for the /thread/{ref} share-link target (wave 8).
 // isSinglePaneRoute is the one locked predicate this seam ships in T1: it is

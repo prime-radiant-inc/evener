@@ -2046,9 +2046,8 @@ func TestRunCode_DescriptionsAdvertiseQualifiedShadowableHelpers(t *testing.T) {
 func TestCodeCatalog_DescribePreservesPropertiesAlongsideComposition(t *testing.T) {
 	t.Parallel()
 	mgrSend := hubtool.SendDefinition(tool.DefDelegateSendNamed("communicate"), true)
-	mgrWatchHub := hubWatchSelectorSchema(map[string]any{
-		"ref": map[string]any{"type": "string", "description": "Canonical target ref."},
-	}, []string{"ref"})
+	mgrWatch := hubtool.WatchDefinition(tool.DefJobWatchNamed(nil, "communicate"))
+	mgrWatchHub := mgrWatch.Parameters["properties"].(map[string]any)["hub"]
 	cat := codemode.NewCatalog([]codemode.CatalogEntry{
 		{
 			CanonicalName:  "delegate_send",

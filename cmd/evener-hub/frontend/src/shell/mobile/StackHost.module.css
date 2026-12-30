@@ -41,7 +41,7 @@
   min-height: 0;
   padding-top: env(safe-area-inset-top);
   composes: docked from "../../styles/surface.module.css";
-  box-shadow: var(--shadow-rail);
+  box-shadow: var(--shadow-drawer);
   display: flex;
   flex-direction: column;
 }
@@ -162,12 +162,6 @@
  * box and its padding - only paint changes - so the controls stay exactly
  * where they were, now as translucent blur capsules over the scrolling
  * transcript instead of a solid bar above it. Empty clusters draw no capsule. */
-.paneColumn[data-reading-overlay="title-and-notes"] > .topBar:not(.topBarCollapsed) {
-  position: absolute;
-  inset: 0 0 auto;
-  z-index: var(--z-sticky-bar);
-}
-
 .topBarCollapsed {
   position: absolute;
   top: 0;
@@ -209,7 +203,7 @@
 .topBarCollapsed .trailing:not(:empty) {
   pointer-events: auto;
   border-radius: var(--radius-pill);
-  background: color-mix(in oklab, var(--surface-1) 88%, transparent);
+  background: var(--surface-1);
   -webkit-backdrop-filter: blur(16px);
   backdrop-filter: blur(16px);
   box-shadow: var(--shadow-card);
@@ -287,4 +281,45 @@
   /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
   composes: slideRight from "../../styles/motion.module.css";
   z-index: var(--z-raised);
+}
+.topBar[data-session="true"]:not([data-system-edge-actions])>.topBarMark{display:none}
+.topBar[data-session="true"]:not([data-system-edge-actions]){padding-inline:5px;gap:2px}
+/* Two lines fit within the existing touch targets. Leave a small gap
+ * between the session name and the attention count on the drawer icon. */
+.topBar[data-session="true"]:not([data-system-edge-actions]) .stackTitle {
+  font-size: var(--font-size-body);
+  line-height: 1.25;
+  padding-inline: 4px;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.topBar[data-session="true"] .trailing,.topBar[data-session="true"] .leading{gap:0}
+
+/* Keep setup titles readable alongside the back, search and session controls. */
+@media (max-width: 480px) {
+  .paneColumn:has(> [data-stacked-pane-type="spawn"], > [data-stacked-pane-type="settings"]) .stackTitle {
+    font-size: calc(16px * var(--font-scale));
+    line-height: 1.2;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+  }
+}
+
+/* Give setup titles the space between tap targets on small phones. */
+@media (max-width: 360px) {
+  .paneColumn:has(> [data-stacked-pane-type="settings"], > [data-stacked-pane-type="spawn"]) {
+    .topBar, .leading, .trailing { gap: 0; }
+    .topBar:has(> .topBarMark) { padding-left: var(--space-2); }
+  }
+}
+
+.stackTitle[data-settings-title]:focus-visible {
+  outline:var(--focus-ring);
+  outline-offset:2px;
+  border-radius:var(--radius-chip);
 }

@@ -38,15 +38,12 @@ Six principles follow from that.
 - **One vocabulary.** There are six recipes. Every animated thing uses one of them, with the
   recipe's tokens. Two things that behave the same way move the same way.
 - **Cheap properties.** Animate `transform`, `opacity` and color. Layout properties
-  (`height`, `width`, `top`, `margin`, `padding`) are animated only by the three geometry
+  (`height`, `width`, `top`, `margin`, `padding`) are animated only by the geometry
   surfaces listed under [Spatial](#5-spatial).
 - **Reduced motion is honored everywhere.** Under `prefers-reduced-motion: reduce` every
-  transform, fade and scroll animation becomes an instant change to the end state. Color
-  responses on hover and focus may stay, because they do not move.
+  transform, fade and scroll animation becomes an instant change to the end state. Harbor also applies hover and focus colors immediately.
 
-A little whimsy is welcome where it is also information: the press that gives, the overlay
-that lands with a slight overshoot, the thumb that slides. Whimsy that is only decoration
-is not.
+Use a small press response and let floating surfaces settle directly at their final size. The pointer target and reading position stay fixed while new work arrives.
 
 ## Tokens
 
@@ -55,21 +52,25 @@ is not.
 | `--motion-duration-press` | 90ms | A held control giving under the pointer |
 | `--motion-duration-exit` | 80ms | A floating layer leaving |
 | `--motion-duration-overlay` | 120ms | A floating layer arriving; a revealed body fading in |
-| `--motion-duration-hover` | 150ms | Hover, focus and selection responses; small moves |
+| `--motion-duration-hover` | 120ms | Hover, focus and selection responses; small moves |
 | `--motion-duration-spatial-exit` | 180ms | An edge-attached surface leaving |
 | `--motion-duration-attention` | 200ms | A state crossing into needs-you |
 | `--motion-duration-spatial` | 240ms | An edge-attached surface arriving; user-initiated geometry |
 | `--motion-duration-activity` | 800ms | One turn of the working ring |
 | `--motion-easing-standard` | `ease-out` | Everything, unless a row below says otherwise |
-| `--motion-easing-pop` | `cubic-bezier(0.2, 0.9, 0.3, 1.15)` | A floating layer's entrance only |
+| `--motion-easing-pop` | `cubic-bezier(0.2, 0, 0, 1)` | A floating layer's entrance only |
 | `--motion-easing-exit` | `ease-in` | Every exit |
-| `--motion-scale-from` | 0.96 | The scale a floating layer grows from and shrinks to |
-| `--press-scale-control` | 0.97 | How far a pressed button gives |
-| `--press-scale-row` | 0.985 | How far a pressed row gives |
+| `--motion-scale-from` | 0.985 | The scale a floating layer grows from and shrinks to |
+| `--press-scale-control` | 0.98 | How far a pressed button gives |
+| `--press-scale-row` | 0.995 | How far a pressed row gives |
+| `--motion-easing-activity` | `steps(8)` | Working ring |
+| `--motion-duration-loader` | 1400ms | Loader cycle |
+| `--motion-delay-loader` | 90ms | Loader diagonal phase |
+| `--motion-easing-loader` | `ease-in-out` | Loader pulse |
+| `--motion-duration-caret` | 1000ms | Streaming cursor |
+| `--motion-easing-caret` | `step-end` | Cursor blink |
 
-Durations and easings in CSS and in TypeScript come from these tokens. A raw duration or
-easing is allowed only in the continuous animations, which are listed by name in the
-contract test.
+Read timing and easing from the tokens in CSS and TypeScript. The JavaScript bridge accepts milliseconds and seconds, including zero after minification.
 
 ## The six recipes
 
@@ -155,6 +156,7 @@ place. These are the only places a layout property is animated.
 - The composer animates its height when folding. It opens immediately so the first
   line and caret stay visible above the controls.
 - The inline Goal editor in Overview → About unfolding and folding its action bar (height, keeping the goal text itself stationary at zero shift while its field border responds on `--motion-duration-hover` and its action row reveals via `bodyReveal`).
+- A docked desktop sidebar slides by its outer margin so the workspace follows its edge. Overlay drawers use translation and leave the workspace in place.
 - A zoom column opening, or narrowing into its spine (width).
 - `--motion-duration-spatial`, `--motion-easing-standard`, both directions.
 - Spatial motion runs through the `src/motion` wrapper, which reads the tokens. Components

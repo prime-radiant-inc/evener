@@ -1070,14 +1070,15 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 		s.promptSourceLog = []promptSource{{Label: restoredSystemPromptLabel, Size: len(restoredPrompt)}}
 	} else {
 		// Load instruction docs only when rendering a fresh launch prompt.
-		var docWarning *events.WarningData
-		s.projectDocs, docWarning = loadInstructionDocs(s.currentEnv(), personalDocPath(s.cfg.AgentsDocPath), s.profile.ProjectDocFiles()...)
-		if docWarning != nil {
+		path := workspace.PersonalDocPath(s.cfg.AgentsDocPath, UserDocFile)
+		docs, overflow := workspace.LoadInstructionDocs(s.currentEnv(), path, s.profile.ProjectDocFiles()...)
+		s.projectDocs = projectDocs(docs)
+		if overflow != nil {
 			s.projectDocsTruncated = true
 			// A truncated doc silently drops the tail of the user's standing
 			// instructions from the prompt. Buffer the diagnostic here and let
 			// emitSessionStartEnvelope release it after SESSION_START (#1048).
-			s.pendingInstructionWarnings = append(s.pendingInstructionWarnings, *docWarning)
+			s.pendingInstructionWarnings = append(s.pendingInstructionWarnings, overflow.Warning(sanitizeWarningText))
 		}
 		warning, renderFailed = s.refreshSystemPromptCache(env)
 		// Nothing was frozen, so the header this session writes carries no prompt

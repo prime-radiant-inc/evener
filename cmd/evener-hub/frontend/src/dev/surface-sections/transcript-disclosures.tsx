@@ -28,7 +28,7 @@ function systemItem(id: string, eventKind: ItemModel["eventKind"], text: string)
 }
 
 /** Every transcript row that folds behind a disclosure, in one turn: the
- * intent group, settled and live thoughts, a steering divider, both
+ * intent group, settled and live thoughts, a steering step, both
  * notification card heads, a system-prompt scaffold, and grouped system events. */
 function makeDisclosureModel(): ThreadModel {
   const model = makeTranscriptPreviewModel();
@@ -108,7 +108,7 @@ export default function TranscriptDisclosuresSurfaceSection() {
       note={
         <p className={styles.note}>
           Every transcript row that folds behind a disclosure: the intent group, settled and live thoughts, a steering
-          divider, job and delegate notification cards, the system prompt, and a grouped run of system events. Collapsed
+          step, job and delegate notification cards, the system prompt, and a grouped run of system events. Collapsed
           first, then expanded.
         </p>
       }

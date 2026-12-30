@@ -10,7 +10,7 @@ import type { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { expect, test, vi } from "vitest";
 import { toastKinds, toastReasons } from "../../widgets/toast/toastTestUtils";
-import { selectEditorText } from "../session/testing/editor";
+import { insertEditorTextAt, selectEditorText } from "../session/testing/editor";
 import { installImageDecode } from "../session/testing/imageEncoding";
 import { SPAWN_DEFAULTS_PREFIX } from "./spawnDefaults";
 import { selectSpawnDirectory } from "./spawnDrafts";
@@ -22,6 +22,7 @@ import {
   effortSelect,
   expectWorkingDir,
   fillPrompt,
+  installCanvasStubs,
   installSpawnTestHooks,
   modelListRequests,
   modelTrigger,
@@ -626,9 +627,99 @@ test("successful submitted snapshot clears only its images and preserves newer e
   expect(screen.getByRole("button", { name: "View newer.png" })).toBeTruthy();
   expect((effortControl() as HTMLSelectElement).value).toBe("high");
   await visitSpawnURL("/new?dir=/tmp/draft-b");
-  expect(screen.queryByTestId("attachment-tile")).toBeNull();
+  expect(screen.getByRole("button", { name: "View newer.png" })).toBeTruthy();
   await visitSpawnURL("/new?dir=/tmp/draft-a");
   expect(screen.getByRole("button", { name: "View newer.png" })).toBeTruthy();
+});
+
+test("late successful start removes only its staged marker and preserves an identical pasted literal", async () => {
+  installImageDecode({ mode: "settle" });
+  const user = setupUser();
+  const started = deferred<ThreadStartResponse>();
+  const client = readyClient((fake) => fake.on("thread/start", () => started.promise));
+  window.history.pushState({}, "", "/new?dir=/tmp/literal-marker-a");
+  renderSpawn(client);
+  await fillPrompt(user, "go");
+  act(() => pastePngInto(promptField(), "staged.png"));
+  await screen.findByRole("button", { name: "View staged.png" });
+  expect(promptField().textContent).toBe("go[image 1]");
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(client.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await visitSpawnURL("/new?dir=/tmp/literal-marker-b");
+  insertEditorTextAt(promptField(), 0, "[image 1] ");
+  expect(promptField().textContent).toBe("[image 1] go[image 1]");
+
+  await act(async () => started.resolve(startResponse("local:literal-marker")));
+
+  expect(promptField().textContent).toBe("[image 1] go");
+  expect(screen.queryByRole("button", { name: "View staged.png" })).toBeNull();
+});
+
+test("late successful start preserves a pasted literal after the staged marker was deleted", async () => {
+  installImageDecode({ mode: "settle" });
+  const user = setupUser();
+  const started = deferred<ThreadStartResponse>();
+  const client = readyClient((fake) => fake.on("thread/start", () => started.promise));
+  window.history.pushState({}, "", "/new?dir=/tmp/deleted-marker-a");
+  renderSpawn(client);
+  await fillPrompt(user, "go");
+  act(() => pastePngInto(promptField(), "deleted.png"));
+  await screen.findByRole("button", { name: "View deleted.png" });
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(client.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await visitSpawnURL("/new?dir=/tmp/deleted-marker-b");
+  insertEditorTextAt(promptField(), 2, "", 11);
+  expect(promptField().textContent).toBe("go");
+  insertEditorTextAt(promptField(), 0, "[image 1] ");
+  expect(promptField().textContent).toBe("[image 1] go");
+
+  await act(async () => started.resolve(startResponse("local:deleted-marker")));
+
+  expect(promptField().textContent).toBe("[image 1] go");
+  expect(screen.queryByRole("button", { name: "View deleted.png" })).toBeNull();
+});
+
+test("late successful start preserves a shared attachment reusing a submitted marker", async () => {
+  installCanvasStubs();
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/marker-reuse-a");
+  const startedA = deferred<ThreadStartResponse>();
+  const fake = readyClient((f) =>
+    f.on("thread/start", ({ cwd }) =>
+      cwd === "/tmp/marker-reuse-a" ? startedA.promise : startResponse("local:marker-reuse-b"),
+    ),
+  );
+  renderSpawn(fake);
+  await fillPrompt(user, "submitted-a");
+  act(() => pastePngInto(promptField(), "first.png"));
+  await screen.findByRole("button", { name: "View first.png" });
+  expect(promptField().textContent).toBe("submitted-a[image 1]");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+
+  // Project B removes A's submitted tile and completes an empty attachment
+  // snapshot, which restarts marker numbering at 1.
+  await visitSpawnURL("/new?dir=/tmp/marker-reuse-b");
+  await user.click(screen.getByRole("button", { name: "Remove first.png" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "View first.png" })).toBeNull());
+  expect(promptField().textContent).toBe("submitted-a");
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(2));
+  await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Amarker-reuse-b"));
+
+  // A new tile staged after B's cleanup reuses marker 1. A's late completion
+  // owns only the tile it submitted, not this newer tile or its prompt marker.
+  await visitSpawnURL("/new?dir=/tmp/marker-reuse-b");
+  expect(promptField().textContent).toBe("");
+  act(() => pastePngInto(promptField(), "new.png"));
+  await screen.findByRole("button", { name: "View new.png" });
+  expect(promptField().textContent).toBe("[image 1]");
+
+  await act(async () => startedA.resolve(startResponse("local:marker-reuse-a")));
+  expect(promptField().textContent).toBe("[image 1]");
+  expect(screen.getByRole("button", { name: "View new.png" })).toBeTruthy();
 });
 
 test.each([false, true])(
@@ -709,13 +800,108 @@ test.each([false, true])(
   },
 );
 
+test("editing the shared prompt under an ACP harness keeps native selections", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  const cwd = "/tmp/acp-shared-selections";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const draft = selectSpawnDirectory(cwd);
+  draft.fields.setState({
+    prompt: "😀 /same /same",
+    skillNames: ["same"],
+    commandNames: ["same"],
+    mentions: [
+      { kind: "skill", name: "same", offset: 3 },
+      { kind: "command", name: "same", offset: 9 },
+    ],
+  });
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  await waitFor(() => expect(draft.fields.getState().harness).toBe(acp.id));
+
+  const editor = promptField();
+  selectEditorText(editor, editor.textContent?.length ?? 0);
+  await user.paste(" later");
+
+  expect(draft.fields.getState()).toMatchObject({
+    prompt: "😀 /same /same later",
+    skillNames: ["same"],
+    commandNames: ["same"],
+    mentions: [
+      { kind: "skill", name: "same", offset: 3 },
+      { kind: "command", name: "same", offset: 9 },
+    ],
+  });
+});
+
+test("an ACP plain-text paste does not activate a second matching skill", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  const cwd = "/tmp/acp-duplicate-selection";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const draft = selectSpawnDirectory(cwd);
+  draft.fields.setState({ prompt: "😀 /review", skillNames: ["review"] });
+  renderSpawn(fake);
+  await settled();
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  await waitFor(() => expect(draft.fields.getState().harness).toBe(acp.id));
+
+  const editor = promptField();
+  selectEditorText(editor, editor.textContent?.length ?? 0);
+  await user.paste(" /review");
+
+  expect(draft.fields.getState()).toMatchObject({
+    prompt: "😀 /review /review",
+    skillNames: ["review"],
+    mentions: [{ kind: "skill", name: "review", offset: 3 }],
+  });
+  await user.selectOptions(screen.getByLabelText("Harness"), "evener");
+  await waitFor(() => expect(within(promptField()).getAllByTestId("composer-skill-chip")).toHaveLength(1));
+});
+
+test("an ACP plain-text prepend moves the surviving skill selection", async () => {
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const fake = readyClient((f) =>
+    f.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  const cwd = "/tmp/acp-prepended-selection";
+  window.history.pushState({}, "", `/new?dir=${cwd}`);
+  const draft = selectSpawnDirectory(cwd);
+  draft.fields.setState({ prompt: "/review", skillNames: ["review"], harness: acp.id });
+  renderSpawn(fake);
+  await settled();
+
+  insertEditorTextAt(promptField(), 0, "/review ");
+
+  expect(draft.fields.getState()).toMatchObject({
+    prompt: "/review /review",
+    skillNames: ["review"],
+    mentions: [{ kind: "skill", name: "review", offset: 8 }],
+  });
+});
+
 test.each([
   { outcome: "success", remount: false },
   { outcome: "failure", remount: false },
   { outcome: "success", remount: true },
   { outcome: "failure", remount: true },
 ])(
-  "pending image encode $outcome stays with its project across navigation (remount: $remount)",
+  "pending image encode $outcome stays with the shared composer across navigation (remount: $remount)",
   async ({ outcome, remount }) => {
     installImageDecode({ mode: "settle" });
     const images: { onload: (() => void) | null; onerror: (() => void) | null }[] = [];
@@ -748,35 +934,40 @@ test.each([
     selectEditorText(promptField(), promptField().textContent?.length ?? 0);
     await user.type(promptField(), "-newer", { skipClick: true });
     await visitSpawnURL("/new?dir=/tmp/draft-b");
-    await fillPrompt(user, "draft-b-sentinel");
+    expect(promptField().textContent).toBe("draft-a-sentinel[image 1]-newer");
+    expect(screen.getByRole("img", { name: "a.png (still processing)" })).toBeTruthy();
     act(() => pastePngInto(promptField(), "b.png"));
-    expect(images).toHaveLength(2);
-    selectEditorText(promptField(), promptField().textContent?.length ?? 0);
+    // The shared attachment pipeline encodes one image at a time, so b.png
+    // waits behind the still-pending a.png.
+    expect(images).toHaveLength(1);
+    expect(promptField().textContent).toBe("draft-a-sentinel[image 1]-newer[image 2]");
     await act(async () => {
       if (outcome === "success") images[0]?.onload?.();
       else images[0]?.onerror?.();
     });
-    expect(promptField().textContent).toBe("draft-b-sentinel[image 1]");
+    await waitFor(() => expect(images).toHaveLength(2));
     expect(screen.getByRole("img", { name: "b.png (still processing)" })).toBeTruthy();
-    if (outcome === "failure") {
-      act(() => pastePngInto(promptField(), "b2.png"));
-      expect(promptField().textContent).toBe("draft-b-sentinel[image 1][image 2]");
-    }
+    const expectedPrompt =
+      outcome === "success" ? "draft-a-sentinel[image 1]-newer[image 2]" : "draft-a-sentinel[file 1]-newer[image 2]";
+    expect(promptField().textContent).toBe(expectedPrompt);
     await visitSpawnURL("/new?dir=/tmp/draft-a");
     if (outcome === "success") {
       await screen.findByRole("button", { name: "View a.png" });
-      expect(promptField().textContent).toBe("draft-a-sentinel[image 1]-newer");
     } else {
       // A failed decode settles as a file when it is within the file cap, so
-      // the tile and its kind-qualified marker survive in project A.
-      await screen.findByTestId("attachment-tile");
-      expect(promptField().textContent).toBe("draft-a-sentinel[file 1]-newer");
+      // the tile and its kind-qualified marker survive in the shared composer.
+      await screen.findByText("a.png");
     }
-    expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
+    expect(promptField().textContent).toBe(expectedPrompt);
+    // b.png is still pending in the shared composer, so a submit attempt here
+    // cannot fire even though the selected project differs from where it was
+    // staged.
+    await user.click(screen.getByTestId("spawn-submit"));
+    expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
     await act(async () => images[1]?.onload?.());
-    if (outcome === "failure") await act(async () => images[2]?.onload?.());
     await visitSpawnURL("/new?dir=/tmp/draft-b");
     await screen.findByRole("button", { name: "View b.png" });
+    expect(promptField().textContent).toBe(expectedPrompt);
   },
 );
 

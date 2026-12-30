@@ -8,6 +8,7 @@
 }
 
 .separator {
+  display: var(--effort-separator-display, inline);
   color: var(--ink-low);
 }
 

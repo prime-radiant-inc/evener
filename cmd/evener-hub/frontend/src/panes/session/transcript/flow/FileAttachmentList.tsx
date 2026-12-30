@@ -19,12 +19,13 @@
 // cannot serve. Those render as the same inert marker rather than a control
 // that opens a document the hub will refuse.
 
-import { fileExtensionLabel, formatBytes, type ItemFile, MAX_IMAGE_BYTES } from "@evener/appwire-client";
+import { type ItemFile, MAX_IMAGE_BYTES } from "@evener/appwire-client";
 import { bindAttachedFilePath } from "@evener/appwire-client/docContent";
 import { useTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
 import { Button, Chip } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { openDocBeside } from "../../../doc/openDoc";
+import { FileIdentity } from "../../FileIdentity";
 import styles from "./FileAttachmentList.module.css";
 
 export interface FileAttachmentListProps {
@@ -39,24 +40,14 @@ export interface FileAttachmentListProps {
 const CLASS = {
   list: requireClass(styles.list, "FileAttachmentList.module.css", "list"),
   item: requireClass(styles.item, "FileAttachmentList.module.css", "item"),
-  ext: requireClass(styles.ext, "FileAttachmentList.module.css", "ext"),
-  name: requireClass(styles.name, "FileAttachmentList.module.css", "name"),
-  size: requireClass(styles.size, "FileAttachmentList.module.css", "size"),
 };
 
 function FileLabel({ file }: { file: ItemFile }) {
-  const extension = fileExtensionLabel(file.name);
   // A pathless row is pending, and a pending projection can name no size: its
   // display type floors that absence at zero, so state none rather than claim
   // 0 B for a file that still has bytes.
   const hasKnownSize = file.path !== undefined || file.size > 0;
-  return (
-    <>
-      {extension !== undefined && <span className={CLASS.ext}>{extension}</span>}
-      <span className={CLASS.name}>{file.name}</span>
-      {hasKnownSize && <span className={CLASS.size}>{formatBytes(file.size)}</span>}
-    </>
-  );
+  return <FileIdentity name={file.name} size={hasKnownSize ? file.size : undefined} />;
 }
 
 export function FileAttachmentList({ files, sessionRef, inherited }: FileAttachmentListProps) {
@@ -98,6 +89,7 @@ export function FileAttachmentList({ files, sessionRef, inherited }: FileAttachm
               <FileLabel file={file} />
             </Chip>
           )}
+          {inherited && <span className={styles.origin}>From original session</span>}
         </li>
       ))}
     </ul>

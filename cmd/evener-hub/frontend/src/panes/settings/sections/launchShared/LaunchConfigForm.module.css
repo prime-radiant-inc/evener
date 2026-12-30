@@ -12,14 +12,13 @@
 }
 
 .field {
+  --form-row-inset: 0px;
   display: flex;
   flex-direction: column;
 }
 
 .actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
+  composes: settingsActions from "../../../../styles/surface.module.css";
 }
 
 .status {

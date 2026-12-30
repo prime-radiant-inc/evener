@@ -22,7 +22,6 @@ import { connectionStore, resetConnectionStoreForTests } from "../../stores/conn
 import { navigationStore, resetNavigationStoreForTests } from "../../stores/navigation/store";
 import { prefsStore, resetPrefsStoreForTests } from "../../stores/prefs";
 import { resetThreadsStoreForTests, threadsStore } from "../../stores/threads";
-import { topNotesStore } from "../../stores/topNotes";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "../activitybar/activitySidebarStore";
 import { registerPaneForTests } from "../paneRegistry";
 import * as railController from "../rail/railController";
@@ -168,67 +167,10 @@ function cmd(id: string): Command {
   return found;
 }
 
-// Notes navigation reads saved content; gating it on write liveness would
-// remove the supported ended-session read path. The capability alone gates it.
-test("/notes is unavailable when the focused model lacks shared-notes capability", () => {
-  focusSession("ref_a");
-  seedModel("ref_a", { capabilities: { ...CAPS, sharedNotes: false } });
-
-  const notes = sessionBuiltinCommands(buildPaletteContext()).find((command) => command.id === "notes");
-  expect(notes).toBeDefined();
-  expect(notes?.unavailableReason).toBe(UNAVAILABLE_REASON);
-});
-
-test("/notes cannot open when unsupported even when invoked directly", () => {
-  focusSession("ref_a");
-  seedModel("ref_a", { capabilities: { ...CAPS, sharedNotes: false } });
-
-  cmd("notes").run?.(runContext());
-
-  expect(topNotesStore.getState().isExpanded("ref_a")).toBe(false);
-});
-
-test("/notes refuses direct invocation before the focused model hydrates", () => {
-  focusSession("ref_a");
-
-  const result = cmd("notes").run?.(runContext());
-
-  expect.soft(isBlocked(result)).toBe(true);
-  expect(topNotesStore.getState().isExpanded("ref_a")).toBe(false);
-});
-
-test("a previously available /notes invocation rechecks the current capability", () => {
-  focusSession("ref_a");
-  seedModel("ref_a");
-  const notes = sessionBuiltinCommands(buildPaletteContext()).find((command) => command.id === "notes");
-  expect(notes?.unavailableReason).toBeUndefined();
-  seedModel("ref_a", { capabilities: { ...CAPS, sharedNotes: false } });
-
-  notes?.run?.(runContext());
-
-  expect(topNotesStore.getState().isExpanded("ref_a")).toBe(false);
-});
-
-test.each(["idle", "active", "ended", "closed", "notLoaded"] as const)(
-  "/notes keeps supported %s sessions reachable for reading",
-  (status) => {
-    focusSession("ref_a");
-    seedModel("ref_a", { status: { type: status } });
-    const notes = sessionBuiltinCommands(buildPaletteContext()).find((command) => command.id === "notes");
-    expect(notes).toBeDefined();
-    expect(notes?.unavailableReason).toBeUndefined();
-
-    notes?.run?.(runContext());
-
-    expect(topNotesStore.getState().isExpanded("ref_a")).toBe(true);
-  },
-);
-
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
-  topNotesStore.getState().resetForTests();
   useCommandCatalog.setState(useCommandCatalog.getInitialState());
   resetWorkspaceStoreForTests();
   resetPrefsStoreForTests();
@@ -259,11 +201,11 @@ test("with no focused session, only the 10 global commands are in scope", () => 
   expect(inScope).toHaveLength(10);
 });
 
-test("a live focused session exposes global + session (all 27 commands)", () => {
+test("a live focused session exposes global + session (all 26 commands)", () => {
   focusSession("ref_a");
   seedModel("ref_a", { status: { type: "active" }, activeTurnId: "t1" });
   const inScope = commandsInScope(buildPaletteContext());
-  expect(inScope).toHaveLength(27);
+  expect(inScope).toHaveLength(26);
   expect(inScope.some((c) => c.id === "steer")).toBe(true);
   expect(inScope.some((c) => c.id === "project")).toBe(true);
 });
@@ -280,7 +222,7 @@ test("an ended focused session still lists every command; only the wire's own fa
     capabilities: { ...CAPS, steer: false, interrupt: false, queue: false },
   });
   const inScope = commandsInScope(buildPaletteContext());
-  expect(inScope).toHaveLength(27);
+  expect(inScope).toHaveLength(26);
   const byId = new Map(inScope.map((c) => [c.id, c]));
   for (const id of ["model", "goal", "clear", "compact", "aside", "shutdown", "copy-id"]) {
     expect(byId.get(id)?.unavailableReason).toBeUndefined();
@@ -321,12 +263,12 @@ test("a session command with no wire capability is never capability-gated", () =
   expect(byId.get("clear")?.unavailableReason).toBe(UNAVAILABLE_REASON);
 });
 
-test("an unhydrated focused session keeps every command listed and only Notes unavailable", () => {
+test("an unhydrated focused session keeps every command listed", () => {
   focusSession("ref_a");
   const inScope = commandsInScope(buildPaletteContext());
-  expect(inScope).toHaveLength(27);
-  expect(inScope.find((c) => c.id === "notes")?.unavailableReason).toBe(UNAVAILABLE_REASON);
-  expect(inScope.filter((c) => c.id !== "notes").every((c) => c.unavailableReason === undefined)).toBe(true);
+  expect(inScope).toHaveLength(26);
+  expect(inScope.some((c) => c.id === "notes")).toBe(false);
+  expect(inScope.every((c) => c.unavailableReason === undefined)).toBe(true);
 });
 
 // 2026-08-14: filterCommands is the palette's OWN browsable list, and it is
@@ -918,80 +860,6 @@ test("/status from an embedded cascade column keeps the cascade focused beside a
   expect(workspaceStore.getState().focusedPaneId).toBe("zoom");
   expect(activitySidebarStore.getState()).toMatchObject({ open: true, tab: "about", ref: "remote:leaf" });
   expect(activitySidebarStore.getState().explicitScopeRef).toBeNull();
-});
-
-test("/notes toggles the top notes panel and requests focus", () => {
-  focusSession("ref_a");
-  seedModel("ref_a");
-
-  cmd("notes").run?.(runContext());
-  expect(topNotesStore.getState().isExpanded("ref_a")).toBe(true);
-  expect(topNotesStore.getState().hasPendingFocus("ref_a")).toBe(true);
-
-  cmd("notes").run?.(runContext());
-  expect(topNotesStore.getState().isExpanded("ref_a")).toBe(false);
-});
-
-test("/notes focuses or opens the session pane, not just the notes state", () => {
-  // Only a details pane is mounted: the session pane itself is not open, so
-  // a notes-state change alone would look like a no-op.
-  workspaceStore.setState({
-    panes: [{ id: "pd1", type: "sessionDetails", params: { ref: "ref_a" }, slot: "main" }],
-    focusedPaneId: "pd1",
-  });
-  seedModel("ref_a");
-
-  cmd("notes").run?.(runContext());
-
-  const session = workspaceStore
-    .getState()
-    .panes.find((p) => p.type === "session" && (p.params as { ref?: string }).ref === "ref_a");
-  expect(session).toBeDefined();
-  expect(workspaceStore.getState().focusedPaneId).toBe(session?.id);
-  expect(topNotesStore.getState().isExpanded("ref_a")).toBe(true);
-});
-
-test("/notes expands in an addressed cascade column without opening another pane", () => {
-  // A focused cascade column already hosts the conversation, so its notes bar
-  // is already on screen: expanding notes there must not open (or focus) a
-  // second pane for the same conversation, which would pull the user off the
-  // inspector they were working in.
-  workspaceStore.setState({
-    panes: [{ id: "zoom", type: "sessionZoom", params: { ref: "ref_a" }, slot: "main" }],
-    focusedPaneId: "zoom",
-  });
-  seedModel("ref_a");
-
-  cmd("notes").run?.(runContext());
-
-  expect(topNotesStore.getState().isExpanded("ref_a")).toBe(true);
-  expect(topNotesStore.getState().hasPendingFocus("ref_a")).toBe(true);
-  // Addressed to the column the command ran from, so an ordinary pane showing
-  // the same conversation cannot serve it first.
-  expect(topNotesStore.getState().pendingFocus.get("ref_a")?.paneId).toBe("zoom");
-  expect(workspaceStore.getState().focusedPaneId).toBe("zoom");
-  expect(workspaceStore.getState().panes).toHaveLength(1);
-});
-
-test("/notes closing from a companion pane leaves the session pane unfocused", () => {
-  focusSession("ref_a");
-  seedModel("ref_a");
-  cmd("notes").run?.(runContext()); // opens
-
-  // Move focus to a details pane for the same session; notes stay expanded.
-  workspaceStore.setState({
-    panes: [
-      { id: "p1", type: "session", params: { ref: "ref_a" }, slot: "main" },
-      { id: "pd1", type: "sessionDetails", params: { ref: "ref_a" }, slot: "secondary" },
-    ],
-    focusedPaneId: "pd1",
-  });
-
-  cmd("notes").run?.(runContext()); // closes
-
-  expect(topNotesStore.getState().isExpanded("ref_a")).toBe(false);
-  // Closing must not yank focus to the session pane the user already left.
-  expect(workspaceStore.getState().focusedPaneId).toBe("pd1");
 });
 
 // FIX 2 (real-user report): a user hunting for the keyboard shortcut legend

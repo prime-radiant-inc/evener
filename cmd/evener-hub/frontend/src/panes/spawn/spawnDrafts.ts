@@ -16,7 +16,6 @@ import type {
 import {
   attachmentMarkerKey,
   checkAttachmentCaps,
-  markerText,
   mergeDraftText,
   sharedPrefixLength,
   sharedSuffixLength,
@@ -24,15 +23,11 @@ import {
 } from "@evener/appwire-client";
 import { type Dispatch, type SetStateAction, useCallback } from "react";
 import { useStore } from "zustand";
-import { createStore } from "zustand/vanilla";
+import { createStore, type StoreApi } from "zustand/vanilla";
 import { computeTextDigest, type WebInputAttachment } from "../../stores/attachmentHydration";
 import { createSecureUUID } from "../../stores/secureUUID";
-import {
-  createAttachmentStore,
-  type PendingAttachment,
-  removeAttachmentsByStagedId,
-} from "../session/composer/attachments/useAttachments";
-import { patchSelectionText, type SkillEditorValue, stagedImageRangesAddedBy } from "../session/composer/skillDocument";
+import { createAttachmentStore, removeAttachmentsByStagedId } from "../session/composer/attachments/useAttachments";
+import { patchSelectionText, type SkillEditorValue, submissionMentions } from "../session/composer/skillDocument";
 import type { SessionInstanceSelection } from "./instanceAvailability";
 import { resolveInitialDefaults } from "./spawnDefaults";
 import {
@@ -55,24 +50,31 @@ import {
 } from "./spawnDraftStorage";
 import { readUrlPrefill } from "./urlPrefill";
 
-interface DraftFields {
+interface PromptCompositionFields {
   prompt: string;
-  /** Every unstarted iPhone share this draft holds. A draft can hold several at
-   * once: each share owns its own App Group copy until its own `sharePlaced`
-   * lands, so a second share must not take over the first one's receipt. */
+  /** Every unstarted iPhone share the composer holds. The composer can hold
+   * several at once: each share owns its own App Group copy until its own
+   * `sharePlaced` lands, so a second share must not take over the first one's
+   * receipt. */
   pendingShares: readonly PendingShare[];
   skillNames: string[];
   commandNames: string[];
   mentions?: ComposerMention[];
-  /** The "[image N]"/"[file N]" occurrences this draft staged, by exact UTF-16
+  /** The "[image N]"/"[file N]" occurrences the composer staged, by exact UTF-16
    * position - the editing-layer record of which spellings the staged tiles
    * back, so the composer renders them as attachment pills while a literal
    * the person typed beside one stays prose. Typed changes arrive already
    * serialized from the editor; the attachment pipeline's writes reconcile
    * the record across their exact splices. */
   stagedImageRanges?: ImageMarkerRange[];
+  /** Keys (attachmentMarkerKey) of the attachments the saved form named and
+   * storage no longer held. A reference to one of them holds Start. */
+  missingAttachments: readonly string[];
   promptRevision: number;
   selectionRestoreRevision: number;
+}
+
+interface DraftFields extends PromptCompositionFields {
   harness: string;
   /** Whether the person chose this harness in the form, rather than the draft
    * starting from saved defaults. Only a choice follows a directory pick. */
@@ -130,9 +132,6 @@ interface DraftFields {
   /** The key the last start went out under, and whether a press under it ended
    * without saying whether it made the session. */
   pendingStart: PendingStart | null;
-  /** Keys (attachmentMarkerKey) of the attachments the saved form named and
-   * storage no longer held. A reference to one of them holds Start. */
-  missingAttachments: readonly string[];
   /** The digest of the saved form this draft came from, when the record had left
    * settings out (SavedSpawnDraft.omittedForm). Null once the person dismisses
    * that or the session has started. */
@@ -160,10 +159,10 @@ export interface PendingShare {
   start: number | null;
   /** Every staged tile identity this share brought, kept for the share's whole
    * life. `stagedId` is minted once per staging and never reused, unlike a
-   * marker number: an emptied store restarts numbering at 1, and a carry
-   * renumbers tiles against the destination. So a tile that leaves the store by
-   * any path simply stops riding the launch - no removal path has to prune this
-   * list, and a later tile can never stand in for a removed one. */
+   * marker number: an emptied store restarts numbering at 1. So a tile that
+   * leaves the store by any path simply stops riding the launch - no removal
+   * path has to prune this list, and a later tile can never stand in for a
+   * removed one. */
   stagedIds: readonly string[];
   /** How many files this share brought. Ingest leaves this above
    * `stagedIds.length` when it rejected a file, and such a share can never
@@ -215,9 +214,93 @@ function unsaved(cwd: string): SavedState {
   };
 }
 
+type DraftLaunchFields = Omit<DraftFields, keyof PromptCompositionFields>;
+
+const PROMPT_COMPOSITION_KEYS = {
+  prompt: true,
+  pendingShares: true,
+  skillNames: true,
+  commandNames: true,
+  mentions: true,
+  stagedImageRanges: true,
+  missingAttachments: true,
+  promptRevision: true,
+  selectionRestoreRevision: true,
+} satisfies Record<keyof PromptCompositionFields, true>;
+
+function isPromptCompositionKey(key: keyof DraftFields): key is keyof PromptCompositionFields {
+  return Object.hasOwn(PROMPT_COMPOSITION_KEYS, key);
+}
+
+function createPromptComposition() {
+  return {
+    fields: createStore<PromptCompositionFields>(() => ({
+      prompt: "",
+      pendingShares: [],
+      skillNames: [],
+      commandNames: [],
+      promptRevision: 0,
+      selectionRestoreRevision: 0,
+      missingAttachments: [],
+    })),
+    attachments: createAttachmentStore(),
+  };
+}
+
+let sharedComposition = createPromptComposition();
+
+/** Records this page's shared composer has held or written. Cleanup after a
+ * start touches only these, so another folder's independent form with the same
+ * words and attachments stays saved. */
+const sharedCopyIds = new Set<string>();
+
+/** Autosave subscriptions of a draft that still lives in this page. */
+const draftDisposals = new WeakMap<object, () => void>();
+
+/** Presents one draft's own launch settings together with the composer's shared
+ * first-message composition through the same store interface. */
+function combinedDraftFields(
+  launch: StoreApi<DraftLaunchFields>,
+  composition: StoreApi<PromptCompositionFields>,
+): StoreApi<DraftFields> {
+  const getState = (): DraftFields => ({ ...launch.getState(), ...composition.getState() });
+  const setState: StoreApi<DraftFields>["setState"] = (partial, replace) => {
+    if (replace) throw new Error("replace setState is not supported on a spawn draft");
+    const next = typeof partial === "function" ? partial(getState()) : partial;
+    const compositionPatch: Record<string, unknown> = {};
+    const launchPatch: Record<string, unknown> = {};
+    for (const key of Object.keys(next) as (keyof DraftFields)[]) {
+      if (isPromptCompositionKey(key)) compositionPatch[key] = next[key];
+      else launchPatch[key] = next[key];
+    }
+    if (Object.keys(compositionPatch).length > 0)
+      composition.setState(compositionPatch as Partial<PromptCompositionFields>);
+    if (Object.keys(launchPatch).length > 0) launch.setState(launchPatch as Partial<DraftLaunchFields>);
+  };
+  const subscribe: StoreApi<DraftFields>["subscribe"] = (listener) => {
+    let previous = getState();
+    const notify = () => {
+      const next = getState();
+      const last = previous;
+      previous = next;
+      listener(next, last);
+    };
+    const unsubscribers = [composition.subscribe(notify), launch.subscribe(notify)];
+    return () => {
+      for (const unsubscribe of unsubscribers) unsubscribe();
+    };
+  };
+  return { getState, getInitialState: getState, setState, subscribe };
+}
+
 function createDraft(cwd: string) {
   const draft = blankDraft(cwd);
-  draft.fields.subscribe((fields, previous) => {
+  const unsubscribeFields = draft.fields.subscribe((fields, previous) => {
+    const active = spawnDraftsStore.getState().current?.fields === draft.fields;
+    const launchChanged = (Object.keys(fields) as (keyof DraftFields)[]).some(
+      (key) => !isPromptCompositionKey(key) && fields[key] !== previous[key],
+    );
+    if (!active && !launchChanged) return;
     if (
       fields.promptRevision !== previous.promptRevision ||
       fields.modelChoiceRevision !== previous.modelChoiceRevision ||
@@ -226,49 +309,50 @@ function createDraft(cwd: string) {
       draft.saved.held = false;
     saveDraft(draft);
   });
-  draft.attachments.subscribe(() => saveDraft(draft));
+  const unsubscribeAttachments = draft.attachments.subscribe(() => {
+    if (spawnDraftsStore.getState().current?.fields === draft.fields) saveDraft(draft);
+  });
+  draftDisposals.set(draft.fields, () => {
+    unsubscribeFields();
+    unsubscribeAttachments();
+  });
   return draft;
 }
 
 function blankDraft(cwd: string) {
   const defaults = resolveInitialDefaults({ serverPrefillDir: cwd });
   const savedModel = defaults.model ?? "";
+  const composition = sharedComposition;
+  const launch = createStore<DraftLaunchFields>(() => ({
+    harness: defaults.harness ?? "",
+    harnessChosen: false,
+    harnessOptionChoices: null,
+    model: savedModel,
+    sessionInstances: null,
+    modelChoiceRevision: savedModel.trim() === "" ? 0 : 1,
+    providerConnectionScope: null,
+    staleModelNotice: null,
+    reasoningEffort: defaults.reasoningEffort ?? "",
+    accessMode: defaults.accessMode ?? "",
+    source: "local",
+    manager: false,
+    advancedOverrides: {},
+    advancedValues: {},
+    pluginSelection: { mode: "default" },
+    knownSelectionIssues: [],
+    advancedErrors: {},
+    busy: false,
+    busyStartedAt: null,
+    createDialogPath: null,
+    createDialogHost: null,
+    pendingStart: null,
+    startDiagnostic: null,
+    omittedForm: null,
+  }));
   return {
     cwd,
-    fields: createStore<DraftFields>(() => ({
-      prompt: "",
-      pendingShares: [],
-      skillNames: [],
-      commandNames: [],
-      promptRevision: 0,
-      selectionRestoreRevision: 0,
-      harness: defaults.harness ?? "",
-      harnessChosen: false,
-      harnessOptionChoices: null,
-      model: savedModel,
-      sessionInstances: null,
-      modelChoiceRevision: savedModel.trim() === "" ? 0 : 1,
-      providerConnectionScope: null,
-      staleModelNotice: null,
-      reasoningEffort: defaults.reasoningEffort ?? "",
-      accessMode: defaults.accessMode ?? "",
-      source: "local",
-      manager: false,
-      advancedOverrides: {},
-      advancedValues: {},
-      pluginSelection: { mode: "default" },
-      knownSelectionIssues: [],
-      advancedErrors: {},
-      busy: false,
-      busyStartedAt: null,
-      createDialogPath: null,
-      createDialogHost: null,
-      pendingStart: null,
-      startDiagnostic: null,
-      missingAttachments: [],
-      omittedForm: null,
-    })),
-    attachments: createAttachmentStore(),
+    fields: combinedDraftFields(launch, composition.fields),
+    attachments: composition.attachments,
     busyRef: { current: false },
     saved: unsaved(cwd),
   };
@@ -280,7 +364,7 @@ type DraftStores = Pick<SpawnDraft, "fields" | "attachments" | "saved">;
 export const spawnDraftsStore = createStore(() => ({
   drafts: new Map<string, SpawnDraft>(),
   current: null as SpawnDraft | null,
-  detachedShares: null as { ids: readonly string[]; cwd: string; url: string } | null,
+  detachedShares: null as { ids: readonly string[]; url: string } | null,
   lastPrefillURL: null as string | null,
   prefillRevision: 0,
 }));
@@ -329,7 +413,7 @@ function byName(settings: object): [string, unknown][] {
 export function startFormKey(cwd: string, form: StartForm, attachments: StartFormAttachments): string {
   const { env, ...overrides } = form.advancedOverrides;
   // File mentions are editing-only identity, as in spawnRequestFingerprint.
-  const mentions = form.mentions?.filter((mention) => mention.kind !== "file") ?? [];
+  const mentions = wireMentions(form.mentions);
   return computeTextDigest(
     JSON.stringify([
       cwd,
@@ -357,14 +441,48 @@ function bodyFormKey(body: SavedSpawnBody): string {
   return startFormKey(body.cwd, body.fields, body.attachments);
 }
 
+function wireMentions(mentions: readonly ComposerMention[] | undefined): readonly ComposerMention[] {
+  return mentions?.filter((mention) => mention.kind !== "file") ?? [];
+}
+
 /** What the person would lose with a record: the words, the attachments and the
  * identity of an unanswered Start. */
+function messageParts(
+  fields: Pick<DraftFields, "prompt" | "skillNames" | "commandNames" | "mentions">,
+  stagedIds: readonly string[],
+): readonly unknown[] {
+  const mentions =
+    submissionMentions({
+      text: fields.prompt,
+      skillNames: fields.skillNames,
+      commandNames: fields.commandNames,
+      mentions: fields.mentions,
+    }) ?? [];
+  return [fields.prompt, fields.skillNames, fields.commandNames, mentions, stagedIds];
+}
+
+/** The shared message a launch carried, for clearing every folder's saved copy
+ * once the hub has accepted it. */
+export function spawnMessageKey(
+  fields: Pick<DraftFields, "prompt" | "skillNames" | "commandNames" | "mentions">,
+  stagedIds: readonly string[],
+): string {
+  return JSON.stringify(messageParts(fields, stagedIds));
+}
+
+function messageKey(body: SavedSpawnBody): string {
+  return spawnMessageKey(
+    body.fields,
+    body.attachments.map((item) => item.stagedId),
+  );
+}
+
 function compositionKey(body: SavedSpawnBody): string {
   return JSON.stringify([
-    body.fields.prompt,
-    body.fields.skillNames,
-    body.fields.commandNames,
-    body.attachments.map((item) => item.stagedId),
+    ...messageParts(
+      body.fields,
+      body.attachments.map((item) => item.stagedId),
+    ),
     body.pendingStart?.clientMutationId,
   ]);
 }
@@ -394,18 +512,49 @@ function draftBody({ fields, attachments, saved }: DraftStores): DraftBody {
     if (checkAttachmentCaps([...kept, next].map((each) => ({ kind: each.kind, size: each.size ?? 0 }))) === undefined)
       kept.push(next);
   }
-  const { pendingStart, busy } = state;
   return {
     cwd: saved.cwd,
     fields: savedFields(state),
     attachments: kept,
-    pendingStart: pendingStart && {
+    pendingStart: savedPendingStart(state),
+    omittedForm: state.omittedForm,
+  };
+}
+
+function savedPendingStart({ pendingStart, busy }: DraftFields): SavedPendingStart | null {
+  return (
+    pendingStart && {
       clientMutationId: pendingStart.clientMutationId,
       // A page that ends while the answer is outstanding leaves it unknown.
       uncertain: pendingStart.uncertain || busy,
       form: pendingStart.form,
       launch: pendingStart.launch,
-    },
+    }
+  );
+}
+
+/** An inactive draft's launch outcome updates the stored form's own message,
+ * never the shared composition another folder is editing. */
+function inactiveDraftBody(draft: DraftStores): DraftBody | null {
+  const stored = draft.saved.id === null ? null : readSavedDraft(draft.saved.id);
+  const state = draft.fields.getState();
+  if (!stored) return null;
+  const fields: SavedSpawnFields = {
+    ...savedFields(state),
+    prompt: stored.fields.prompt,
+    pendingShares: stored.fields.pendingShares,
+    skillNames: stored.fields.skillNames,
+    commandNames: stored.fields.commandNames,
+  };
+  if (stored.fields.mentions === undefined) delete fields.mentions;
+  else fields.mentions = stored.fields.mentions;
+  if (stored.fields.stagedImageRanges === undefined) delete fields.stagedImageRanges;
+  else fields.stagedImageRanges = stored.fields.stagedImageRanges;
+  return {
+    cwd: stored.cwd,
+    fields,
+    attachments: stored.attachments,
+    pendingStart: savedPendingStart(state),
     omittedForm: state.omittedForm,
   };
 }
@@ -435,7 +584,9 @@ function isBlankBody(body: DraftBody): boolean {
 function saveDraft(draft: DraftStores): void {
   const { saved } = draft;
   if (saved.held || saved.adopting) return;
-  const body = draftBody(draft);
+  const active = spawnDraftsStore.getState().current?.fields === draft.fields;
+  const body = active ? draftBody(draft) : inactiveDraftBody(draft);
+  if (body === null) return;
   const encoded = JSON.stringify(body);
   if (encoded === saved.body) {
     saveNewBytes(draft, body);
@@ -472,7 +623,10 @@ function saveDraft(draft: DraftStores): void {
     (held) => !body.attachments.some((item) => item.stagedId === held),
   );
   Object.assign(saved, { id, revision, composition, body: encoded });
-  if (isCurrent) rememberOpenDraft(id);
+  if (isCurrent) {
+    sharedCopyIds.add(id);
+    rememberOpenDraft(id);
+  }
   saveNewBytes(draft, body);
   if (droppedBytes.length > 0) {
     for (const stagedId of droppedBytes) saved.storedBytes.delete(stagedId);
@@ -493,34 +647,61 @@ function saveNewBytes({ attachments, saved }: DraftStores, body: SavedSpawnBody)
 /** A draft holding a saved form. Its attachments show as tiles at once and are
  * ready when their bytes have been read. */
 function restoreDraft(record: SavedSpawnDraft): SpawnDraft {
+  const freshComposition = spawnDraftsStore.getState().current === null;
   const { id, revision, url, cwd, fields, attachments, pendingStart } = record;
   const draft = createDraft(cwd);
   draft.saved.adopting = true;
-  const stagedImageRanges = validMarkerRanges(fields.prompt, fields.stagedImageRanges);
-  const named = new Set(attachments.map((item) => attachmentMarkerKey(item.kind, item.marker)));
-  draft.fields.setState({
-    ...savedFields({ ...draft.fields.getState(), ...fields }),
-    stagedImageRanges,
-    pendingStart: pendingStart && {
-      ...pendingStart,
-      uncertain: pendingStart.uncertain !== false,
-      fingerprint: null,
-    },
-    missingAttachments: stagedImageRanges
-      .map((range) => attachmentMarkerKey(range.kind, range.marker))
-      .filter((key) => !named.has(key)),
-    omittedForm: record.omittedForm ?? null,
-  });
-  for (const item of attachments) draft.saved.loading.add(item.stagedId);
-  draft.attachments.getState().nextMarkerRef.current = Math.max(
-    0,
-    ...attachments.map((item) => item.marker),
-    ...stagedImageRanges.map((range) => range.marker),
-  );
-  draft.attachments.setState({ items: attachments.map((item) => ({ ...item, pending: true })) });
-  Object.assign(draft.saved, { id, revision, url });
+  const restored = savedFields({ ...draft.fields.getState(), ...fields });
+  const restoredPendingStart = pendingStart && {
+    ...pendingStart,
+    uncertain: pendingStart.uncertain !== false,
+    fingerprint: null,
+  };
+  if (freshComposition) {
+    const stagedImageRanges = validMarkerRanges(fields.prompt, fields.stagedImageRanges);
+    const named = new Set(attachments.map((item) => attachmentMarkerKey(item.kind, item.marker)));
+    draft.fields.setState({
+      ...restored,
+      stagedImageRanges,
+      pendingStart: restoredPendingStart,
+      missingAttachments: stagedImageRanges
+        .map((range) => attachmentMarkerKey(range.kind, range.marker))
+        .filter((key) => !named.has(key)),
+      omittedForm: record.omittedForm ?? null,
+    });
+    for (const item of attachments) draft.saved.loading.add(item.stagedId);
+    draft.attachments.getState().nextMarkerRef.current = Math.max(
+      0,
+      ...attachments.map((item) => item.marker),
+      ...stagedImageRanges.map((range) => range.marker),
+    );
+    draft.attachments.setState({ items: attachments.map((item) => ({ ...item, pending: true })) });
+    if (attachments.length > 0) void loadAttachments(draft);
+  } else {
+    // The composition belongs to the page, not to this folder: only the
+    // folder's launch settings and pending start come back with it. Its record
+    // stays bound to what storage holds, not to this page's shared composition.
+    const {
+      prompt: _prompt,
+      pendingShares: _pendingShares,
+      skillNames: _skillNames,
+      commandNames: _commandNames,
+      mentions: _mentions,
+      stagedImageRanges: _stagedImageRanges,
+      ...launchFields
+    } = restored;
+    draft.fields.setState({
+      ...launchFields,
+      pendingStart: restoredPendingStart,
+      omittedForm: record.omittedForm ?? null,
+    });
+    rememberOpenDraft(id);
+  }
+  if (freshComposition) {
+    Object.assign(draft.saved, { id, revision, url });
+    sharedCopyIds.add(id);
+  }
   finishAdopting(draft);
-  if (attachments.length > 0) void loadAttachments(draft);
   return draft;
 }
 
@@ -588,29 +769,82 @@ export function resumeDraftSaving(draft: SpawnDraft): void {
   saveDraft(draft);
 }
 
+function unbindSavedForm(saved: SavedState): void {
+  Object.assign(saved, {
+    id: null,
+    revision: null,
+    composition: "",
+    body: "",
+    url: null,
+    storedBytes: new Set(),
+  });
+}
+
+function forgetSavedForm(record: SavedSpawnDraft): void {
+  sharedCopyIds.delete(record.id);
+  removeSavedDraft(record);
+  for (const draft of spawnDraftsStore.getState().drafts.values()) {
+    if (draft.saved.id !== record.id) continue;
+    unbindSavedForm(draft.saved);
+  }
+}
+
 /** Removes every record that still holds exactly the form the hub has now
  * answered for: another tab, or a link that replaced the text, may have kept
  * one under its own id. */
 function forgetStartedForm(clientMutationId: string): void {
   for (const record of savedDrafts()) {
     if (record.pendingStart?.clientMutationId !== clientMutationId) continue;
-    if (record.pendingStart.form === (record.omittedForm ?? bodyFormKey(record))) removeSavedDraft(record);
+    if (record.pendingStart.form === (record.omittedForm ?? bodyFormKey(record))) forgetSavedForm(record);
   }
 }
 
+/** Removes other folders' copies of the sent shared message. A record with a
+ * different message is independent work, and one whose Start still has no
+ * answer keeps that key until its own outcome settles it. */
+function forgetSavedCopiesOfMessage(submittedMessage: string): void {
+  for (const record of savedDrafts()) {
+    if (!sharedCopyIds.has(record.id)) continue;
+    if (record.pendingStart !== null) continue;
+    if (messageKey(record) !== submittedMessage) continue;
+    forgetSavedForm(record);
+  }
+}
+
+function siblingAwaitsCurrentForm(draft: SpawnDraft): boolean {
+  for (const other of spawnDraftsStore.getState().drafts.values()) {
+    if (other === draft) continue;
+    const fields = other.fields.getState();
+    if (fields.pendingStart === null) continue;
+    const body = draftBody(other);
+    if (fields.pendingStart.form !== (fields.omittedForm ?? bodyFormKey(body))) continue;
+    return true;
+  }
+  return false;
+}
+
 /** Settles a start that made its session: `clear` takes what was sent out of the
- * draft. Storage gets only the outcome, because another tab takes a record with
- * part of the sent message left in it for a different one and saves the sent
- * message again. */
-export function settleStartedForm(draft: SpawnDraft, clientMutationId: string | undefined, clear: () => void): void {
+ * draft unless another folder still awaits that shared message, whose outcome
+ * owns clearing it. Storage gets only the outcome, because another tab takes a
+ * record with part of the sent message left in it for a different one and
+ * saves the sent message again. */
+export function settleStartedForm(
+  draft: SpawnDraft,
+  clientMutationId: string | undefined,
+  submittedMessage: string,
+  clear: (preserveSharedComposition: boolean) => void,
+): void {
+  const preserveSharedComposition = siblingAwaitsCurrentForm(draft);
   if (clientMutationId) forgetStartedForm(clientMutationId);
+  forgetSavedCopiesOfMessage(submittedMessage);
   draft.saved.adopting = true;
   try {
-    clear();
+    clear(preserveSharedComposition);
   } finally {
     draft.saved.adopting = false;
   }
-  saveDraft(draft);
+  if (!preserveSharedComposition) saveDraft(draft);
+  else holdDraftSaving(draft);
 }
 
 function holdsSameMessage(left: SavedSpawnBody, right: SavedSpawnBody): boolean {
@@ -658,7 +892,6 @@ function followOtherTab(event: StorageEvent): void {
 
 export function selectSpawnDirectory(cwd: string): SpawnDraft {
   const state = spawnDraftsStore.getState();
-  if (state.current?.cwd !== cwd && state.detachedShares) spawnDraftsStore.setState({ detachedShares: null });
   let draft = state.drafts.get(cwd);
   const drafts = new Map(state.drafts);
   const record = draft ? undefined : savedDraftToOpen(cwd);
@@ -669,6 +902,13 @@ export function selectSpawnDirectory(cwd: string): SpawnDraft {
     drafts.delete("");
   }
   draft ??= record ? restoreDraft(record) : createDraft(cwd);
+  if (draft !== state.current && draft.saved.id !== null) {
+    const stored = readSavedDraft(draft.saved.id);
+    if (stored && messageKey(stored) !== messageKey(draftBody(draft))) {
+      sharedCopyIds.delete(draft.saved.id);
+      unbindSavedForm(draft.saved);
+    }
+  }
   drafts.set(cwd, draft);
   spawnDraftsStore.setState({ drafts, current: draft });
   draft.saved.cwd = cwd;
@@ -699,6 +939,7 @@ export function updateSpawnPrompt(
   value: string | SkillEditorValue,
   replacedRange?: { start: number; end: number },
   splice?: TextSplice,
+  stagedAdded: readonly ImageMarkerRange[] = [],
 ): void {
   const fields = draft.fields.getState();
   const prompt = typeof value === "string" ? value : value.text;
@@ -714,10 +955,10 @@ export function updateSpawnPrompt(
           },
           prompt,
           splice,
-          stagedImageRangesAddedBy(prompt, splice),
+          stagedAdded,
         )
       : value;
-  const pendingShares = trackShareCaptions(fields, prompt, replacedRange, draft.cwd);
+  const pendingShares = trackShareCaptions(fields, prompt, replacedRange);
   draft.fields.setState({
     prompt,
     skillNames: selections.skillNames,
@@ -732,13 +973,12 @@ export function updateSpawnPrompt(
 /** Records shares whose caption the person deleted, so a redelivery cannot
  * stage them again. Ids accumulate: two shares deleted in separate edits both
  * need their receipt, and one must not overwrite the other. */
-function recordDetachedShares(ids: readonly string[], cwd: string): void {
+function recordDetachedShares(ids: readonly string[]): void {
   const current = spawnDraftsStore.getState().detachedShares;
-  const samePage = current !== null && current.cwd === cwd && current.url === window.location.href;
+  const samePage = current !== null && current.url === window.location.href;
   spawnDraftsStore.setState({
     detachedShares: {
       ids: [...new Set([...(samePage ? current.ids : []), ...ids])],
-      cwd,
       url: window.location.href,
     },
   });
@@ -752,7 +992,6 @@ function trackShareCaptions(
   fields: DraftFields,
   prompt: string,
   replacedRange: { start: number; end: number } | undefined,
-  cwd: string,
 ): readonly PendingShare[] {
   if (!fields.pendingShares.some((share) => share.start !== null && share.text !== null)) return fields.pendingShares;
   const prefix = replacedRange?.start ?? sharedPrefixLength(fields.prompt, prompt);
@@ -774,11 +1013,9 @@ function trackShareCaptions(
     detached.push(share.id);
     return [];
   });
-  if (detached.length > 0) recordDetachedShares(detached, cwd);
+  if (detached.length > 0) recordDetachedShares(detached);
   return pendingShares;
 }
-
-export type ShareCarryOutcome = "moved" | "not-needed" | "pending" | "destination-full";
 
 /** The prompt after appending `addition` through mergeDraftText, and where the
  * block begins there. The prompt's trailing whitespace becomes the separator,
@@ -786,14 +1023,14 @@ export type ShareCarryOutcome = "moved" | "not-needed" | "pending" | "destinatio
 export function prepareShareAppend(draft: SpawnDraft, addition: string): { prompt: string; start: number } {
   const fields = draft.fields.getState();
   const kept = fields.prompt.replace(/\s+$/, "").length;
-  if (kept < fields.prompt.length) draft.fields.setState({ pendingShares: shortenCaptions(fields, kept, draft.cwd) });
+  if (kept < fields.prompt.length) draft.fields.setState({ pendingShares: shortenCaptions(fields, kept) });
   const prompt = mergeDraftText(fields.prompt, addition);
   return { prompt, start: prompt.length - addition.length };
 }
 
 /** Keeps each caption only up to `kept`, the point an appended separator
  * replaced the prompt's trailing whitespace at. */
-function shortenCaptions(fields: DraftFields, kept: number, cwd: string): PendingShare[] {
+function shortenCaptions(fields: DraftFields, kept: number): PendingShare[] {
   const detached: string[] = [];
   const shares = fields.pendingShares.flatMap((share) => {
     if (share.start === null || share.text === null) return [share];
@@ -806,7 +1043,7 @@ function shortenCaptions(fields: DraftFields, kept: number, cwd: string): Pendin
     }
     return [{ ...share, text: share.text.slice(0, kept - share.start) }];
   });
-  if (detached.length > 0) recordDetachedShares(detached, cwd);
+  if (detached.length > 0) recordDetachedShares(detached);
   return shares;
 }
 
@@ -847,55 +1084,6 @@ function exciseShareCaptions(
   return { prompt: remaining, captions };
 }
 
-/** One carried share's contribution to the destination prompt. */
-interface CarriedShareBlock {
-  share: PendingShare;
-  text: string | null;
-  addition: string;
-}
-
-/** Appends a block to the destination prompt one at a time, the way a received
- * share arrives, and re-anchors each carried share at where it landed. */
-function appendCarriedShares(to: SpawnDraft, blocks: readonly CarriedShareBlock[]): void {
-  for (const entry of blocks) {
-    const blockStart = entry.addition === "" ? null : appendShareBlock(to, entry.addition);
-    to.fields.setState({
-      pendingShares: [
-        ...to.fields.getState().pendingShares,
-        {
-          id: entry.share.id,
-          text: entry.text,
-          start: entry.text === null ? null : blockStart,
-          stagedIds: entry.share.stagedIds,
-          filesBrought: entry.share.filesBrought,
-        },
-      ],
-    });
-  }
-  to.fields.setState({ selectionRestoreRevision: to.fields.getState().selectionRestoreRevision + 1 });
-}
-
-/** Appends `addition` to a draft prompt and returns where it begins. */
-function appendShareBlock(to: SpawnDraft, addition: string): number {
-  const { prompt, start } = prepareShareAppend(to, addition);
-  updateSpawnPrompt(to, prompt);
-  return start;
-}
-
-/** Moves every unstarted iPhone share the destination does not already hold
- * with a user-selected launch project while keeping each project's independent
- * prompt selections. */
-export function carryPendingShare(from: SpawnDraft, to: SpawnDraft): ShareCarryOutcome {
-  if (from === to || from.fields === to.fields || from.busyRef.current) return "not-needed";
-  const source = from.fields.getState();
-  const held = new Set(to.fields.getState().pendingShares.map((share) => share.id));
-  const moving = source.pendingShares.filter((share) => !held.has(share.id));
-  if (moving.length === 0) return "not-needed";
-  return moving.some(shareRidesFiles)
-    ? carryFileShares(from, to, source, moving)
-    : carryTextShares(from, to, source, moving);
-}
-
 /** The shares a launch has not acknowledged yet. Acknowledging a share retires
  * its App Group copy, so an id the launch placed must leave the draft. */
 export function withoutPlacedShares(
@@ -913,115 +1101,6 @@ export function withoutPlacedShares(
  * still holds. */
 function shareRidesFiles(share: PendingShare): boolean {
   return share.filesBrought > 0;
-}
-
-/** Moves caption-only shares: each caption leaves the source prompt and is
- * appended to the destination's, which keeps its own pending shares. */
-function carryTextShares(
-  from: SpawnDraft,
-  to: SpawnDraft,
-  source: DraftFields,
-  moving: readonly PendingShare[],
-): ShareCarryOutcome {
-  const { prompt, captions } = exciseShareCaptions(source.prompt, captionedShares(moving));
-  const blocks: CarriedShareBlock[] = [];
-  for (const share of moving) {
-    const text = captions.get(share.id);
-    if (text == null) continue;
-    blocks.push({ share, text, addition: text });
-  }
-  if (blocks.length === 0) return "not-needed";
-  const carried = new Set(blocks.map((entry) => entry.share.id));
-  from.fields.setState({ pendingShares: source.pendingShares.filter((share) => !carried.has(share.id)) });
-  updateSpawnPrompt(from, prompt);
-  appendCarriedShares(to, blocks);
-  return "moved";
-}
-
-/** Moves file-bearing shares to the launch project the person chose. The staged
- * tiles live only in this page's memory, so they travel with the shares rather
- * than being stranded on the draft that was left. */
-function carryFileShares(
-  from: SpawnDraft,
-  to: SpawnDraft,
-  source: DraftFields,
-  moving: readonly PendingShare[],
-): ShareCarryOutcome {
-  // Only the shares' own tiles travel: anything staged on the draft for other
-  // work stays with it, and the destination keeps its own attachments.
-  const sharedIds = new Set(moving.flatMap((share) => share.stagedIds));
-  const fromItems = from.attachments.getState().items;
-  const sharedItems = fromItems.filter(
-    (item): item is PendingAttachment & { stagedId: string } =>
-      item.stagedId !== undefined && sharedIds.has(item.stagedId),
-  );
-  // No tile survived to move (every one was removed, or ingest kept none): the
-  // file-bearing shares stay where they are, but the captions still travel.
-  if (sharedItems.length === 0)
-    return carryTextShares(
-      from,
-      to,
-      source,
-      moving.filter((share) => !shareRidesFiles(share)),
-    );
-  const toItems = to.attachments.getState().items;
-  // An in-flight encode's continuation still points at its own store; moving
-  // the tile now would settle it into a draft the person has left.
-  // A caption-only share waits for nothing, so a blocked file share never
-  // strands one on the draft the person left.
-  const captionOnly = moving.filter((share) => !shareRidesFiles(share));
-  if (sharedItems.some((item) => item.pending) || toItems.some((item) => item.pending)) {
-    carryTextShares(from, to, source, captionOnly);
-    return "pending";
-  }
-  const combined = [...toItems, ...sharedItems].map((item) => ({
-    kind: item.kind ?? "image",
-    size: item.size ?? item.blob?.size ?? 0,
-  }));
-  if (checkAttachmentCaps(combined) !== undefined) {
-    carryTextShares(from, to, source, captionOnly);
-    return "destination-full";
-  }
-  // The shares' numbers are renumbered against the destination's own, so a
-  // moved tile can never overwrite (or be paired with) an attachment already
-  // staged there.
-  const renumbered = new Map<string, { marker: number; kind: (typeof sharedItems)[number]["kind"] }>();
-  let nextMarker = Math.max(
-    to.attachments.getState().nextMarkerRef.current,
-    toItems.reduce((highest, item) => Math.max(highest, item.marker), 0),
-  );
-  const movedItems = sharedItems.map((item) => {
-    nextMarker += 1;
-    renumbered.set(item.stagedId, { marker: nextMarker, kind: item.kind });
-    return { ...item, marker: nextMarker };
-  });
-  // A caption the person already deleted simply has none.
-  const { prompt: excisedPrompt, captions } = exciseShareCaptions(source.prompt, captionedShares(moving));
-  let prompt = excisedPrompt;
-  for (const item of sharedItems) prompt = prompt.replace(markerText(item.marker, item.kind), "");
-  // Clear these before the prompt update so its own share-text tracking reads
-  // shares that are moving, not ones the person deleted.
-  from.fields.setState({ pendingShares: source.pendingShares.filter((share) => !moving.includes(share)) });
-  updateSpawnPrompt(from, prompt);
-  const remaining = fromItems.filter((item) => item.stagedId === undefined || !sharedIds.has(item.stagedId));
-  from.attachments.setState({ items: remaining });
-  if (remaining.length === 0) from.attachments.getState().nextMarkerRef.current = 0;
-
-  const blocks = moving.map((share) => {
-    const moved = share.stagedIds.flatMap((stagedId) => renumbered.get(stagedId) ?? []);
-    const text = captions.get(share.id) ?? null;
-    const addition = [text, ...moved.map((target) => markerText(target.marker, target.kind))]
-      .filter((part): part is string => part !== null && part !== "")
-      .join("\n\n");
-    // The whole receipt travels with the share: a tile that left the store
-    // before the move still names a file this share brought, so the launch
-    // cannot place the share on the tiles that happen to survive the carry.
-    return { share, text, addition };
-  });
-  appendCarriedShares(to, blocks);
-  to.attachments.setState({ items: [...toItems, ...movedItems] });
-  to.attachments.getState().nextMarkerRef.current = nextMarker;
-  return "moved";
 }
 
 /** Whether a launch of `prompt` carrying `submittedStagedIds` places `share`. A
@@ -1064,6 +1143,11 @@ export function reseedSpawnDirectory(draft: SpawnDraft, cwd: string): void {
   // The live draft wins the target key: a draft already sitting there (from a
   // visit to that directory) is the stale one.
   const reseeded = { ...draft, cwd };
+  const displaced = drafts.get(cwd);
+  if (displaced && displaced.fields !== reseeded.fields) {
+    draftDisposals.get(displaced.fields)?.();
+    draftDisposals.delete(displaced.fields);
+  }
   drafts.set(cwd, reseeded);
   spawnDraftsStore.setState({ drafts, current: reseeded });
   reseeded.saved.cwd = cwd;
@@ -1100,10 +1184,7 @@ export function applySpawnURL(onNavigation = false): void {
       const current = draft.fields.getState();
       spawnDraftsStore.setState({ detachedShares: null });
       if (current.pendingShares.length > 0) {
-        recordDetachedShares(
-          current.pendingShares.map((share) => share.id),
-          draft.cwd,
-        );
+        recordDetachedShares(current.pendingShares.map((share) => share.id));
         // The shares' own tiles go with them; unrelated attachments stay.
         const stagedIds = current.pendingShares.flatMap((share) => share.stagedIds);
         if (stagedIds.length > 0) removeAttachmentsByStagedId(draft.attachments, new Set(stagedIds));
@@ -1183,6 +1264,8 @@ export function useDraftField<K extends keyof DraftFields>(
 }
 
 export function resetSpawnDraftsForTests(): void {
+  sharedComposition = createPromptComposition();
+  sharedCopyIds.clear();
   spawnDraftsStore.setState({
     drafts: new Map(),
     current: null,

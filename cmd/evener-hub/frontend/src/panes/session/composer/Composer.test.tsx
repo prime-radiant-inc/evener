@@ -168,7 +168,7 @@ test.each([
       expect(editorCursor(editor)).toBe(1);
       expect(card.style.height).toBe("");
       expect(card.hasAttribute("data-animating")).toBe(false);
-      expect(editor.style.minHeight).toBe(hosted || (safari && phone) ? "1lh" : "2lh");
+      expect(editor.style.minHeight).toBe("1lh");
       expect(card.hasAttribute("data-folded")).toBe(false);
       expect(card.hasAttribute("data-folded-compact")).toBe(false);
       expect(screen.getByTestId("model-switch-trigger")).toBeTruthy();
@@ -912,10 +912,6 @@ test("clicking the current task opens the activity sidebar's tasks tab, never a 
   ).toHaveLength(0);
 });
 
-// The words beside the Send, Stop and Steer glyphs collapse by PANE width, not
-// viewport width: a docked pane squeezed narrow on a desktop display needs the
-// same icon-only controls the phone gets, and a viewport media query cannot see that.
-// The 559px boundary matches the status row's own first compression threshold (statusrow.module.css).
 beforeEach(() => {
   globalThis.indexedDB = new IDBFactory();
   localStorage.clear();
@@ -1069,7 +1065,7 @@ test("a phone composer leaves inspection actions to the top bar at rest and with
     await user.click(screen.getByRole("button", { name: "Session actions" }));
     expect(screen.queryByRole("menuitem", { name: /find/i })).toBeNull();
     expect(screen.queryByRole("menuitem", { name: /Overview/ })).toBeNull();
-    expect(screen.getByRole("menuitem", { name: "Verbosity…" })).toBeTruthy();
+    expect(screen.getByRole("menuitem", { name: "Conversation display…" })).toBeTruthy();
     await user.keyboard("{Escape}");
   }
 });

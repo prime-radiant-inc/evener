@@ -221,11 +221,22 @@ function recoveryPreview(record: MutationRecoveryRecord): string {
   }
 }
 
-// The queue controls' icon glyphs: one aria-hidden element per verb, shared
-// by every row family that offers the verb.
-const GLYPH_EDIT = <span aria-hidden="true">✎</span>;
-const GLYPH_REMOVE = <span aria-hidden="true">✕</span>;
-const GLYPH_STEER = <span aria-hidden="true">⇧</span>;
+// Short text on the controls, with full accessible names and disabled reasons.
+const EDIT_LABEL = (
+  <span aria-hidden="true" data-pending-action="">
+    Edit
+  </span>
+);
+const REMOVE_LABEL = (
+  <span aria-hidden="true" data-pending-action="remove">
+    Remove
+  </span>
+);
+const STEER_LABEL = (
+  <span aria-hidden="true" data-pending-action="steer">
+    Steer
+  </span>
+);
 
 // The merged message owns the sender and attachments even when a queue entry
 // or durable record supplies the row's id and preview.
@@ -673,7 +684,7 @@ export function PendingRowStack({
         {!managedByAnotherAgent && canEditQueuedMessage(record) && (
           <IconButton
             label="Edit message"
-            icon={GLYPH_EDIT}
+            icon={EDIT_LABEL}
             size="sm"
             // The composer's live busy gate keeps Edit from racing an
             // in-flight submit, read through the seam store.
@@ -685,7 +696,7 @@ export function PendingRowStack({
         {canRemoveQueuedMessage(record) && (
           <IconButton
             label="Remove from queue"
-            icon={GLYPH_REMOVE}
+            icon={REMOVE_LABEL}
             size="sm"
             variant="danger"
             disabled={rowBusy}
@@ -775,7 +786,7 @@ export function PendingRowStack({
       <>
         <IconButton
           label="Steer now"
-          icon={GLYPH_STEER}
+          icon={STEER_LABEL}
           size="sm"
           disabled={!controls.drain || busy}
           onClick={() => {
@@ -809,7 +820,7 @@ export function PendingRowStack({
         {!managedByAnotherAgent && (
           <IconButton
             label="Edit message"
-            icon={GLYPH_EDIT}
+            icon={EDIT_LABEL}
             size="sm"
             disabled={!hasTexts || imageOnly || carriesAttachments || queueAtRest || busy}
             disabledReason={editDisabledReason}
@@ -830,7 +841,7 @@ export function PendingRowStack({
         )}
         <IconButton
           label="Remove from queue"
-          icon={GLYPH_REMOVE}
+          icon={REMOVE_LABEL}
           variant="danger"
           size="sm"
           disabled={queueAtRest || busy}
@@ -1001,7 +1012,11 @@ export function PendingRowStack({
               )}
               <IconButton
                 label="Dismiss"
-                icon={GLYPH_REMOVE}
+                icon={
+                  <span aria-hidden="true" data-pending-action="">
+                    Dismiss
+                  </span>
+                }
                 size="sm"
                 disabled={rowBusy}
                 onClick={() => void handleDismiss(record)}
@@ -1010,7 +1025,7 @@ export function PendingRowStack({
           ) : managedByAnotherAgent ? undefined : (
             <IconButton
               label="Edit message"
-              icon={GLYPH_EDIT}
+              icon={EDIT_LABEL}
               size="sm"
               // A refused control has to say so: the composer's live
               // busy gate (an in-flight submit/steer/drain) keeps the

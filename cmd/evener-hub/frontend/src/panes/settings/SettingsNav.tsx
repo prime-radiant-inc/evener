@@ -1,8 +1,16 @@
-import { useState } from "react";
+import { useId, useState } from "react";
+import { isIMECompositionKeydown } from "../../keybindings/dispatcher";
+import { iPhoneHost } from "../../shell/iPhoneHost";
 import { useIsMobile } from "../../shell/useIsMobile";
-import { Chevron, EmptyState, Eyebrow, Input, ListRow } from "../../widgets";
+import { Chevron, EmptyState, Input, ListRow } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
-import { matchesSettingsSection, SETTINGS_CLUSTERS, SETTINGS_SECTIONS, type SettingsSection } from "./sections";
+import {
+  matchesSettingsSection,
+  SETTINGS_CLUSTERS,
+  SETTINGS_SECTIONS,
+  type SettingsSection,
+  settingsEnterTarget,
+} from "./sections";
 import styles from "./settings.module.css";
 
 export interface SettingsNavProps {
@@ -24,23 +32,26 @@ const CLASS = {
 
 function NavLink({
   section,
+  hint,
   active,
   onNavigate,
 }: {
   section: SettingsSection;
+  hint?: string;
   active: boolean;
   onNavigate: (id: string) => void;
 }) {
+  const hintId = useId();
   return (
-    // The selected look is ListRow's own, keyed on aria-current. This wrapper
-    // is layout only: the phone list's row inset and hairline, and the anchor
-    // for its drill-in chevron.
-    <div className={CLASS.navRow}>
+    <div className={CLASS.navRow} data-nav-section={section.id}>
       <ListRow
         variant="plain"
         aria-current={active ? "page" : undefined}
         onSelect={() => onNavigate(section.id)}
         label={section.label}
+        aria-label={hint ? section.label : undefined}
+        aria-describedby={hint ? hintId : undefined}
+        meta={hint ? <span id={hintId}>{hint}</span> : undefined}
       />
       <span className={CLASS.linkChevron} aria-hidden="true" data-testid="settings-nav-chevron">
         <Chevron direction="right" size={16} />
@@ -57,27 +68,35 @@ export function SettingsNav({ activeId, onNavigate }: SettingsNavProps) {
   const [filter, setFilter] = useState("");
   const isMobile = useIsMobile();
 
-  const matching = SETTINGS_SECTIONS.filter((section) => matchesSettingsSection(section, filter));
+  const isIPhone = !!iPhoneHost();
+  const matching = SETTINGS_SECTIONS.filter((section) => matchesSettingsSection(section, filter, isIPhone));
 
   return (
-    <nav aria-label="Settings sections" className={CLASS.nav}>
+    <nav aria-label="Settings sections" className={CLASS.nav} data-settings-nav="">
       <div className={CLASS.filterRow}>
         <Input
           type="search"
           aria-label="Filter settings"
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
-          placeholder="Filter settings…"
+          placeholder="Filter settings"
+          onKeyDown={(event) => {
+            if (event.defaultPrevented || isIMECompositionKeydown(event.nativeEvent)) return;
+            if (event.key === "Enter") {
+              const target = settingsEnterTarget(matching, filter);
+              if (!target) return;
+              event.preventDefault();
+              onNavigate(target.id);
+            } else if (event.key === "Escape" && filter) {
+              event.preventDefault();
+              setFilter("");
+            }
+          }}
         />
       </div>
       {matching.length === 0 && (
         <div role="status">
-          <EmptyState
-            size="compact"
-            reason="empty"
-            title="No matching settings"
-            hint="Try a control name, such as font or marketplace."
-          />
+          <EmptyState size="compact" reason="empty" title="No matching settings" />
         </div>
       )}
       {SETTINGS_CLUSTERS.map((cluster) => {
@@ -85,12 +104,18 @@ export function SettingsNav({ activeId, onNavigate }: SettingsNavProps) {
         if (sections.length === 0) return null;
         return (
           <div key={cluster.id}>
-            <div className={CLASS.clusterHeader} data-section={cluster.id}>
-              <Eyebrow>{cluster.label}</Eyebrow>
-            </div>
+            <h2 className={CLASS.clusterHeader} data-section={cluster.id}>
+              {cluster.label}
+            </h2>
             <div className={isMobile ? CLASS.clusterRowsGrouped : CLASS.clusterRows}>
               {sections.map((section) => (
-                <NavLink key={section.id} section={section} active={section.id === activeId} onNavigate={onNavigate} />
+                <NavLink
+                  key={section.id}
+                  section={section}
+                  hint={filter.trim() ? section.searchHint : undefined}
+                  active={section.id === activeId}
+                  onNavigate={onNavigate}
+                />
               ))}
             </div>
           </div>

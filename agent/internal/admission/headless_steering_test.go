@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -190,13 +191,17 @@ func TestHeadlessConversationProvenanceRetiresCanceledQueueInput(t *testing.T) {
 	t.Parallel()
 	store := openHeadlessStore(t, t.TempDir())
 	actor := schema.SessionActor{Kind: "human"}
-	incorporateDaemonStart(t, store)
+	_, active := incorporateDaemonStart(t, store)
 	queued, err := store.AcceptTurnQueue(appwire.TurnQueueParams{
 		ClientMutationID: "queue-cancel", ExpectedInstanceID: headlessSessionID,
 		Input: []appwire.InputItem{{Type: "text", Text: "cancel me"}},
 	}, actor)
 	if err != nil {
 		t.Fatalf("queue: %v", err)
+	}
+	message := headlessPeerMessage("hello")
+	if delivery, err := store.AcceptPeerMessage(message, false); err != nil || delivery != appwire.SessionMessageNextStep {
+		t.Fatalf("busy delivery = %q, %v", delivery, err)
 	}
 	if _, err := store.AcceptTurnCancelQueued(appwire.TurnCancelQueuedParams{
 		ClientMutationID: "cancel-1", ExpectedInstanceID: headlessSessionID,
@@ -211,12 +216,23 @@ func TestHeadlessConversationProvenanceRetiresCanceledQueueInput(t *testing.T) {
 	if !slices.Contains(state.AdmittedInputs, "client:queue-cancel") || !slices.Contains(state.AdmittedInputs, "client:start") {
 		t.Fatalf("admitted inputs = %v", state.AdmittedInputs)
 	}
+	if err := store.CompleteTurn(active, "terminal"); err != nil {
+		t.Fatal(err)
+	}
+	claim, ok, err := store.ClaimNextTurn(false)
+	if err != nil || !ok || claim.ClientMutationID != message.ID || len(claim.Steering) != 1 {
+		t.Fatalf("claim after cancellation = %+v ok=%t err=%v", claim, ok, err)
+	}
 }
 
 func TestHeadlessDaemonSteerReplacesSupersededTaskReminders(t *testing.T) {
 	t.Parallel()
 	store := openHeadlessStore(t, t.TempDir())
 	if err := store.AcceptDaemonSteer("current task", events.SteeringKindCurrentTask); err != nil {
+		t.Fatal(err)
+	}
+	message := headlessPeerMessage("hello")
+	if _, err := store.AcceptPeerMessage(message, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.AcceptDaemonSteer("unrelated notice", events.SteeringKindNotification); err != nil {
@@ -230,8 +246,11 @@ func TestHeadlessDaemonSteerReplacesSupersededTaskReminders(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("claim = %+v ok=%t err=%v", claim, ok, err)
 	}
+	if len(claim.Steering) != 3 || claim.Steering[0].ClientMutationID != message.ID || claim.Steering[0].Source != events.SteeringSourcePeer {
+		t.Fatalf("claim after reminder replacement = %+v", claim)
+	}
 	var texts, kinds []string
-	for _, steer := range claim.Steering {
+	for _, steer := range claim.Steering[1:] {
 		texts = append(texts, steer.Text)
 		kinds = append(kinds, steer.SteeringKind)
 	}
@@ -367,5 +386,95 @@ func TestHeadlessInputBoundaryOrderAndSteeringCarrier(t *testing.T) {
 	}
 	if _, ok, err := store.ClaimNextTurn(false); err != nil || ok {
 		t.Fatalf("claim after carrier complete ok=%t err=%v, want none", ok, err)
+	}
+}
+
+func headlessPeerMessage(text string) agent.PeerMessage {
+	return agent.PeerMessage{ID: "m1", FromRef: "local:sender", FromName: "Sender", FromProject: "evener", Text: text}
+}
+
+func TestHeadlessPeerMessageWaitsBehindAPendingQuestion(t *testing.T) {
+	t.Parallel()
+	store := openHeadlessStore(t, t.TempDir())
+	delivery, err := store.AcceptPeerMessage(headlessPeerMessage("use postgres"), true)
+	if err != nil || delivery != appwire.SessionMessageWaitingForUser {
+		t.Fatalf("AcceptPeerMessage = %q, %v, want %q", delivery, err, appwire.SessionMessageWaitingForUser)
+	}
+	if claim, ok, err := store.ClaimNextTurn(true); err != nil || ok {
+		t.Fatalf("claim = %+v ok=%t err=%v, want none while the question waits", claim, ok, err)
+	}
+	if err := store.AcceptDaemonSteer("a job finished", events.SteeringKindNotification); err != nil {
+		t.Fatal(err)
+	}
+	claim, ok, err := store.ClaimNextTurn(true)
+	if err != nil || !ok || len(claim.Steering) != 1 || claim.Steering[0].Source == events.SteeringSourcePeer || claim.ClientMutationID == "m1" {
+		t.Fatalf("claim = %+v ok=%t err=%v, want only the daemon's notice", claim, ok, err)
+	}
+}
+
+// The user's answer releases the messages that waited behind the question, so
+// the turn that answers also reads them.
+func TestHeadlessAnswerCarriesTheMessagesItReleases(t *testing.T) {
+	t.Parallel()
+	store := openHeadlessStore(t, t.TempDir())
+	if _, err := store.AcceptPeerMessage(headlessPeerMessage("use postgres"), true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.AcceptTurnSteer(appwire.TurnSteerParams{
+		ClientMutationID: "answer", Input: headlessTextInput("sqlite"),
+	}, schema.SessionActor{Kind: "human"}); err != nil {
+		t.Fatal(err)
+	}
+	claim, ok, err := store.ClaimNextTurn(true)
+	if err != nil || !ok || len(claim.Steering) != 2 || claim.ClientMutationID != "answer" {
+		t.Fatalf("claim = %+v ok=%t err=%v, want the answer and the message it releases", claim, ok, err)
+	}
+}
+
+func TestPeerMessageIsNotShownAsUnsentUserInput(t *testing.T) {
+	t.Parallel()
+	store := openHeadlessStore(t, t.TempDir())
+	if _, err := store.AcceptPeerMessage(headlessPeerMessage("hello"), false); err != nil {
+		t.Fatalf("AcceptPeerMessage: %v", err)
+	}
+	if _, pending := store.QueueProjection(); len(pending) != 0 {
+		t.Fatalf("pending = %+v, want none", pending)
+	}
+}
+
+func TestHeadlessPeerMessageIsDeliveredOnce(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	store := openHeadlessStore(t, dir)
+	message := headlessPeerMessage("hello")
+	message.Provenance = provenance.WithSessionMessage(nil, message.FromRef, message.ID)
+	delivery, err := store.AcceptPeerMessage(message, false)
+	if err != nil || delivery != appwire.SessionMessageWoken {
+		t.Fatalf("AcceptPeerMessage = %q, %v", delivery, err)
+	}
+	store = openHeadlessStore(t, dir)
+	claim, ok, err := store.ClaimNextTurn(false)
+	if err != nil || !ok || len(claim.Steering) != 1 || claim.ClientMutationID != message.ID || provenance.SessionMessages(claim.Steering[0].Provenance) != 1 {
+		t.Fatalf("ClaimNextTurn = %+v ok=%t err=%v", claim, ok, err)
+	}
+	if replay, err := store.AcceptPeerMessage(message, true); err != nil || replay != delivery {
+		t.Fatalf("in-flight replay = %q, %v", replay, err)
+	}
+	turn := agent.HeadlessSteeringTurn(claim.Steering[0], claim.TurnID)
+	if turn.SteeringSource != events.SteeringSourcePeer || turn.Authorship != nil || len(turn.ConversationInputIDs) != 0 {
+		t.Fatalf("headless peer turn = %+v, want peer source and no human authorship", turn)
+	}
+	if err := store.IncorporateClaim(claim); err != nil {
+		t.Fatalf("IncorporateClaim: %v", err)
+	}
+	if err := store.CompleteTurn(claim, "terminal"); err != nil {
+		t.Fatalf("CompleteTurn: %v", err)
+	}
+	store = openHeadlessStore(t, dir)
+	if replay, err := store.AcceptPeerMessage(message, true); err != nil || replay != delivery {
+		t.Fatalf("historical replay = %q, %v", replay, err)
+	}
+	if claim, ok, err := store.ClaimNextTurn(false); err != nil || ok {
+		t.Fatalf("second claim = %+v ok=%t err=%v, want none", claim, ok, err)
 	}
 }

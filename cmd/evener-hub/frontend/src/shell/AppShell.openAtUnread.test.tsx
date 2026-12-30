@@ -12,6 +12,7 @@ import { afterEach, beforeAll, beforeEach, expect, test } from "vitest";
 import { initNotifications, resetNotificationsForTests } from "../notifications";
 import { readResponse, renderedTurnIds, turnFixture } from "../panes/session/sessionTestUtils";
 import { writeSeenWatermark } from "../panes/session/transcript/flow/seenWatermark";
+import { resetRecentPositionsForTests } from "../panes/session/transcript/transcriptReadView";
 import { StubResizeObserver } from "../resizeObserverTestUtils";
 import { installLocalStorage, MemoryStorage } from "../storageTestUtils";
 import { resetAuthStatusesStoreForTests } from "../stores/authStatuses";
@@ -50,6 +51,7 @@ beforeAll(async () => {
 beforeEach(() => {
   connectionStore.setState({ state: "idle", serverInfo: undefined, client: null });
   resetWorkspaceStoreForTests();
+  resetRecentPositionsForTests();
   resetNavigationStoreForTests();
   resetNotificationsForTests();
   initNotifications();

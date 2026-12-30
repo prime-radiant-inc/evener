@@ -3,10 +3,11 @@ import { deferred } from "@evener/appwire-client/testing/deferred";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connectReadyFakeClient } from "../testing/connectionTestUtils";
-import { resetConnectionStoreForTests } from "./connection";
+import { connectionStore, resetConnectionStoreForTests } from "./connection";
 import {
   resetSettingsOverviewStoreForTests,
   settingsOverviewStore,
+  useRosterOverview,
   useSettingsOverviewStore,
 } from "./settingsOverview";
 
@@ -204,4 +205,30 @@ describe("useSettingsOverviewStore hook", () => {
     expect(result.current.data).toBeNull();
     expect(result.current.loading).toBe(false);
   });
+});
+
+test("open agent roster refreshes on recovery but ignores same-ready publications", async () => {
+  const fake = connectReadyFakeClient();
+  let name = "old";
+  fake.on("evener/settings/overview", () => ({ agents: [{ name }] }));
+  renderHook(() => useRosterOverview(settingsOverviewStore.getState().fetch, true));
+  await waitFor(() => expect(settingsOverviewStore.getState().data?.agents?.[0]?.name).toBe("old"));
+  name = "updated";
+  connectionStore.setState({ state: "ready" });
+  expect(fake.calls).toHaveLength(1);
+  connectionStore.setState({ state: "reconnecting" });
+  connectionStore.setState({ state: "ready" });
+  await waitFor(() => expect(settingsOverviewStore.getState().data?.agents?.[0]?.name).toBe("updated"));
+  expect(fake.calls).toHaveLength(2);
+});
+
+test("the roster that was closed during a reconnect refreshes on next open only", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/settings/overview", () => SAMPLE_RESPONSE);
+  await settingsOverviewStore.getState().fetch();
+  connectionStore.setState({ state: "reconnecting" });
+  connectionStore.setState({ state: "ready" });
+  expect(fake.calls).toHaveLength(1);
+  renderHook(() => useRosterOverview(settingsOverviewStore.getState().fetch, true));
+  await waitFor(() => expect(fake.calls).toHaveLength(2));
 });

@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -137,16 +138,16 @@ func (r *recordedRound) results(canonicalName func(string) string) llm.Message {
 			} else if info.EndTurn {
 				next = tool.CommunicateNextSendAndEndTurn
 			}
-			response, state := communicateVerdict(next, accepted, []string{})
+			verdict := toolexec.CommunicateVerdict{Next: next, Accepted: accepted, Inbox: []string{}}
+			output, state := verdict.Encode()
 			// A turn that runs on did not end with this answer. Its completion
 			// names the one it does end with.
 			state.BoundaryPending = r.over && accepted && info.EndTurn && !info.AwaitAnswer
-			output, _ := json.Marshal(response)
 			toolState, _ := json.Marshal(state)
 			*part.ToolResult = llm.ToolResultData{
 				ToolCallID: info.CallID,
 				Name:       canonicalName(part.ToolResult.Name),
-				Content:    string(output),
+				Content:    output,
 				ToolState:  toolState,
 			}
 		}

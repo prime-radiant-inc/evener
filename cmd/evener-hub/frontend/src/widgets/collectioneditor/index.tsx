@@ -174,6 +174,7 @@ export function CollectionEditor<T>({
           <label className={CLASS.addField}>
             <VisuallyHidden>{label}</VisuallyHidden>
             <Input
+              fill
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               placeholder={addPlaceholder}

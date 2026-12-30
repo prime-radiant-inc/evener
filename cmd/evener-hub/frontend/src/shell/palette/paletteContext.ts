@@ -9,7 +9,7 @@
 import type { ThreadModel } from "@evener/appwire-client";
 import { ownerHandoffRef } from "../../stores/recoveryFence";
 import { threadsStore } from "../../stores/threads";
-import { presentedPanes, workspaceStore } from "../workspace";
+import { activeAgentColumn, presentedPanes, workspaceStore } from "../workspace";
 
 export type OnPage = "home" | "session" | "settings" | "spawn" | "other";
 
@@ -45,7 +45,7 @@ function onPageForType(type: string): OnPage {
   switch (type) {
     case "session":
     // A cascade column is a live conversation seat now: the context it
-    // provides is the leaf conversation under the pane hosting its column,
+    // provides is the selected conversation under the pane hosting its column,
     // the same scope focusedSessionRef and the workspace show for it.
     case "sessionZoom":
     case "sessionTasks":
@@ -71,7 +71,12 @@ export function buildPaletteContext(): PaletteContext {
   const focused = panes.find((p) => p.id === ws.focusedPaneId);
   if (!focused) return { sessionRef: null, sessionPaneId: null, onPage: "other" };
   const onPage = onPageForType(focused.type);
-  const sessionRef = onPage === "session" ? refFromParams(focused.params) : null;
+  const sessionRef =
+    focused.type === "sessionZoom"
+      ? activeAgentColumn(focused)
+      : onPage === "session"
+        ? refFromParams(focused.params)
+        : null;
   const sessionPaneId =
     focused.type === "session" || focused.type === "sessionZoom"
       ? focused.id

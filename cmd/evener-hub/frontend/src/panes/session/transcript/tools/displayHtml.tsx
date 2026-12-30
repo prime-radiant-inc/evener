@@ -1,12 +1,13 @@
 import { htmlDisplayID } from "@evener/appwire-client";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { usePaneDocument } from "../../../../shell/paneDocument";
 import { usePaneVisible } from "../../../../shell/paneVisibility";
 import { useThreadsStore } from "../../../../stores/threads";
 import { useOptionalTranscriptRenderContext } from "../../../../transcriptDisplay/renderContext";
-import { DisclosureHeading, EmptyState, OpenButton, PaneScaffold } from "../../../../widgets";
+import { DisclosureHeading, EmptyState, PaneScaffold } from "../../../../widgets";
 import { filenameOf } from "../../../doc/docFile";
 import { openSnapshotBeside, type SnapshotParams } from "../../../doc/openDoc";
+import { DocumentOpenButton } from "../DocumentOpenButton";
 import { registerToolRenderer, type ToolRenderProps } from "../toolRenderers";
 import styles from "./displayHtml.module.css";
 import { useSnapshotSession, useSnapshotWorkspace } from "./SnapshotWorkspace";
@@ -17,7 +18,17 @@ function usableSnapshotKey(value: unknown): value is string {
   return typeof value === "string" && value !== "" && value !== "." && value !== "..";
 }
 
-export function SnapshotPane({ params }: { params: SnapshotParams }) {
+export function SnapshotPane({
+  params,
+  paneId,
+  focused,
+  actions,
+}: {
+  params: SnapshotParams;
+  paneId?: string;
+  focused?: boolean;
+  actions?: ReactNode;
+}) {
   const { session, owner, displayID } = params;
   const valid =
     usableSnapshotKey(session) &&
@@ -25,7 +36,13 @@ export function SnapshotPane({ params }: { params: SnapshotParams }) {
     typeof displayID === "string" &&
     /^[\da-f]{64}$/.test(displayID);
   return (
-    <PaneScaffold title={typeof params.path === "string" ? filenameOf(params.path) : undefined}>
+    <PaneScaffold
+      title={typeof params.path === "string" ? filenameOf(params.path) : undefined}
+      scaffoldMarker="file-viewer"
+      paneId={paneId}
+      focused={focused}
+      actions={actions}
+    >
       {valid ? (
         <SnapshotSlot field="tab" params={params} />
       ) : (
@@ -141,24 +158,26 @@ function Snapshot({ params }: { params: SnapshotParams }) {
   const sourcePaneId = useOptionalTranscriptRenderContext()?.sourcePaneId;
   return (
     <div>
-      <DisclosureHeading
-        level={4}
-        label={params.path}
-        open={open}
-        onOpenChange={changeOpen}
-        action={
-          workspace !== null &&
-          sourcePaneId !== undefined && (
-            <OpenButton
-              label={`Open beside: ${params.path}`}
-              onClick={(event) => {
-                openSnapshotBeside(params, sourcePaneId);
-                event.currentTarget.focus({ preventScroll: true });
-              }}
-            />
-          )
-        }
-      />
+      <div className={styles.heading}>
+        <DisclosureHeading
+          level={4}
+          label={params.path}
+          open={open}
+          onOpenChange={changeOpen}
+          action={
+            workspace !== null &&
+            sourcePaneId !== undefined && (
+              <DocumentOpenButton
+                path={params.path}
+                onClick={(event) => {
+                  openSnapshotBeside(params, sourcePaneId);
+                  event.currentTarget.focus({ preventScroll: true });
+                }}
+              />
+            )
+          }
+        />
+      </div>
       <SnapshotSlot field="slot" params={params} reopen={reopen} hidden={!open} />
     </div>
   );

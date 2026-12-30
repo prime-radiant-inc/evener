@@ -705,6 +705,55 @@ describe("localStorage unavailable (e.g. Safari private mode)", () => {
   });
 });
 
+test("input settings track other tabs, including removals and clearing storage", () => {
+  initPrefs();
+  const notify = (key: string | null) => window.dispatchEvent(new StorageEvent("storage", { key }));
+  localStorage.setItem(KEY("enterToSend"), "1");
+  localStorage.setItem(KEY("characterKeyTriggers"), "0");
+  notify(KEY("enterToSend"));
+  expect(prefsStore.getState().enterToSend).toBe(true);
+  expect(prefsStore.getState().characterKeyTriggers).toBe(true);
+  notify(KEY("characterKeyTriggers"));
+  expect(prefsStore.getState().characterKeyTriggers).toBe(false);
+  localStorage.removeItem(KEY("enterToSend"));
+  notify(KEY("enterToSend"));
+  expect(prefsStore.getState().enterToSend).toBe(false);
+  localStorage.clear();
+  notify(null);
+  expect(prefsStore.getState().characterKeyTriggers).toBe(true);
+});
+
+test("notification switches and scope track other tabs without writing back or resetting unrelated preferences", () => {
+  initPrefs();
+  const notify = (key: string | null) => window.dispatchEvent(new StorageEvent("storage", { key, newValue: "stale" }));
+  const channels = { title: false, favicon: true, sound: true, os: true };
+  localStorage.setItem(KEY("notificationsTitle"), "0");
+  localStorage.setItem(KEY("notificationsFavicon"), "1");
+  localStorage.setItem(KEY("notificationsSound"), "1");
+  localStorage.setItem(KEY("notificationsOs"), "1");
+  localStorage.setItem(KEY("notificationsLoudScope"), "all");
+  localStorage.setItem(KEY("fontSize"), "xl");
+  const write = vi.spyOn(MemoryStorage.prototype, "setItem");
+  notify(KEY("notificationsTitle"));
+  expect(prefsStore.getState().notifications).toEqual({ title: false, favicon: false, sound: false, os: false });
+  notify(KEY("notificationsFavicon"));
+  notify(KEY("notificationsSound"));
+  notify(KEY("notificationsOs"));
+  notify(KEY("notificationsLoudScope"));
+  expect(prefsStore.getState().notifications).toEqual(channels);
+  expect(prefsStore.getState().notificationsLoudScope).toBe("all");
+  expect(prefsStore.getState().fontSize).toBe("m");
+  expect(write).not.toHaveBeenCalled();
+
+  localStorage.removeItem(KEY("notificationsSound"));
+  notify(KEY("notificationsSound"));
+  expect(prefsStore.getState().notifications).toEqual({ ...channels, sound: false });
+  localStorage.clear();
+  notify(null);
+  expect(prefsStore.getState().notifications).toEqual({ title: true, favicon: false, sound: false, os: false });
+  expect(prefsStore.getState().notificationsLoudScope).toBe("asks");
+});
+
 describe("initPrefs (production entry point)", () => {
   // initPrefs is what a caller with no visibility into this store's own
   // internals (the shell's app-root boot sequence, per the wave-7 review's

@@ -82,7 +82,7 @@ describe("toast store leak across tests", () => {
         }}
       />,
     );
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     // Confirm the save actually failed (env-credential error surfaces inline),
     // which is what drove the 'Save failed' toast push in handleSubmit's catch.
     await waitFor(() => expect(screen.getByText(/looks like a credential/)).toBeTruthy());
@@ -110,7 +110,7 @@ describe("toast store leak across tests", () => {
         <Toast />
       </>,
     );
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(screen.getByTestId("launch-config-status").getAttribute("data-state")).toBe("error"));
     expect(toastKinds()).toEqual(["error"]);
     expect(screen.getByRole("region", { name: "Notifications" }).children).toHaveLength(1);

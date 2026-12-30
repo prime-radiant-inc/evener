@@ -12,7 +12,7 @@
  * is the one source, and token-contract.test.ts fails when a color declared
  * here drifts from it.
  *
- * Soft instrument: neutral paper/ink, a reading serif, and mostly flat
+ * Soft instrument: neutral paper/ink, sans-serif reading text, and mostly flat
  * structure on a soft radius ladder. Depth is quiet and reserved for what the
  * user acts on (--shadow-card, --shadow-raised) and for floating layers
  * (--shadow-overlay). Interaction contracts and attribution carry over from
@@ -23,6 +23,8 @@
 :root,
 [data-theme="dark"] {
   color-scheme: dark;
+  --desktop-title-height: 57px;
+  --paper: var(--surface-0);
 
   /* --- surfaces + ink (dark, default) ----------------------------------
    * Cool neutral roles: page, pane wells, evidence, insets/code gutters
@@ -45,15 +47,15 @@
   --ink-low: #9AA1AC; /* placeholders, disabled, timestamps — AA, token-contract */
 
   /* --- the four attention-family hues (dark) --------------------------
-   * Exactly one meaning per hue, everywhere in the app. Reaching for one
+   * Attention and activity share the brand accent. Labels and glyphs distinguish them. Reaching for one
    * of these outside the token-contract test's allowlisted widgets is a
    * bug, not a style choice — see that test for the allowlist and how a
    * widget earns an entry.
    */
-  --attention: #F68F3C; /* a human is needed — THE orange. Nothing else may be orange. */
-  --alive: #3DBB72; /* agent working/streaming */
+  --attention: var(--accent); /* Decisions and requests for input. */
+  --alive: var(--accent); /* agent working/streaming */
   --danger: #EE5C61; /* failure/destructive */
-  --accent: #8A96FF; /* the brand indigo: focus ring, selection, links, the one primary action */
+  --accent: #A6BDFF; /* the brand indigo: focus ring, selection, links, the one primary action */
 
   /* -bg (15% into the pane surface) and -edge (40% into the hairline
    * border) companions for each hue above, so a "danger chip" or
@@ -66,6 +68,9 @@
   --danger-bg: color-mix(in oklab, var(--danger) 15%, var(--surface-1));
   --danger-edge: color-mix(in oklab, var(--danger) 40%, var(--edge));
   --accent-bg: color-mix(in oklab, var(--accent) 15%, var(--surface-1));
+  --segment-track: transparent;
+  --segment-selected: var(--accent-bg);
+  --segment-ink: var(--accent-ink);
   --accent-edge: color-mix(in oklab, var(--accent) 40%, var(--edge));
   --selection-bg: color-mix(in oklab, var(--accent) 40%, var(--surface-1));
 
@@ -79,13 +84,16 @@
    * against --accent. In dark the accent is a light indigo, so it takes the
    * page's own dark ground.
    */
-  --attention-ink: #F68F3C;
-  --alive-ink: #3DBB72;
-  --danger-ink: #F17478;
-  --accent-ink: #96A1FF;
+  --attention-ink: var(--accent-ink);
+  --alive-ink: var(--accent);
+  --danger-ink: #FF878B;
+  --danger-fill: #F17478;
+  --on-danger: #111214;
+  --control-edge: #777F8D;
+  --accent-ink: #A6BDFF;
   --on-accent: #111214;
-  /* Theme-invariant brand indigo fill with white ink (user message bubbles). */
-  --accent-fill: #4F5BF5;
+  /* Theme-invariant brand indigo fill with white ink. */
+  --accent-fill: #375FAD;
   --on-fill: #FFFFFF;
 
   /* --- tooltip (inverted mini-palette, both themes near-black) --------- */
@@ -128,20 +136,20 @@
   --ansi-bright-white: #FFFFFF;
 
   /* --- type -------------------------------------------------------------
-   * Schibsted Grotesk for UI, Source Serif 4 for prose, JetBrains Mono for code/paths/
+   * Inter for UI and prose, JetBrains Mono for code/paths/
    * timings (never for chrome labels). All variable fonts, self-hosted
    * from @fontsource-variable packages — see src/styles/global.css.
    */
-  --font-sans: "Schibsted Grotesk Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-prose: "Source Serif 4 Variable", Georgia, "Times New Roman", serif;
+  --font-sans: Inter, "Schibsted Grotesk Variable", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-prose: var(--font-sans);
   --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 
   --font-weight-regular: 400;
   --font-weight-medium: 500;
   --font-weight-semibold: 600;
   --font-weight-bold: 700;
-  --tracking-display: -0.02em; /* display weight (600) titles only */
-  --tracking-eyebrow: 0.06em; /* THE uppercase eyebrow tracking: caption size, <=2 words, never sentences */
+  --tracking-display: -0.032em; /* display weight (600) titles only */
+  --tracking-eyebrow: 0.09em; /* THE uppercase eyebrow tracking: caption size, <=2 words, never sentences */
 
   /* The type ramp itself is declared on <body> (see the font-size preference
    * gate below), not here, so the Settings → Theme font-size choice can scale
@@ -196,7 +204,7 @@
   --radius-pane: 12px; /* cards, code/diff blocks, menus, dialogs, popovers */
   --radius-panel: 16px; /* prompt card, notes panel, the bottom sheet's top corners */
   --radius-toast: 22px; /* a 44pt capsule that can grow into a multiline notice */
-  --radius-pill: 999px; /* action buttons, chips, badges, tracks, counters */
+  --radius-pill: 999px; /* capsules, chips, badges, tracks, counters */
 
   /* --- focus ring ------------------------------------------------------
    * THE focus treatment: every :focus-visible (or :focus-within proxy) ring
@@ -258,8 +266,9 @@
   --shadow-inset-field: inset 0 1px 1px #00000033;
   /* The two docked sidebars' layer cast: one-sided so it lands on the page
    * they overlay, tinted like --shadow-raised's second component. */
-  --shadow-rail: 8px 0 24px -12px #00000066;
-  --shadow-overview: -8px 0 24px -12px #00000066;
+  --shadow-drawer: 8px 0 24px -12px #00000066;
+  --shadow-rail: 8px 0 22px -9px #0000007A;
+  --shadow-overview: -8px 0 22px -9px #0000007A;
   --shadow-color: #00000057;
   --focus-halo: 0 0 0 4px var(--accent-bg);
 
@@ -277,21 +286,27 @@
   --motion-duration-press: 90ms;
   --motion-duration-exit: 80ms;
   --motion-duration-overlay: 120ms;
-  --motion-duration-hover: 150ms;
+  --motion-duration-hover: 120ms;
   --motion-duration-spatial-exit: 180ms;
   --motion-duration-attention: 200ms;
   --motion-duration-spatial: 240ms;
   /* one turn of StatusDot's continuous working spinner (agent liveness) */
   --motion-duration-activity: 800ms;
   --motion-easing-standard: ease-out;
-  --motion-easing-pop: cubic-bezier(0.2, 0.9, 0.3, 1.15);
+  --motion-easing-pop: cubic-bezier(0.2, 0, 0, 1);
+  --motion-duration-loader: 1400ms;
+  --motion-delay-loader: 90ms;
+  --motion-duration-caret: 1000ms;
+  --motion-easing-loader: ease-in-out;
+  --motion-easing-caret: step-end;
+  --motion-easing-activity: steps(8);
   --motion-easing-exit: ease-in;
   /* The scale a floating layer grows from on entry and shrinks to on exit. */
-  --motion-scale-from: 0.96;
+  --motion-scale-from: 0.985;
   /* How far a held control gives. A row is wide, so the same ratio would
    * move its ends much further than a button's: rows take the gentler step. */
-  --press-scale-control: 0.97;
-  --press-scale-row: 0.985;
+  --press-scale-control: 0.98;
+  --press-scale-row: 0.995;
 }
 
 /* Light theme: cool paper, neutral ink. Nested wrappers support the real
@@ -303,6 +318,7 @@
 :root[data-theme="light"],
 [data-theme="light"] {
   color-scheme: light;
+  --paper: var(--surface-1);
 
   --surface-0: #F6F7F9;
   --surface-canvas: #EEF0F3;
@@ -319,16 +335,11 @@
   /* Quiet text still clears AA on both page and structural surface. */
   --ink-low: #5C626D;
 
-  /* Deviation from Beautiful UI's #EF720C: its 15%/24% -bg tints on white
-   * render salmon/peach (#FFEBE0/#FFDFCD, oklch hue ~51deg), while the design
-   * system's own vocabulary for this hue is "amber" (design-system.md §4).
-   * #F59E0B (hue ~70deg) tints to a true amber; --attention-ink #9C4908 still
-   * clears AA (5.62:1) on the new tint. Dark keeps #F68F3C, which already
-   * reads amber on dark surfaces. See decisions.md's 2026-11-11 entry. */
-  --attention: #F59E0B;
-  --alive: #189A4D;
+  /* Distinguish pending requests from working blue and destructive red. */
+  --attention: var(--accent);
+  --alive: var(--accent);
   --danger: #E3474C;
-  --accent: #4F5BF5;
+  --accent: #375FAD;
 
   --attention-bg: color-mix(in oklab, var(--attention) 15%, var(--surface-1));
   --attention-edge: color-mix(in oklab, var(--attention) 40%, var(--edge));
@@ -337,6 +348,9 @@
   --danger-bg: color-mix(in oklab, var(--danger) 15%, var(--surface-1));
   --danger-edge: color-mix(in oklab, var(--danger) 40%, var(--edge));
   --accent-bg: color-mix(in oklab, var(--accent) 15%, var(--surface-1));
+  --segment-track: transparent;
+  --segment-selected: var(--accent-bg);
+  --segment-ink: var(--accent-ink);
   --accent-edge: color-mix(in oklab, var(--accent) 40%, var(--edge));
   --selection-bg: color-mix(in oklab, var(--accent) 40%, var(--surface-1));
 
@@ -344,13 +358,16 @@
    * both light surfaces, each hue's own near-white -bg tint (the strictest
    * ground -ink text actually sits on), and --hover-2 (the phone's pressed
    * ground, which carries every ink). */
-  --attention-ink: #9C4908;
-  --alive-ink: #0F6E36;
-  --danger-ink: #BD1B21;
-  --accent-ink: #3A44D6;
+  --attention-ink: var(--accent-ink);
+  --alive-ink: var(--accent);
+  --danger-ink: #A91B22;
+  --danger-fill: #BD1B21;
+  --on-danger: #FFFFFF;
+  --control-edge: #777F8D;
+  --accent-ink: #345CA5;
   /* The light accent is deep enough to carry white. */
   --on-accent: #FFFFFF;
-  --accent-fill: #4F5BF5;
+  --accent-fill: #375FAD;
   --on-fill: #FFFFFF;
 
   /* Tooltip stays inverted (near-black) in the light theme too. */
@@ -389,8 +406,9 @@
   --shadow-raised: 0 1px 2px #1A1D230F, 0 8px 24px #1A1D230F;
   --shadow-overlay: 0 0 0 1px var(--edge), 0 12px 40px #1A1D2324;
   --shadow-inset-field: inset 0 1px 1px #1A1D230A;
-  --shadow-rail: 8px 0 24px -12px #1A1D230F;
-  --shadow-overview: -8px 0 24px -12px #1A1D230F;
+  --shadow-drawer: 8px 0 24px -12px #1A1D230F;
+  --shadow-rail: 8px 0 22px -9px #1A1D2324;
+  --shadow-overview: -8px 0 22px -9px #1A1D2324;
   --shadow-color: #00000011;
   --focus-halo: 0 0 0 4px var(--accent-bg);
 }
@@ -415,13 +433,13 @@ body {
   --font-size-ui: calc(13px * var(--font-scale)); /* dense chrome: rail rows, status row, tables, chips, controls */
   --font-size-body: calc(15px * var(--font-scale)); /* composer, forms, settings values */
   /* Activity labels follow the reader's scale without the phone field-size floor. */
-  --font-size-activity: calc(15px * var(--font-scale));
-  --font-transcript-activity: italic var(--font-weight-regular) var(--font-size-activity) / var(--line-height-ui) var(--font-sans);
-  --font-size-prose: calc(16px * var(--font-scale)); /* compact reading text in either viewport */
-  --line-height-prose: calc(1.45 * var(--density-scale, 1));
-  --font-size-pane-title: calc(20px * var(--font-scale)); /* pane/sheet/dialog titles: sentence case, semibold */
-  --font-size-page-title: calc(26px * var(--font-scale)); /* section headings, the spawn heading */
-  --font-size-display: calc(34px * var(--font-scale)); /* welcome hero only */
+  --font-size-activity: calc(14px * var(--font-scale));
+  --font-transcript-activity: var(--font-weight-medium) var(--font-size-activity) / var(--line-height-ui) var(--font-sans);
+  --font-size-prose: calc(17px * var(--font-scale)); /* desktop prose, with a phone override below */
+  --line-height-prose: calc(1.55 * var(--density-scale, 1));
+  --font-size-pane-title: calc(23px * var(--font-scale)); /* pane/sheet/dialog titles: sentence case, semibold */
+  --font-size-page-title: calc(26px * var(--font-scale)); /* section headings, section titles */
+  --font-size-display: calc(34px * var(--font-scale)); /* welcome and new session headings */
   /* Every editable control (input, select, textarea, and the raw ones a pane
    * renders itself) sizes its text from this: the ui step on fine-pointer
    * widths, floored at 16px on phones and on any coarse pointer (the touch
@@ -429,10 +447,10 @@ body {
    * field under 16px and index.html no longer locks zoom to hide that. */
   --font-size-control: var(--font-size-ui);
   /* The conversation column and everything aligned to it (composer, cold
-   * start, the spawn form, settings content). 44rem = 704px; character count
+   * start, the spawn form, settings content). 48rem = 768px; character count
    * depends on the selected face and scale. Declared on body so the
    * Settings -> Theme -> Transcript width preference below can widen it. */
-  --session-measure: 44rem;
+  --session-measure: 48rem;
 }
 
 body[data-transcript-measure="wide"] {
@@ -455,6 +473,8 @@ body[data-font-size="xl"] { --font-scale: 1.25; }
 @media (max-width: 899px) {
   body {
     --density-scale: 1;
+    --font-size-pane-title: calc(19px * var(--font-scale));
+    --font-size-prose: calc(16px * var(--font-scale));
     --line-height-body: calc(1.6 * var(--density-scale));
     /* iOS Safari zooms into any focused field under 16px, and the body size
      * IS the field size (widgets/textarea takes it), so the phone body is
@@ -508,5 +528,21 @@ body[data-iphone-glass] {
     --glass-edge: color-mix(in oklab, var(--ink-mid) 28%, transparent);
     --glass-filter: blur(20px) saturate(145%);
     --glass-sheen: linear-gradient(150deg, color-mix(in oklab, var(--ink-low) 15%, transparent), transparent 45%);
+  }
+}
+@font-face{font-family:Inter;src:url(./inter.woff2);font-weight:100 900}
+
+/* Keyframes are opt-in under no-preference. Collapse remaining transitions
+ * and the durations read by the JS motion bridge for both token scopes. */
+@media (prefers-reduced-motion: reduce) {
+  :root,
+  [data-theme="dark"] {
+    --motion-duration-press: 0ms;
+    --motion-duration-exit: 0ms;
+    --motion-duration-overlay: 0ms;
+    --motion-duration-hover: 0ms;
+    --motion-duration-spatial-exit: 0ms;
+    --motion-duration-attention: 0ms;
+    --motion-duration-spatial: 0ms;
   }
 }

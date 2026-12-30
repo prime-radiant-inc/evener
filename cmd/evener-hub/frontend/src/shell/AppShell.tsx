@@ -1,3 +1,4 @@
+import { navigationSearchTriggers } from "./navigationChrome";
 // The workspace shell uses the shared browser connection lifetime, provides
 // its client via context, and hosts DockHost (dockview) on desktop; renders NotFound in its
 // place for a path urlToPane() can't resolve at all.
@@ -19,10 +20,10 @@ import { isEditableTarget } from "../keybindings/dispatcher";
 import { MotionProvider } from "../motion";
 import { initNotifications } from "../notifications";
 import { requestComposerFocus } from "../panes/session/composer/composerFocus";
-import { conversationContextIncludes } from "../panes/session/transcript/openTranscript";
+import { conversationContextIncludes, watchJobReturn } from "../panes/session/transcript/openTranscript";
 import { SnapshotWorkspace } from "../panes/session/transcript/tools/SnapshotWorkspace";
 import { isKnownSettingsSection, resolveSettingsSection } from "../panes/settings/sections";
-import { zoomParamsCoverConversation } from "../panes/zoom/cascadeCoverage";
+import { zoomParamsColumnRefs, zoomParamsCoverConversation } from "../panes/zoom/cascadeCoverage";
 import { isCascadeReturnedOrigin } from "../panes/zoom/inspectionOrigin";
 import { type SessionZoomParams, zoomIntentOf } from "../panes/zoom/intent";
 import { archivedListStore } from "../stores/archivedList";
@@ -40,6 +41,7 @@ import {
 } from "../stores/navigation/selectors";
 import { navigationStore, useNavigationStore } from "../stores/navigation/store";
 import { setOutlineArchivedReader } from "../stores/outlineTranscriptSync";
+import { acquireSessionActivity, sessionActivitySnapshot } from "../stores/sessionActivity";
 import { syncSettingsHostToRoute } from "../stores/settingsHost";
 import { initTranscriptDisplay, transcriptDisplayStore, useTranscriptDisplayStore } from "../stores/transcriptDisplay";
 import { ActivitySidebar } from "./activitybar/ActivitySidebar";
@@ -47,6 +49,7 @@ import {
   currentAttentionEntryToken,
   restoreCurrentAttentionEntry,
   retireDeletedAttentionSession,
+  stepSessionHistory,
 } from "./attentionHistory";
 import { ConnectionBanner } from "./ConnectionBanner";
 import { CheatsheetOverlay } from "./cheatsheet/CheatsheetOverlay";
@@ -63,22 +66,21 @@ import { StackHost } from "./mobile/StackHost";
 import { MobileOverlayPortalProvider } from "./mobileOverlayPortal";
 import { NeedsYouProvider, useNeedsYou } from "./NeedsYouProvider";
 import { NotFound } from "./NotFound";
+import { OverviewToggleHost } from "./overviewToggleHost";
 import { CommandPalette } from "./palette/CommandPalette";
-import {
-  openPalette,
-  openPaletteFromTrigger,
-  openSearchPaletteFromTrigger,
-  paletteStore,
-} from "./palette/paletteController";
+import { openPalette, openSearchPaletteFromTrigger, paletteStore } from "./palette/paletteController";
 import { RailHost } from "./rail";
 import { liveCycleRefs } from "./rail/liveBands";
+import { type RailPlace, RailPlaceContext } from "./rail/railPlace";
 import {
   isAppDrivenNavigation,
   navigate,
+  OVERVIEW_HISTORY_KEY,
   observeRouteHistory,
   openSessionRoute,
   refParam,
   sameParams,
+  setSettingsSessionReader,
   urlToPane,
 } from "./routing";
 import { cycleSessionPane } from "./sessionCycle";
@@ -90,15 +92,17 @@ import {
   openTopLevelSession,
   requestRoutedSessionFocus,
 } from "./sessionPlacement";
-import { isSinglePaneRoute } from "./singlePane";
+import { isSinglePaneRoute, SinglePaneContext } from "./singlePane";
 import { useBrowserConnection } from "./useBrowserConnection";
 import { isMobileViewport, LANDSCAPE_PHONE_QUERY, useMediaQuery } from "./useIsMobile";
 import { useKeyboardInset } from "./useKeyboardInset";
 import {
   conversationOpenParentRef,
   documentPaneState,
+  jobLogOwnerRef,
   type OpenPaneRecord,
   presentedPanes,
+  reviewingAgent,
   sourcePaneSessionRef,
   workspaceStore,
 } from "./workspace";
@@ -124,6 +128,11 @@ import { initPrefs, prefsStore, useResolvedScheme } from "../stores/prefs";
 // documented wiring line, pre-proven against the full suite by its review.)
 initPrefs();
 initTranscriptDisplay();
+setSettingsSessionReader(() => {
+  const { panes, focusedPaneId } = workspaceStore.getState();
+  const pane = panes.find((p) => p.id === focusedPaneId);
+  return pane?.type === "session" ? refParam(pane.params) : null;
+});
 
 // Workspace-only notification election and attention chrome start at module
 // evaluation.
@@ -200,6 +209,51 @@ function usePathname(interactiveNavigation: MutableRefObject<string | null>): re
       bumpHistoryRevision();
     };
     const onPopState = () => {
+      // Back from Overview can reveal the same job log at its owner's
+      // session URL. Routing that entry would focus the conversation and
+      // consume a second Back step before the sheet can dismiss itself.
+      const marker = window.history.state?.[OVERVIEW_HISTORY_KEY];
+      if (typeof marker === "string" && marker.startsWith("job:")) {
+        const { panes, focusedPaneId } = workspaceStore.getState();
+        const target = presentedPanes(panes).find((pane) => pane.id === marker.slice("job:".length));
+        if (target && jobLogOwnerRef(target)) {
+          if (target.id !== focusedPaneId) {
+            workspaceStore.getState().focusPane(target.id);
+            watchJobReturn(target.id, focusedPaneId, marker);
+          }
+          return;
+        }
+        const job = window.history.state?.__evenerJob;
+        if (
+          currentAttentionEntryToken() === null &&
+          job?.marker === marker &&
+          typeof job.ref === "string" &&
+          job.ref.startsWith("job:") &&
+          typeof job.parentRef === "string" &&
+          job.parentRef
+        ) {
+          // Settings can remove the log. Restore it in the existing history
+          // entry so another Back still leads to the owner.
+          openTopLevelSession(job.parentRef);
+          const origin = workspaceStore.getState().mainPane()?.id ?? null;
+          const id = workspaceStore
+            .getState()
+            .openPane("transcript", { ref: job.ref, parentRef: job.parentRef }, { slot: "secondary" });
+          const nextMarker = `job:${id}`;
+          window.history.replaceState(
+            {
+              ...window.history.state,
+              [OVERVIEW_HISTORY_KEY]: nextMarker,
+              __evenerJob: { ...job, marker: nextMarker },
+            },
+            "",
+          );
+          watchJobReturn(id, origin, nextMarker);
+          readRouteState();
+          return;
+        }
+        if (jobLogOwnerRef(panes.find((pane) => pane.id === focusedPaneId))) return;
+      }
       // Every route reached through history - an app navigation, the rail, a
       // link, or the browser's Back/Forward - is an interactive placement. The
       // mount catch-up below is boot restoration, not one.
@@ -299,7 +353,9 @@ function routePlacementIsApplied(
   const rawFocused = workspace.panes.find((pane) => pane.id === workspace.focusedPaneId);
   const focusedIntent = rawFocused === undefined ? null : zoomIntentOf(rawFocused);
   const focusedSeparatedInspection =
-    (allowFocusedCompanion || allowRestoredInspection) &&
+    // Returning to a saved branch restores focus before the route effect
+    // settles. The matching root is already placed on that first pass.
+    (allowFocusedCompanion || allowRestoredInspection || reviewingAgent(mainRecord)) &&
     rawFocused?.slot === "secondary" &&
     !!focusedIntent?.inspection;
   const conversationRef = focusedPane?.type === "session" ? sessionRefOf(focusedPane) : null;
@@ -490,6 +546,7 @@ function reconcileWelcomeRouteWithLocation(location: NavigationSessionLocation |
 }
 
 function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateClient }: AppShellProps) {
+  const railPlace = useRef<RailPlace | null>(null);
   const { client, onClientReplaced } = useBrowserConnection({
     client: injectedClient,
     startBackground: startWorkspaceBackground,
@@ -507,7 +564,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
   // a session), and next-needs-you (⌘J: cycles the needs-you sessions, tree
   // order, wrapping from whichever session is currently focused, opening a
   // hit through the same top-level/nested seams the rail itself uses -
-  // needsYouCycle.ts). ⌘B (sidebar cycle) is RailHost's action, never
+  // needsYouCycle.ts). ⌘B (sidebar cycle) belongs to RailHost or StackHost, never
   // registered here (PIN-D).
   //
   // The chords' shared guards live on the bindings (keybindings/defaults.ts),
@@ -526,7 +583,10 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
     installKeybindings();
     const registry = keybindingsRegistry.getState();
     const unregisterActions = [
-      registry.registerAction(ACTIONS.paletteOpen, () => openPalette()),
+      registry.registerAction(ACTIONS.paletteOpen, () => {
+        const drawer = document.querySelector("[data-rail-overlay]");
+        openPalette("", drawer ? navigationSearchTriggers.get(drawer) : undefined);
+      }),
       registry.registerAction(ACTIONS.composerFocus, () => {
         const ref = focusedSessionRef();
         const paneId = focusedSessionPaneId();
@@ -539,8 +599,11 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
       const trigger = target?.closest("[data-search-trigger]");
       if (trigger) {
         event.preventDefault();
-        if (transcriptDisplayStore.getState().viewport === "mobile") openSearchPaletteFromTrigger(trigger);
-        else openPaletteFromTrigger(trigger);
+        openSearchPaletteFromTrigger(
+          trigger,
+          trigger.getAttribute("data-search-query") ?? "",
+          navigationSearchTriggers.get(trigger),
+        );
       }
     }
     document.addEventListener("click", onClick);
@@ -608,6 +671,28 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
   const isMobile = viewport === "mobile";
   const landscapePhone = useMediaQuery(LANDSCAPE_PHONE_QUERY);
   const handoffGeneration = conversationHandoffGeneration(viewport);
+  // Folded ancestors hold activity summaries, not foreground transcript
+  // claims. Keep just those existing subscriptions across the host swap
+  // until the incoming readers have attached in their passive effects.
+  const previousViewport = useRef(viewport);
+  const activityReleases = useRef<Array<() => void>>([]);
+  useLayoutEffect(() => {
+    if (previousViewport.current === viewport) return;
+    previousViewport.current = viewport;
+    const refs = new Set<string>();
+    for (const pane of presentedPanes(workspaceStore.getState().panes)) {
+      const params = zoomIntentOf(pane);
+      if (params) for (const ref of zoomParamsColumnRefs(params)) refs.add(ref);
+    }
+    for (const ref of refs) {
+      if (!sessionActivitySnapshot(client, ref, "session")) continue;
+      const lease = acquireSessionActivity(client, ref);
+      activityReleases.current.push(lease.release);
+    }
+  }, [client, viewport]);
+  useEffect(() => {
+    for (const release of activityReleases.current.splice(0)) release();
+  });
   const hasHost = route !== null;
   // A route departure can leave the workspace's retained pane record alive.
   // biome-ignore lint/correctness/useExhaustiveDependencies: pathname fences pending destination work
@@ -632,22 +717,10 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
     liveNavSeenPathnameRef.current = pathname;
     liveNavRouteEpochRef.current++;
   }
-  // Alt+ArrowLeft/Right cycle focus through the open session panes (Phase 3;
-  // cycling semantics live in sessionCycle.ts). Desktop only, following
-  // RailHost's rail.toggle pattern: with no action registered on mobile the
-  // bindings are inert there. The handlers CLAIM their chord even when
-  // cycling no-ops (fewer than two session panes): Alt+ArrowLeft is the
-  // browser's Back shortcut, and declining would navigate the SPA's history
-  // underneath a user who has one session open.
-  //
-  // ⌘, (settings.open, Phase 4a) joins this desktop-only group per the p4
-  // plan's mobile-inert constraint. Its behavior IS the palette "settings"
-  // command's - the action id reuses that command's id (keybindings/
-  // actions.ts), and navigate("/settings") is exactly its run body
-  // (shell/palette/commands.ts); same shared-seam precedent as
-  // next-needs-you above.
+  // Both workspace hosts use the focused pane and the same bounded session history.
+  // Keep these actions mounted across viewport changes so synced bindings stay live.
   useEffect(() => {
-    if (!viewportReady || isMobile) return undefined;
+    if (!viewportReady) return undefined;
     installKeybindings();
     const registry = keybindingsRegistry.getState();
     // Opens (or re-focuses) a live session by URL, then guarantees the session
@@ -695,9 +768,14 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
         paletteStore.getState().open || modalOpenInFocusedWindows() || isEditableTarget(document.activeElement),
       openLiveSession,
     });
+    const cycleOrReturn = (direction: "previous" | "next") => {
+      const count = presentedPanes(workspaceStore.getState().panes).filter((p) => p.type === "session").length;
+      if (isMobileViewport() || count === 1) stepSessionHistory(direction);
+      else cycleSessionPane(direction);
+    };
     const unregister = [
-      registry.registerAction(ACTIONS.sessionNext, () => cycleSessionPane("next")),
-      registry.registerAction(ACTIONS.sessionPrevious, () => cycleSessionPane("previous")),
+      registry.registerAction(ACTIONS.sessionNext, () => cycleOrReturn("next")),
+      registry.registerAction(ACTIONS.sessionPrevious, () => cycleOrReturn("previous")),
       // Live shortcuts can open a new session in the rail's display order.
       registry.registerAction(ACTIONS.sessionLiveNext, () => liveSessions.next()),
       registry.registerAction(ACTIONS.sessionLivePrevious, () => liveSessions.previous()),
@@ -707,10 +785,15 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
       liveSessions.dispose();
       for (const dispose of unregister) dispose();
     };
-  }, [isMobile, viewportReady]);
+  }, [viewportReady]);
   // Keeps --keyboard-inset current for the mobile .shell rule; see
   // useKeyboardInset.ts's header for the why.
   const shellRef = useRef<HTMLDivElement>(null);
+  const rail = (
+    <RailPlaceContext.Provider value={railPlace}>
+      <RailHost />
+    </RailPlaceContext.Provider>
+  );
   useKeyboardInset(isMobile ? shellRef : undefined);
   const pendingSessionRef = useRef<string | null>(null);
   // Single-pane mode (the /thread/{ref} share link): the shell strips its own
@@ -879,6 +962,20 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
       placedPathnameRef.current = null;
       return;
     }
+    // A restored job shares its owner's URL. Keep the selected reader
+    // until Back consumes the job entry and exposes that URL on its own.
+    const jobMarker = window.history.state?.[OVERVIEW_HISTORY_KEY];
+    const active = workspaceStore.getState().focusedPaneId;
+    if (
+      active &&
+      jobMarker === `job:${active}` &&
+      jobLogOwnerRef(workspaceStore.getState().panes.find((p) => p.id === active))
+    ) {
+      restoredAttentionTokenRef.current = attentionToken;
+      pendingSessionRef.current = null;
+      placedPathnameRef.current = pathname;
+      return;
+    }
     if (attentionToken !== null && restoredAttentionTokenRef.current === attentionToken) {
       pendingSessionRef.current = null;
       placedPathnameRef.current = pathname;
@@ -984,6 +1081,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
     if (routeDeferred !== isRouteDeferred()) publishRoutePlacement();
   });
 
+  const [overviewHost, setOverviewHost] = useState<HTMLDivElement | null>(null);
   const [mobileOverlayHost, setMobileOverlayHost] = useState<HTMLDivElement | null>(null);
 
   return (
@@ -1007,7 +1105,7 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
             registered and its trigger chords stay inert - RailHost's
             rail.toggle no-registration pattern - and no hold-hint listener
             is ever installed. */}
-          {viewportReady && !isMobile && <CheatsheetOverlay />}
+          {viewportReady && <CheatsheetOverlay mobile={isMobile} />}
           {viewportReady && !isMobile && <HoldHints />}
           <MobileOverlayPortalProvider value={mobileOverlayHost}>
             <div className={styles.content}>
@@ -1017,11 +1115,11 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
                 (TreeDrawer's children slot, threaded via railSlot), so the
                 flex sibling renders only on desktop. Both hosts read the
                 same pane registry and workspace store. */}
-              {viewportReady && !isMobile && route !== null && !singlePane && <RailHost />}
+              {viewportReady && !isMobile && route !== null && !singlePane && rail}
               {route === null ? (
                 <NotFound />
               ) : !viewportReady ? null : isMobile ? (
-                <StackHost railSlot={<RailHost />} routeDeferred={routeDeferred} singlePane={singlePane} />
+                <StackHost railSlot={rail} routeDeferred={routeDeferred} singlePane={singlePane} />
               ) : (
                 // The workspace column carries the dock host's row flex share by
                 // class, not by :last-child: the activity sidebar mounts as a
@@ -1029,9 +1127,16 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
                 // the sidebar or drop the column's sizing the moment it opens.
                 <div className={styles.workspaceColumn} data-testid="workspace-column">
                   <div className={styles.workspaceHost} data-testid="workspace-host">
-                    <DockRegion />
+                    <OverviewToggleHost.Provider value={overviewHost}>
+                      <SinglePaneContext.Provider value={singlePane}>
+                        <DockRegion />
+                      </SinglePaneContext.Provider>
+                    </OverviewToggleHost.Provider>
                   </div>
                 </div>
+              )}
+              {viewportReady && !isMobile && route !== null && (
+                <div ref={setOverviewHost} data-overview-chip="" className={styles.overviewToggle} />
               )}
               {/* Desktop: the activity sidebar is the zoom system's triage surface,
                 a right shell region scoped to the session being read. Mobile

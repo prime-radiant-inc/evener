@@ -5,11 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"strconv"
-	"strings"
 	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
@@ -172,7 +172,11 @@ func TestCommunicate_CompetingCallsNeverMixCapture(t *testing.T) {
 				if capturedText != firstMsg {
 					t.Fatalf("captured message = %q, want %q (first call wins the message slot)", capturedText, firstMsg)
 				}
-				if wantOutput := canonicalNodeOutputText(communicateEffectiveOutput(firstMsg, firstVal)); capturedOutput != wantOutput {
+				wantOutput := `{"message":"` + firstMsg + `","data":{},"artifacts":[]}`
+				if reverse && shape.custom == nil {
+					wantOutput = `{"message":"B","data":{"source":"B"},"artifacts":[]}`
+				}
+				if capturedOutput != wantOutput {
 					t.Fatalf("captured canonical output = %q, want %q (first call's canonicalization)", capturedOutput, wantOutput)
 				}
 				if got := sess.communicateOutput(); got != capturedOutput {
@@ -198,6 +202,7 @@ func TestCommunicate_CompetingCallsNeverMixCapture(t *testing.T) {
 // and the raw structured value with its present flag.
 func TestCommunicate_SingleCallSemanticsPreserved(t *testing.T) {
 	t.Parallel()
+	const withData = `{"message":"with data","data":{"k":1},"artifacts":[]}`
 	cases := []struct {
 		name        string
 		custom      map[string]any
@@ -206,7 +211,8 @@ func TestCommunicate_SingleCallSemanticsPreserved(t *testing.T) {
 		wantPresent bool
 		// wantReply is the handler's reply: the canonical output text when the
 		// node output is meaningful, else the message.
-		wantReply string
+		wantReply  string
+		wantOutput string
 	}{
 		{
 			name:        "default envelope with data",
@@ -214,7 +220,8 @@ func TestCommunicate_SingleCallSemanticsPreserved(t *testing.T) {
 			output:      communicateDefaultEnvelope("with data", map[string]any{"k": 1}),
 			wantPresent: true, // meaningful node output → raw output captured
 			// meaningful node output → reply is the canonical output text
-			wantReply: canonicalNodeOutputText(communicateDefaultEnvelope("with data", map[string]any{"k": 1})),
+			wantReply:  withData,
+			wantOutput: withData,
 		},
 		{
 			name:    "default envelope empty",
@@ -223,7 +230,8 @@ func TestCommunicate_SingleCallSemanticsPreserved(t *testing.T) {
 			// all envelope fields empty → not meaningful → structured not captured
 			wantPresent: false,
 			// node output not meaningful → reply falls back to the message
-			wantReply: "plain",
+			wantReply:  "plain",
+			wantOutput: `{"message":"plain","data":{},"artifacts":[]}`,
 		},
 		{
 			name:        "custom schema object",
@@ -235,7 +243,8 @@ func TestCommunicate_SingleCallSemanticsPreserved(t *testing.T) {
 			// defaulted into the node output (no message field present), and
 			// hasMeaningfulNodeOutput is false for a map without
 			// decision/message/data/artifacts keys → reply stays the message
-			wantReply: "obj",
+			wantReply:  "obj",
+			wantOutput: `{"message":"obj","data":{},"artifacts":[]}`,
 		},
 		{
 			name:        "custom schema explicit null",
@@ -244,6 +253,7 @@ func TestCommunicate_SingleCallSemanticsPreserved(t *testing.T) {
 			output:      json.RawMessage(`null`),
 			wantPresent: true,
 			wantReply:   "null",
+			wantOutput:  `{"message":"null","data":{},"artifacts":[]}`,
 		},
 	}
 
@@ -266,8 +276,8 @@ func TestCommunicate_SingleCallSemanticsPreserved(t *testing.T) {
 			if wantReply := tc.wantReply; reply != wantReply {
 				t.Fatalf("captured reply = %q, want %q", reply, wantReply)
 			}
-			if wantOutput := canonicalNodeOutputText(communicateEffectiveOutput(tc.message, tc.output)); output != wantOutput {
-				t.Fatalf("captured canonical output = %q, want %q", output, wantOutput)
+			if output != tc.wantOutput {
+				t.Fatalf("captured canonical output = %q, want %q", output, tc.wantOutput)
 			}
 			if got := sess.communicateOutput(); got != output {
 				t.Fatalf("CommunicateOutput() = %q, want %q", got, output)
@@ -299,7 +309,7 @@ func TestCommunicateRenamedResultPersistsTypedAcceptance(t *testing.T) {
 	if res.IsError {
 		t.Fatalf("renamed result tool error: %s", res.Output)
 	}
-	var state communicateEndState
+	var state schema.CommunicateToolState
 	if err := json.Unmarshal(res.ToolState, &state); err != nil {
 		t.Fatalf("decode ToolState %q: %v", res.ToolState, err)
 	}
@@ -425,17 +435,6 @@ func TestCommunicate_ConcurrentTerminalCaptureIsAtomic(t *testing.T) {
 }
 
 // --- helpers ---
-
-// communicateEffectiveOutput mirrors the handler's effective-output
-// computation (session_tools_communicate.go): the normalized node output with
-// an empty message defaulted from the top-level message.
-func communicateEffectiveOutput(message string, output any) any {
-	effective := normalizeNodeOutput(output)
-	if strings.TrimSpace(effective.Message) == "" {
-		effective.Message = message
-	}
-	return effective
-}
 
 // mustMarshalJSON marshals v or fails the test. (The same package's mustJSON
 // returns string; this returns the json.RawMessage ExecuteCall takes.)

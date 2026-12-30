@@ -32,7 +32,19 @@
 .actions {
   display: flex;
   flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: var(--space-2);
   margin-bottom: var(--space-3);
+}
+
+.actions > .caption { flex-basis: 100%; }
+/* The file owns horizontal scrolling. Keep source operators literal and
+ * leave the pane title and actions fixed while reading long lines. */
+pre.source {
+  min-width: 0;
+  max-width: 100%;
+  padding: 0;
+  overflow-x: auto;
+  font-variant-ligatures: none;
 }

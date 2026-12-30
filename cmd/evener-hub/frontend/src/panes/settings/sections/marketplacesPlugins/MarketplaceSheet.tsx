@@ -435,7 +435,6 @@ export function MarketplaceSheet({
                   value={draft.name}
                   onChange={(event) => update({ name: event.target.value })}
                   disabled={hubWriteBusy}
-                  placeholder={isAdd ? "defaults to the marketplace's own name" : undefined}
                 />
               </FormRow>
               <MarketplaceSourceFields value={draft} onChange={update} disabled={hubWriteBusy} />

@@ -127,6 +127,20 @@ test("preserves existing identities when a slash command prefixes the whole draf
   expect(reconcileComposerMentions(before, `/review ${before}`, [])).toEqual([]);
 });
 
+test("an exact splice maps a mention around an ambiguous identical prepend", () => {
+  const mention = { kind: "skill" as const, name: "alpha", offset: 0 };
+  expect(
+    reconcileComposerMentions("/alpha", "/review /alpha", [mention], { start: 0, end: 0, insertedLength: 8 }),
+  ).toEqual([{ ...mention, offset: 8 }]);
+});
+
+test("an exact splice drops a mention whose label is edited in place", () => {
+  const mention = { kind: "skill" as const, name: "alpha", offset: 0 };
+  expect(reconcileComposerMentions("/alpha", "/betalpha", [mention], { start: 1, end: 1, insertedLength: 3 })).toEqual(
+    [],
+  );
+});
+
 test("prefers an exact append over an ambiguous whole-draft suffix", () => {
   const before = "/alpha";
   const mention = { kind: "skill" as const, name: "alpha", offset: 0 };

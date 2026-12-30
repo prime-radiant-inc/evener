@@ -534,6 +534,30 @@ test("a suppressed action row is not searched, because it renders nothing", () =
 // A tool call is searched by the three texts its row can paint: the intent
 // line (always on screen), the summary line (behind its own disclosure), and
 // the body - output, error, and the arguments a body renders.
+test("Find searches the displayed free answer without its wire prefix", () => {
+  const rows = turnRows("t", [message("u", '[answers]\n1. [Timing] → free text: "Before\\nmidnight"', "userMessage")]);
+  expect(findHits(rows, "midnight")).toHaveLength(1);
+  expect(findHits(rows, "free text:")).toHaveLength(0);
+});
+
+test("Find matches the displayed list of selected answers", () => {
+  const rows = turnRows("t", [message("u", '[answers]\n1. [Actions] → "Build", "test"', "userMessage")]);
+  expect(findHits(rows, "Build, test")).toHaveLength(1);
+});
+
+test("tool search indexes the original query and definitions behind the names", () => {
+  const rows = turnRows("t", [
+    toolCallEntry("lookup", {
+      toolName: "tool_search",
+      argumentsJSON: '{"query":"blue green"}',
+      output: '[{"name":"deploy","description":"Deploy project"}]',
+    }),
+  ]);
+  for (const query of ["blue green", "Deploy project"]) {
+    expect(findHits(rows, query, { config: TOOLS }).map((hit) => hit.opens)).toEqual([["lookup"]]);
+  }
+});
+
 test("a tool call is searched where its row shows each text, and its hit opens what hides it", () => {
   const rows = [
     ...turnRows("t", [
@@ -545,7 +569,17 @@ test("a tool call is searched where its row shows each text, and its hit opens w
     ]),
   ];
   const hit = (query: string) => findHits(rows, query, { config: TOOLS }).map((found) => [found.itemId, found.opens]);
-  // The intent line is on screen at every level.
+  const config = makeTranscriptDisplayConfig({
+    kind: "custom",
+    toolIntent: false,
+    toolCalls: true,
+    reasoning: false,
+    expandByDefault: false,
+    thinkingOpenByDefault: false,
+  });
+  expect(findHits(rows, "list the sources", { config })).toEqual([]);
+  expect(findHits(rows, "ls src", { config })).toHaveLength(1);
+  expect(findHits(rows, "frobnitz.txt", { config })).toHaveLength(1);
   expect(hit("list the sources")).toEqual([["c1", undefined]]);
   // The summary line quotes the command; landing opens that line.
   expect(hit("ls src")).toEqual([["c1", ["summary:c1"]]]);

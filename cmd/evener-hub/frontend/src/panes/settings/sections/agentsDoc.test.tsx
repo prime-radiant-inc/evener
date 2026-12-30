@@ -546,3 +546,16 @@ test("a host switch whose document equals the old draft never arms Save over an 
   expect(editor().value).toBe("# beta\n");
   expect(screen.queryByRole("status")).toBeNull();
 });
+
+test("reopening the editor restores a local draft and keeps a changed baseline visible", async () => {
+  const client = connectFakeClient();
+  const first = renderSection();
+  await screen.findByDisplayValue(DOC.content.trim());
+  fireEvent.change(editor(), { target: { value: "edited instructions" } });
+  first.unmount();
+  client.on("evener/settings/agentsDoc/get", () => ({ ...DOC, content: "changed on host" }));
+  renderSection();
+  await waitFor(() => expect(agentsDocStore.getState().doc?.content).toBe("changed on host"));
+  expect(editor().value).toBe("edited instructions");
+  expect(client.calls.some((call) => call.method === "evener/settings/agentsDoc/set")).toBe(false);
+});

@@ -37,7 +37,11 @@ test.describe("navigation and surfaces", () => {
       await showOverview.click();
     }
     await expect(sidebar).toBeVisible();
-    await sidebar.getByRole("button", { name: "Hide Overview" }).click();
+    const pane = page.locator(`[data-pane-scaffold-root="session:${ref}"]`);
+    const paper = await pane.evaluate((element) => getComputedStyle(element).backgroundColor);
+    await expect(page.getByTestId("rail")).toHaveCSS("background-color", paper);
+    await expect(sidebar).toHaveCSS("background-color", paper);
+    await page.getByRole("button", { name: "Hide Overview" }).click();
     await expect(sidebar).toBeHidden();
 
     await page.getByTestId("rail-settings").click();

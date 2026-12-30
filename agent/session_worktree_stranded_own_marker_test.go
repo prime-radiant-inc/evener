@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/worktree"
 )
 
@@ -27,6 +26,23 @@ func laneCommandIs(args []string, lanePath, verb string) bool {
 //
 // They build on the wtRepo harness from session_tools_worktree_create_test.go.
 
+func (r *wtRepo) strandOwnMarker(t *testing.T) (strandedPath string, current map[string]any) {
+	t.Helper()
+	first, err := r.create(t, map[string]any{"name": "stranded"})
+	if err != nil {
+		t.Fatalf("create stranded lane: %v", err)
+	}
+	strandedPath = first["path"].(string)
+	current, err = r.create(t, map[string]any{"name": "current"})
+	if err != nil {
+		t.Fatalf("create current lane: %v", err)
+	}
+	// create-away released the first lane, so re-lock it with this session's
+	// marker to stand in for the residue a dead incarnation left behind.
+	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker(r.s.id), strandedPath)
+	return strandedPath, current
+}
+
 // TestWorktreeSweep_ReclaimsStrandedOwnMarker pins the fix for the stranded
 // lane: prune skips a lane locked with ANY marker (the occupancy rule), so a
 // lane carrying the pruning session's own stale marker could never be reclaimed
@@ -40,20 +56,8 @@ func laneCommandIs(args []string, lanePath, verb string) bool {
 func TestWorktreeSweep_ReclaimsStrandedOwnMarker(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
-	first, err := r.create(t, map[string]any{"name": "stranded"})
-	if err != nil {
-		t.Fatalf("create stranded lane: %v", err)
-	}
-	strandedPath := first["path"].(string)
-	second, err := r.create(t, map[string]any{"name": "current"})
-	if err != nil {
-		t.Fatalf("create current lane: %v", err)
-	}
-	currentPath := second["path"].(string)
-
-	// create-away released the first lane, so re-lock it with this session's
-	// marker to stand in for the residue a dead incarnation left behind.
-	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker(r.s.id), strandedPath)
+	strandedPath, current := r.strandOwnMarker(t)
+	currentPath := current["path"].(string)
 	if _, locked, _ := r.laneLocked(t, strandedPath); !locked {
 		t.Fatal("stranded lane not locked by the test setup")
 	}
@@ -121,15 +125,7 @@ func TestWorktreeSweep_StrandedOwnMarkerOnASkippedLaneKeepsItsLock(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newWorktreeRepo(t)
-			first, err := r.create(t, map[string]any{"name": "stranded"})
-			if err != nil {
-				t.Fatalf("create stranded lane: %v", err)
-			}
-			strandedPath := first["path"].(string)
-			if _, err := r.create(t, map[string]any{"name": "current"}); err != nil {
-				t.Fatalf("create current lane: %v", err)
-			}
-			wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker(r.s.id), strandedPath)
+			strandedPath, _ := r.strandOwnMarker(t)
 			tc.prepare(t, r, strandedPath)
 
 			out, err := r.sweepOp(t)
@@ -193,17 +189,8 @@ func TestWorktreeSweep_LeavesAnotherSessionsMarkerAlone(t *testing.T) {
 func TestLaneResidueSweep_LeavesOwnMarkerAlone(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
-	first, err := r.create(t, map[string]any{"name": "stranded"})
-	if err != nil {
-		t.Fatalf("create stranded lane: %v", err)
-	}
-	strandedPath := first["path"].(string)
-	second, err := r.create(t, map[string]any{"name": "current"})
-	if err != nil {
-		t.Fatalf("create current lane: %v", err)
-	}
-	currentPath := second["path"].(string)
-	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker(r.s.id), strandedPath)
+	strandedPath, current := r.strandOwnMarker(t)
+	currentPath := current["path"].(string)
 
 	r.s.runLaneResidueSweep(context.Background())
 
@@ -226,15 +213,7 @@ func TestLaneResidueSweep_LeavesOwnMarkerAlone(t *testing.T) {
 func TestWorktreeSweep_FailedCollectionKeepsTheStrandedMarker(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
-	first, err := r.create(t, map[string]any{"name": "stranded"})
-	if err != nil {
-		t.Fatalf("create stranded lane: %v", err)
-	}
-	strandedPath := first["path"].(string)
-	if _, err := r.create(t, map[string]any{"name": "current"}); err != nil {
-		t.Fatalf("create current lane: %v", err)
-	}
-	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker(r.s.id), strandedPath)
+	strandedPath, _ := r.strandOwnMarker(t)
 
 	withWorktreeGitRunner(t, r.s, func(_ context.Context, inner worktree.GitRunner, args []string) (string, error, bool) {
 		if len(args) >= 4 && args[0] == "worktree" && args[1] == "remove" &&
@@ -275,15 +254,7 @@ func TestWorktreeSweep_FailedCollectionKeepsTheStrandedMarker(t *testing.T) {
 func TestWorktreeSweep_AbandonsTheReleaseWhenTheMarkerChanged(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
-	first, err := r.create(t, map[string]any{"name": "stranded"})
-	if err != nil {
-		t.Fatalf("create stranded lane: %v", err)
-	}
-	strandedPath := first["path"].(string)
-	if _, err := r.create(t, map[string]any{"name": "current"}); err != nil {
-		t.Fatalf("create current lane: %v", err)
-	}
-	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker(r.s.id), strandedPath)
+	strandedPath, _ := r.strandOwnMarker(t)
 	foreign := worktree.FormatSessionMarker("another_session")
 
 	var swapped sync.Once
@@ -322,15 +293,7 @@ func TestWorktreeSweep_AbandonsTheReleaseWhenTheMarkerChanged(t *testing.T) {
 func TestWorktreeSweep_NeverReleasesAMarkerThatChangedAfterItWasConfirmed(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
-	first, err := r.create(t, map[string]any{"name": "stranded"})
-	if err != nil {
-		t.Fatalf("create stranded lane: %v", err)
-	}
-	strandedPath := first["path"].(string)
-	if _, err := r.create(t, map[string]any{"name": "current"}); err != nil {
-		t.Fatalf("create current lane: %v", err)
-	}
-	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker(r.s.id), strandedPath)
+	strandedPath, _ := r.strandOwnMarker(t)
 	foreign := worktree.FormatSessionMarker("another_session")
 
 	r.s.worktreeBeforeStrandedMarkerRelease = func(lanePath string) {
@@ -354,39 +317,6 @@ func TestWorktreeSweep_NeverReleasesAMarkerThatChangedAfterItWasConfirmed(t *tes
 	}
 }
 
-// TestWorktreeSweep_KeepsTheLaneTheSessionIsRootedInEvenWithoutARecordedPath: a
-// session launched directly inside a managed lane is rooted there without
-// create/switch having recorded the lane as current. The lane's own marker is
-// then occupancy, not residue, so prune must neither release it nor remove the
-// lane under the session.
-func TestWorktreeSweep_KeepsTheLaneTheSessionIsRootedInEvenWithoutARecordedPath(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	made, err := r.create(t, map[string]any{"name": "rooted"})
-	if err != nil {
-		t.Fatalf("create rooted lane: %v", err)
-	}
-	rootedPath := made["path"].(string)
-	r.s.mu.Lock()
-	r.s.worktreeCurrentPath = ""
-	r.s.mu.Unlock()
-
-	out, err := r.sweepOp(t)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if e := findSweepEntry(t, sweepEntries(t, out, "removed"), "rooted"); e != nil {
-		t.Fatalf("prune removed the lane the session is rooted in: %+v", e)
-	}
-	if _, statErr := os.Stat(rootedPath); statErr != nil {
-		t.Fatalf("the occupied lane is gone: %v", statErr)
-	}
-	_, locked, reason := r.laneLocked(t, rootedPath)
-	if want := worktree.FormatSessionMarker(r.s.id); !locked || reason != want {
-		t.Errorf("lane lock = locked=%v reason=%q, want the session's marker kept (%q)", locked, reason, want)
-	}
-}
-
 // TestLaneResidueSweep_LeavesAnAgedDelegateLaneCarryingOwnMarkerAlone: a session
 // that has locked an aged delegate lane with its own marker, and has not yet
 // recorded the lane as current, holds the lane. The automatic residue sweep
@@ -394,8 +324,7 @@ func TestWorktreeSweep_KeepsTheLaneTheSessionIsRootedInEvenWithoutARecordedPath(
 func TestLaneResidueSweep_LeavesAnAgedDelegateLaneCarryingOwnMarkerAlone(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
-	id, path, _ := r.seedForeignUnlockedLane(t)
-	r.ageBeyondGrace(t, id)
+	_, path := seedAgedForeignLane(t, r)
 	own := worktree.FormatSessionMarker(r.s.id)
 	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", own, path)
 
@@ -417,15 +346,7 @@ func TestLaneResidueSweep_LeavesAnAgedDelegateLaneCarryingOwnMarkerAlone(t *test
 func TestWorktreeSweep_RestoresTheMarkerWhenGitIsUnreachableAfterTheFailure(t *testing.T) {
 	t.Parallel()
 	r := newWorktreeRepo(t)
-	first, err := r.create(t, map[string]any{"name": "stranded"})
-	if err != nil {
-		t.Fatalf("create stranded lane: %v", err)
-	}
-	strandedPath := first["path"].(string)
-	if _, err := r.create(t, map[string]any{"name": "current"}); err != nil {
-		t.Fatalf("create current lane: %v", err)
-	}
-	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", worktree.FormatSessionMarker(r.s.id), strandedPath)
+	strandedPath, _ := r.strandOwnMarker(t)
 
 	var cancelled atomic.Bool
 	withWorktreeGitRunner(t, r.s, func(_ context.Context, inner worktree.GitRunner, args []string) (string, error, bool) {
@@ -446,41 +367,5 @@ func TestWorktreeSweep_RestoresTheMarkerWhenGitIsUnreachableAfterTheFailure(t *t
 	_, locked, reason := r.laneLocked(t, strandedPath)
 	if want := worktree.FormatSessionMarker(r.s.id); !locked || reason != want {
 		t.Errorf("lane lock = locked=%v reason=%q, want this session's own marker back (%q)", locked, reason, want)
-	}
-}
-
-// TestWorktreeSweep_KeepsTheLaneTheSessionIsRootedInsideOf: a session resumed in
-// a subdirectory of a lane, with no lane path recorded as current, still works in
-// that lane; its own marker is occupancy and prune must not remove the lane.
-func TestWorktreeSweep_KeepsTheLaneTheSessionIsRootedInsideOf(t *testing.T) {
-	t.Parallel()
-	r := newWorktreeRepo(t)
-	made, err := r.create(t, map[string]any{"name": "rooted"})
-	if err != nil {
-		t.Fatalf("create rooted lane: %v", err)
-	}
-	rootedPath := made["path"].(string)
-	sub := filepath.Join(rootedPath, "src")
-	if err := os.MkdirAll(sub, 0o755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	r.s.mu.Lock()
-	r.s.worktreeCurrentPath = ""
-	r.s.env = r.s.env.(*execenv.LocalExecutionEnvironment).WithWorkingDirectory(sub)
-	r.s.mu.Unlock()
-
-	out, err := r.sweepOp(t)
-	if err != nil {
-		t.Fatalf("prune: %v", err)
-	}
-	if e := findSweepEntry(t, sweepEntries(t, out, "removed"), "rooted"); e != nil {
-		t.Fatalf("prune removed the lane the session works inside: %+v", e)
-	}
-	if _, statErr := os.Stat(rootedPath); statErr != nil {
-		t.Fatalf("the occupied lane is gone: %v", statErr)
-	}
-	_, locked, reason := r.laneLocked(t, rootedPath)
-	if want := worktree.FormatSessionMarker(r.s.id); !locked || reason != want {
-		t.Errorf("lane lock = locked=%v reason=%q, want the session's marker kept (%q)", locked, reason, want)
 	}
 }

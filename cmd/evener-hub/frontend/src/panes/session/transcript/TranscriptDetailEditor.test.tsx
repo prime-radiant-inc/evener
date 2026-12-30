@@ -103,11 +103,22 @@ test("disabled narrow full editor cannot change the selected preset", async () =
   expect(onChange).not.toHaveBeenCalled();
 });
 
-test("compact mobile live editor retains its existing segmented presentation", () => {
+test("compact mobile live editor offers every full preset name in a native picker", async () => {
   onTestFinished(installMobileViewport());
-  render(<TranscriptDetailEditor value={makeTranscriptDisplayConfig()} compact onChange={() => {}} />);
-  expect(screen.getByRole("radiogroup", { name: "Transcript detail" })).toBeTruthy();
-  expect(screen.queryByRole("combobox", { name: "Transcript detail" })).toBeNull();
+  const onChange = vi.fn();
+  render(<TranscriptDetailEditor value={makeTranscriptDisplayConfig()} compact onChange={onChange} />);
+  const picker = screen.getByRole("combobox", { name: "Transcript detail" });
+  expect(screen.queryByRole("radiogroup", { name: "Transcript detail" })).toBeNull();
+  expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual([
+    "Chat",
+    "Intent",
+    "Tools",
+    "Activity",
+    "Full detail",
+    "Custom",
+  ]);
+  await userEvent.setup().selectOptions(picker, "custom");
+  expect(onChange.mock.calls[0]?.[0].content.kind).toBe("custom");
 });
 
 test("renders six explicit choices and gives Full its full accessible name", () => {
@@ -184,6 +195,8 @@ test("the thinking-open switch toggles only its own content field", async () => 
   await user.click(clickAdvanced());
   const thinkingOpen = () => screen.getByRole("switch", { name: "Thinking open by default" });
   expect(thinkingOpen().getAttribute("aria-checked")).toBe("false");
+  const hint = thinkingOpen().getAttribute("aria-describedby");
+  expect(document.getElementById(hint ?? "")?.textContent).toBe("Applies when Reasoning is on.");
   const before = changes.length;
   await user.click(thinkingOpen());
   owner(changes.at(-1)!);
@@ -192,6 +205,9 @@ test("the thinking-open switch toggles only its own content field", async () => 
   owner(changes.at(-1)!);
   expect(changes.at(-1)?.content).toEqual({ ...currentContentBaseline(), thinkingOpenByDefault: false });
   expect(changes).toHaveLength(before + 2);
+  await user.click(screen.getByRole("switch", { name: "Reasoning" }));
+  owner(changes.at(-1)!);
+  expect(screen.queryByText("Applies when Reasoning is on.")).toBeNull();
 
   function currentContentBaseline() {
     return { kind: "custom" as const, toolIntent: true, toolCalls: true, reasoning: false, expandByDefault: false };
@@ -399,7 +415,7 @@ test("Disclosure summary counts only Metrics and Diagnostics extras", async () =
   const user = userEvent.setup();
   const preset = makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }, { roundTimings: true });
   const presetView = render(<TranscriptDetailEditor value={preset} onChange={() => {}} />);
-  expect(screen.getByText("Customize & advanced · 1 extras")).toBeTruthy();
+  expect(screen.getByText("Customize & advanced · 1 extra")).toBeTruthy();
   presetView.unmount();
 
   const config = makeTranscriptDisplayConfig(
@@ -468,4 +484,6 @@ test("Hook exit messages is labelled through FormRow and Select", async () => {
   const select = screen.getByRole("combobox", { name: "Hook exit messages" });
   expect(select.id).toBeTruthy();
   expect(screen.getByLabelText("Hook exit messages")).toBe(select);
+  const description = select.getAttribute("aria-describedby");
+  expect(document.getElementById(description ?? "")?.textContent).toContain("Failed hooks always appear.");
 });

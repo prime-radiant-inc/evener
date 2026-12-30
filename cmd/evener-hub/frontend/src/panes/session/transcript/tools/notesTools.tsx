@@ -132,3 +132,22 @@ registerToolRenderer({
   },
   bodyTexts: notesBodyTexts,
 });
+
+registerToolRenderer({
+  match: "notes_read",
+  icon: "file",
+  body(props) {
+    const { item } = props;
+    return (
+      <>
+        {item.output && <CodeBlock text={item.output} copyLabel="Copy output" fold={false} />}
+        {item.argumentsJSON?.trim() && (
+          <details className={styles.details} open={!item.output}>
+            <summary>Arguments</summary>
+            <MCPToolArguments {...props} />
+          </details>
+        )}
+      </>
+    );
+  },
+});

@@ -18,7 +18,8 @@
 /* Keep a failed call visible even when its evidence is folded. The cross on
  * its kind icon supplies the status independently of this contrast. */
 .call[data-failed="true"] {
-  background: var(--surface-1);
+  background: var(--danger-bg);
+  border-radius: var(--radius-control);
 }
 
 /* Above 700px the failed slab spans the icon rail its kind glyph seats in:
@@ -127,7 +128,8 @@
   flex: 1 1 0;
   min-width: 0;
   font: var(--font-transcript-activity);
-  color: var(--ink-hi);
+  color: var(--ink-mid);
+  font-weight: var(--font-weight-regular);
   overflow-wrap: anywhere;
 }
 
@@ -252,9 +254,11 @@
  * itself, so a surface-token hover was completely invisible there. A tint of
  * the ink reads against whatever surface the row happens to sit on, in both
  * themes. Same idiom as widgets/chip's own remove-button hover. */
-.trigger:hover {
-  background: color-mix(in oklab, var(--ink-mid) 8%, transparent);
-  border-radius: var(--radius-control);
+@media (hover: hover) and (pointer: fine) {
+  .trigger:hover {
+    background: color-mix(in oklab, var(--ink-mid) 8%, transparent);
+    border-radius: var(--radius-control);
+  }
 }
 
 .trigger:focus-visible {
@@ -263,9 +267,11 @@
   border-radius: var(--radius-control);
 }
 
-.bodyTrigger:hover {
-  background: color-mix(in oklab, var(--ink-mid) 8%, transparent);
-  border-radius: var(--radius-control);
+@media (hover: hover) and (pointer: fine) {
+  .bodyTrigger:hover {
+    background: color-mix(in oklab, var(--ink-mid) 8%, transparent);
+    border-radius: var(--radius-control);
+  }
 }
 
 .bodyTrigger:focus-visible {
@@ -312,18 +318,6 @@
   gap: var(--space-1);
 }
 
-/* The small exit mark: a nonzero exit on an otherwise-clean call (Jesse,
- * 2026-10-16). It composes .status's seat wholesale (align-self: flex-start +
- * height: 1lh pins it to line 1 however the row wraps, and the 1lh box matches
- * the first line's height) rather than copying it, so the two can never drift
- * apart; only the width differs - a lone cross needs no trailing gap, which the
- * status's composed gap would add. Its hue is the ToolIcon's own attention tone
- * (--attention, amber): visible, never the failure glyph's --danger. */
-.exitMark {
-  composes: status;
-  gap: 0;
-}
-
 /* The tool-KIND glyph, in the row's seat column beside the rationale line:
  * the kind is context for the call, so it stays out of the text. The glyph
  * box is the shared icon-rail seat (styles/railseat.module.css): the
@@ -341,7 +335,7 @@
  * slot's layout box stays one line tall, so the icon pins to the row's first
  * line and a second line sits tight beneath the first. */
 .rowIconSlot {
-  composes: gutterPull from "../../../styles/railseat.module.css";
+  composes: gutterPull stepMask from "../../../styles/railseat.module.css";
   position: relative;
   /* ToolRow's ROW_ICON_SIZE, which it also passes to ToolIcon. The seat
    * centres that square box in its wider avatar column, and the badge anchors
@@ -349,9 +343,16 @@
    * (this stylesheet and the component constant) are unavoidable across the
    * CSS/TS boundary; toolRowGrammar.test.ts pins them equal. */
   --tool-row-icon-size: 14px;
+  isolation: isolate;
   display: inline-flex;
   flex: none;
   align-self: flex-start;
+}
+
+/* Center the cutout on the glyph, independent of line height. The
+ * terminal strokes span 10px of the 14px square. */
+.rowIconSlot[data-icon="terminal"] {
+  --glyph-height: 10px;
 }
 
 /* The failure cross's overlay seat on the icon: pinned to the ICON's
@@ -365,7 +366,7 @@
  * icon's - anchoring there drew the cross beside the icon at mid-height
  * instead of on its corner (roborev on PR review, 2026-10-20). Each axis
  * therefore subtracts half the difference between the glyph and the box it is
- * being pinned to: vertically the icon's 14px box against the 10px cross,
+ * being pinned to: vertically the icon's 14px box against the 13px cross,
  * horizontally the avatar column against the icon, plus the seat's
  * margin-right which is part of the slot's width. */
 .failureBadge {
@@ -376,7 +377,7 @@
    * difference. That lands the drawn ink, not the line box, on the icon's
    * corner, and the offset is independent of the line-height: both the seat
    * and the badge are 1lh tall, so their half-differences cancel. */
-  inset-block-end: calc((10px - var(--tool-row-icon-size)) / 2);
+  inset-block-end: calc((13px - var(--tool-row-icon-size)) / 2);
   inset-inline-end: calc(
     var(--speaker-gap) - var(--space-2) + (var(--speaker-avatar-size) - var(--tool-row-icon-size)) / 2
   );
@@ -653,16 +654,29 @@
  * Native renderers keep their bounds and inherit the ambient type size. */
 .body {
   composes: bodyReveal from "../../../styles/motion.module.css";
-  margin: var(--tool-card-row-pad) 0 calc(-1 * var(--tool-card-row-pad));
+  position: relative;
+  margin: var(--tool-card-row-pad) 0;
   padding: var(--tool-card-inset);
-  border-top: 1px solid var(--edge);
+  border-radius: var(--radius-pane);
   background: var(--surface-inset);
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A delegate is a continuation of its intent, not a block of tool output. */
+.body[data-tool-body="delegate"] {
+  margin: 0;
+  padding: 0;
+  background: transparent;
+}
+
+/* The source and copy target supply the block padding inside plain output. */
+.body[data-tool-body]:has(> [data-code-block]) {
+  padding-block: var(--space-1);
 }
 
 @media (max-width: 899px), (any-pointer: coarse) {
-  /* The target supplies the call's vertical space on touch. Evidence begins
-   * at that row's edge instead of cancelling a desktop padding inset. */
+  /* Each touch target supplies its own space before and after its text. */
   .call {
     padding-block: 0;
   }
@@ -673,7 +687,26 @@
   }
 
   .body {
-    margin-block: 0;
+    margin-block: 0 var(--space-1);
+  }
+
+  /* Group the two labels visually without shrinking or overlapping either
+   * tap target. Move the whole intent line, including the first-line icon.
+   * An inline Open button already reserves its full target on the summary. */
+  .row[data-intent="true"] > .trigger:not(.intentOverlayTrigger) {
+    align-content: center;
+  }
+
+  .row[data-intent="true"]:has(> .summaryLine) > .trigger:not(.intentOverlayTrigger) {
+    padding-top: var(--space-2);
+  }
+
+  .row[data-intent="true"] .summaryLine[data-body-trigger="true"] {
+    align-items: center;
+  }
+
+  .row[data-intent="true"] .summaryLine[data-body-trigger="true"]:not(:has(.summaryTrailing)) {
+    padding-bottom: var(--space-2);
   }
 
   /* The intent button is in flow. The intent-less row and second summary
@@ -745,4 +778,9 @@
   color: var(--ink-hi);
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.row .rowIcon,
+.row .chevron {
+  color: var(--step-icon-ink, color-mix(in srgb, var(--ink-mid) 65%, var(--surface-canvas)));
 }

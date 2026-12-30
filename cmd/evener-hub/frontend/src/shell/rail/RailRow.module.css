@@ -1,6 +1,6 @@
 /* Row content (RailRow.tsx).
  * The outer role=treeitem div - its inset, rounded hover/pressed/selected
- * states, press, focus ring and the nested levels' guide rails - is owned by
+ * states, press, focus ring and the nesting indent - is owned by
  * widgets/tree/tree.module.css; these classes only style what renderRow puts
  * inside it, and read the treeitem's focus from the data-row-focused the row
  * sets from Tree's own row info.
@@ -339,25 +339,14 @@
   border: 0;
   background: none;
   font-family: inherit;
-  font-weight: inherit;
+  font-weight: var(--font-weight-medium);
   line-height: inherit;
   text-align: left;
 }
 
-/* Unread is carried by the title's own weight, one rung above the row's
- * baseline; the row has no unread glyph. Flat rows and the phone/tablet rail
- * set every title semibold, so there unread steps to bold and the delta still
- * names it. */
+/* Selection uses the row background. Weight distinguishes unread titles in every layout. */
 .sessionTitleButton[data-unread="true"] {
   font-weight: var(--font-weight-semibold);
-}
-
-/* A selected row already prints semibold, so an unread title inside one steps
- * to bold: with no dot carrying unread, that extra rung is what keeps selected
- * unread apart from selected read. Only the wide non-flat rail needs it - flat
- * rows and the phone/tablet rail already print unread at bold. */
-:is([aria-selected="true"], [aria-current]:not([aria-current="false"])) .sessionTitleButton[data-unread="true"] {
-  font-weight: var(--font-weight-bold);
 }
 
 /* The drawn host glyph a host group row leads with (RailRow's HostGlyph):
@@ -383,18 +372,12 @@
 
 /* A Live row's second line: why it sits in its band. The same quiet
  * sentence as .quotaWait, and it truncates the same way so the status stays
- * one line; the Live row's metadata line follows below. Only the word naming
- * a Needs-you row's attention takes a hue, matching the row's own dot. */
+ * one line. The section carries the attention accent. */
 .why {
+  font-weight: var(--font-weight-regular);
   composes: truncate from "../../styles/text.module.css";
   color: var(--ink-mid);
   font-size: var(--font-size-caption);
-}
-
-/* The row's why word takes the one attention/danger ink pair, naming its hue
- * on data-hue. */
-.whyReason[data-hue="attention"] {
-  color: var(--attention-ink);
 }
 
 .whyReason[data-hue="danger"] {
@@ -405,8 +388,8 @@
  * medium weight set it apart from the session titles under it without a
  * second heading style competing with the section's eyebrow. */
 .bandLabel {
+  font-weight: var(--font-weight-semibold);
   color: var(--ink-mid);
-  font-weight: var(--font-weight-medium);
 }
 
 /* Inline heading count (Live bands and project attention rollups): sits right
@@ -423,6 +406,7 @@
 }
 
 .countNum {
+  font-weight: var(--font-weight-semibold);
   font-family: var(--font-sans);
   font-variant-numeric: tabular-nums;
 }
@@ -520,17 +504,25 @@
   grid-template-columns: minmax(0, 1fr);
   row-gap: calc(var(--space-1) / 2);
   padding-block: var(--space-3);
-  font-size: calc(var(--font-size-ui) + 1px);
-  font-weight: var(--font-weight-semibold);
+  font-size: var(--font-size-activity);
   line-height: var(--line-height-ui);
+}
+
+/* A signal without metadata sits beside status instead of occupying a line. */
+.sessionTitleButton:has(> [data-signal-only]) {
+  grid-template-columns: auto minmax(0, 1fr);
+  column-gap: var(--space-1);
+  align-items: center;
+}
+.sessionTitleButton:has(> [data-signal-only]) > .label {
+  grid-column: 1 / -1;
+}
+.sessionTitleButton > [data-signal-only] {
+  grid-area: 2 / 1;
 }
 
 .flatSession .sessionTitleButton .label {
   font-size: inherit;
-}
-
-.flatSession .sessionTitleButton[data-unread="true"] {
-  font-weight: var(--font-weight-bold);
 }
 
 .flatStatus,
@@ -563,6 +555,22 @@
 }
 
 .statusLine > [data-kind="manager"] {
+  flex: none;
+}
+
+.flatStatus {
+  font-size: var(--font-size-ui);
+}
+
+.flatStatus :is(.why, .quotaWait, .notStarted) {
+  font-size: inherit;
+}
+
+[data-mobile-list] .flatSession .sessionTitleButton {
+  font-size: var(--font-size-body);
+}
+
+.flatMeta .time {
   flex: none;
 }
 
@@ -636,7 +644,7 @@
   }
 
   :global(:root):not([data-workspace-viewport="mobile"]) .flatSession .sessionTitleButton {
-    padding-block: var(--space-1);
+    padding-block: var(--space-2);
   }
 
   /* The reading target keeps a trailing gutter for the floating menu trigger.
@@ -747,12 +755,7 @@
     display: flex;
     flex-direction: column;
     justify-content: center;
-    font-weight: var(--font-weight-semibold);
     line-height: var(--line-height-ui);
-  }
-
-  .railRow .sessionTitleButton[data-unread="true"] {
-    font-weight: var(--font-weight-bold);
   }
 
   .bandLabel {
@@ -767,3 +770,214 @@
   }
 }
 
+
+.railRow[data-live-compact] {
+  padding-left:3px;
+  border:none;
+  gap:4px;
+}
+.railRow[data-live-compact] .sessionTitleButton {
+  grid-template-columns: minmax(0, 1fr) fit-content(44%);
+  grid-template-rows: auto auto;
+  gap: 2px 6px;
+  padding-block: 7px;
+  line-height: 1.36;
+}
+
+.railRow[data-live-compact] .sessionTitleButton > .label { grid-area: 1/1; }
+
+.railRow[data-live-compact] .flatMeta {
+  grid-area: 1/2;
+  margin: 0;
+  align-self: center;
+  justify-self: end;
+  gap: 5px;
+}
+
+.railRow[data-live-compact] .flatStatus {
+  grid-area: 2/1/3/-1;
+  min-width: 0;
+  line-height: 1.4;
+  min-height: 1lh;
+}
+
+.compactProject {
+  flex: none;
+  max-width: 36%;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--ink-low);
+  font-size: var(--font-size-caption);
+}
+
+.railRow[data-band] {padding-left:3px;}
+.railRow[data-band] .bandLabel {font-size:var(--font-size-caption);font-weight:var(--font-weight-semibold);}
+.railRow[data-band="needsYou"] .bandLabel {color:var(--attention-ink);}
+.railRow[data-live-compact] .titleLine > :first-child {flex:1;min-width:0;}
+.railRow[data-live-state] .statusLine > .signal {
+  margin-left: 0;
+  width: 12px;
+}
+
+/* Suppress only “now” in dense rows. A request stays visible past the band heading. */
+.railRow[data-live-compact] .time[data-recent] {
+  position:absolute;
+  width:1px;
+  height:1px;
+  margin:0;
+  overflow:hidden;
+  clip-path: inset(50%);
+}
+[aria-selected=true] .railRow[data-live-compact] .why {color:var(--ink-hi);}
+.railRow[data-band] .titleLine {gap:7px;}
+.railRow[data-band] .railCount > [aria-hidden] {display:none;}
+.railRow[data-band] .railCount {font-size:var(--font-size-caption);}
+.railRow[data-band] .railCount{color:var(--ink-low);}
+.railRow[data-band] .titleLine > svg{color:var(--ink-mid);flex:none;}
+.railRow[data-band=needsYou] .titleLine > svg {color:var(--attention-ink);}
+.railRow[data-band] .chevronButton {margin-left:auto;}
+
+.railRow[data-band]:not([data-band=needsYou]){margin-block:8px 2px;}
+
+[data-mobile-list] .railRow[data-live-compact] .sessionTitleButton {
+  padding-block: 9px;
+  row-gap: 3px;
+  line-height: calc(1.25 * var(--density-scale, 1));
+  letter-spacing: -.015em;
+}
+
+[data-mobile-list] .railRow[data-live-compact] .flatStatus {
+  line-height: calc(1.38 * var(--density-scale, 1));
+  font-size: var(--font-size-ui);
+  letter-spacing: 0;
+}
+
+/* The group already says Working; a generic quiet duration duplicates
+   the timestamp. Retain it in the accessible name, keep real work visible. */
+.railRow[data-live-compact] .statusLine:has(.compactProject):has([data-routine]):not(:has(.signal)) :is(.projectSeparator,.statusContent) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+[data-mobile-list] .railRow[data-live-compact] .statusLine {
+  gap: 5px;
+}
+
+[data-mobile-list] .railRow[data-live-compact] .projectSeparator {
+  color: var(--ink-low);
+}
+
+[data-mobile-list] .railRow[data-band] {
+  margin-block: 0;
+}
+
+[data-mobile-list] .railRow[data-band] .titleLine {
+  gap: 8px;
+  color: var(--ink-mid);
+}
+
+[data-mobile-list] .railRow[data-band] .railCount {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+[data-desktop-list] .railRow[data-live-compact] .sessionTitleButton {
+  padding-block: 6px;
+  row-gap: 2px;
+  line-height: 1.32;
+  letter-spacing: -.012em;
+  font-size: var(--font-size-activity);
+}
+
+[data-desktop-list] .railRow[data-live-compact] .flatStatus {
+  line-height: 1.38;
+  letter-spacing: 0;
+}
+
+[data-desktop-list] .railRow[data-band] {
+  margin-block: 4px 3px;
+}
+
+[data-desktop-list=standard] .railRow[data-band] .railCount {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+.railRow[data-live-compact] .statusLine:is(:has(.signal), :not(:has([data-routine]))) .compactProject {
+  order: 1;
+  margin-left: auto;
+}
+.railRow[data-live-compact] .statusLine:is(:has(.signal), :not(:has([data-routine]))) .projectSeparator {
+  position: absolute;
+  clip-path: inset(50%);
+}
+.railRow[data-live-compact] .statusLine:is(:has(.signal), :not(:has([data-routine]))) {
+  gap: var(--space-2);
+}
+@media (min-width: 900px) and (hover: hover) and (pointer: fine) {
+  [data-desktop-list=standard] .railRow.flatSession[data-live-compact]:not(:has(.chevronButton)) .rightSlot {
+    top: 0;
+    transform: none;
+  }
+  [data-desktop-list=standard] .railRow.flatSession[data-live-compact]:not(:has(.chevronButton)):is(:hover, :has(.actions:focus-within), :has(.actions [data-open="true"])) .textCol {
+    mask-image: none;
+  }
+  [data-desktop-list=standard] .railRow[data-live-compact]:is(:hover, :has(.actions:focus-within), :has(.actions [data-open="true"])) .flatMeta {
+    opacity: 0;
+  }
+  [data-desktop-list=standard] .railRow[data-live-compact] .flatMeta {
+    min-width: 28px;
+    justify-content: flex-end;
+  }
+}
+
+
+.railRow[data-project-key] [data-project-suffix] {
+  display: inline-block;
+  margin-left: var(--space-2);
+  max-width: 10ch;
+  overflow: hidden;
+  vertical-align: bottom;
+  text-overflow: ellipsis;
+  white-space: pre;
+  color: var(--ink-low);
+  font-family: var(--font-mono);
+  font-size: var(--font-size-caption);
+  font-weight: var(--font-weight-regular);
+}
+.railRow[data-project-key] .titleLine > .label {
+  font-weight: var(--font-weight-medium);
+}
+
+/* Let the host shrink before its offline indicator. */
+.railRow[data-live-compact] .flatMeta > [data-host-online] {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.flatMeta .hostCueName {
+  font-weight: var(--font-weight-medium);
+}
+
+.railRow[data-live-compact] .flatMeta > [data-host-online="true"] {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.railRow:not([data-live-compact]) .flatMeta .metaText ~ [data-host-online] .hostCueName::before,
+.railRow:not([data-live-compact]) .flatMeta :is(.metaText, [data-host-online]) ~ .time::before {
+  content: "· ";
+}
+
+[data-mobile-list] .flatSession:not([data-live-compact]) :is(.sessionTitleButton, .flatStatus, .flatMeta) {
+  line-height: calc(var(--line-height-ui) * var(--density-scale, 1));
+}

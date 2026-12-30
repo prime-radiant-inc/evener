@@ -6,15 +6,18 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/frontmatter"
 	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/bundled"
+	"primeradiant.com/evener/llm"
 )
 
 // Opaque sentinels for the operator inputs the prompt must carry. They prove
@@ -797,5 +800,115 @@ func drainPromptLoadedLabels(s *Session) []string {
 		default:
 			return labels
 		}
+	}
+}
+
+func TestResolveRolePrompt(t *testing.T) {
+	t.Parallel()
+	agents := fstest.MapFS{
+		"scout.md":  {Data: []byte("---\nname: scout\n---\n\n  Scout body.  \n")},
+		"empty.md":  {Data: []byte("---\nname: empty\n---\n")},
+		"broken.md": {Data: []byte("---\n: bad: yaml: [unclosed\n---\nbody\n")},
+	}
+	cases := []struct {
+		name       string
+		override   string
+		agent      string
+		wantBody   string
+		wantSource *promptSource
+	}{
+		{"override wins, trimmed", "  Override body. ", "scout", "Override body.", &promptSource{Label: "config:role_prompt_override", Size: len("Override body.")}},
+		{"bundled body without frontmatter", "", "scout", "Scout body.", &promptSource{Label: "agent:scout", Size: len("Scout body.")}},
+		{"an empty body keeps its source", "", "empty", "", &promptSource{Label: "agent:empty", Size: 0}},
+		{"unparseable definition", "", "broken", "", nil},
+		{"no definition", "", "missing", "", nil},
+	}
+	for _, tc := range cases {
+		body, source := resolveRolePrompt(tc.override, tc.agent, agents)
+		if body != tc.wantBody {
+			t.Errorf("%s: body = %q, want %q", tc.name, body, tc.wantBody)
+		}
+		switch {
+		case tc.wantSource == nil && source != nil:
+			t.Errorf("%s: source = %+v, want none", tc.name, *source)
+		case tc.wantSource != nil && (source == nil || *source != *tc.wantSource):
+			t.Errorf("%s: source = %v, want %+v", tc.name, source, *tc.wantSource)
+		}
+	}
+}
+
+func TestCollapseBlankLines(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		in, want string
+	}{
+		{"\n\n\n", "\n\n"},
+		{"\n\n\n\n", "\n\n"},
+		{"\n\n", "\n\n"},
+		{"a\n\n\nb", "a\n\nb"},
+		{"a\n\nb", "a\n\nb"},
+		{"no newlines", "no newlines"},
+	}
+	for _, tt := range tests {
+		got := collapseBlankLines(tt.in)
+		if got != tt.want {
+			t.Errorf("collapseBlankLines(%q) = %q, want %q", tt.in, got, tt.want)
+		}
+	}
+}
+
+// The sandbox line of the system prompt tells the model whether its network is
+// on or off, so the two policies must render differently.
+func TestSandboxPromptBoundaryDisclosesTheNetworkDecision(t *testing.T) {
+	t.Parallel()
+	off := sandboxPromptBoundary(agenttest.NetworkEnv(t, false).Sandbox)
+	on := sandboxPromptBoundary(agenttest.NetworkEnv(t, true).Sandbox)
+	if off == "" || on == "" || off == on {
+		t.Fatalf("network off renders %q and network on renders %q, want two different lines", off, on)
+	}
+}
+
+// The system prompt is sent as a leading text part of the user message, and the
+// caller's message is left as it was.
+func TestPrependSystemPromptToUserMessage(t *testing.T) {
+	t.Parallel()
+	user := llm.User("question")
+
+	withPrompt := prependSystemPromptToUserMessage("be brief", user)
+	if len(withPrompt.Content) != 2 || withPrompt.Content[0].Kind != llm.ContentText ||
+		withPrompt.Content[0].Text != "be brief\n\n" || withPrompt.Content[1].Text != "question" {
+		t.Fatalf("combined content = %+v, want the prompt part then the user part", withPrompt.Content)
+	}
+	if len(user.Content) != 1 {
+		t.Fatalf("the caller's message grew to %d parts", len(user.Content))
+	}
+}
+
+func TestContextLengthGuidanceFollowsTheCompactTool(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, revoke string }{
+		{"with-compact-tool", ""},
+		{"without-compact-tool", "compact_context"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			s := newSession(t)
+			if tc.revoke != "" {
+				s.reg.Remove(tc.revoke)
+				refreshModelFacingCaches(s)
+			}
+			registered := tc.revoke == ""
+			checkPromptInput(t, "canInstructTool compact_context", s.canInstructTool("compact_context"), registered)
+			advertised := hasToolDef(s.ToolDefinitions(), "compact_context")
+			checkPromptInput(t, "advertised compact_context", advertised, registered)
+			data, _ := s.buildPromptData(s.env)
+			checkPromptInput(t, "HasTool compact_context", data.HasTool("compact_context"), advertised)
+			body := operationalPromptBody(t, renderPromptChecked(t, s))
+			if got := strings.Contains(body, "compact_context"); got != advertised {
+				t.Fatalf("operational prompt mentions compact_context = %v, want %v:\n%s", got, advertised, body)
+			}
+			nudge := selfCompactNudge(s.canInstructTool("compact_context"), nil)
+			checkPromptInput(t, "selfCompactNudge names compact_context", strings.Contains(nudge, "compact_context"), registered)
+		})
 	}
 }

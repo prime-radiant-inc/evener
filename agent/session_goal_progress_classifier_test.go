@@ -20,92 +20,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func goalEvalVerdictJSON(status goal.ProgressStatus, evidence, nextStep, key string) string {
-	b, _ := json.Marshal(map[string]string{
-		"status":         string(status),
-		"evidence":       evidence,
-		"next_step":      nextStep,
-		"impediment_key": key,
-	})
-	return string(b)
-}
-
-func goalEvalResponse(status goal.ProgressStatus, evidence, nextStep, key string) llm.Response {
-	return llm.Response{
-		Model:   "eval-model",
-		Message: llm.Assistant(goalEvalVerdictJSON(status, evidence, nextStep, key)),
-		Finish:  llm.FinishReason{Reason: llm.FinishReasonStop},
-	}
-}
-
-type goalEvalDispatchAdapter struct {
-	name      string
-	mu        sync.Mutex
-	steps     []func(llm.Request) llm.Response
-	evalReqs  []llm.Request
-	evalIndex int
-}
-
-func (a *goalEvalDispatchAdapter) Name() string { return a.name }
-
-func (a *goalEvalDispatchAdapter) Complete(_ context.Context, req llm.Request) (llm.Response, error) {
-	if isSessionNamerRequest(req) {
-		return llm.Response{
-			Model:   "eval-model",
-			Message: llm.Assistant(`{"name":"Test Goal Session"}`),
-			Finish:  llm.FinishReason{Reason: llm.FinishReasonStop},
-		}, nil
-	}
-	a.mu.Lock()
-	a.evalReqs = append(a.evalReqs, req)
-	idx := a.evalIndex
-	a.evalIndex++
-	var step func(llm.Request) llm.Response
-	if idx < len(a.steps) {
-		step = a.steps[idx]
-	}
-	a.mu.Unlock()
-	if step == nil {
-		return llm.Response{}, fmt.Errorf("goal-eval adapter exhausted at call %d", idx)
-	}
-	return step(req), nil
-}
-
-func (a *goalEvalDispatchAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
-	return nil, errors.New("streaming not implemented for goal-eval test adapter")
-}
-
-func (a *goalEvalDispatchAdapter) Requests() []llm.Request {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return append([]llm.Request(nil), a.evalReqs...)
-}
-
-func isSessionNamerRequest(req llm.Request) bool {
-	if req.ResponseFormat == nil || req.ResponseFormat.JSONSchema == nil {
-		return false
-	}
-	props, _ := req.ResponseFormat.JSONSchema["properties"].(map[string]any)
-	_, hasName := props["name"]
-	_, hasStatus := props["status"]
-	return hasName && !hasStatus
-}
-
-func newGoalClassifierSession(t *testing.T, mainSteps []func(llm.Request) llm.Response, evalSteps []func(llm.Request) llm.Response, extraOpts ...sessionOpt) (*Session, *goalEvalDispatchAdapter) {
-	t.Helper()
-	client := llm.NewClient()
-	client.Register(newFakeAdapter("openai", mainSteps...))
-	evalAdapter := &goalEvalDispatchAdapter{name: "goal-eval", steps: evalSteps}
-	client.Register(evalAdapter)
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "goal-eval/model")
-	opts := append([]sessionOpt{
-		withClient(client),
-		withProfile(profile),
-		withDir(t.TempDir()),
-	}, extraOpts...)
-	return newSession(t, opts...), evalAdapter
-}
-
 // armRetargetDuringAssessment seeds an active goal whose in-flight classifier
 // call retargets the goal, then returns a stale stalled verdict for the old
 // objective, with an intervention pre-armed so the stale verdict would block if
@@ -131,39 +45,9 @@ func armRetargetDuringAssessment(t *testing.T, objective, replacement string) *S
 	return sess
 }
 
-// typedGoalDeliveries returns the texts of recorded goal-continuation steering
-// turns, in order.
-func typedGoalDeliveries(sess *Session) []string {
-	var typed []string
-	for _, turn := range budgetHistory(sess) {
-		if turn.Kind == schema.TurnSteering && turn.GoalContinuation != nil {
-			typed = append(typed, turn.Message.Text())
-		}
-	}
-	return typed
-}
-
 func goalReadFileCall(id, path string) llm.ToolCallData {
 	args, _ := json.Marshal(map[string]any{"file_path": path})
 	return llm.ToolCallData{ID: id, Name: "read_file", Arguments: args, Type: "function"}
-}
-
-// wireGoalClassifier attaches a scripted cheap-model progress evaluator adapter
-// to sess so tests exercising stall blocking drive the real singlecall path.
-func wireGoalClassifier(sess *Session, verdicts ...goal.ProgressVerdict) *goalEvalDispatchAdapter {
-	steps := make([]func(llm.Request) llm.Response, len(verdicts))
-	for i, v := range verdicts {
-		verdict := v
-		steps[i] = func(llm.Request) llm.Response {
-			return goalEvalResponse(verdict.Status, verdict.Evidence, verdict.NextStep, verdict.ImpedimentKey)
-		}
-	}
-	adapter := &goalEvalDispatchAdapter{name: "goal-eval", steps: steps}
-	sess.client.Register(adapter)
-	sess.mu.Lock()
-	sess.profile = WithCheapModel(sess.profile, "goal-eval/model")
-	sess.mu.Unlock()
-	return adapter
 }
 
 func TestEvaluateGoalProgressWireContractAndLockFreedom(t *testing.T) {

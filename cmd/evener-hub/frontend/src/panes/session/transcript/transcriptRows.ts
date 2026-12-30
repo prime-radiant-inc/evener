@@ -15,6 +15,7 @@ import type {
   ItemModel,
   ProjectedEntry,
   ProjectedTurn,
+  TranscriptDisplayConfigV1,
   TranscriptMetadataVisibility,
   TranscriptProjection,
   TurnModel,
@@ -33,14 +34,23 @@ import {
   joinedReasoningParagraphs,
   steeringNotificationFragments,
 } from "@evener/appwire-client";
-import { renderSystemRunFor, type SystemRun, shouldGroup } from "./messages/systemGrouping";
+import { type SystemRun, shouldGroup, systemRunFor } from "./messages/systemGrouping";
 import { isCurrentThought } from "./messages/thoughtState";
 import { hasVisibleTurnMeta } from "./messages/turnMeta";
 import { sourceItemIdFor, stableEntryKey } from "./stableEntryKey";
-import { actionGroupFacts, foldTurnEntries, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
+import {
+  actionGroupFacts,
+  foldTurnEntries,
+  intentGroupId,
+  isSystemStep,
+  isToolStep,
+  type ToolRun,
+  toolRunMemberAliases,
+} from "./toolRuns";
+import { isHookFailure } from "./transcriptVisibility";
 import { asTurnError } from "./turnFailure";
 import "./tools";
-import { toolRendererFor } from "./toolRenderers";
+import { toolCallFailed, toolRendererFor } from "./toolRenderers";
 import { weakMemo } from "./tools/toolFields";
 
 type QuietWakeEntry = Extract<ProjectedEntry, { kind: "item" | "critical" | "thinking" }>;
@@ -175,7 +185,7 @@ function isQuietWakeSystemBoundary(item: ItemModel, turnStatus: string | undefin
   if (isErrorEvent(item) || attentionWarningNotice(item) !== null) return true;
   if (item.eventKind === APPROVAL_DECISION_EVENT_KIND) return true;
   if (item.eventKind !== undefined && QUIET_WAKE_BOUNDARY_EVENT_KINDS.has(item.eventKind)) return true;
-  if (item.eventKind === "hook_completed" && typeof item.exitCode === "number" && item.exitCode !== 0) return true;
+  if (isHookFailure(item)) return true;
   return hasItemFailure(item) || isActiveItem(item, turnStatus);
 }
 
@@ -405,8 +415,13 @@ function isActionStretchThought(entry: ProjectedEntry): boolean {
   return entry.kind !== "intent" && entry.item.type === "reasoning";
 }
 
-function isActionStretchEntry(entry: ProjectedEntry): boolean {
-  return entry.kind === "intent" || isActionStretchThought(entry);
+function isActionStretchEntry(entry: ProjectedEntry, tools: boolean): boolean {
+  return (
+    (tools && isToolStep(entry) && !toolCallFailed(entry.item)) ||
+    entry.kind === "intent" ||
+    isActionStretchThought(entry) ||
+    isSystemStep(entry)
+  );
 }
 
 /** A stretch member that renders nothing: an empty settled thought, or a call
@@ -430,6 +445,7 @@ function isIgnoredStretchEntry(entry: ProjectedEntry, turnItems: readonly ItemMo
  * renders nothing or a suppressed call neither joins nor breaks a stretch.
  */
 function intentSegments(
+  tools: boolean,
   projection: TranscriptProjection,
   displayedTurns: readonly TurnModel[],
   boundaryIndex: number,
@@ -470,25 +486,25 @@ function intentSegments(
   let cursor = 0;
   while (cursor < flat.length) {
     const first = flat[cursor];
-    if (first === undefined || !isActionStretchEntry(first.entry)) {
+    if (first === undefined || !isActionStretchEntry(first.entry, tools)) {
       cursor += 1;
       continue;
     }
     let end = cursor + 1;
     while (end < flat.length) {
       const next = flat[end];
-      if (next === undefined || !isActionStretchEntry(next.entry)) break;
+      if (next === undefined || !isActionStretchEntry(next.entry, tools)) break;
       end += 1;
     }
 
     let members: (typeof flat)[number][] = [];
-    let hasIntent = false;
+    let hasAction = false;
     const addSegment = () => {
       const run = members;
-      const runHasIntent = hasIntent;
+      const runHasAction = hasAction;
       members = [];
-      hasIntent = false;
-      if (!runHasIntent || run.length === 0) return;
+      hasAction = false;
+      if (!runHasAction || run.length === 0) return;
       const firstMember = run[0];
       if (firstMember === undefined) return;
       const entries: ProjectedEntry[] = [];
@@ -507,7 +523,7 @@ function intentSegments(
       if (firstAction === undefined) return;
       const lastMember = run.at(-1);
       const segment: IntentSegment = {
-        id: intentGroupId(firstAction.id),
+        id: intentGroupId(isToolStep(firstAction) ? stableEntryKey(firstAction) : firstAction.id),
         entries,
         turns,
         sourceTurnIndexes,
@@ -530,7 +546,7 @@ function intentSegments(
       const previous = flat[index - 1];
       if (index > cursor && previous !== undefined && shouldSplit(previous.turnIndex, current.turnIndex)) addSegment();
       if (!isIgnoredStretchEntry(current.entry, displayedFor(current).items)) {
-        if (current.entry.kind === "intent") hasIntent = true;
+        if (current.entry.kind === "intent" || isToolStep(current.entry)) hasAction = true;
         members.push(current);
       }
     }
@@ -560,7 +576,7 @@ function planTurn(
   segmentByEntry: ReadonlyMap<ProjectedEntry, IntentSegment>,
   spannedTurnIndexes: ReadonlySet<number>,
 ): TurnBlockPlan {
-  const laidOut = foldTurnEntries(turn);
+  const laidOut = foldTurnEntries(turn, segmentByEntry);
   const positions = toolCardPositions(laidOut);
   const content: TranscriptBodyRow[] = [];
   const entriesByItemId = new Map<string, ItemBearingEntry>();
@@ -583,7 +599,18 @@ function planTurn(
       });
       continue;
     }
-    const segment = segmentByEntry.get(laid);
+    // A system divider outside a longer run still uses the step disclosure.
+    const segment =
+      segmentByEntry.get(laid) ??
+      (isSystemStep(laid)
+        ? {
+            id: intentGroupId(laid.id),
+            entries: [laid],
+            turns: [displayed],
+            sourceTurnIndexes: [turnIndex],
+            sourceTurnIds: [turn.id],
+          }
+        : undefined);
     if (segment !== undefined) {
       if (segment.entries[0] === laid) {
         content.push({
@@ -605,7 +632,7 @@ function planTurn(
       // SystemNoticeItem groups over the turn it is handed, and TurnBlock hands
       // it `shownTurn` (visibleItems only), so a hidden notice can neither join
       // nor break a visible notice's run.
-      const run = renderSystemRunFor(displayed.items, laid.item.id, projection.metadata);
+      const run = systemRunFor(displayed.items, laid.item.id);
       if (run !== undefined && shouldGroup(run)) {
         if (!run.isFirst) continue;
         content.push(systemGroupRow(laid, run, displayed, turnIndex, entriesByItemId));
@@ -793,6 +820,7 @@ function sameMetadata(left: TranscriptMetadataVisibility, right: TranscriptMetad
 }
 
 function planTranscriptRows(
+  tools: boolean,
   projection: TranscriptProjection,
   showSeenDividerTurnId: string | undefined,
   previousBlocks?: readonly (TurnBlockPlan | undefined)[],
@@ -810,6 +838,7 @@ function planTranscriptRows(
   });
   const { plans: quietPlans, coalescedTurns } = planQuietCoalescing(projection.turns, quietBlocks, boundaryIndex);
   const { segmentByEntry, spannedTurnIndexes, segmentEnds } = intentSegments(
+    tools,
     projection,
     displayedTurns,
     boundaryIndex,
@@ -883,9 +912,17 @@ function planTranscriptRows(
 export function createTranscriptRowPlanner(): typeof transcriptRowsForProjection {
   let previousBlocks: readonly (TurnBlockPlan | undefined)[] | undefined;
   let previousMetadata: TranscriptMetadataVisibility | undefined;
-  return (projection, showSeenDividerTurnId) => {
+  let previousTools = false;
+  return (projection, showSeenDividerTurnId, config) => {
+    const tools = config?.content.kind === "preset" && config.content.level === "tools";
     const metadataMatches = previousMetadata !== undefined && sameMetadata(previousMetadata, projection.metadata);
-    const planned = planTranscriptRows(projection, showSeenDividerTurnId, metadataMatches ? previousBlocks : undefined);
+    const planned = planTranscriptRows(
+      tools,
+      projection,
+      showSeenDividerTurnId,
+      metadataMatches && previousTools === tools ? previousBlocks : undefined,
+    );
+    previousTools = tools;
     previousBlocks = planned.blocks;
     previousMetadata = projection.metadata;
     return planned.rows;
@@ -895,8 +932,10 @@ export function createTranscriptRowPlanner(): typeof transcriptRowsForProjection
 export function transcriptRowsForProjection(
   projection: TranscriptProjection,
   showSeenDividerTurnId?: string,
+  config?: TranscriptDisplayConfigV1,
 ): readonly TranscriptBodyRow[] {
-  return planTranscriptRows(projection, showSeenDividerTurnId).rows;
+  const tools = config?.content.kind === "preset" && config.content.level === "tools";
+  return planTranscriptRows(tools, projection, showSeenDividerTurnId).rows;
 }
 
 // ---- anchors, disclosure ids, and turn indexes -----------------------------
@@ -1090,8 +1129,7 @@ export function transcriptEligibleDisclosureIdsForRows(
         break;
       }
       case "toolRun": {
-        const first = row.run.entries[0];
-        if (first === undefined || !eligible.has(entryDisplayKey(first))) break;
+        if (!row.run.entries.some((entry) => eligible.has(entryDisplayKey(entry)))) break;
         push(row.run.id);
         for (const entry of row.run.entries) {
           if (eligible.has(entryDisplayKey(entry))) pushEntry(entry);
@@ -1121,7 +1159,7 @@ export function transcriptEligibleDisclosureIdsForRows(
 }
 
 /**
- * The ids Full's open baseline adds beyond the row inventory: the members of a
+ * Full also opens isolated steering disclosures and the members of a
  * quiet-yield group, whose disclosures sit inside a group that opts out of
  * every baseline. They belong to the open baseline only. Leaving Full
  * establishes the closed baseline over the inventory, and a thought whose own
@@ -1143,6 +1181,10 @@ export function transcriptFullBaselineDisclosureIdsForRows(
     }
   };
   for (const row of rows) {
+    // Isolated steering keeps its Intent disclosure when switching to Full.
+    if (row.kind === "intentGroup" && row.entries.length === 1 && row.entries.some(isSystemStep)) {
+      ids.push(row.id);
+    }
     if (row.kind !== "quietYieldGroup") continue;
     for (const entry of row.entries) {
       if (eligible.has(entryDisplayKey(entry))) pushEntry(entry);

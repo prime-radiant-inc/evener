@@ -3,7 +3,7 @@
 // its output away. These tests mount the actual rows and prove every counted
 // match lands with its words on screen - the invariant #6336 keeps.
 import { type ItemModel, makeTranscriptDisplayConfig, type TurnModel } from "@evener/appwire-client";
-import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { requestFindInSession } from "./findRequest";
 import {
@@ -74,7 +74,9 @@ test("a match inside a folded tool run opens the run and the call and lands on i
   const model = modelOf([turn(foldedRun("the needle line"))]);
   render(<FindRowHarness model={model} config={TOOLS} scope={SCOPE} cwd={model.cwd} />);
 
-  const run = () => screen.getByTestId("tool-run") as HTMLDetailsElement;
+  const run = () => screen.getByTestId("intent-group") as HTMLDetailsElement;
+  expect(run().open).toBe(true);
+  fireEvent.click(screen.getByText("3 steps"));
   expect(run().open).toBe(false);
 
   act(() => requestFindInSession(REF, { query: "needle" }));

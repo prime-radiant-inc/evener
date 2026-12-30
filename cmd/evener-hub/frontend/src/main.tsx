@@ -5,10 +5,7 @@ import { App } from "./App";
 import { captureInstallPrompt } from "./shell/installPrompt";
 import { installTouchPinchVeto } from "./shell/pinchVeto";
 
-// Before first paint: the app shell loads lazily behind a blank Suspense
-// fallback, and a pinch in that window would zoom a page this veto could no
-// longer undo. The veto lives for the page's lifetime, so its remover is
-// discarded.
+// Native WebView gesture handling must be ready before the shell mounts.
 installTouchPinchVeto(window);
 
 // The browser's install offer fires once, early, and never again for this

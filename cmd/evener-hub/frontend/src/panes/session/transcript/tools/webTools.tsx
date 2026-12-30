@@ -33,6 +33,7 @@ import type { ReactNode } from "react";
 import { ContextCard } from "../../../../widgets";
 import type { ToolRenderProps } from "../toolRenderers";
 import { registerToolRenderer } from "../toolRenderers";
+import styles from "./webtools.module.css";
 
 // Summaries and the result and size readers are @evener/appwire-client's
 // toolSummaries, which the phone reads too.
@@ -147,7 +148,7 @@ function WebSearchBody({ item }: ToolRenderProps) {
     .slice(0, 5)
     .map((line) => clip(line.trim(), RESULT_LINE_CLIP));
   return (
-    <ul>
+    <ul className={styles.results}>
       {lines.map((line, i) => (
         // lines is derived fresh each render from item.output, a completed
         // tool call's fixed, immutable result string - same slice every

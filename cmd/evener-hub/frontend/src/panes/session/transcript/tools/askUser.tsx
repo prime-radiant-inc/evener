@@ -26,7 +26,7 @@ import {
   askUserSummary,
   parseAskUserQuestions,
 } from "@evener/appwire-client";
-import { Card, InlineNotice } from "../../../../widgets";
+import { InlineNotice } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { AskOptionCopy } from "../../AskOptionCopy";
 import { AgentMarkdown } from "../messages/AgentMarkdown";
@@ -42,7 +42,6 @@ const CLASS = {
   option: requireClass(styles.option, "askuser.module.css", "option"),
 
   note: requireClass(styles.note, "askuser.module.css", "note"),
-  footer: requireClass(styles.footer, "askuser.module.css", "footer"),
 };
 
 // isMalformedArgumentsJSON is true only for a genuine JSON syntax error in
@@ -65,9 +64,8 @@ function isMalformedArgumentsJSON(argumentsJSON: string | undefined): boolean {
 
 function QuestionCard({ q }: { q: AskUserQuestion }) {
   return (
-    <Card variant="outlined" data-testid="ask-user-question">
-      <div className={CLASS.content}>
-        {/* Model-authored prose (question, why, if_unanswered) renders
+    <div className={CLASS.content} data-testid="ask-user-question">
+      {/* Model-authored prose (question, why, if_unanswered) renders
             through AgentMarkdown - the shared sanitized markdown pipeline
             plus the transcript's own reference resolution, the same
             treatment as the composer's interactive card
@@ -76,36 +74,35 @@ function QuestionCard({ q }: { q: AskUserQuestion }) {
             shared AskOptionCopy renders label and detail inside spans,
             whose phrasing-only content model cannot host the widget's
             block root. */}
-        <div className={CLASS.question} data-slot="question">
-          <AgentMarkdown source={q.question} />
+      <div className={CLASS.question} data-slot="question">
+        <AgentMarkdown source={q.question} />
+      </div>
+      <ul className={CLASS.options}>
+        {q.options.map((opt) => (
+          <li key={opt.label} className={CLASS.option} data-recommended={opt.recommended ? "true" : undefined}>
+            <AskOptionCopy label={opt.label} description={opt.description} recommended={opt.recommended} />
+          </li>
+        ))}
+      </ul>
+      {q.multiSelect && (
+        <div className={CLASS.note} data-note="multi-select">
+          Select multiple.
         </div>
-        <ul className={CLASS.options}>
-          {q.options.map((opt) => (
-            <li key={opt.label} className={CLASS.option} data-recommended={opt.recommended ? "true" : undefined}>
-              <AskOptionCopy label={opt.label} description={opt.description} recommended={opt.recommended} />
-            </li>
-          ))}
-        </ul>
-        {q.multiSelect && (
-          <div className={CLASS.note} data-note="multi-select">
-            Select multiple.
-          </div>
-        )}
-        {q.why && (
-          <div className={CLASS.note} data-note="why">
-            <AgentMarkdown source={q.why} />
-          </div>
-        )}
-        {q.ifUnanswered && (
-          <div className={CLASS.note} data-note="if-unanswered">
-            {/* The prefix rides inside the source: the widget's root is a
+      )}
+      {q.why && (
+        <div className={CLASS.note} data-note="why">
+          <AgentMarkdown source={q.why} />
+        </div>
+      )}
+      {q.ifUnanswered && (
+        <div className={CLASS.note} data-note="if-unanswered">
+          {/* The prefix rides inside the source: the widget's root is a
                 block element, so a plain sibling prefix would break onto
                 its own line. */}
-            <AgentMarkdown source={`If unanswered: ${q.ifUnanswered}`} />
-          </div>
-        )}
-      </div>
-    </Card>
+          <AgentMarkdown source={`If unanswered: ${q.ifUnanswered}`} />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -137,9 +134,6 @@ function AskUserBody({ item }: ToolRenderProps) {
         // biome-ignore lint/suspicious/noArrayIndexKey: derived fresh from a fixed, immutable source each render, see above
         <QuestionCard key={i} q={q} />
       ))}
-      <div className={CLASS.footer} data-testid="ask-user-answer-hint">
-        Answer in the composer (wave 5).
-      </div>
     </div>
   );
 }

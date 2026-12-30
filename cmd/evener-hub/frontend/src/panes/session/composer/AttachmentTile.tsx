@@ -23,10 +23,10 @@
 // fallback: only what fills the frame changes. Keep it that way: any future
 // state must vary what FILLS the tile, never what the tile or its controls ARE.
 
-import { fileExtensionLabel, formatBytes } from "@evener/appwire-client";
 import { type ReactNode, useEffect, useState } from "react";
 import { CloseIcon, IconButton, ImageThumbnail, MediaLightbox } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
+import { FileIdentity } from "../FileIdentity";
 import type { PendingAttachment } from "./attachments/useAttachments";
 import styles from "./composer.module.css";
 
@@ -42,13 +42,8 @@ const CLASS = {
   dimensionsOverlay: requireClass(styles.dimensionsOverlay, "composer.module.css", "dimensionsOverlay"),
   removeSlot: requireClass(styles.removeSlot, "composer.module.css", "removeSlot"),
   fileTileBody: requireClass(styles.fileTileBody, "composer.module.css", "fileTileBody"),
-  fileExt: requireClass(styles.fileExt, "composer.module.css", "fileExt"),
-  fileName: requireClass(styles.fileName, "composer.module.css", "fileName"),
-  fileSize: requireClass(styles.fileSize, "composer.module.css", "fileSize"),
   filePending: requireClass(styles.filePending, "composer.module.css", "filePending"),
 };
-
-const FILE_EXTENSION_MAX_LENGTH = 4;
 
 export function AttachmentTile({ item, onRemove }: AttachmentTileProps) {
   const [lightboxOpen, setLightboxOpen] = useState(false);
@@ -75,11 +70,7 @@ export function AttachmentTile({ item, onRemove }: AttachmentTileProps) {
   if (isFile) {
     placeholder = (
       <div className={CLASS.fileTileBody} data-testid="attachment-file">
-        <span className={CLASS.fileExt}>{fileExtensionLabel(item.name, FILE_EXTENSION_MAX_LENGTH) ?? "FILE"}</span>
-        <span className={CLASS.fileName} title={item.name}>
-          {item.name}
-        </span>
-        {item.size !== undefined && <span className={CLASS.fileSize}>{formatBytes(item.size)}</span>}
+        <FileIdentity name={item.name} size={item.size} draft />
         {item.pending && <span className={CLASS.filePending} aria-hidden="true" />}
       </div>
     );

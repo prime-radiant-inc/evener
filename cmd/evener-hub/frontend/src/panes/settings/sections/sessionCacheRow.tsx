@@ -100,7 +100,7 @@ export function resetSessionCacheRowStoreForTests(): void {
 export const SESSION_CACHE_LABEL = "Cached session content";
 
 export const SESSION_CACHE_HELP =
-  "Copies of this browser's session transcripts kept on disk, so reopening a session paints without a fetch. Clear removes them from this browser only.";
+  "This browser saves transcripts so sessions reopen faster. Clearing the cache removes only the local copies. Your sessions stay on the hub.";
 
 export function SessionCacheStatus() {
   const status = useSessionCacheRowStore((s) => s.status);
