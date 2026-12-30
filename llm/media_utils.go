@@ -347,6 +347,14 @@ func ToolResultImageEncodable(protocol string, data []byte, claimedMediaType str
 // protocol's wire request builder uses and falls back to the source length when
 // normalization fails.
 func ImageWireBytes(protocol string, data []byte, claimedMediaType string) int {
+	if protocol == registry.ProtocolOpenAIResponses {
+		// Responses validates pixels even for images it sends unchanged.
+		// Sizing needs only the header unless the wire converts the image.
+		header, err := checkDecodeBudget(data)
+		if err != nil || (header.gif.count <= 1 && ImageBlockMediaType(header.format) != "") {
+			return len(data)
+		}
+	}
 	normalized, _, err := normalizeImageForProtocol(protocol, data, claimedMediaType)
 	if err != nil {
 		return len(data)

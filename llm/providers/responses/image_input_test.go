@@ -156,6 +156,9 @@ func TestBuildBody_SupportedRasterKeepsItsMediaType(t *testing.T) {
 	if err != nil || !bytes.Equal(payload, png) {
 		t.Fatalf("png bytes changed (err=%v, got %d want %d)", err, len(payload), len(png))
 	}
+	if n := llm.ImageWireBytes(registry.ProtocolOpenAIResponses, png, "image/png"); n != len(payload) {
+		t.Fatalf("PNG estimate %d, wire bytes %d", n, len(payload))
+	}
 }
 
 // normalizeImageInput is the one rule both this builder and the Anthropic
@@ -163,9 +166,13 @@ func TestBuildBody_SupportedRasterKeepsItsMediaType(t *testing.T) {
 // through, and undecodable bytes are an error.
 func TestNormalizeImageInput(t *testing.T) {
 	t.Parallel()
-	data, mediaType, err := normalizeImageInput(bitmapFixture(t), "image/bmp")
+	bitmap := bitmapFixture(t)
+	data, mediaType, err := normalizeImageInput(bitmap, "image/bmp")
 	if err != nil {
 		t.Fatalf("normalizeImageInput(bmp): %v", err)
+	}
+	if n := llm.ImageWireBytes(registry.ProtocolOpenAIResponses, bitmap, "image/bmp"); n != len(data) {
+		t.Fatalf("BMP estimate %d, wire bytes %d", n, len(data))
 	}
 	if mediaType != "image/png" {
 		t.Fatalf("media type = %q, want image/png", mediaType)
