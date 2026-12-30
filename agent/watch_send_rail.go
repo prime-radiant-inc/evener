@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -206,7 +207,7 @@ func (jm *jobManager) recordWatchSendsAndKickErr(deliveries []watchSendDelivery)
 // once for all of it. recorded reports whether anything was persisted at all —
 // with tokens empty, that is what still owes the owner a kick.
 // The first error is returned after every send has been attempted.
-func (jm *jobManager) recordWatchSends(deliveries []watchSendDelivery) (tokens []jobNotification, recorded bool, err error) {
+func (jm *jobManager) recordWatchSends(deliveries []watchSendDelivery) (tokens []delivery.JobNotification, recorded bool, err error) {
 	if len(deliveries) == 0 {
 		return nil, false, nil
 	}
@@ -226,7 +227,7 @@ func (jm *jobManager) recordWatchSends(deliveries []watchSendDelivery) (tokens [
 		// is returned beside the token or kick below.
 		recorded = true
 		if state.Key.ResolvedSendTo == runtimeMessageAliasCaller {
-			tokens = append(tokens, watchSendTokenNotification("", state))
+			tokens = append(tokens, delivery.WatchSendTokenNotification("", state))
 		}
 	}
 	return tokens, recorded, err
@@ -289,8 +290,8 @@ func (jm *jobManager) deliverPendingWatchSend(cfg *watchConfig, state jobstore.W
 	}
 	if ensurePending {
 		if err := jm.appendWatchSendPendingState(cfg, state); err != nil {
-			jm.enqueueWatchNotifications([]jobNotification{
-				watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send pending state failed: "+limitWatchText(err.Error(), watchReadErrorMaxChars)),
+			jm.enqueueWatchNotifications([]delivery.JobNotification{
+				watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send pending state failed: "+delivery.LimitWatchText(err.Error(), watchReadErrorMaxChars)),
 			})
 			return false, err
 		}
@@ -314,14 +315,14 @@ func (jm *jobManager) dropWatchSendWithLineage(state jobstore.WatchSendState, cf
 		jm.delegateController.attentionCauses.forget(stableWatchAttentionID(state))
 	}
 	dropped := state
-	dropped.DiagnosticReason = limitWatchText(reason, watchReadErrorMaxChars)
+	dropped.DiagnosticReason = delivery.LimitWatchText(reason, watchReadErrorMaxChars)
 	if err := jm.appendWatchSendEvents([]jobstore.Event{{
 		Kind:      jobstore.EventWatchSendDropped,
 		TS:        jm.now(),
 		WatchSend: &dropped,
 	}}); err != nil {
-		jm.enqueueWatchNotifications([]jobNotification{
-			watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send dropped state failed: "+limitWatchText(err.Error(), watchReadErrorMaxChars)),
+		jm.enqueueWatchNotifications([]delivery.JobNotification{
+			watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send dropped state failed: "+delivery.LimitWatchText(err.Error(), watchReadErrorMaxChars)),
 		})
 		return err
 	}
@@ -329,7 +330,7 @@ func (jm *jobManager) dropWatchSendWithLineage(state jobstore.WatchSendState, cf
 	jm.releaseStableWatchReceipt(dropped.DeliveryID)
 	diagnostic := watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send failed: delivery_id="+state.DeliveryID+": "+dropped.DiagnosticReason)
 	diagnostic.Provenance = provenance.Clone(lineage)
-	jm.enqueueWatchNotifications([]jobNotification{diagnostic})
+	jm.enqueueWatchNotifications([]delivery.JobNotification{diagnostic})
 	return nil
 }
 
@@ -679,8 +680,8 @@ func (jm *jobManager) persistPendingWatchSend(state jobstore.WatchSendState, d w
 		group = append(group, eviction.terminal.events...)
 	}
 	if err := jm.appendWatchSendEvents(group); err != nil {
-		jm.enqueueWatchNotifications([]jobNotification{
-			watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send pending state failed: "+limitWatchText(err.Error(), watchReadErrorMaxChars)),
+		jm.enqueueWatchNotifications([]delivery.JobNotification{
+			watchSendDiagnosticNotification(state.Key.WatchID, state.Key.ResolvedWatchedIdentity, "watch send pending state failed: "+delivery.LimitWatchText(err.Error(), watchReadErrorMaxChars)),
 		})
 		return state, false, err
 	}
@@ -695,12 +696,12 @@ func (jm *jobManager) persistPendingWatchSend(state jobstore.WatchSendState, d w
 	completed, verr := jm.verifyStableWatchEnqueue(enqueueReceipt, record.persisted)
 	enqueueCompleted = completed
 	jm.commitWatchSendPendingRecord(record, d.allowAfterTerminalExpiry)
-	var evictionDiagnostics []jobNotification
+	var evictionDiagnostics []delivery.JobNotification
 	for _, eviction := range record.evictions {
 		evictionDiagnostics = append(evictionDiagnostics, eviction.diagnostic)
 	}
 	for _, diagnostic := range evictionDiagnostics {
-		jm.enqueueWatchNotifications([]jobNotification{diagnostic})
+		jm.enqueueWatchNotifications([]delivery.JobNotification{diagnostic})
 	}
 	return record.persisted, true, verr
 }
@@ -719,24 +720,24 @@ func (jm *jobManager) verifyStableWatchEnqueue(enqueueReceipt *delegateWatchRece
 	jm.observeWatchReceiptBoundary()
 	deliveryReceipt, err := enqueueReceipt.controller.CompleteWatchEnqueue(enqueueReceipt)
 	if err != nil {
-		jm.enqueueWatchNotifications([]jobNotification{
-			watchSendDiagnosticNotification(persisted.Key.WatchID, persisted.Key.ResolvedWatchedIdentity, "watch send stable enqueue failed: "+limitWatchText(err.Error(), watchReadErrorMaxChars)),
+		jm.enqueueWatchNotifications([]delivery.JobNotification{
+			watchSendDiagnosticNotification(persisted.Key.WatchID, persisted.Key.ResolvedWatchedIdentity, "watch send stable enqueue failed: "+delivery.LimitWatchText(err.Error(), watchReadErrorMaxChars)),
 		})
 		return false, err
 	}
 	jm.rememberStableWatchReceipt(deliveryReceipt)
 	folded, err := jm.store.LoadWatchSends()
 	if err != nil {
-		jm.enqueueWatchNotifications([]jobNotification{
-			watchSendDiagnosticNotification(persisted.Key.WatchID, persisted.Key.ResolvedWatchedIdentity, "watch send stable enqueue failed: "+limitWatchText(err.Error(), watchReadErrorMaxChars)),
+		jm.enqueueWatchNotifications([]delivery.JobNotification{
+			watchSendDiagnosticNotification(persisted.Key.WatchID, persisted.Key.ResolvedWatchedIdentity, "watch send stable enqueue failed: "+delivery.LimitWatchText(err.Error(), watchReadErrorMaxChars)),
 		})
 		return true, err
 	}
 	pending := folded.Pending[persisted.Key]
 	if pending == nil || pending.DeliveryID != persisted.DeliveryID || pending.UpdateSeq != persisted.UpdateSeq {
 		verr := errors.New("stable watch pending frame did not survive durable refold")
-		jm.enqueueWatchNotifications([]jobNotification{
-			watchSendDiagnosticNotification(persisted.Key.WatchID, persisted.Key.ResolvedWatchedIdentity, "watch send stable enqueue failed: "+limitWatchText(verr.Error(), watchReadErrorMaxChars)),
+		jm.enqueueWatchNotifications([]delivery.JobNotification{
+			watchSendDiagnosticNotification(persisted.Key.WatchID, persisted.Key.ResolvedWatchedIdentity, "watch send stable enqueue failed: "+delivery.LimitWatchText(verr.Error(), watchReadErrorMaxChars)),
 		})
 		return true, verr
 	}
@@ -799,7 +800,7 @@ type watchSendPendingRecord struct {
 
 type watchSendEviction struct {
 	terminal   watchSendTerminalSnapshot
-	diagnostic jobNotification
+	diagnostic delivery.JobNotification
 }
 
 func (jm *jobManager) planWatchSendPending(state jobstore.WatchSendState, d watchSendDelivery) watchSendPendingRecord {
@@ -1478,8 +1479,8 @@ func (s *Session) drainJobManagerWatchSends(ctx context.Context, jm *jobManager,
 	if !retrySettled {
 		return result, nil
 	}
-	for _, delivery := range jm.pendingWatchSendDeliveries() {
-		target := delivery.state.Key.ResolvedSendTo
+	for _, pending := range jm.pendingWatchSendDeliveries() {
+		target := pending.state.Key.ResolvedSendTo
 		if target == runtimeMessageAliasCaller {
 			// Caller sends render on the OWNING session's own rail. Tokens are
 			// enqueued at observation time; this re-token covers restored /
@@ -1493,11 +1494,11 @@ func (s *Session) drainJobManagerWatchSends(ctx context.Context, jm *jobManager,
 			// drive signal replaces it, so only the owning session enqueues its
 			// own caller token.
 			if jm.enqueue != nil && childSessionID == "" {
-				jm.enqueue(watchSendTokenNotification("", delivery.state))
+				jm.enqueue(delivery.WatchSendTokenNotification("", pending.state))
 			}
 			continue
 		}
-		delivered, err := jm.deliverPendingWatchSend(delivery.cfg, delivery.state, true)
+		delivered, err := jm.deliverPendingWatchSend(pending.cfg, pending.state, true)
 		result.observerHandoff = result.observerHandoff || delivered
 		if err != nil {
 			errs = append(errs, err)

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
@@ -66,7 +67,7 @@ func TestJobListRowIsLean(t *testing.T) {
 		t.Fatalf("job_list items = %#v, want one shell", result.Items)
 	}
 	item := result.Items[0]
-	if item.ID != record.JobID || item.Type != string(jobstore.JobShell) || item.TranscriptRef == nil || *item.TranscriptRef != shellTranscriptRef(record.JobID) || item.Resumable != nil {
+	if item.ID != record.JobID || item.Type != string(jobstore.JobShell) || item.TranscriptRef == nil || *item.TranscriptRef != jobstore.ShellTranscriptRef(record.JobID) || item.Resumable != nil {
 		t.Fatalf("lean shell row = %#v", item)
 	}
 	rendered := formatJobList(result, jobToolResultDefaultMaxChar)
@@ -78,7 +79,7 @@ func TestJobListRowIsLean(t *testing.T) {
 	if !strings.Contains(rendered, "lean shell") || !strings.Contains(rendered, "bytes") {
 		t.Fatalf("shell row lacks label or output size:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "transcript_ref "+shellTranscriptRef(record.JobID)) {
+	if !strings.Contains(rendered, "transcript_ref "+jobstore.ShellTranscriptRef(record.JobID)) {
 		t.Fatalf("shell row lacks transcript_ref:\n%s", rendered)
 	}
 }
@@ -132,7 +133,7 @@ func TestJobListEnumeratesActiveWatch(t *testing.T) {
 func TestJobListWatchReflectsDeliveries(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.jobManager.enqueue = func(jobNotification) {}
+	s.jobManager.enqueue = func(delivery.JobNotification) {}
 	installWatchBelowValidation(t, s.jobManager, watchArgs{Target: runtimeMessageAliasCaller, Events: []string{"communicate"}})
 	for range 3 {
 		onSessionEventKD(s.jobManager, events.EventCommunicate, nil)
@@ -327,7 +328,7 @@ func TestJobListRowRendersOrientationFieldsShell(t *testing.T) {
 	if !strings.Contains(shellLine, "quiet_for_ms") {
 		t.Errorf("shell row lacks quiet_for_ms: %q", shellLine)
 	}
-	if !strings.Contains(shellLine, "transcript_ref "+shellTranscriptRef(record.JobID)) {
+	if !strings.Contains(shellLine, "transcript_ref "+jobstore.ShellTranscriptRef(record.JobID)) {
 		t.Errorf("shell row lacks transcript_ref: %q", shellLine)
 	}
 }

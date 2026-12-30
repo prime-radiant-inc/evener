@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -1017,7 +1018,7 @@ func TestGoalProgressClassifier_WaitingAndConcurrentRetarget(t *testing.T) {
 		}
 
 		// Deliver job notification: goal resumes via kick.
-		sess.enqueueJobNotification(watchNotification("job_wait_classifier", "output_match: done"))
+		sess.enqueueJobNotification(delivery.WatchNotification("job_wait_classifier", "output_match: done"))
 		if _, err := sess.ProcessInputKind(tripwireCtx(t), "", nil, EntryNotification); err != nil {
 			t.Fatalf("ProcessInputKind notification: %v", err)
 		}
@@ -1895,7 +1896,7 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 		evalSteps := []func(llm.Request) llm.Response{
 			func(llm.Request) llm.Response {
 				// Another routine watch progress tick arrives while the classifier is in flight.
-				sess.enqueueJobNotification(watchNotification("bg-verbose-build", "progress: compiling 43/100"))
+				sess.enqueueJobNotification(delivery.WatchNotification("bg-verbose-build", "progress: compiling 43/100"))
 				return goalEvalResponse(goal.ProgressProgressing, "making edits while build runs", "", "")
 			},
 		}
@@ -1907,7 +1908,7 @@ func TestGoalProgressClassifier_InterruptibleAndRespectsQueuedFollowUp(t *testin
 			store.RecordContinuation(false, time.Now())
 		}
 		// A routine watch progress tick is already queued when the continuation starts.
-		sess.enqueueJobNotification(watchNotification("bg-verbose-build", "progress: compiling 42/100"))
+		sess.enqueueJobNotification(delivery.WatchNotification("bg-verbose-build", "progress: compiling 42/100"))
 
 		_, proceed, err := sess.evaluateDueGoalProgressAtContinuationStart(tripwireCtx(t), "continue", false)
 		if err != nil {

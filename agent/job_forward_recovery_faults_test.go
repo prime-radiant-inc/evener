@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -174,7 +175,7 @@ func TestForwardEventNotifiesOnlyForJobsTheSessionOwns(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	var notified []string
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n.JobID) }
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n.JobID) }
 	journalJobRecord(t, jm, "job-own", jm.sessionID, "", jobstore.StatusCompleted, "exit_zero", "gen-own")
 	journalJobRecord(t, jm, "job-descendant", "child-session", "delegate-job", jobstore.StatusCompleted, "exit_zero", "gen-desc")
 	pending := func(jobID, gen string) jobstore.Event {
@@ -214,7 +215,7 @@ func TestForwardEventNotifiesOnlyForJobsTheSessionOwns(t *testing.T) {
 func TestForwardEventReportsJournalFaultsAndRaisesNoNotice(t *testing.T) {
 	jm := newTestJM(t)
 	var notified int
-	jm.enqueue = func(jobNotification) { notified++ }
+	jm.enqueue = func(delivery.JobNotification) { notified++ }
 	if err := jm.store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -223,7 +224,7 @@ func TestForwardEventReportsJournalFaultsAndRaisesNoNotice(t *testing.T) {
 	}
 
 	racing := newTestJM(t)
-	racing.enqueue = func(jobNotification) { notified++ }
+	racing.enqueue = func(delivery.JobNotification) { notified++ }
 	forwardEventAfterAppend = func(got *jobManager) {
 		if got == racing {
 			_ = got.store.Close()

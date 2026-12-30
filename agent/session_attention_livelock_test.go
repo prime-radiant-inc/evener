@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -631,9 +632,9 @@ func TestStaleWatchTickDoesNotPhantomOpenTheParkedGate(t *testing.T) {
 
 	// A watch tick whose timer does not exist: queued raw, dropped by the
 	// deliverability filter.
-	s.enqueueJobNotification(jobNotification{
-		Kind:    jobNotificationKindWatch,
-		Status:  jobNotificationEventWatch,
+	s.enqueueJobNotification(delivery.JobNotification{
+		Kind:    delivery.JobNotificationKindWatch,
+		Status:  delivery.JobNotificationEventWatch,
 		WatchID: "ghost-timer",
 	})
 
@@ -685,9 +686,9 @@ func TestParkedRailRunsAJobCarryingWakeAndDeliversItsAttention(t *testing.T) {
 	// A watch frame with no timer identity is deliverable by construction:
 	// the deliverability filter only demands timer liveness for named ticks.
 	beforeEnqueue := notifies.Load()
-	s.enqueueJobNotificationAndNotify(jobNotification{
-		Kind:   jobNotificationKindWatch,
-		Status: jobNotificationEventWatch,
+	s.enqueueJobNotificationAndNotify(delivery.JobNotification{
+		Kind:   delivery.JobNotificationKindWatch,
+		Status: delivery.JobNotificationEventWatch,
 		JobID:  "live-watch",
 	})
 	if got := notifies.Load(); got != beforeEnqueue+1 {

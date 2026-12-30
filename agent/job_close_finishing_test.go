@@ -6,6 +6,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -15,7 +16,7 @@ import (
 func holdFinishingJob(t *testing.T, jm *jobManager) (release func()) {
 	t.Helper()
 	held := make(chan struct{})
-	jm.enqueue = func(jobNotification) { <-held }
+	jm.enqueue = func(delivery.JobNotification) { <-held }
 	rec, err := jm.createShell(createShellOpts{Command: "x"})
 	if err != nil {
 		t.Fatalf("createShell: %v", err)

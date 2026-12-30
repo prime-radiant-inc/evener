@@ -782,7 +782,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 			t.Fatal("expected missing read_file to fail")
 		}
 		sess.pendingJobNotifsMu.Lock()
-		beforeCount := len(sess.jobNotifs.queued)
+		beforeCount := len(pendingJobNotifications(&sess.jobNotifs))
 		sess.pendingJobNotifsMu.Unlock()
 		if beforeCount != 0 {
 			t.Fatalf("failed nested read_file unexpectedly triggered status=ok watch (%d notifications)", beforeCount)
@@ -800,7 +800,7 @@ func TestExecNestedTool_HookSemantics(t *testing.T) {
 		}
 
 		sess.pendingJobNotifsMu.Lock()
-		gotNotifs := append([]jobNotification(nil), sess.jobNotifs.queued...)
+		gotNotifs := pendingJobNotifications(&sess.jobNotifs)
 		sess.pendingJobNotifsMu.Unlock()
 		if len(gotNotifs) != 1 || !strings.Contains(gotNotifs[0].Note, "nested-read-ok") {
 			t.Fatalf("pendingJobNotifications after nested read_file = %+v, want 1 watch notification carrying nested-read-ok", gotNotifs)

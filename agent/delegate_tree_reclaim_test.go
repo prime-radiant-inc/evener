@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -1084,8 +1085,8 @@ func TestDelegateIdleRelease_PregateRefusalLeavesRuntimeWarm(t *testing.T) {
 	// Plant exactly the residue the first pre-gate refuses on: a queued job
 	// notification no turn has accepted yet.
 	runtime.pendingJobNotifsMu.Lock()
-	runtime.jobNotifs.queued = append(runtime.jobNotifs.queued, jobNotification{
-		Kind:   jobNotificationKindTerminal,
+	runtime.jobNotifs.Enqueue(delivery.JobNotification{
+		Kind:   delivery.JobNotificationKindTerminal,
 		JobID:  "job-residue-sentinel",
 		Status: "completed",
 	})
@@ -1110,7 +1111,7 @@ func TestDelegateIdleRelease_PregateRefusalLeavesRuntimeWarm(t *testing.T) {
 
 	// Once the residue settles, the same entrypoint releases the runtime.
 	runtime.pendingJobNotifsMu.Lock()
-	runtime.jobNotifs.queued = nil
+	runtime.jobNotifs.Drain()
 	runtime.pendingJobNotifsMu.Unlock()
 	if !runtime.releaseIdleRuntimeAfterFinalize() {
 		t.Fatal("release refused after residue settled")
@@ -1200,8 +1201,8 @@ func TestDelegateIdleRelease_RetriesAfterPregateRefusal(t *testing.T) {
 	// time has not moved, so no grace timer can fire behind the plant.
 	runtime := sub.sess
 	runtime.pendingJobNotifsMu.Lock()
-	runtime.jobNotifs.queued = append(runtime.jobNotifs.queued, jobNotification{
-		Kind:   jobNotificationKindTerminal,
+	runtime.jobNotifs.Enqueue(delivery.JobNotification{
+		Kind:   delivery.JobNotificationKindTerminal,
 		JobID:  "job-residue-sentinel",
 		Status: "completed",
 	})
@@ -1221,7 +1222,7 @@ func TestDelegateIdleRelease_RetriesAfterPregateRefusal(t *testing.T) {
 	// the grace fires the single outstanding retry, which releases the
 	// runtime.
 	runtime.pendingJobNotifsMu.Lock()
-	runtime.jobNotifs.queued = nil
+	runtime.jobNotifs.Drain()
 	runtime.pendingJobNotifsMu.Unlock()
 	fake.Advance(delegateIdleReleaseDelayDefault + time.Second)
 	testwait.Until(t, "re-armed retry to release the runtime after residue settled", func() bool {
@@ -1303,8 +1304,8 @@ func TestDelegateIdleRelease_RefusalsKeepSingleGraceTimer(t *testing.T) {
 	// fires into: each refusal re-arms through the same funnel, so the two
 	// retries must collapse onto the one outstanding grace timer.
 	runtime.pendingJobNotifsMu.Lock()
-	runtime.jobNotifs.queued = append(runtime.jobNotifs.queued, jobNotification{
-		Kind:   jobNotificationKindTerminal,
+	runtime.jobNotifs.Enqueue(delivery.JobNotification{
+		Kind:   delivery.JobNotificationKindTerminal,
 		JobID:  "job-residue-sentinel",
 		Status: "completed",
 	})
@@ -1321,7 +1322,7 @@ func TestDelegateIdleRelease_RefusalsKeepSingleGraceTimer(t *testing.T) {
 	// The residue settles; the one surviving timer — not any caller — must
 	// release the runtime exactly once, and the success re-arms nothing.
 	runtime.pendingJobNotifsMu.Lock()
-	runtime.jobNotifs.queued = nil
+	runtime.jobNotifs.Drain()
 	runtime.pendingJobNotifsMu.Unlock()
 	fake.Advance(delegateIdleReleaseDelayDefault + time.Second)
 	testwait.Until(t, "surviving grace timer to release the runtime after residue settled", func() bool {

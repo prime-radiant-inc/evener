@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 )
 
 // acceptTerminalCommunicate remembers a delivered reply in a one-shot run,
@@ -33,7 +34,7 @@ func (s *Session) acceptTerminalCommunicate() {
 // communicate.
 func (s *Session) discardTerminalWatchLeftovers() {
 	s.pendingJobNotifsMu.Lock()
-	droppedNotifs := s.jobNotifs.dropQueuedWatch()
+	droppedNotifs := s.jobNotifs.DropQueuedWatch()
 	dropped := make([]string, 0, len(droppedNotifs))
 	for _, n := range droppedNotifs {
 		dropped = append(dropped, describeWatchLeftover(n))
@@ -47,7 +48,7 @@ func (s *Session) discardTerminalWatchLeftovers() {
 		len(dropped), strings.Join(dropped, ", "))})
 }
 
-func describeWatchLeftover(n jobNotification) string {
+func describeWatchLeftover(n delivery.JobNotification) string {
 	subject := n.JobID
 	if n.WatchID != "" {
 		subject = "timer " + n.WatchID

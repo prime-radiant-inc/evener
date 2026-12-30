@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -1124,7 +1125,7 @@ func TestDelegateWatch_TerminalFrameIsDurableAsPendingSend(t *testing.T) {
 
 func TestDelegateWatch_RestartCancellationEmitsEndNotice(t *testing.T) {
 	stateDir := t.TempDir()
-	jm, err := newJobManagerNoSync(stateDir, "source-session", func(jobNotification) {})
+	jm, err := newJobManagerNoSync(stateDir, "source-session", func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("new source job manager: %v", err)
 	}
@@ -1145,7 +1146,7 @@ func TestDelegateWatch_RestartCancellationEmitsEndNotice(t *testing.T) {
 	if err := jm.closeStoreOnly(); err != nil {
 		t.Fatalf("close source job manager: %v", err)
 	}
-	restarted, err := newJobManagerNoSync(stateDir, "source-session", func(jobNotification) {})
+	restarted, err := newJobManagerNoSync(stateDir, "source-session", func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("restart source job manager: %v", err)
 	}
@@ -1308,7 +1309,7 @@ func requireDelegateWatchArgs(t *testing.T) watchArgs {
 
 func newStableWatchTestJobManager(t *testing.T) *jobManager {
 	t.Helper()
-	jm, err := newJobManager(t.TempDir(), "source-session", func(jobNotification) {})
+	jm, err := newJobManager(t.TempDir(), "source-session", func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -1354,11 +1355,11 @@ func newStableWatchRuntimeBase(t *testing.T, rootFS afero.Fs) *stableWatchRuntim
 	seedDelegateControllerRunning(t, controller, "dlg_source", "")
 	rootID := "root-session"
 	sourceID := "child-dlg_source"
-	rootJM, err := newJobManager(controller.stateDir, rootID, func(jobNotification) {})
+	rootJM, err := newJobManager(controller.stateDir, rootID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("new root job manager: %v", err)
 	}
-	sourceJM, err := newJobManager(controller.stateDir, sourceID, func(jobNotification) {})
+	sourceJM, err := newJobManager(controller.stateDir, sourceID, func(delivery.JobNotification) {})
 	if err != nil {
 		_ = rootJM.closeStoreOnly()
 		t.Fatalf("new source job manager: %v", err)

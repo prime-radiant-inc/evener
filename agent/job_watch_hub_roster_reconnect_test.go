@@ -24,10 +24,10 @@ func TestHubRosterWatchRebindDiscoversWorkingWorker(t *testing.T) {
 	if len(initial) != 1 {
 		t.Fatalf("initial delivered=%d, want one", len(initial))
 	}
-	if entries := rosterFrameEntries(t, initial[0].notification.watchSendFrame); len(entries) != 1 || !equalRosterEvent(entries[0], a) {
+	if entries := rosterFrameEntries(t, initial[0].Notification.WatchSendFrame); len(entries) != 1 || !equalRosterEvent(entries[0], a) {
 		t.Fatalf("first snapshot changed broker event kind: %+v", entries)
 	}
-	if err := jm.settleWatchSendDelivered(initial[0].watchCfg, initial[0].watchState); err != nil {
+	if err := jm.settleWatchSendDelivered(initial[0].Watch.cfg, initial[0].Watch.state); err != nil {
 		t.Fatal(err)
 	}
 	jm.resetHubRosterRevision(result.WatchID)
@@ -38,7 +38,7 @@ func TestHubRosterWatchRebindDiscoversWorkingWorker(t *testing.T) {
 	if len(delivered) != 1 {
 		t.Fatalf("rebind delivered=%d, want one delta", len(delivered))
 	}
-	frame := delivered[0].notification.watchSendFrame
+	frame := delivered[0].Notification.WatchSendFrame
 	entries := rosterFrameEntries(t, frame)
 	if len(entries) != 1 || entries[0].Ref != b.Ref || entries[0].Level != "working" || entries[0].Kind != "new" {
 		t.Errorf("rebind entries=%+v, want only B as new", entries)

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -120,8 +121,8 @@ func TestTerminalCatchupRejectsForwardedNestedTarget(t *testing.T) {
 		t.Fatalf("terminalWatchTargetStatus(nested-owned terminal) = terminal:%v err:%v, want terminal:false", terminal, err)
 	}
 
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 	res, err := jm.configureWatch(watchArgs{Target: "job_nested", OutputMatch: "ready"})
 	if err == nil {
 		t.Fatalf("nested-owned terminal output_match must error, got result %+v", res)
@@ -771,7 +772,7 @@ func TestJobManagerCloseDurablyClearsActiveWatches(t *testing.T) {
 func TestClearWatchOnTerminalTargetIsIdempotent(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.enqueue = func(jobNotification) {}
+	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	watchRes, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"})
 	if err != nil {
@@ -802,7 +803,7 @@ func TestClearWatchOnTerminalTargetIsIdempotent(t *testing.T) {
 func TestWatchHistoryRecordsReplacement(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.enqueue = func(jobNotification) {}
+	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "sleep 30"})
 	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
 
@@ -848,7 +849,7 @@ func TestWatchHistoryRecordsReplacement(t *testing.T) {
 func TestWatchIdempotentReconfigureWithDetachedPendingDoesNotRegisterNewWatch(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.enqueue = func(jobNotification) {}
+	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "sleep 30"})
 	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
 
@@ -920,7 +921,7 @@ func TestWatchIdempotentReconfigureWithDetachedPendingDoesNotRegisterNewWatch(t 
 func TestWatchHistoryRecordsTerminalAutoRemoval(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.enqueue = func(jobNotification) {}
+	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	res, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"})
 	if err != nil {
@@ -949,7 +950,7 @@ func TestWatchHistoryRecordsTerminalAutoRemoval(t *testing.T) {
 func TestTerminalWatchAutoRemovalAppendFailureKeepsWatchReachable(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.enqueue = func(jobNotification) {}
+	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	res, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"})
 	if err != nil {
@@ -1018,7 +1019,7 @@ func TestTerminalWatchAutoRemovalAppendFailureKeepsWatchReachable(t *testing.T) 
 func TestKeptSyncTerminalWatchAppendFailureKeepsRetryState(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.enqueue = func(jobNotification) {}
+	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatalf("install: %v", err)
@@ -1093,8 +1094,8 @@ func TestKeptSyncTerminalWatchAppendFailureKeepsRetryState(t *testing.T) {
 func TestKeptSyncRetryDoesNotArmOwnerNotification(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatalf("install: %v", err)
@@ -1155,8 +1156,8 @@ func TestKeptSyncRetryDoesNotArmOwnerNotification(t *testing.T) {
 func TestKeptSyncTerminalWatchAppendFailureDefersNotification(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatalf("install: %v", err)
@@ -1206,7 +1207,7 @@ func TestKeptSyncTerminalWatchAppendFailureDefersNotification(t *testing.T) {
 func TestWatchHistoryRecordsClear(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.enqueue = func(jobNotification) {}
+	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "sleep 30"})
 	t.Cleanup(func() { finishRunningTestJob(t, jm, rec.JobID) })
 	res, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"})
@@ -1225,7 +1226,7 @@ func TestWatchHistoryRecordsClear(t *testing.T) {
 func TestWatchHistoryCountsTerminalFlushDeliveries(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.enqueue = func(jobNotification) {}
+	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
 		t.Fatalf("install: %v", err)

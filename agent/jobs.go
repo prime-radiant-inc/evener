@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/runetrim"
@@ -162,7 +163,7 @@ type jobManager struct {
 	forward          func(jobstore.Event) error
 	parentJobID      string
 	parentDelegateID string
-	enqueue          func(jobNotification)
+	enqueue          func(delivery.JobNotification)
 	// consume removes the owner's in-memory wake after the corresponding
 	// terminal status result is durable in the session transcript.
 	consume func(jobID string)
@@ -410,7 +411,7 @@ func (jm *jobManager) currentCausalProvenance() *provenance.Causal {
 // (longRunningJobNextDue: 55m, then +55m, resetting on new output) in addition
 // to their terminal completion notification, so an unwatched background shell
 // is guaranteed to wake the session until its silent stretch exhausts
-// longRunningJobMaxRemindersPerStretch. Once those automatic reminders stop
+// delivery.LongRunningJobMaxRemindersPerStretch. Once those automatic reminders stop
 // for a silent stretch, only a target in transition or a progress watch that
 // can still deliver a tick sustains the hold. Progress watches coalesce ticks
 // that carry no new output (decideProgressTick), so after automatic silence
@@ -481,7 +482,7 @@ func (jm *jobManager) runningBackgroundShells() []backgroundShellInfo {
 // background (or promoted) shells carry automatic silence reminders and owner
 // completion notifications; a non-background kept-sync shell retrying
 // persistence does neither. Once a silent stretch exhausts
-// longRunningJobMaxRemindersPerStretch, longRunningJobNextDue returns false
+// delivery.LongRunningJobMaxRemindersPerStretch, longRunningJobNextDue returns false
 // until new output resets silentRemindersSent or the shell enters a terminal
 // transition. Caller must hold jm.mu.
 func runningShellGuaranteesFutureWakeLocked(run *runningJob) bool {
@@ -491,7 +492,7 @@ func runningShellGuaranteesFutureWakeLocked(run *runningJob) bool {
 	if run.isTransitioningLocked() {
 		return true
 	}
-	if run.goalHoldRemindersSent >= longRunningJobMaxRemindersPerStretch {
+	if run.goalHoldRemindersSent >= delivery.LongRunningJobMaxRemindersPerStretch {
 		return false
 	}
 	_, ok := longRunningJobNextDue(run)
@@ -638,7 +639,7 @@ func (jm *jobManager) stampLastActivityLocked(jobID string) {
 		// silence exhaustion leaves goalHoldRemindersSent intact so a
 		// continuously printing shell still releases the hold after its two
 		// bounded check-ins.
-		if run.silentRemindersSent >= longRunningJobMaxRemindersPerStretch {
+		if run.silentRemindersSent >= delivery.LongRunningJobMaxRemindersPerStretch {
 			run.goalHoldRemindersSent = 0
 			run.lastGoalHoldReminderAt = time.Time{}
 		}
@@ -704,103 +705,6 @@ type jobRuntimeHandle struct {
 	shell     *delegateShellReceipt
 }
 
-type jobNotificationKind uint8
-
-const (
-	jobNotificationKindTerminal jobNotificationKind = iota
-	jobNotificationKindWatch
-)
-
-// jobNotification is the in-memory wake record for a durable job notification.
-type jobNotification struct {
-	// Kind distinguishes terminal wakes from watch deliveries. Status remains
-	// payload: a job.notification watch carries the completed job's status.
-	Kind                                                       jobNotificationKind
-	JobID, JobType, Status, Reason, Description, TranscriptRef string
-	// Intent is the caller's stated rationale for the run (the shell tool
-	// call's `intent` argument), projected from the job record. The web card
-	// renders it on the head line beside the title.
-	Intent string
-	// TerminalGen is the exact durable terminal generation this terminal
-	// notification represents.
-	TerminalGen      string
-	ExhaustionBudget string
-	ExhaustionLimit  int
-	Resumable        *bool
-	OutputBytes      int64
-	ExitCode         *int
-	// Provenance is the causal origin carried with this notification: the
-	// triggering watch's lineage so the notification turn it drives stamps the
-	// same origin and a same-watch retrigger is suppressed.
-	Provenance *provenance.Causal
-	// WatchSend marks this entry as a watch-send wake token: render-by-key
-	// against the owning jobManager's CURRENT pending state at accept time
-	// (spec §4.3). The frame text is deliberately NOT carried here.
-	WatchSend *watchSendToken
-	// Watch fields (in-memory only). WatchID identifies the firing timer so
-	// the session can fold repeated ticks; Fires is how many folded into this
-	// entry; IntervalSeconds and Terminal carry what the timer block needs.
-	// Note is the watch's own prose payload and rides every fire, timer or not.
-	// Only the timer fire path stamps WatchID, and the session drops a
-	// non-terminal entry whose watch key no longer resolves (an orphaned tick).
-	WatchID string
-	Fires   int
-	// DeliveryOrdinal is this watch's own model-facing delivery count at the
-	// instant this fire was built, and it is the identity of THIS fire: the
-	// next fire of the same watch carries a larger one. It exists because a
-	// repeating timer delivers the same watch, job and reason again and again,
-	// so those three cannot name a delivery -- while a durable attention row
-	// is keyed by delivery (LIFE-01, #2340). Zero means the notice carries no
-	// per-fire ordinal: a diagnostic, a send token, a non-watch notice.
-	DeliveryOrdinal int
-	Note            string
-	IntervalSeconds int
-	Terminal        bool
-	// OriginWatchID is the watch that produced this notification, carried for
-	// display only (rendered as the watch_id frame attribute so a reader can
-	// identify which watch to inspect or clear). It is NEVER consulted by
-	// delivery gating: unlike WatchID above — which the session's orphan-tick
-	// drop reads, and which only the timer path may stamp because only a
-	// timer's key slot reconstructs from its id — stamping a timer-identity
-	// field on a condition fire or teardown would swallow that notice as an
-	// orphaned tick once its watch detaches. Job-targeted fires, teardown
-	// notices, and send-rail diagnostics stamp this; timer fires keep WatchID.
-	OriginWatchID string
-	// backstopFires, when set, is how many times the originating watch has
-	// delivered within watchBackstopWindow; the rendered notification then
-	// carries the hourly backstop notice (watchBackstopNotice).
-	backstopFires int
-	// ownMessageHops, when set, is how many of the receiving session's own
-	// messages this fire's event descends from; the rendered notification then
-	// says the event was caused by the receiver's own message
-	// (ownMessageNotice).
-	ownMessageHops int
-	// finalSilenceReminderJobs names the shell job IDs in a long_running_jobs
-	// reminder that just reached longRunningJobMaxRemindersPerStretch for their
-	// current silent stretch; Session.formatJobNotificationReminder appends a
-	// system notification for them.
-	finalSilenceReminderJobs []string
-	// longRunningReminder carries the structured job snapshot for a
-	// long_running_jobs reminder so replacing an undelivered entry in
-	// jobNotifs.queued can preserve still-silent jobs without locking jm.mu.
-	longRunningReminder *longRunningReminderState
-	// receiverSessionID/receiverNotify route no-send watch notifications for
-	// concrete descendant watches back to the ancestor session that installed
-	// them. They are in-memory only; active watches are not restored without a
-	// live installer. receiverHoldWake is the matching in-memory receiver rail
-	// hold; it is nil for restored or otherwise non-live callbacks.
-	receiverSessionID string
-	receiverNotify    func(jobNotification)
-	receiverHoldWake  func() func()
-	// watchSendFrame is the rendered frame, populated only between filter and
-	// format inside one accept pass (never persisted, never enqueued).
-	watchSendFrame string
-}
-
-func (n jobNotification) isWatch() bool {
-	return n.Kind == jobNotificationKindWatch
-}
-
 type listFilter struct {
 	Status        jobstore.Status
 	Statuses      []jobstore.Status
@@ -831,20 +735,20 @@ func (jm *jobManager) nameLocks(tracer *lockTracer) {
 	jm.watchNotifyMu.name("jobManager.watchNotifyMu", tracer)
 }
 
-func newJobManager(stateDir, sessionID string, enqueue func(jobNotification)) (*jobManager, error) {
+func newJobManager(stateDir, sessionID string, enqueue func(delivery.JobNotification)) (*jobManager, error) {
 	return newJobManagerWithStoreOpen(stateDir, sessionID, enqueue, jobstore.Open, jobstore.CreateOutput)
 }
 
-func newJobManagerNoSync(stateDir, sessionID string, enqueue func(jobNotification)) (*jobManager, error) {
+func newJobManagerNoSync(stateDir, sessionID string, enqueue func(delivery.JobNotification)) (*jobManager, error) {
 	return newJobManagerWithStoreOpen(stateDir, sessionID, enqueue, jobstore.OpenNoSync, jobstore.CreateOutputNoSync)
 }
 
-func newJobManagerWithStoreOpen(stateDir, sessionID string, enqueue func(jobNotification), openStore jobStoreOpener, createOutput outputStoreOpener) (*jobManager, error) {
+func newJobManagerWithStoreOpen(stateDir, sessionID string, enqueue func(delivery.JobNotification), openStore jobStoreOpener, createOutput outputStoreOpener) (*jobManager, error) {
 	return newJobManagerWithRestore(stateDir, sessionID, enqueue, openStore, createOutput,
 		(*jobManager).restoreWatchSendPending, (*jobManager).clearUnrestoredActiveWatches)
 }
 
-func newJobManagerWithRestore(stateDir, sessionID string, enqueue func(jobNotification), openStore jobStoreOpener, createOutput outputStoreOpener, restorePending, clearWatches func(*jobManager) error) (*jobManager, error) {
+func newJobManagerWithRestore(stateDir, sessionID string, enqueue func(delivery.JobNotification), openStore jobStoreOpener, createOutput outputStoreOpener, restorePending, clearWatches func(*jobManager) error) (*jobManager, error) {
 	dir := jobsDir(stateDir, sessionID)
 	if err := fsatomic.MkdirAll(filepath.Join(dir, "jobs"), 0o755); err != nil {
 		return nil, err
@@ -1153,8 +1057,8 @@ func (jm *jobManager) abandonRunningJobs() {
 	if err != nil {
 		jm.removeWatchSendTerminalSnapshots(applied)
 		jm.rollbackWatchConfigSnapshotsRejecting(targets)
-		jm.enqueueWatchNotifications([]jobNotification{
-			watchNotification("", "watch send prune cleanup failed: "+limitWatchText(err.Error(), watchReadErrorMaxChars)),
+		jm.enqueueWatchNotifications([]delivery.JobNotification{
+			delivery.WatchNotification("", "watch send prune cleanup failed: "+delivery.LimitWatchText(err.Error(), watchReadErrorMaxChars)),
 		})
 	} else {
 		jm.detachWatchConfigSnapshots(targets)
@@ -1348,7 +1252,7 @@ func (jm *jobManager) emitJobStarted(e jobstore.Event, run *runningJob) {
 		ParentDelegateID: parentDelegateID,
 		Task:             task,
 		Intent:           intent,
-		TranscriptRef:    shellTranscriptRef(e.JobID),
+		TranscriptRef:    jobstore.ShellTranscriptRef(e.JobID),
 		OriginTurnID:     originTurnID,
 		OriginToolCallID: originToolCallID,
 		OriginItemID:     originItemID,
@@ -1395,7 +1299,7 @@ func (jm *jobManager) emitJobFinished(e jobstore.Event, run *runningJob) {
 		ExhaustionLimit:  e.ExhaustionLimit,
 		ExitCode:         e.ExitCode,
 		OutputBytes:      e.OutputBytes,
-		TranscriptRef:    shellTranscriptRef(e.JobID),
+		TranscriptRef:    jobstore.ShellTranscriptRef(e.JobID),
 		Background:       background,
 		Command:          command,
 		ParentDelegateID: parentDelegateID,
@@ -1641,7 +1545,7 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 			// The reconcile event's terminal facts are fresher than the
 			// loaded record's; every other field projects from the record
 			// through the shared constructor.
-			notification := jobNotificationFromRecord(rec)
+			notification := delivery.FromRecord(rec)
 			notification.TerminalGen = finished.TerminalGen
 			notification.Status = string(finished.Status)
 			notification.Reason = finished.Reason
@@ -2139,7 +2043,7 @@ func (jm *jobManager) noteNoticeEmission(delta int) {
 // event that has several things to say costs the model one turn, not one turn
 // per thing. Without a session-wired hold it degrades to a wake per notice,
 // which is the old behavior and still correct — just noisier.
-func (jm *jobManager) enqueueNotifications(notifs []jobNotification) bool {
+func (jm *jobManager) enqueueNotifications(notifs []delivery.JobNotification) bool {
 	if len(notifs) == 0 || jm.enqueue == nil {
 		return false
 	}
@@ -2164,7 +2068,7 @@ func (jm *jobManager) armFinalizedJob(run *runningJob, terminal *terminalJob) er
 		return nil
 	}
 	pendingAppended := terminal.notificationPendingAppended
-	var watchNotifications []jobNotification
+	var watchNotifications []delivery.JobNotification
 	var watchDeliveries []watchSendDelivery
 	var watchRegistryEvents []jobstore.Event
 	var expiredWatches []expiredJobWatch
@@ -2179,7 +2083,7 @@ func (jm *jobManager) armFinalizedJob(run *runningJob, terminal *terminalJob) er
 	// same notification turn instead of being interrupted twice about the same
 	// completion. Only the wake is coalesced — every durable record below is
 	// written exactly where and when it was before.
-	var ownNotices []jobNotification
+	var ownNotices []delivery.JobNotification
 	var watchSendRecorded bool
 	flushNotices := func() {
 		if queued := jm.enqueueNotifications(ownNotices); watchSendRecorded && !queued {
@@ -2197,7 +2101,7 @@ func (jm *jobManager) armFinalizedJob(run *runningJob, terminal *terminalJob) er
 		watchNotifications, watchDeliveries = jm.completeExpiredJobWatchesLocked(run.rec.JobID, expiredWatches, watchRootProvenance)
 		jm.mu.Unlock()
 		ownNotices = jm.routeWatchNotifications(watchNotifications)
-		var tokens []jobNotification
+		var tokens []delivery.JobNotification
 		tokens, watchSendRecorded, _ = jm.recordWatchSends(watchDeliveries)
 		ownNotices = append(ownNotices, tokens...)
 	} else {
@@ -2264,7 +2168,7 @@ func (jm *jobManager) armFinalizedJob(run *runningJob, terminal *terminalJob) er
 		// The terminal struct's facts are fresher than the start-time
 		// record; every other field projects from the record through the
 		// shared constructor.
-		ownNotice := jobNotificationFromRecord(run.rec)
+		ownNotice := delivery.FromRecord(run.rec)
 		ownNotice.TerminalGen = terminal.generation
 		ownNotice.Status = string(terminal.status)
 		ownNotice.Reason = terminal.reason
@@ -2300,8 +2204,8 @@ func (jm *jobManager) persistStableShellAttention(jobID string) (string, *Sessio
 		return "", owner, errors.New("stable shell attention source is incomplete")
 	}
 	attentionID := stableShellAttentionID(record.JobID, record.TerminalGen)
-	notification := jobNotificationFromRecord(record)
-	content := owner.formatJobNotificationReminder([]deliverableJobNotification{{notification: notification, terminalGen: record.TerminalGen}})
+	notification := delivery.FromRecord(record)
+	content := owner.formatJobNotificationReminder([]deliverableJobNotification{{Notification: notification, TerminalGen: record.TerminalGen}})
 	if _, err := owner.appendDelegateNotificationDurably(attentionID, content); err != nil {
 		return "", owner, err
 	}
@@ -2410,7 +2314,7 @@ func (jm *jobManager) armPendingTerminalNotifications() error {
 			continue
 		}
 		if jm.enqueue != nil {
-			jm.enqueue(jobNotificationFromRecord(rec))
+			jm.enqueue(delivery.FromRecord(rec))
 		}
 	}
 	return nil

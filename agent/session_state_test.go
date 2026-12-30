@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -235,7 +236,7 @@ func TestAutonomyInFlightCountsQueuedInputAndPendingNotifications(t *testing.T) 
 		t.Fatal("an idle session with nothing pending reported work in flight")
 	}
 	notified := &Session{state: SessionIdle}
-	notified.enqueueJobNotification(jobNotification{JobID: "pending"})
+	notified.enqueueJobNotification(delivery.JobNotification{JobID: "pending"})
 	if !notified.autonomyInFlight() {
 		t.Fatal("a pending notification was not reported as work in flight")
 	}

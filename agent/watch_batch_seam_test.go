@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -359,7 +360,7 @@ func TestStableWatchFireWakesOwnerWhenReadingTheJournalBackFails(t *testing.T) {
 		}
 	}
 	var diagnostics, kicks int
-	jm.enqueue = func(jobNotification) { diagnostics++ }
+	jm.enqueue = func(delivery.JobNotification) { diagnostics++ }
 	jm.wake = func() { kicks++ }
 	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "hello"})
 	if err := os.Rename(aside, journal); err != nil {

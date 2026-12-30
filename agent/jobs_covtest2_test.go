@@ -11,6 +11,7 @@ import (
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -21,8 +22,8 @@ import (
 func TestCovFinalizeKeptSync(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notifications []jobNotification
-	jm.enqueue = func(n jobNotification) { notifications = append(notifications, n) }
+	var notifications []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
 	rec, err := jm.createShell(createShellOpts{Command: "x"})
 	if err != nil {
 		t.Fatalf("createShell: %v", err)
@@ -298,8 +299,8 @@ func TestCovArmPendingTerminalNotifications(t *testing.T) {
 	t.Parallel()
 	t.Run("not armed persists pending before enqueue", func(t *testing.T) {
 		jm := newTestJM(t)
-		var notifications []jobNotification
-		jm.enqueue = func(n jobNotification) { notifications = append(notifications, n) }
+		var notifications []delivery.JobNotification
+		jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
 
 		startedAt := jm.now()
 		jobID := "job_" + jm.sessionID + "_notarmed"
@@ -352,8 +353,8 @@ func TestCovArmPendingTerminalNotifications(t *testing.T) {
 
 	t.Run("already pending re-enqueues without duplicate transition", func(t *testing.T) {
 		jm := newTestJM(t)
-		var notifications []jobNotification
-		jm.enqueue = func(n jobNotification) { notifications = append(notifications, n) }
+		var notifications []delivery.JobNotification
+		jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
 		startedAt := jm.now()
 		jobID := "job_" + jm.sessionID + "_pending"
 		if err := jm.appendEvent(jobstore.Event{Kind: jobstore.EventJobStarted, TS: startedAt, JobID: jobID, Type: jobstore.JobShell, OwnerSessionID: jm.sessionID, StartedAt: &startedAt}); err != nil {
@@ -530,24 +531,24 @@ func TestCovEnqueueNotifications(t *testing.T) {
 	// nil enqueue — returns false.
 	origEnqueue := jm.enqueue
 	jm.enqueue = nil
-	if jm.enqueueNotifications([]jobNotification{{JobID: "j1"}}) {
+	if jm.enqueueNotifications([]delivery.JobNotification{{JobID: "j1"}}) {
 		t.Fatal("nil enqueue should return false")
 	}
 	jm.enqueue = origEnqueue
 
 	// Empty notifs — returns false.
-	var notifs []jobNotification
+	var notifs []delivery.JobNotification
 	if jm.enqueueNotifications(notifs) {
 		t.Fatal("empty notifs should return false")
 	}
 
 	// Non-empty with enqueue — returns true and enqueues each.
-	var queued []jobNotification
-	jm.enqueue = func(n jobNotification) { queued = append(queued, n) }
-	if !jm.enqueueNotifications([]jobNotification{{JobID: "j1"}, {JobID: "j2"}}) {
+	var queued []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { queued = append(queued, n) }
+	if !jm.enqueueNotifications([]delivery.JobNotification{{JobID: "j1"}, {JobID: "j2"}}) {
 		t.Fatal("non-empty notifs should return true")
 	}
-	if want := []jobNotification{{JobID: "j1"}, {JobID: "j2"}}; !reflect.DeepEqual(queued, want) {
+	if want := []delivery.JobNotification{{JobID: "j1"}, {JobID: "j2"}}; !reflect.DeepEqual(queued, want) {
 		t.Fatalf("queued notifications = %+v, want %+v", queued, want)
 	}
 
@@ -559,13 +560,13 @@ func TestCovEnqueueNotifications(t *testing.T) {
 		return func() { releaseCalled = true }
 	}
 	queued = nil
-	if !jm.enqueueNotifications([]jobNotification{{JobID: "j3"}, {JobID: "j4"}}) {
+	if !jm.enqueueNotifications([]delivery.JobNotification{{JobID: "j3"}, {JobID: "j4"}}) {
 		t.Fatal("held enqueue should return true")
 	}
 	if !holdCalled || !releaseCalled {
 		t.Fatalf("hold/release calls = (%v, %v), want (true, true)", holdCalled, releaseCalled)
 	}
-	if want := []jobNotification{{JobID: "j3"}, {JobID: "j4"}}; !reflect.DeepEqual(queued, want) {
+	if want := []delivery.JobNotification{{JobID: "j3"}, {JobID: "j4"}}; !reflect.DeepEqual(queued, want) {
 		t.Fatalf("held queued notifications = %+v, want %+v", queued, want)
 	}
 }

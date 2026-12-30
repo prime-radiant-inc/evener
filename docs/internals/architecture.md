@@ -375,7 +375,7 @@ appenders and exactly one drainer:
   [session inbox](../../agent/internal/admission/inbox.go) under `mu`. The loop calls `drainSteering`
   at round boundaries.
 - **Job notifications.** The `jobManager` calls `enqueueJobNotificationAndNotify`.
-  Under `pendingJobNotifsMu`, the [job inbox](../../agent/job_notification_inbox.go)
+  Under `pendingJobNotifsMu`, the [job inbox](../../agent/internal/delivery/inbox.go)
   coalesces watch ticks and tracks retries. The [session loop](../../agent/session_notifications.go)
   drains the inbox and normally records a completion as delivered when the model
   client sends a request carrying its reminder. [Session](../../agent/session.go)

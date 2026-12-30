@@ -9,15 +9,16 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/internal/testwait"
 )
 
-func newTimerTestJM(t *testing.T) (*jobManager, *agenttest.FakeClock, chan jobNotification) {
+func newTimerTestJM(t *testing.T) (*jobManager, *agenttest.FakeClock, chan delivery.JobNotification) {
 	t.Helper()
-	got := make(chan jobNotification, 64)
-	jm, err := newJobManagerNoSync(t.TempDir(), testOwnerSessionID, func(n jobNotification) { got <- n })
+	got := make(chan delivery.JobNotification, 64)
+	jm, err := newJobManagerNoSync(t.TempDir(), testOwnerSessionID, func(n delivery.JobNotification) { got <- n })
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -27,14 +28,14 @@ func newTimerTestJM(t *testing.T) (*jobManager, *agenttest.FakeClock, chan jobNo
 	return jm, clk, got
 }
 
-func recvNotification(t *testing.T, got chan jobNotification) jobNotification {
+func recvNotification(t *testing.T, got chan delivery.JobNotification) delivery.JobNotification {
 	t.Helper()
 	select {
 	case n := <-got:
 		return n
 	case <-time.After(5 * time.Second):
 		t.Fatal("no notification delivered")
-		return jobNotification{}
+		return delivery.JobNotification{}
 	}
 }
 
@@ -49,7 +50,7 @@ func TestRepeatTimer_FiresEveryIntervalWithNote(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		clk.Advance(60 * time.Second)
 		n := recvNotification(t, got)
-		if !n.isWatch() || n.Reason != "repeat" || n.WatchID != res.WatchID || n.Note != "check the deploy" || n.IntervalSeconds != 60 || n.Fires != 1 || n.Terminal {
+		if !n.IsWatch() || n.Reason != "repeat" || n.WatchID != res.WatchID || n.Note != "check the deploy" || n.IntervalSeconds != 60 || n.Fires != 1 || n.Terminal {
 			t.Fatalf("tick %d = %+v", i, n)
 		}
 	}

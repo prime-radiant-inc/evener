@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 )
 
 // s2cov_ tests for small pure helpers with defensive branches that the
@@ -23,14 +24,14 @@ func TestS2Cov_WarningHookMessage(t *testing.T) {
 
 func TestS2Cov_JobNotifications(t *testing.T) {
 	t.Parallel()
-	if got := jobNotifications(nil); got != nil {
+	if got := delivery.Notifications[watchSendSettlement](nil); got != nil {
 		t.Fatalf("nil input = %v, want nil", got)
 	}
 	in := []deliverableJobNotification{
-		{notification: jobNotification{JobID: "j1", Status: "done"}},
-		{notification: jobNotification{JobID: "j2", Status: "failed"}},
+		{Notification: delivery.JobNotification{JobID: "j1", Status: "done"}},
+		{Notification: delivery.JobNotification{JobID: "j2", Status: "failed"}},
 	}
-	out := jobNotifications(in)
+	out := delivery.Notifications[watchSendSettlement](in)
 	if len(out) != 2 || out[0].JobID != "j1" || out[1].JobID != "j2" {
 		t.Fatalf("out = %+v, want the two unwrapped notifications", out)
 	}

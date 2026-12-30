@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/appwire"
@@ -226,7 +227,7 @@ func TestAcceptNotificationInputAdoptsNotificationProvenance(t *testing.T) {
 	// record's notification provenance. Persist a terminal record whose pending
 	// event carries watch_A/wg_1 and enqueue the wake token for it.
 	appendPendingJobNotificationRecordWithProvenance(t, s.jobManager, s.ID(), "job_A", testProvenance("watch_A", "wg_1"))
-	s.enqueueJobNotification(jobNotification{
+	s.enqueueJobNotification(delivery.JobNotification{
 		JobID:      "job_A",
 		JobType:    string(jobstore.JobShell),
 		Status:     string(jobstore.StatusCompleted),

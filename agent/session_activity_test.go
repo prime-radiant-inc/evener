@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 
 	"primeradiant.com/evener/appwire"
@@ -170,7 +171,7 @@ func TestSessionActivityWatchReceiverOwnership(t *testing.T) {
 	fixture := newStableWatchRuntimeBase(t, nil)
 	fixture.source.stream.queue = make(chan events.SessionEvent, 64)
 	fixture.sourceJM.retirementOwner = fixture.source
-	args := watchArgs{Source: "dlg_source", Target: runtimeMessageAliasCaller, Events: []string{"communicate"}, ReceiverSessionID: fixture.root.ID(), ReceiverNotify: func(jobNotification) {}}
+	args := watchArgs{Source: "dlg_source", Target: runtimeMessageAliasCaller, Events: []string{"communicate"}, ReceiverSessionID: fixture.root.ID(), ReceiverNotify: func(delivery.JobNotification) {}}
 	result, err := fixture.sourceJM.configureWatch(args)
 	if err != nil {
 		t.Fatal(err)
@@ -931,7 +932,7 @@ func TestSessionActivityDurableWatchClearInvalidatesReceiver(t *testing.T) {
 			fixture.source.stream.queue = make(chan events.SessionEvent, 64)
 			fixture.sourceJM.retirementOwner = fixture.source
 			target := fixture.root.ID()
-			args := watchArgs{Source: "dlg_source", Target: runtimeMessageAliasCaller, Events: []string{"communicate"}, ReceiverSessionID: target, ReceiverNotify: func(jobNotification) {}}
+			args := watchArgs{Source: "dlg_source", Target: runtimeMessageAliasCaller, Events: []string{"communicate"}, ReceiverSessionID: target, ReceiverNotify: func(delivery.JobNotification) {}}
 			if scenario.own {
 				target = fixture.source.ID()
 				args.ReceiverSessionID = ""

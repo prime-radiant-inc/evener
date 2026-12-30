@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -877,7 +878,7 @@ func TestNoticeBesideAParkedSteerCostsOneRequest(t *testing.T) {
 	runNoticeTurn(t, s)
 	for range 3 {
 		// The notice of a job no record names has nothing to deliver.
-		s.enqueueJobNotification(jobNotification{JobID: "job_unknown", JobType: "shell", Status: "completed"})
+		s.enqueueJobNotification(delivery.JobNotification{JobID: "job_unknown", JobType: "shell", Status: "completed"})
 		if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 			t.Fatalf("wake without news: %v", err)
 		}

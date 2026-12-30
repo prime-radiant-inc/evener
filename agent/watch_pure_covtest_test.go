@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -438,34 +439,34 @@ func TestCovWatchConfigReceiverMatchesWatchKey(t *testing.T) {
 	}
 }
 
-// TestCovLimitWatchText covers limitWatchText.
+// TestCovLimitWatchText covers delivery.LimitWatchText.
 func TestCovLimitWatchText(t *testing.T) {
 	t.Parallel()
 	// No limit → unchanged.
-	if got := limitWatchText("hello", 0); got != "hello" {
+	if got := delivery.LimitWatchText("hello", 0); got != "hello" {
 		t.Fatalf("no limit = %q", got)
 	}
 
 	// Within limit → unchanged.
-	if got := limitWatchText("hello", 10); got != "hello" {
+	if got := delivery.LimitWatchText("hello", 10); got != "hello" {
 		t.Fatalf("within limit = %q", got)
 	}
 
 	// Exceeds limit → truncated with indicator.
 	long := strings.Repeat("x", 100)
-	got := limitWatchText(long, 20)
+	got := delivery.LimitWatchText(long, 20)
 	if got != "xxxxxxxx\n[truncated]" || len([]rune(got)) != 20 {
 		t.Fatalf("20-rune truncation = %q (%d runes), want exact retained prefix and indicator", got, len([]rune(got)))
 	}
 
 	// Limit smaller than indicator → hard truncation.
-	got = limitWatchText(long, 3)
+	got = delivery.LimitWatchText(long, 3)
 	if got != "xxx" || len([]rune(got)) != 3 {
 		t.Fatalf("hard truncation = %q (%d runes), want xxx", got, len([]rune(got)))
 	}
 
 	// Multibyte input retains whole runes before the same indicator.
-	got = limitWatchText("αβγδεζηθικλμνξοπρστυφχψω", 15)
+	got = delivery.LimitWatchText("αβγδεζηθικλμνξοπρστυφχψω", 15)
 	if got != "αβγ\n[truncated]" || len([]rune(got)) != 15 {
 		t.Fatalf("multibyte truncation = %q (%d runes)", got, len([]rune(got)))
 	}

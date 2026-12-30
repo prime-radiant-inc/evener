@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -558,7 +559,7 @@ func TestPeerMessageLineageSurvivesAutonomousTurnsUntilHumanInput(t *testing.T) 
 		// Notification wake carrying a job finished without provenance of its
 		// own must still retain the session's unrenewed peer-message lineage.
 		appendPendingJobNotificationRecordWithProvenance(t, s.jobManager, s.ID(), "job_bg", nil)
-		s.enqueueJobNotification(jobNotification{
+		s.enqueueJobNotification(delivery.JobNotification{
 			JobID:   "job_bg",
 			JobType: "shell",
 			Status:  "completed",

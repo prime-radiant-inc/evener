@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -208,7 +209,7 @@ func (s *Session) renderUnreachableChildPendingsWithLoaders(
 		if s.childResumable(rec.OwnerSessionID) {
 			continue // resumable but idle: left for its own future drive/resume turn
 		}
-		n := jobNotificationFromRecord(rec)
+		n := delivery.FromRecord(rec)
 		n.Reason = strings.TrimSpace("child unreachable: " + rec.Reason)
 		s.enqueueJobNotification(n)
 	}
@@ -231,7 +232,7 @@ func (s *Session) renderUnreachableChildPendingsWithLoaders(
 			continue // resumable but idle: left for its own future drive/resume turn
 		}
 		dropped := *state
-		dropped.DiagnosticReason = limitWatchText("child unreachable: "+state.TriggerReason, watchReadErrorMaxChars)
+		dropped.DiagnosticReason = delivery.LimitWatchText("child unreachable: "+state.TriggerReason, watchReadErrorMaxChars)
 		if err := jm.appendWatchSendEvents([]jobstore.Event{{
 			Kind:      jobstore.EventWatchSendDropped,
 			TS:        jm.now(),
@@ -382,11 +383,11 @@ func (s *Session) enqueueOwnCallerWatchSendTokens() {
 	if s == nil || s.jobManager == nil || s.jobManager.enqueue == nil {
 		return
 	}
-	for _, delivery := range s.jobManager.pendingWatchSendDeliveries() {
-		if delivery.state.Key.ResolvedSendTo != runtimeMessageAliasCaller {
+	for _, pending := range s.jobManager.pendingWatchSendDeliveries() {
+		if pending.state.Key.ResolvedSendTo != runtimeMessageAliasCaller {
 			continue
 		}
-		s.jobManager.enqueue(watchSendTokenNotification("", delivery.state))
+		s.jobManager.enqueue(delivery.WatchSendTokenNotification("", pending.state))
 	}
 }
 
@@ -395,18 +396,18 @@ func (s *Session) retryRestoredPendingWatchSends(_ context.Context) error {
 		return nil
 	}
 	deliveries := s.jobManager.pendingWatchSendDeliveries()
-	for _, delivery := range deliveries {
-		if delivery.state.Key.ResolvedSendTo == runtimeMessageAliasCaller {
+	for _, pending := range deliveries {
+		if pending.state.Key.ResolvedSendTo == runtimeMessageAliasCaller {
 			if s.jobManager != nil && s.jobManager.enqueue != nil {
-				s.jobManager.enqueue(watchSendTokenNotification("", delivery.state))
+				s.jobManager.enqueue(delivery.WatchSendTokenNotification("", pending.state))
 			}
 			continue
 		}
-		if delivery.state.StableReceiver {
+		if pending.state.StableReceiver {
 			s.jobManager.kick()
 			continue
 		}
-		if err := s.jobManager.dropWatchSend(delivery.state, delivery.cfg, "retired loose watch receiver"); err != nil {
+		if err := s.jobManager.dropWatchSend(pending.state, pending.cfg, "retired loose watch receiver"); err != nil {
 			return err
 		}
 	}

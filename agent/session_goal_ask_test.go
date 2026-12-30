@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -94,7 +95,7 @@ func TestGoalHoldsAwaiting_DeferredContinuationHeldPastNotificationAsk(t *testin
 		"test-only: enqueues a job notification mid-round, simulating a job finishing during the goal's own continuation turn",
 		map[string]any{"type": "object", "properties": map[string]any{}},
 		func(context.Context, any) (any, error) {
-			sess.enqueueJobNotification(watchNotification("job_during_goal_turn", "output_match: done"))
+			sess.enqueueJobNotification(delivery.WatchNotification("job_during_goal_turn", "output_match: done"))
 			return "queued", nil
 		})
 

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 )
@@ -214,8 +215,8 @@ func TestManagerWatchEstablishedSubscriptionOutlivesToolContext(t *testing.T) {
 	updates <- appwire.SessionWatchUpdate{Snapshot: &appwire.ThreadReadResponse{BootGeneration: "7@worker", Thread: appwire.Thread{Evener: appwire.EvenerThread{Ref: "local:worker", InstanceID: "worker-instance"}}}, Metadata: appwire.SessionObservationMetadata{Ref: "local:worker", InstanceID: "worker-instance", GenerationID: "7@worker"}}
 	client := &managerSetupCancelClient{view: appwire.ManagerView{Ref: "local:manager", InstanceID: "manager-instance", Manager: true}, watchCtx: make(chan context.Context, 1), updates: updates}
 	root.SetHubClient(client)
-	tokens := make(chan jobNotification, 1)
-	root.jobManager.enqueue = func(n jobNotification) { tokens <- n }
+	tokens := make(chan delivery.JobNotification, 1)
+	root.jobManager.enqueue = func(n delivery.JobNotification) { tokens <- n }
 	ctx, cancel := context.WithCancel(context.Background())
 	_, err := root.configureHubWatchRuntime(ctx, map[string]any{"operation": "create", "hub": map[string]any{"ref": "local:worker", "events": []string{"status"}}})
 	if err != nil {
@@ -224,7 +225,7 @@ func TestManagerWatchEstablishedSubscriptionOutlivesToolContext(t *testing.T) {
 	awaitWithin(t, 10*time.Second, "client.Watch subscription start", func() { <-client.watchCtx })
 	cancel()
 	updates <- appwire.SessionWatchUpdate{Event: "status", Metadata: appwire.SessionObservationMetadata{Ref: "local:worker", InstanceID: "worker-instance", GenerationID: "7@worker", EntryID: "after-tool-return", CausalKnown: true}}
-	var token jobNotification
+	var token delivery.JobNotification
 	awaitWithin(t, 10*time.Second, "observation after originating tool cancellation", func() { token = <-tokens })
 	if token.WatchSend == nil {
 		t.Fatalf("post-cancellation observation token has no watch send: %#v", token)

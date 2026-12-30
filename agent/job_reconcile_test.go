@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -33,8 +34,8 @@ func TestReconcileOnRestoreFinalizesLostJob(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var queued []jobNotification
-	jm, err := newJobManager(dir, "S1", func(n jobNotification) { queued = append(queued, n) })
+	var queued []delivery.JobNotification
+	jm, err := newJobManager(dir, "S1", func(n delivery.JobNotification) { queued = append(queued, n) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -146,8 +147,8 @@ func TestReconcileOnRestoreSkipsForwardedChildOwnedJob(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var queued []jobNotification
-	jm, err := newJobManager(dir, "PARENT", func(n jobNotification) { queued = append(queued, n) })
+	var queued []delivery.JobNotification
+	jm, err := newJobManager(dir, "PARENT", func(n delivery.JobNotification) { queued = append(queued, n) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,8 +201,8 @@ func TestReconcileOnRestoreUsesPrunedOutputLifetimeBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	var queued []jobNotification
-	jm, err := newJobManager(dir, "S1", func(n jobNotification) { queued = append(queued, n) })
+	var queued []delivery.JobNotification
+	jm, err := newJobManager(dir, "S1", func(n delivery.JobNotification) { queued = append(queued, n) })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -304,7 +305,7 @@ func TestJobManagerNotificationCallbackWakesSession(t *testing.T) {
 
 	var wakes int
 	sess.SetNotifyFunc(func() { wakes++ })
-	sess.jobManager.enqueue(jobNotification{JobID: "job_done"})
+	sess.jobManager.enqueue(delivery.JobNotification{JobID: "job_done"})
 
 	if got := sess.peekNotifications(); got != 1 {
 		t.Fatalf("peekNotifications = %d, want 1", got)
@@ -331,7 +332,7 @@ func TestJobManagerNotificationCallbackRegistrationRace(t *testing.T) {
 		}
 	}()
 	for range 100 {
-		sess.enqueueJobNotificationAndNotify(jobNotification{JobID: "job_done"})
+		sess.enqueueJobNotificationAndNotify(delivery.JobNotification{JobID: "job_done"})
 	}
 	<-done
 

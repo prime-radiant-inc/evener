@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
 )
 
@@ -534,7 +535,7 @@ func TestSubtreeReceiverKeysForDelegateIncludesSessionKey(t *testing.T) {
 // manager or assert on it.
 func attachNestedWatchHolder(t *testing.T, f *stableWatchRuntimeFixture, parent *Session, sessionID string) *Session {
 	t.Helper()
-	jm, err := newJobManager(f.controller.stateDir, sessionID, func(jobNotification) {})
+	jm, err := newJobManager(f.controller.stateDir, sessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("nested job manager: %v", err)
 	}
@@ -834,7 +835,7 @@ func TestWatchListToolResultWithDescendantReceiversDoesNotDuplicateLocal(t *test
 	observer := runtimeSessionFor(f, "child-dlg_observer", "dlg_observer")
 	// Give the observer its OWN manager, so a receiver row is both visible in
 	// `local` and reachable again through the holder scan.
-	observerJM, err := newJobManager(f.controller.stateDir, observer.ID(), func(jobNotification) {})
+	observerJM, err := newJobManager(f.controller.stateDir, observer.ID(), func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("observer job manager: %v", err)
 	}

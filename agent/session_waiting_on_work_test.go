@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
@@ -35,7 +36,7 @@ func TestSessionHasWakeableWork(t *testing.T) {
 			name: "pending job notification wakes",
 			want: true,
 			seed: func(_ *testing.T, s *Session) {
-				s.enqueueJobNotificationAndNotify(jobNotification{})
+				s.enqueueJobNotificationAndNotify(delivery.JobNotification{})
 			},
 		},
 		{
@@ -197,7 +198,7 @@ func TestSessionHasWakeableWorkTimerHandoff(t *testing.T) {
 	}
 	enqueue := jm.enqueue
 	observed := false
-	jm.enqueue = func(n jobNotification) {
+	jm.enqueue = func(n delivery.JobNotification) {
 		observed = true
 		if !jm.hasNoticeEmissionInFlight() {
 			t.Error("timer emission must remain in flight during enqueue")
@@ -237,7 +238,7 @@ func TestSessionHasWakeableWorkEventWatchHandoff(t *testing.T) {
 	observed := 0
 	_, err := jm.configureWatch(watchArgs{
 		Target: "*", Events: []string{"job.notification"}, ReceiverSessionID: root.ID(),
-		ReceiverNotify: func(n jobNotification) {
+		ReceiverNotify: func(n delivery.JobNotification) {
 			observed++
 			if !jm.hasNoticeEmissionInFlight() {
 				t.Error("event watch emission must be in flight until its notification is queued")
@@ -304,7 +305,7 @@ func TestSessionHasWakeableWorkJobFinalizationHandoff(t *testing.T) {
 	}
 	enqueue := jm.enqueue
 	enqueueObserved := false
-	jm.enqueue = func(n jobNotification) {
+	jm.enqueue = func(n delivery.JobNotification) {
 		enqueueObserved = true
 		if !jm.hasNoticeEmissionInFlight() {
 			t.Error("job emission must remain in flight during enqueue")

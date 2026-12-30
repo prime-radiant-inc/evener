@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"primeradiant.com/evener/agent/internal/delivery"
 )
 
 func watchResultFromConfig(cfg *watchConfig, replacedExisting bool) watchResult {
@@ -733,7 +735,7 @@ func watchHistoryVisibleToSession(h watchHistoryEntry, sessionID string) bool {
 func watchConditionSummary(cfg *watchConfig) string {
 	var parts []string
 	if cfg.outputMatch != "" {
-		parts = append(parts, "output_match: "+limitWatchText(cfg.outputMatch, watchTriggerMaxChars))
+		parts = append(parts, "output_match: "+delivery.LimitWatchText(cfg.outputMatch, watchTriggerMaxChars))
 	}
 	switch {
 	case cfg.timer && cfg.oneShot:
@@ -747,7 +749,7 @@ func watchConditionSummary(cfg *watchConfig) string {
 	// bound: job_list, formatJobWatch, and the tool description's verbatim claim
 	// must agree on what the model gets back.
 	if cfg.note != "" {
-		parts = append(parts, "note: "+limitWatchText(cfg.note, watchMessageMaxChars))
+		parts = append(parts, "note: "+delivery.LimitWatchText(cfg.note, watchMessageMaxChars))
 	}
 	if cfg.wildcardEvents {
 		parts = append(parts, "events: [*]")

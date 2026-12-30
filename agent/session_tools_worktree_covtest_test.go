@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/identifier"
@@ -333,8 +334,8 @@ func TestCovForwardEvent(t *testing.T) {
 
 	// A forwarded descendant-owned notification is persisted for parent
 	// visibility but must never be enqueued on the parent's interruption rail.
-	var queued []jobNotification
-	jm.enqueue = func(n jobNotification) { queued = append(queued, n) }
+	var queued []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { queued = append(queued, n) }
 	e3 := jobstore.Event{
 		Kind:        jobstore.EventJobNotificationPending,
 		TS:          jm.now(),

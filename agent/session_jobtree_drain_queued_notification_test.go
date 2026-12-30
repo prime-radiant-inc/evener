@@ -3,6 +3,7 @@ package agent
 import (
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -20,7 +21,7 @@ func TestDrainTreatsAQueuedJobNotificationAsOutstandingWork(t *testing.T) {
 		t.Fatalf("idle session: live = %v, err = %v; want false", live, err)
 	}
 
-	s.enqueueJobNotification(jobNotificationFromRecord(&jobstore.JobRecord{
+	s.enqueueJobNotification(delivery.FromRecord(&jobstore.JobRecord{
 		JobID:          "job-queued",
 		Type:           jobstore.JobShell,
 		OwnerSessionID: s.id,

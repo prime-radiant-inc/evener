@@ -1,6 +1,10 @@
 package agent
 
-import "testing"
+import (
+	"testing"
+
+	"primeradiant.com/evener/agent/internal/delivery"
+)
 
 func crashJobManager(t *testing.T, jm *jobManager) {
 	t.Helper()
@@ -9,7 +13,7 @@ func crashJobManager(t *testing.T, jm *jobManager) {
 	}
 }
 
-func restartJobManager(t *testing.T, stateDir, sessionID string, enqueue func(jobNotification)) *jobManager {
+func restartJobManager(t *testing.T, stateDir, sessionID string, enqueue func(delivery.JobNotification)) *jobManager {
 	t.Helper()
 	jm, err := newJobManagerNoSync(stateDir, sessionID, enqueue)
 	if err != nil {
@@ -17,7 +21,7 @@ func restartJobManager(t *testing.T, stateDir, sessionID string, enqueue func(jo
 	}
 	jm.notifySystem = func(_ string, message string) bool {
 		if enqueue != nil {
-			enqueue(jobNotification{Kind: jobNotificationKindWatch, Status: jobNotificationEventWatch, Reason: message})
+			enqueue(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, Status: delivery.JobNotificationEventWatch, Reason: message})
 		}
 		return true
 	}
@@ -35,7 +39,7 @@ func restartJobManager(t *testing.T, stateDir, sessionID string, enqueue func(jo
 func TestRestartEndsWatchesRuntimeLostBeforeReconcileCanSeeThem(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	original, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(jobNotification) {})
+	original, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("new job manager: %v", err)
 	}
@@ -50,7 +54,7 @@ func TestRestartEndsWatchesRuntimeLostBeforeReconcileCanSeeThem(t *testing.T) {
 	}
 	crashJobManager(t, original)
 
-	restarted := restartJobManager(t, stateDir, testOwnerSessionID, func(jobNotification) {})
+	restarted := restartJobManager(t, stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
 	watches, err := restarted.store.LoadWatches()
 	if err != nil {
 		t.Fatalf("load watches: %v", err)
@@ -67,7 +71,7 @@ func TestRestartEndsWatchesRuntimeLostBeforeReconcileCanSeeThem(t *testing.T) {
 func TestRestartSendsSystemNotificationForNoSendWatch(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	original, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(jobNotification) {})
+	original, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("new job manager: %v", err)
 	}
@@ -81,8 +85,8 @@ func TestRestartSendsSystemNotificationForNoSendWatch(t *testing.T) {
 	}
 	crashJobManager(t, original)
 
-	var notified []jobNotification
-	restarted := restartJobManager(t, stateDir, testOwnerSessionID, func(n jobNotification) { notified = append(notified, n) })
+	var notified []delivery.JobNotification
+	restarted := restartJobManager(t, stateDir, testOwnerSessionID, func(n delivery.JobNotification) { notified = append(notified, n) })
 	if notices := watchChannelNotices(notified); len(notices) != 1 || notices[0].Reason != callbackWatchesCancelledAtRestartMessage {
 		t.Errorf("watch-channel notices after restart = %+v, want one callback-cancellation system notification", notices)
 	}

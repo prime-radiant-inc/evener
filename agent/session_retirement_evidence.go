@@ -159,7 +159,8 @@ func (s *Session) retirementLocalBlockersWithNaming(includeNaming bool) []Retire
 	}
 	s.mu.Unlock()
 	s.pendingJobNotifsMu.Lock()
-	if s.jobNotifs.owed() != 0 || s.jobNotifs.retryActive() || s.jobNotifyCallbacks != 0 {
+	retry := s.jobNotifs.RetryState()
+	if s.jobNotifs.Owed() != 0 || retry.Active() || s.jobNotifyCallbacks != 0 {
 		blockers = append(blockers, RetirementBlocker{Category: "notification", SessionID: s.id})
 	}
 	s.pendingJobNotifsMu.Unlock()

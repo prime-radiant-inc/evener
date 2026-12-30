@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -184,10 +185,10 @@ func TestDelegateParentPingPongIsMarkedAndStoppedByTheRunawayGuard(t *testing.T)
 	t.Parallel()
 	parent := newTestJM(t)
 	const delegateSession = "child-session"
-	var toDelegate []jobNotification
+	var toDelegate []delivery.JobNotification
 	res, err := parent.configureWatch(watchArgs{
 		Target: "*", Events: []string{"communicate"}, ReceiverSessionID: delegateSession,
-		ReceiverNotify: func(n jobNotification) { toDelegate = append(toDelegate, n) },
+		ReceiverNotify: func(n delivery.JobNotification) { toDelegate = append(toDelegate, n) },
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -208,8 +209,8 @@ func TestDelegateParentPingPongIsMarkedAndStoppedByTheRunawayGuard(t *testing.T)
 			break
 		}
 		fire := toDelegate[len(toDelegate)-1]
-		marks = append(marks, fire.ownMessageHops)
-		if fire.ownMessageHops > 0 && !strings.Contains(formatJobNotificationBlock(fire, notificationExcerpt{}, transcriptReaderAbsent), llm.SystemNotificationOpenTag) {
+		marks = append(marks, fire.OwnMessageHops)
+		if fire.OwnMessageHops > 0 && !strings.Contains(formatJobNotificationBlock(fire, notificationExcerpt{}, transcriptReaderAbsent), llm.SystemNotificationOpenTag) {
 			t.Fatalf("exchange %d: a fire caused by the delegate's own message carries no system notification", exchange)
 		}
 		attentionID := delegateAttentionID(fmt.Sprintf("dlg_x/update/%d", exchange))
@@ -232,10 +233,10 @@ func TestCrossSessionWatchIgnoresItsReceiversOwnEvents(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	const receiver = "receiver-session"
-	var woke []jobNotification
+	var woke []delivery.JobNotification
 	if _, err := jm.configureWatch(watchArgs{
 		Target: "*", Events: []string{"communicate"}, ReceiverSessionID: receiver,
-		ReceiverNotify: func(n jobNotification) { woke = append(woke, n) },
+		ReceiverNotify: func(n delivery.JobNotification) { woke = append(woke, n) },
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -391,7 +392,7 @@ func TestTerminalReportsCarryTheParentLoopToTheRunawayGuard(t *testing.T) {
 	sub := warmDelegateUnservedRoot(t, root, fixture)
 
 	type frameFire struct {
-		notification jobNotification
+		notification delivery.JobNotification
 		depth        int
 	}
 	var fires []frameFire
@@ -400,7 +401,7 @@ func TestTerminalReportsCarryTheParentLoopToTheRunawayGuard(t *testing.T) {
 		Target:            "*",
 		Events:            []string{"communicate"},
 		ReceiverSessionID: fixture.childID,
-		ReceiverNotify: func(n jobNotification) {
+		ReceiverNotify: func(n delivery.JobNotification) {
 			fires = append(fires, frameFire{
 				notification: n,
 				depth:        provenance.SelfInfluenceDepth(n.Provenance, res.WatchID, "", func(string) bool { return true }),

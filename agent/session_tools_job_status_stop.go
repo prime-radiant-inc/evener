@@ -560,10 +560,6 @@ func publicJobKind(t jobstore.JobType) string {
 	return jobKindShell
 }
 
-func shellTranscriptRef(jobID string) string {
-	return "job:" + jobID
-}
-
 func defaultJobPhase(rec *jobstore.JobRecord) string {
 	if rec == nil || rec.Status.IsTerminal() {
 		return ""
@@ -577,16 +573,6 @@ func defaultJobPhase(rec *jobstore.JobRecord) string {
 	default:
 		return ""
 	}
-}
-
-func jobTranscriptRef(rec *jobstore.JobRecord) string {
-	if rec == nil {
-		return ""
-	}
-	if rec.Type == jobstore.JobShell && rec.JobID != "" {
-		return shellTranscriptRef(rec.JobID)
-	}
-	return ""
 }
 
 func projectJobStatus(now time.Time, rec *jobstore.JobRecord) jobStatusResult {
@@ -611,7 +597,7 @@ func projectJobStatus(now time.Time, rec *jobstore.JobRecord) jobStatusResult {
 		StartedAt:        rec.StartedAt.Format(time.RFC3339Nano),
 		EndedAt:          timePtrOrNil(rec.EndedAt),
 		LastEventAt:      timePtrOrNil(&last),
-		TranscriptRef:    jobTranscriptRef(rec),
+		TranscriptRef:    jobstore.JobTranscriptRef(rec),
 		ExitCode:         rec.ExitCode,
 	}
 	if rec.Status.IsTerminal() {

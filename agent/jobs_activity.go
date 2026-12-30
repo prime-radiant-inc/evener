@@ -1867,9 +1867,9 @@ func projectActivityJob(rec *jobstore.JobRecord, ownerRef string) appwire.JobAct
 		JobID:          rec.JobID,
 		OwnerSessionID: rec.OwnerSessionID,
 		OwnerRef:       ownerRef,
-		// jobTranscriptRef derives the canonical "job:<id>" ref for shell jobs;
+		// jobstore.JobTranscriptRef derives the canonical "job:<id>" ref for shell jobs;
 		// their records never store one.
-		TranscriptRef: jobTranscriptRef(rec),
+		TranscriptRef: jobstore.JobTranscriptRef(rec),
 		Type:          string(rec.Type),
 		Status:        string(rec.Status),
 		Outcome:       outcome,

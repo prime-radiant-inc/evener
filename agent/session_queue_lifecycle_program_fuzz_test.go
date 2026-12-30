@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/llm"
 )
 
@@ -168,14 +169,15 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 			}
 			fmt.Fprintf(&trace, "v:%q;", preview)
 		case 7:
-			n := jobNotification{JobID: fmt.Sprintf("job-%d", variant%4), Reason: text}
+			n := delivery.JobNotification{JobID: fmt.Sprintf("job-%d", variant%4), Reason: text}
 			s.enqueueJobNotificationAndNotify(n)
 			fmt.Fprintf(&trace, "n:%d:%d;", s.peekNotifications(), notifyCount)
 		case 8:
-			n := jobNotification{JobID: fmt.Sprintf("retry-%d", variant%4), Reason: text}
-			s.requeueJobNotifications([]jobNotification{n})
+			n := delivery.JobNotification{JobID: fmt.Sprintf("retry-%d", variant%4), Reason: text}
+			s.requeueJobNotifications([]delivery.JobNotification{n})
 			s.pendingJobNotifsMu.Lock()
-			active := s.jobNotifs.retry.Active()
+			retry := s.jobNotifs.RetryState()
+			active := retry.Active()
 			s.pendingJobNotifsMu.Unlock()
 			fmt.Fprintf(&trace, "r:%d:%v;", s.peekNotifications(), active)
 		case 9:
@@ -188,8 +190,9 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 		case 10:
 			s.resetJobNotificationRetry()
 			s.pendingJobNotifsMu.Lock()
-			active := s.jobNotifs.retry.Active()
-			delay := s.jobNotifs.retry.Delay()
+			retry := s.jobNotifs.RetryState()
+			active := retry.Active()
+			delay := retry.Delay()
 			s.pendingJobNotifsMu.Unlock()
 			fmt.Fprintf(&trace, "x:%v:%s;", active, delay)
 		case 11:

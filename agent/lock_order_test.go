@@ -16,6 +16,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/llm"
@@ -966,8 +967,8 @@ func startWatchedShell(t *testing.T, root, owner *Session) func() {
 		t.Helper()
 		releaseHeldJobs(t, env, owner)
 		testwait.Until(t, "the root to receive the watch", func() bool {
-			return slices.ContainsFunc(queuedJobNotifications(t, root), func(n jobNotification) bool {
-				return n.isWatch() && n.JobID == job.JobID && n.OriginWatchID == watch.WatchID
+			return slices.ContainsFunc(queuedJobNotifications(t, root), func(n delivery.JobNotification) bool {
+				return n.IsWatch() && n.JobID == job.JobID && n.OriginWatchID == watch.WatchID
 			})
 		})
 	}
