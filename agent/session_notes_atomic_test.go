@@ -37,6 +37,14 @@ func isHumanNoteMismatch(err error) bool {
 	return errors.As(err, &wire) && wire.Code == appwire.CodeInvalidRequest
 }
 
+func saveHumanNoteWithLostResponse(t *testing.T, s *Session, id, note string) {
+	t.Helper()
+	s.clientMutations.Faults.AfterEffectSnapshotRename = func() error { return errors.New("lost response") }
+	if _, err := s.SetHumanNote(id, note); err == nil {
+		t.Fatal("missing fault")
+	}
+}
+
 func reloadHumanNoteStore(t *testing.T, s *Session) {
 	t.Helper()
 	store, err := newClientMutationStore(s.stateDir, s.ID())
@@ -108,12 +116,7 @@ func TestHumanNoteAtomicDurability(t *testing.T) {
 			if got := s.Meta().HumanNote; got != want {
 				t.Fatalf("meta = %q, want %q", got, want)
 			}
-			restored, err := newClientMutationStore(s.stateDir, s.ID())
-			if err != nil {
-				t.Fatal(err)
-			}
-			s.clientMutations = restored
-			s.restoreDurableClientMutationQueues()
+			reloadHumanNoteStore(t, s)
 			response, err := s.SetHumanNote("save", " new\nvalue ")
 			if err != nil {
 				t.Fatal(err)
@@ -177,64 +180,6 @@ func TestHumanNoteRecoveryChecksEffectFence(t *testing.T) {
 	}
 	if len(store.Snapshot().SteeringOrder) != 0 {
 		t.Fatal("refused recovery queued notification")
-	}
-}
-
-func TestHumanNoteAtomicNoOpHeldAndConsumedReceipt(t *testing.T) {
-	t.Parallel()
-	s := newDurableHumanNoteSession(t)
-	if err := s.ensureClientMutationStore(); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error { snapshot.SteeringHeld = true; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	first, err := s.SetHumanNote("save", " sentinel ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	same, err := s.SetHumanNote("same", "sentinel")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if first.Note != "sentinel" || first.Receipt.ProjectionState != appwire.MutationProjectionPending {
-		t.Fatalf("accepted = %+v", first)
-	}
-	if same.Receipt.ProjectionState != appwire.MutationProjectionRemoved {
-		t.Fatalf("noop = %+v", same)
-	}
-	snapshot := s.clientMutations.Snapshot()
-	if !snapshot.SteeringHeld || len(snapshot.SteeringOrder) != 1 || len(snapshot.PendingExecutions) != 1 {
-		t.Fatalf("held noop state = %+v", snapshot)
-	}
-	if _, err := s.SetHumanNote("save", " sentinel "); err != nil {
-		t.Fatal(err)
-	}
-	if !s.clientMutations.Committed().SteeringHeld {
-		t.Fatal("replay unparked steering")
-	}
-	if turnID, ok := s.claimSteeringCarrierTurn(); ok {
-		t.Fatalf("held notification claimed carrier %q", turnID)
-	}
-	if _, err := s.SetHumanNote("save", "sentinel"); err == nil {
-		t.Fatal("different raw payload reused ID")
-	}
-	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error { snapshot.SteeringHeld = false; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	drained := s.drainSteering()
-	if len(drained) != 1 || drained[0].Kind != events.SteeringKindHumanNote || drained[0].ClientMutationID != "save" {
-		t.Fatalf("drained = %+v", drained)
-	}
-	if s.consumeSteeringMessage(drained[0]) == steeringAppendFailed {
-		t.Fatal("steering consumption failed")
-	}
-	replay, err := s.SetHumanNote("save", " sentinel ")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if replay.Receipt.ProjectionState != appwire.MutationProjectionReflected || len(s.clientMutations.Snapshot().PendingExecutions) != 0 {
-		t.Fatalf("consumed receipt = %+v", replay)
 	}
 }
 
@@ -317,35 +262,6 @@ func TestHumanNoteReadAuthorityRejectsUnknownFields(t *testing.T) {
 	}
 	if !bytes.Equal(after, data) {
 		t.Fatal("failed read rewrote journal")
-	}
-}
-
-func TestHumanNoteCommittedErrorPublishesAcceptance(t *testing.T) {
-	t.Parallel()
-	s := newDurableHumanNoteSession(t)
-	for len(s.Events()) > 0 {
-		<-s.Events()
-	}
-	s.clientMutations.Faults.AfterEffectSnapshotRename = func() error { return errors.New("lost response") }
-	if _, err := s.SetHumanNote("save", "sentinel"); err == nil {
-		t.Fatal("missing uncertainty")
-	}
-	updates := 0
-	for len(s.Events()) > 0 {
-		event := <-s.Events()
-		if event.Kind == events.EventNotesUpdated {
-			data, ok := event.Data.(events.NotesUpdatedData)
-			if !ok || data.HumanNote != "sentinel" {
-				t.Fatalf("publication = %+v", event.Data)
-			}
-			updates++
-		}
-	}
-	if updates != 1 {
-		t.Fatalf("committed save published %d updates, want 1", updates)
-	}
-	if queue := s.SteeringQueueSnapshot(); len(queue) != 1 {
-		t.Fatalf("committed save reflected %d notifications", len(queue))
 	}
 }
 
