@@ -1,16 +1,14 @@
 package agent
 
-import "testing"
+import (
+	"testing"
+
+	"primeradiant.com/evener/agent/internal/naming"
+)
 
 // TestRenameSetsUserSourceAndSurvivesCompaction proves Session.Rename sets a
 // user-chosen title with NameSource="user" and that neither auto-namer can
-// overwrite it afterward (round-2 A8). No ShouldNameFromCompactionForTest seam
-// exists, so this asserts the suppression directly against the two real gates:
-// shouldNameFromCompaction (the compaction-namer launch gate) and
-// shouldApplySessionName (the self-locking wrapper around the name state's
-// acceptsSource precedence predicate that gates the name write in
-// nameSessionFromText). Both already reject any source that is not
-// "prompt"/"compaction", so a "user" source falls out as suppressed for free.
+// overwrite it afterward, at either launch or completion.
 func TestRenameSetsUserSourceAndSurvivesCompaction(t *testing.T) {
 	t.Parallel()
 	sess := newTestSession(t)
@@ -25,10 +23,10 @@ func TestRenameSetsUserSourceAndSurvivesCompaction(t *testing.T) {
 	if sess.shouldNameFromCompaction() {
 		t.Fatal("user-named session must not accept a compaction name")
 	}
-	if sess.shouldApplySessionName(sessionNameSourceCompaction) {
+	if sess.shouldApplySessionName(naming.SourceCompaction) {
 		t.Fatal("compaction-sourced name must not apply over a user rename")
 	}
-	if sess.shouldApplySessionName(sessionNameSourcePrompt) {
+	if sess.shouldApplySessionName(naming.SourcePrompt) {
 		t.Fatal("prompt-sourced name must not apply over a user rename")
 	}
 }

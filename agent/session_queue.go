@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -335,7 +336,7 @@ func (s *Session) trySteerEnqueue(msg string, images []ImageAttachment, p *prove
 }
 
 func (s *Session) trySteerMessage(entry steeringMessage) (bool, error) {
-	return s.trySteerMessageUnlessSuperseded(entry, ungatedFoldRevision)
+	return s.trySteerMessageUnlessSuperseded(entry, naming.UngatedFoldRevision)
 }
 
 // steerKindForFold is steerKind for a fold flush's last-write-wins steering
@@ -347,7 +348,7 @@ func (s *Session) steerKindForFold(msg, kind string, publishedRevision int) erro
 }
 
 // trySteerMessageUnlessSuperseded enqueues entry unless publishedRevision
-// (a fold's publication revision, or ungatedFoldRevision for steering that
+// (a fold's publication revision, or naming.UngatedFoldRevision for steering that
 // is not tied to a fold) is older than the newest published fold. The
 // publication-order check runs under the SAME s.mu hold that appends to the
 // queue, so a newer publication cannot slip in between the check and the
@@ -368,7 +369,7 @@ func (s *Session) trySteerMessageUnlessSuperseded(entry steeringMessage, publish
 		s.mu.Unlock()
 		return false, nil
 	}
-	if publishedRevision != ungatedFoldRevision && publishedRevision < s.newestPublishedFoldRevision {
+	if publishedRevision != naming.UngatedFoldRevision && publishedRevision < s.newestPublishedFoldRevision {
 		s.mu.Unlock()
 		return false, nil
 	}

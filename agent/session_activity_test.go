@@ -785,9 +785,9 @@ func TestSessionActivityDelegatePageWork(t *testing.T) {
 		return testing.AllocsPerRun(5, func() {
 			read := sessionActivityRead{index: index, rootID: "root", scope: appwire.SessionActivityScopeSubtree, budget: activityMaxWorkUnits}
 			read.context.SessionID = "root"
-			token := activityquery.Token{After: controller.activityKeys[size-1]}
+			token := activityquery.Token{SessionID: read.context.SessionID, Scope: read.scope, After: controller.activityKeys[size-1]}
 			rows, _, err := read.captureDelegateCandidates(t.Context(), appwire.SessionActivityListParams{Limit: 1}, token, &activityquery.Walk{})
-			if err != nil || len(rows) != 1 || !rows[0].included || rows[0].key != controller.activityKeys[size-2] {
+			if err != nil || len(rows) != 1 || !rows[0].Included || rows[0].Key != controller.activityKeys[size-2] {
 				t.Fatalf("continuation: rows=%v error=%v", rows, err)
 			}
 		})

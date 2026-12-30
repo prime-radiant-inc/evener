@@ -8,24 +8,6 @@ import (
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
-// A progress tick for a watch that is closing or no longer registered does
-// nothing and does not keep its timer alive.
-func TestDecideProgressTickEndsForAClosingOrUnregisteredWatch(t *testing.T) {
-	t.Parallel()
-	live := progressTickSnapshot{stillRegistered: true, sessionTarget: true, timer: true}
-	if got := decideProgressTick(live); !got.keepAlive {
-		t.Fatalf("control: a registered session-target tick = %+v, want it kept alive", got)
-	}
-	for name, snap := range map[string]progressTickSnapshot{
-		"closing":      {closing: true, stillRegistered: true, sessionTarget: true, timer: true},
-		"unregistered": {stillRegistered: false, sessionTarget: true, timer: true},
-	} {
-		if got := decideProgressTick(snap); got != (progressTickDecision{}) {
-			t.Fatalf("%s: decision = %+v, want nothing to do", name, got)
-		}
-	}
-}
-
 // Feeding an empty chunk to a watched job changes nothing and fires nothing.
 func TestFeedJobOutputIgnoresAnEmptyChunk(t *testing.T) {
 	t.Parallel()

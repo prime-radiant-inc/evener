@@ -222,8 +222,8 @@ func TestNoSendWatchNotificationCarriesProvenanceForEchoClassification(t *testin
 	if len(notified) != 2 {
 		t.Fatalf("self-echo must re-notify once (delivered + classified); notifications = %d: %+v", len(notified), notified)
 	}
-	if cfg.deliveries != 2 {
-		t.Fatalf("deliveries = %d, want both fires counted", cfg.deliveries)
+	if cfg.accounting.Deliveries() != 2 {
+		t.Fatalf("deliveries = %d, want both fires counted", cfg.accounting.Deliveries())
 	}
 }
 
@@ -284,8 +284,8 @@ func TestOutputMatchDeliversSameWatchProvenanceClassifiedSelfInfluenced(t *testi
 	if len(notified) != 1 {
 		t.Fatalf("self-echo output_match must fire once (delivered + classified); got %d notifications: %+v", len(notified), notified)
 	}
-	if cfg.deliveries != 1 {
-		t.Fatalf("deliveries = %d, want 1 for self-echo output_match", cfg.deliveries)
+	if cfg.accounting.Deliveries() != 1 {
+		t.Fatalf("deliveries = %d, want 1 for self-echo output_match", cfg.accounting.Deliveries())
 	}
 }
 
@@ -308,8 +308,8 @@ func TestOutputMatchAllowsDifferentWatchProvenance(t *testing.T) {
 	if len(notified) != 1 {
 		t.Fatalf("different-watch output_match must fire once; got %d notifications: %+v", len(notified), notified)
 	}
-	if cfg.deliveries != 1 {
-		t.Fatalf("deliveries = %d, want 1 for different-watch output_match", cfg.deliveries)
+	if cfg.accounting.Deliveries() != 1 {
+		t.Fatalf("deliveries = %d, want 1 for different-watch output_match", cfg.accounting.Deliveries())
 	}
 }
 
@@ -336,8 +336,8 @@ func TestOutputMatchDeliversSameWatchProvenanceAcrossSplitLineClassified(t *test
 	if len(notified) != 1 {
 		t.Fatalf("split self-echo output_match must fire once (delivered + classified); got %d notifications: %+v", len(notified), notified)
 	}
-	if cfg.deliveries != 1 {
-		t.Fatalf("deliveries = %d, want 1 for self-echo split output_match", cfg.deliveries)
+	if cfg.accounting.Deliveries() != 1 {
+		t.Fatalf("deliveries = %d, want 1 for self-echo split output_match", cfg.accounting.Deliveries())
 	}
 }
 
@@ -397,8 +397,8 @@ func TestProgressTickDeliversSameWatchProvenanceClassified(t *testing.T) {
 	if len(notified) != 1 {
 		t.Fatalf("self-echo progress tick must fire once (delivered + classified); got %d notifications: %+v", len(notified), notified)
 	}
-	if cfg.deliveries != 1 {
-		t.Fatalf("deliveries = %d, want 1 for self-echo progress tick", cfg.deliveries)
+	if cfg.accounting.Deliveries() != 1 {
+		t.Fatalf("deliveries = %d, want 1 for self-echo progress tick", cfg.accounting.Deliveries())
 	}
 }
 
@@ -674,7 +674,7 @@ func TestJobWatchAllowsDescendantConcreteJobSource(t *testing.T) {
 // TestJobWatchDeliversSameWatchProvenanceClassifiedSelfInfluenced proves the
 // breaker policy on the session-event fire site: a communicate event carrying the
 // watch's own (watch_id, generation) key is delivered (not suppressed) and
-// classified self-influenced, recording one pending send. cfg.deliveries stays 0
+// classified self-influenced, recording one pending send. cfg.accounting.Deliveries() stays 0
 // because send deliveries are not pre-counted at fire time (they settle on their
 // own path). The runaway fuse, proven elsewhere, bounds a runaway.
 func TestJobWatchDeliversSameWatchProvenanceClassifiedSelfInfluenced(t *testing.T) {
@@ -722,7 +722,7 @@ func TestJobWatchDoesNotSuppressDifferentGeneration(t *testing.T) {
 
 	jm.onSessionEvent(ev)
 
-	if cfg.deliveries == 0 && len(cfg.pending) == 0 {
+	if cfg.accounting.Deliveries() == 0 && len(cfg.pending) == 0 {
 		t.Fatal("old generation provenance must not suppress new generation")
 	}
 }

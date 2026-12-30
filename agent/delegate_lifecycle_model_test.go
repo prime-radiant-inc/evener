@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
 // This file is the differential harness's independent model of a single
@@ -68,7 +69,7 @@ type delegateLifecycleModel struct {
 	// terminalSeen mirrors evidence.terminalSeen.
 	terminalSeen bool
 	// attentionNoAction mirrors evidence.outcome ==
-	// delegateCompletionOutcomeAttentionNoAction.
+	// children.AttentionNoAction.
 	attentionNoAction bool
 	// delivered counts parent deliveries executed+acknowledged for the
 	// current generation (I4).
@@ -141,14 +142,14 @@ func (m *delegateLifecycleModel) recordTerminalSeen() {
 // existing terminal); then attention-only with the recorded no-action
 // outcome selects the packetless no-action finish; otherwise the run needs
 // a nudge (a report).
-func (m *delegateLifecycleModel) completionDecisionPrediction() delegateCompletionDecision {
+func (m *delegateLifecycleModel) completionDecisionPrediction() children.CompletionDecision {
 	if m.terminalSeen {
-		return delegateCompletionUseExistingTerminal
+		return children.UseExistingTerminal
 	}
 	if !m.reportRequired && m.attentionNoAction {
-		return delegateCompletionFinishNoAction
+		return children.FinishNoAction
 	}
-	return delegateCompletionNeedsNudge
+	return children.NeedsNudge
 }
 
 // classifyRunEnd mirrors the production classifier pins for op 8's outcome

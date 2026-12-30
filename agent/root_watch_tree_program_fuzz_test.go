@@ -660,9 +660,7 @@ func FuzzRootParentObserverLifecycleProgram(f *testing.F) {
 			controller.rootRuntime = parent
 			controller.live[lease.delegateID] = &delegateLiveState{
 				runtime: child,
-				binding: &delegateRuntimeBinding{
-					lease: lease, cancel: func() {}, ready: true, runtime: child,
-				},
+				binding: readyDelegateBinding(lease, child),
 			}
 		}
 		controller.mu.Unlock()

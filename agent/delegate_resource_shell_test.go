@@ -453,10 +453,8 @@ func newDelegateShellTree(t *testing.T) *delegateShellTree {
 	child.subagents.track(&subagent{id: grandchild.id, sess: grandchild, status: SubagentRunning})
 	controller.mu.Lock()
 	controller.rootRuntime = root
-	controller.live["dlg_child"].runtime = child
-	controller.live["dlg_child"].binding.runtime = child
-	controller.live["dlg_grandchild"].runtime = grandchild
-	controller.live["dlg_grandchild"].binding.runtime = grandchild
+	controller.live["dlg_child"].bindFixtureRuntime(child)
+	controller.live["dlg_grandchild"].bindFixtureRuntime(grandchild)
 	controller.mu.Unlock()
 	bindDelegateActivity(child, controller, delegateLease{delegateID: "dlg_child", generation: 1})
 	bindDelegateActivity(grandchild, controller, delegateLease{delegateID: "dlg_grandchild", generation: 1})

@@ -638,8 +638,7 @@ func TestLeasedRequestSnapshotDuringFoldCommitKeepsCoverageKnown(t *testing.T) {
 	lease := delegateLease{delegateID: "dlg_target", generation: 1}
 	s.delegateController = c
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = s
-	c.live[lease.delegateID].binding.runtime = s
+	c.live[lease.delegateID].bindFixtureRuntime(s)
 	c.mu.Unlock()
 
 	// The strategy is cleared so the request below runs no context-management
@@ -897,8 +896,7 @@ func TestLeasedRequestKeepsASteerAcceptedAfterTheFirstCapture(t *testing.T) {
 	s.delegateController = c
 	defer func() { s.delegateController = own }()
 	c.mu.Lock()
-	c.live[lease.delegateID].runtime = s
-	c.live[lease.delegateID].binding.runtime = s
+	c.live[lease.delegateID].bindFixtureRuntime(s)
 	c.mu.Unlock()
 
 	// The steer lands after the round's first capture and before its leased

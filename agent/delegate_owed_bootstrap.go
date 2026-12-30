@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
 type delegateRuntimeAttachMode uint8
@@ -182,13 +183,13 @@ func (s *Session) prepareDeferredOwedStart(start deferredOwedDelegateAttentionSt
 	c := s.delegateController
 	c.mu.Lock()
 	aggregate, live := c.durable[start.started.lease.delegateID], c.live[start.started.lease.delegateID]
-	exact := aggregate != nil && aggregate.Generation == start.started.lease.generation && aggregate.CurrentRunOpen && live != nil && live.binding != nil && live.binding.lease == start.started.lease && live.binding.runtime == start.sub.sess && live.runtime == start.sub.sess
+	exact := live != nil && live.binding != nil && live.binding.Check(start.started.lease, aggregate) == children.Exact && live.binding.Runtime() == start.sub.sess && live.runtime == start.sub.sess
 	if cause == nil && exact && aggregate.Phase == delegatestore.PhaseRunning && aggregate.PendingStopSeq == 0 && !live.recoveryRequired {
 		c.mu.Unlock()
 		return true, nil
 	}
 	owned := exact
-	conflict := live != nil && (live.binding != nil && live.binding.runtime == start.sub.sess || live.runtime == start.sub.sess) && !owned && live.binding != nil
+	conflict := live != nil && (live.binding != nil && live.binding.Runtime() == start.sub.sess || live.runtime == start.sub.sess) && !owned && live.binding != nil
 	if !owned && !conflict && live != nil && live.binding == nil && live.runtime == start.sub.sess {
 		c.setResidentRuntimeLocked(live, nil)
 	}
@@ -199,8 +200,8 @@ func (s *Session) prepareDeferredOwedStart(start deferredOwedDelegateAttentionSt
 		c.mu.Lock()
 		live = c.live[start.started.lease.delegateID]
 		if live != nil && (live.binding == nil || persistErr != nil) {
-			if live.binding != nil && live.binding.lease == start.started.lease && live.binding.runtime == start.sub.sess {
-				live.binding.runtime = nil
+			if live.binding != nil && live.binding.Lease() == start.started.lease {
+				live.binding.Detach(start.sub.sess)
 			}
 			if live.runtime == start.sub.sess {
 				c.setResidentRuntimeLocked(live, nil)
@@ -219,8 +220,8 @@ func (s *Session) prepareDeferredOwedStart(start deferredOwedDelegateAttentionSt
 func (s *Session) failOwedDelegateAttentionStart(started delegateStartCommit, runtime *Session, cause error) error {
 	c := s.delegateController
 	c.mu.Lock()
-	if _, live, err := c.exactLeaseLocked(started.lease); err == nil && live.binding.runtime == runtime {
-		live.binding.ready = false
+	if _, live, err := c.exactLeaseLocked(started.lease); err == nil && live.binding.Runtime() == runtime {
+		live.binding.RevokeReady()
 	}
 	c.mu.Unlock()
 	plans, err := c.FailCommittedRestart(started.lease, delegatePermanentStartFailure(cause, "construction_failed"))

@@ -4,12 +4,14 @@ import (
 	"context"
 	"errors"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
@@ -27,7 +29,10 @@ func newStartupFrontierPhase(t *testing.T, constructing bool) *Session {
 	s := &Session{
 		id: identifier.MustNewSessionID(), stateDir: t.TempDir(),
 		stream:     newEventStream(256),
-		sessionCtx: ctx, cancelFunc: cancel, announcements: executionAnnouncements{startupPending: constructing},
+		sessionCtx: ctx, cancelFunc: cancel,
+	}
+	if constructing {
+		s.announcements = conversation.NewExecutionAnnouncements()
 	}
 	w, err := transcript.NewWriter(transcriptPath(s.stateDir, s.id), transcript.Header{SessionID: s.id})
 	if err != nil {
@@ -68,10 +73,11 @@ func joinStartupFrontier(t *testing.T, s *Session) {
 	case <-tripwireCtx(t).Done():
 		t.Fatal("pre-start emitter did not finish")
 	}
-	s.announcements.mu.Lock()
-	defer s.announcements.mu.Unlock()
-	if !s.announcements.stopped || len(s.announcements.pending) != 0 {
-		t.Fatalf("pre-start cleanup retained worker state: stopped=%v pending=%v", s.announcements.stopped, s.announcements.pending)
+	// The worker has joined. Drain hides held IDs, so check that neither
+	// queue retains them even if publication never opened.
+	a := reflect.ValueOf(&s.announcements).Elem()
+	if !a.FieldByName("stopped").Bool() || a.FieldByName("pending").Len() != 0 || a.FieldByName("deferred").Len() != 0 {
+		t.Fatal("pre-start cleanup retained worker state")
 	}
 }
 
@@ -143,12 +149,6 @@ func TestExecutionFrontierStartupDescendantPublication(t *testing.T) {
 	if first.Kind != events.EventSessionStart {
 		t.Fatalf("descendant callback did not introduce session first: %+v", first)
 	}
-	s.announcements.mu.Lock()
-	stopped := s.announcements.stopped
-	s.announcements.mu.Unlock()
-	if stopped {
-		t.Fatal("SessionStart reached the descendant callback but permanently stopped frontier publication")
-	}
 	await := func(want string) {
 		t.Helper()
 		select {
@@ -163,6 +163,9 @@ func TestExecutionFrontierStartupDescendantPublication(t *testing.T) {
 	}
 	await("turn_m601")
 	await("turn_m602")
+	if pending, stopped, held := s.announcements.Drain(); stopped || held || len(pending) != 0 {
+		t.Fatalf("after startup delivery: stopped=%t held=%t pending=%v", stopped, held, pending)
+	}
 	s.beginExecution("turn_m603")
 	rec, err := s.attachedTranscript().Record(schema.Turn{Kind: schema.TurnCheckpoint}, transcript.RecordOptions{Place: transcript.PlaceSession})
 	if err != nil || !rec.Recorded || rec.Turn.TurnKind != schema.TurnSpanExecution {

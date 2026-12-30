@@ -1,6 +1,6 @@
 //go:build linux || darwin
 
-package agent
+package worktree
 
 import (
 	"errors"
@@ -14,18 +14,30 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-// A lock file is one short line. Anything else under its name is refused, not
-// read as a shorter or an empty reason.
-func TestRegistryEntryReadsOnlyASmallRegularFile(t *testing.T) {
-	t.Parallel()
+func lockedRegistryEntry(t *testing.T, contents string) *registryEntry {
+	t.Helper()
 	registry := identifier.ResolveClean(t.TempDir())
 	dir := filepath.Join(registry, "lane")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "locked"), []byte("reason\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "locked"), []byte(contents), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	entry, err := openRegistryEntry(registry, "lane")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(entry.Close)
+	return entry
+}
+
+// A lock file is one short line. Anything else under its name is refused, not
+// read as a shorter or an empty reason.
+func TestRegistryEntryReadsOnlyASmallRegularFile(t *testing.T) {
+	t.Parallel()
+	entry := lockedRegistryEntry(t, "reason\n")
+	dir := entry.path
 	if err := os.WriteFile(filepath.Join(dir, "large"), []byte(strings.Repeat("x", 1<<20)), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -38,12 +50,6 @@ func TestRegistryEntryReadsOnlyASmallRegularFile(t *testing.T) {
 	if err := os.Symlink("locked", filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
-	entry, err := openRegistryEntry(registry, "lane")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer entry.Close()
-
 	if got, err := entry.read("locked"); err != nil || string(got) != "reason\n" {
 		t.Errorf("a lock file read as %q, %v", got, err)
 	}
@@ -58,20 +64,9 @@ func TestRegistryEntryReadsOnlyASmallRegularFile(t *testing.T) {
 // the disk before it, and a disk that refuses leaves the old marker.
 func TestRegistryEntryReplacementOutlivesAPowerCut(t *testing.T) {
 	t.Parallel()
-	registry := identifier.ResolveClean(t.TempDir())
-	dir := filepath.Join(registry, "lane")
-	if err := os.Mkdir(dir, 0o755); err != nil {
-		t.Fatal(err)
-	}
+	entry := lockedRegistryEntry(t, "old\n")
+	dir := entry.path
 	locked := filepath.Join(dir, "locked")
-	if err := os.WriteFile(locked, []byte("old\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	entry, err := openRegistryEntry(registry, "lane")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer entry.Close()
 	requireContents := func(path, want string) {
 		t.Helper()
 		if got, err := os.ReadFile(path); err != nil || string(got) != want {

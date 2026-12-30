@@ -1,10 +1,11 @@
-package agent
+package naming
 
 import (
 	"context"
-	"strings"
+	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -79,10 +80,10 @@ func TestNameSession_OmitsTemperatureForSynthesizedRows(t *testing.T) {
 	client := llm.NewClient(llm.WithRegistry(bedrockishRegistry(t)))
 	client.Register(adapter)
 
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "bedrock/us.openai.gpt-5.6-luna")
-	got, err := nameSession(context.Background(), client, profile, sessionNameSourcePrompt, "fix the parser", "", noNamerSleep)
+	profile := provider.WithCheapModel(provider.NewOpenAIProfile("gpt-5.2"), "bedrock/us.openai.gpt-5.6-luna")
+	got, err := Infer(context.Background(), client, profile, SourcePrompt, "fix the parser", "", noNamerSleep)
 	if err != nil {
-		t.Fatalf("nameSession: %v", err)
+		t.Fatalf("Infer: %v", err)
 	}
 	if got.Name != "Fix Parser Bug" {
 		t.Fatalf("Name = %q, want Fix Parser Bug", got.Name)
@@ -114,10 +115,10 @@ func TestNameSession_OmitsTemperatureForLiveOnlyRows(t *testing.T) {
 	client := llm.NewClient(llm.WithRegistry(reg))
 	client.Register(adapter)
 
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "bedrock/us.openai.gpt-live-only-9")
-	got, err := nameSession(context.Background(), client, profile, sessionNameSourcePrompt, "fix the parser", "", noNamerSleep)
+	profile := provider.WithCheapModel(provider.NewOpenAIProfile("gpt-5.2"), "bedrock/us.openai.gpt-live-only-9")
+	got, err := Infer(context.Background(), client, profile, SourcePrompt, "fix the parser", "", noNamerSleep)
 	if err != nil {
-		t.Fatalf("nameSession: %v", err)
+		t.Fatalf("Infer: %v", err)
 	}
 	if got.Name != "Fix Parser Bug" {
 		t.Fatalf("Name = %q, want Fix Parser Bug", got.Name)
@@ -145,10 +146,10 @@ func TestNameSession_SendsTemperatureForGoogleRows(t *testing.T) {
 	client := llm.NewClient()
 	client.Register(adapter)
 
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "google/gemini-2.5-pro")
-	got, err := nameSession(context.Background(), client, profile, sessionNameSourcePrompt, "fix the parser", "", noNamerSleep)
+	profile := provider.WithCheapModel(provider.NewOpenAIProfile("gpt-5.2"), "google/gemini-2.5-pro")
+	got, err := Infer(context.Background(), client, profile, SourcePrompt, "fix the parser", "", noNamerSleep)
 	if err != nil {
-		t.Fatalf("nameSession: %v", err)
+		t.Fatalf("Infer: %v", err)
 	}
 	if got.Name != "Fix Parser Bug" {
 		t.Fatalf("Name = %q, want Fix Parser Bug", got.Name)
@@ -173,10 +174,10 @@ func TestNameSession_OmitsTemperatureForFalseCapability(t *testing.T) {
 	client := llm.NewClient(llm.WithRegistry(bedrockishRegistry(t)))
 	client.Register(adapter)
 
-	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "moonshotai/kimi-k3")
-	got, err := nameSession(context.Background(), client, profile, sessionNameSourcePrompt, "fix the parser", "", noNamerSleep)
+	profile := provider.WithCheapModel(provider.NewOpenAIProfile("gpt-5.2"), "moonshotai/kimi-k3")
+	got, err := Infer(context.Background(), client, profile, SourcePrompt, "fix the parser", "", noNamerSleep)
 	if err != nil {
-		t.Fatalf("nameSession: %v", err)
+		t.Fatalf("Infer: %v", err)
 	}
 	if got.Name != "Fix Parser Bug" {
 		t.Fatalf("Name = %q, want Fix Parser Bug", got.Name)
@@ -200,9 +201,9 @@ func TestNameSession_SendsTemperatureForKnownCapability(t *testing.T) {
 	client := llm.NewClient()
 	client.Register(adapter)
 
-	got, err := nameSession(context.Background(), client, WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano"), sessionNameSourcePrompt, "fix the flaky test", "", noNamerSleep)
+	got, err := Infer(context.Background(), client, provider.WithCheapModel(provider.NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano"), SourcePrompt, "fix the flaky test", "", noNamerSleep)
 	if err != nil {
-		t.Fatalf("nameSession: %v", err)
+		t.Fatalf("Infer: %v", err)
 	}
 	if got.Name != "Fix Flaky Test" {
 		t.Fatalf("Name = %q, want Fix Flaky Test", got.Name)
@@ -237,9 +238,9 @@ func TestNameSession_RetriesOnceWithoutTemperature(t *testing.T) {
 	client := llm.NewClient()
 	client.Register(adapter)
 
-	got, err := nameSession(context.Background(), client, WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano"), sessionNameSourcePrompt, "fix the flaky test", "", noNamerSleep)
+	got, err := Infer(context.Background(), client, provider.WithCheapModel(provider.NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano"), SourcePrompt, "fix the flaky test", "", noNamerSleep)
 	if err != nil {
-		t.Fatalf("nameSession: %v", err)
+		t.Fatalf("Infer: %v", err)
 	}
 	if got.Name != "Fix Flaky Test" {
 		t.Fatalf("Name = %q, want Fix Flaky Test", got.Name)
@@ -253,23 +254,26 @@ func TestNameSession_RetriesOnceWithoutTemperature(t *testing.T) {
 // error that does not name temperature must not trigger the retry.
 func TestNameSession_NoRetryWithoutTemperatureInMessage(t *testing.T) {
 	t.Parallel()
+	// A named provider makes the client wrap the error during attribution,
+	// which would hide a missing wrap in Infer.
+	providerErr := llm.ErrorFromHTTPStatus("", 400, "model not found", nil, nil)
 	adapter := &temperatureSpyAdapter{
 		name: "openai",
-		respondWith: func(req llm.Request, call int) (llm.Response, error) {
-			return llm.Response{}, llm.ErrorFromHTTPStatus(req.Provider, 400, "model not found", nil, nil)
+		respondWith: func(llm.Request, int) (llm.Response, error) {
+			return llm.Response{}, providerErr
 		},
 	}
 	client := llm.NewClient()
 	client.Register(adapter)
 
-	_, err := nameSession(context.Background(), client, WithCheapModel(NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano"), sessionNameSourcePrompt, "fix the flaky test", "", noNamerSleep)
+	_, err := Infer(context.Background(), client, provider.WithCheapModel(provider.NewOpenAIProfile("gpt-5.2"), "gpt-4.1-nano"), SourcePrompt, "fix the flaky test", "", noNamerSleep)
 	if err == nil {
 		t.Fatal("expected error to surface")
 	}
 	if len(adapter.calls) != 1 {
 		t.Fatalf("calls = %d, want 1 (no retry for unrelated invalid request)", len(adapter.calls))
 	}
-	if !strings.Contains(err.Error(), "session namer:") {
+	if !errors.Is(errors.Unwrap(err), providerErr) {
 		t.Fatalf("error = %v, want wrapped namer error", err)
 	}
 }

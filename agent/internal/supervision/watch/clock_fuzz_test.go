@@ -1,24 +1,21 @@
 //go:build evenerfuzz
 
-package agent
+package watch
 
 import (
 	"testing"
 )
 
-// FuzzWvProgressTick drives decideProgressTick — the pure decision core lifted
-// out of fireProgressTick — over adversarial tick snapshots.
+// FuzzWvProgressTick drives Clock.DecideTick over adversarial tick snapshots.
 //
 // Oracles (beyond never-panic):
 //   - determinism: the same snapshot yields the same decision;
-//   - mutual exclusion: a send delivery and a budget-counted notification are
+//   - mutual exclusion: a send delivery and a notification are
 //     never both requested by one tick;
 //   - mutual exclusion: a coalesced tick never also fires;
 //   - a tick that neither fires nor coalesces keeps the goroutine alive only to
 //     retry a fired one-shot's end;
-//   - a LIVE tick either fires (the breaker policy removed the condition
-//     suppression branch: self-influence classifies at the fire site, never
-//     gates here) or coalesces, unless it is retrying a fired one-shot's end,
+//   - a live tick either fires or coalesces, unless it is retrying a one-shot's end,
 //     which never fires again. Coalescing is the only way a live tick delivers
 //     nothing, and it is exactly the quiet job-targeted tick: never a timer,
 //     never a session target, never a target in transition, never the first
@@ -42,81 +39,73 @@ func FuzzWvProgressTick(f *testing.F) {
 	f.Add(false, true, false, false, false, false, false, false, true, false, int64(64), int64(64), "job_x")
 
 	f.Fuzz(func(t *testing.T, closing, stillRegistered, sessionTarget, targetRunning, hasSend, oneShot, firedPendingEnd, timer, tickFired, targetTransitioning bool, targetOutputBytes, lastTickOutputBytes int64, target string) {
-		snap := progressTickSnapshot{
-			closing:             closing,
-			stillRegistered:     stillRegistered,
-			sessionTarget:       sessionTarget,
-			targetRunning:       targetRunning,
-			hasSend:             hasSend,
-			oneShot:             oneShot,
-			firedPendingEnd:     firedPendingEnd,
-			timer:               timer,
-			tickFired:           tickFired,
-			targetTransitioning: targetTransitioning,
-			targetOutputBytes:   targetOutputBytes,
-			lastTickOutputBytes: lastTickOutputBytes,
-			target:              target,
+		clock := Clock{tickFired: tickFired, lastTickOutputBytes: lastTickOutputBytes, firedPendingEnd: firedPendingEnd}
+		snap := Tick{
+			Closing:             closing,
+			StillRegistered:     stillRegistered,
+			SessionTarget:       sessionTarget,
+			TargetRunning:       targetRunning,
+			HasSend:             hasSend,
+			OneShot:             oneShot,
+			Timer:               timer,
+			TargetTransitioning: targetTransitioning,
+			TargetOutputBytes:   targetOutputBytes,
+			Target:              target,
 		}
-		dec := decideProgressTick(snap)
-		if dec2 := decideProgressTick(snap); dec != dec2 {
+		dec := clock.DecideTick(snap)
+		if dec2 := clock.DecideTick(snap); dec != dec2 {
 			t.Fatalf("non-deterministic: %+v vs %+v", dec, dec2)
 		}
-		if dec.sendDelivery && dec.recordBudget {
-			t.Fatalf("send delivery and budget notification are mutually exclusive: %+v", dec)
+		if dec.SendDelivery && dec.Notify {
+			t.Fatalf("send delivery and notification are mutually exclusive: %+v", dec)
 		}
-		if dec.fire && dec.coalesce {
+		if dec.Fire && dec.Coalesce {
 			t.Fatalf("a tick cannot both fire and coalesce: %+v", dec)
 		}
 		retrying := stillRegistered && !closing && firedPendingEnd
-		if !dec.fire && !dec.coalesce && dec.keepAlive != retrying {
+		if !dec.Fire && !dec.Coalesce && dec.KeepAlive != retrying {
 			t.Fatalf("only a fired one-shot's end retry keeps the goroutine alive without firing or coalescing: %+v", dec)
 		}
-		if stillRegistered && !closing && !retrying && (sessionTarget || targetRunning) && !dec.fire && !dec.coalesce {
+		if stillRegistered && !closing && !retrying && (sessionTarget || targetRunning) && !dec.Fire && !dec.Coalesce {
 			t.Fatalf("live tick must fire or coalesce: %+v", dec)
 		}
-		// Coalescing is licensed ONLY by the quiet job-targeted shape. Anything
-		// else that coalesced would be the #499 failure returning: a tick that had
-		// something to say and went silent anyway. targetRunning is part of the
-		// license rather than a detail of the code: a tick whose concrete target is
-		// gone is gated out by the liveness check, which runs before the coalescing
-		// gate — the watch has no target left to report on, so it neither coalesces
-		// nor fires, and this oracle must not license a decision the code never
-		// makes.
+		// Only a quiet job-targeted tick coalesces. A vanished target fails the
+		// liveness gate first, so it neither coalesces nor fires.
 		wantCoalesce := stillRegistered && !closing && !retrying &&
 			targetRunning && !timer && !sessionTarget && !targetTransitioning && tickFired &&
 			targetOutputBytes <= lastTickOutputBytes
-		if dec.coalesce != wantCoalesce {
-			t.Fatalf("coalesce = %t, want %t for this snapshot: %+v", dec.coalesce, wantCoalesce, snap)
+		if dec.Coalesce != wantCoalesce {
+			t.Fatalf("coalesce = %t, want %t for this snapshot: %+v", dec.Coalesce, wantCoalesce, snap)
 		}
-		if dec.coalesce {
-			if !dec.keepAlive {
+		if dec.Coalesce {
+			if !dec.KeepAlive {
 				t.Fatalf("a coalesced tick must keep its goroutine alive: %+v", dec)
 			}
-			if dec.sendDelivery || dec.recordBudget || dec.endOneShot || dec.notifyJobID != "" {
+			if dec.SendDelivery || dec.Notify || dec.EndOneShot || dec.NotifyJobID != "" {
 				t.Fatalf("a coalesced tick must deliver nothing and end nothing: %+v", dec)
 			}
 		}
-		if retrying && (dec.fire || !dec.endOneShot) {
+		if retrying && (dec.Fire || !dec.EndOneShot) {
 			t.Fatalf("an end retry must ask for the end and deliver nothing: %+v", dec)
 		}
-		if dec.fire {
-			if dec.keepAlive == oneShot {
+		if dec.Fire {
+			if dec.KeepAlive == oneShot {
 				t.Fatalf("a fire keeps the goroutine alive unless it is a one-shot's last: %+v", dec)
 			}
-			if dec.sendDelivery == dec.recordBudget {
+			if dec.SendDelivery == dec.Notify {
 				t.Fatalf("a firing tick must route exactly one way: %+v", dec)
 			}
-			if dec.endOneShot != oneShot {
+			if dec.EndOneShot != oneShot {
 				t.Fatalf("only a one-shot's fire ends the watch: %+v", dec)
 			}
 		}
-		// A budget-counted notification for a session target carries no job id;
+		// A notification for a session target carries no job id;
 		// for a concrete target it echoes the target.
-		if dec.recordBudget {
-			if sessionTarget && dec.notifyJobID != "" {
+		if dec.Notify {
+			if sessionTarget && dec.NotifyJobID != "" {
 				t.Fatalf("session-target notification must have empty job id: %+v", dec)
 			}
-			if !sessionTarget && dec.notifyJobID != target {
+			if !sessionTarget && dec.NotifyJobID != target {
 				t.Fatalf("concrete-target notification must echo target %q: %+v", target, dec)
 			}
 		}

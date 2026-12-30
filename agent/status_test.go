@@ -1279,29 +1279,3 @@ func TestSessionDelegateStatus_SubagentListsItsOwnSubtree(t *testing.T) {
 		}
 	}
 }
-
-// Subtree membership is transitive: a subagent lists its grandchildren too,
-// not only the delegates it spawned itself.
-func TestSessionSubtreeDelegateIDs_ReachesEveryDepth(t *testing.T) {
-	t.Parallel()
-	created := func(parentID, childSessionID string) *delegatestore.Aggregate {
-		return &delegatestore.Aggregate{Descriptor: delegatestore.Descriptor{OwnerSessionID: "root", ParentDelegateID: parentID, ChildSessionID: childSessionID}}
-	}
-	state := delegatestore.State{
-		"dlg_a": created("", "session-a"),
-		"dlg_b": created("dlg_a", "session-b"),
-		"dlg_c": created("dlg_b", "session-c"),
-		"dlg_d": created("", "session-d"),
-	}
-	for sessionID, want := range map[string][]string{
-		"root":      {"dlg_a", "dlg_b", "dlg_c", "dlg_d"},
-		"session-a": {"dlg_b", "dlg_c"},
-		"session-b": {"dlg_c"},
-		"session-c": nil,
-		"session-d": nil,
-	} {
-		if got := sessionSubtreeDelegateIDs(state, sessionID); !slices.Equal(got, want) {
-			t.Fatalf("%s subtree = %v, want %v", sessionID, got, want)
-		}
-	}
-}

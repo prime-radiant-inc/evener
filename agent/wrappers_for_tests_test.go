@@ -36,16 +36,13 @@ func (c *delegateTreeController) completionSnapshot(lease delegateLease) (delega
 	if err != nil {
 		return delegateCompletionSnapshot{}, err
 	}
-	snapshot := delegateCompletionSnapshot{
-		requirement:  evidence.requirement,
-		outcome:      evidence.outcome,
-		terminalSeen: evidence.terminalSeen,
-	}
-	if evidence.fallback != nil {
-		fallback := cloneDelegateFinish(*evidence.fallback)
-		snapshot.fallback = &fallback
-	}
-	return snapshot, nil
+	facts := evidence.Facts()
+	return delegateCompletionSnapshot{
+		requirement:  facts.Requirement,
+		outcome:      facts.Outcome,
+		terminalSeen: facts.TerminalSeen,
+		fallback:     evidence.Fallback(),
+	}, nil
 }
 
 func (c *delegateTreeController) capacityInUse() (int, int) {

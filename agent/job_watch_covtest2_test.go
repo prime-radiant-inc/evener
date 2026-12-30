@@ -296,11 +296,11 @@ func TestCovLiveWatchSummaries(t *testing.T) {
 	jm.mu.Lock()
 	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "job_b"}] = &watchConfig{
 		watchID: "watch_b", target: "job_b", sourcePublic: "job_b", progressIntervalMS: 5000,
-		deliveries: 2, createdAt: createdB,
+		accounting: watchAccounting(2), createdAt: createdB,
 	}
 	jm.watches[watchKey{VisibleSessionID: jm.sessionID, Target: "job_a"}] = &watchConfig{
 		watchID: "watch_a", target: "job_a", sourcePublic: "job_a", outputMatch: "READY",
-		deliveries: 1, createdAt: createdA,
+		accounting: watchAccounting(1), createdAt: createdA,
 	}
 	jm.mu.Unlock()
 	entries = jm.liveWatchSummaries()

@@ -401,7 +401,7 @@ func TestDelegateControllerTerminalPreparedAppendFailureKeepsRunning(t *testing.
 		t.Fatalf("StopSubtree after failed settlement: %v", err)
 	}
 	c.mu.Lock()
-	runtime := c.live[lease.delegateID].binding.runtime
+	runtime := c.live[lease.delegateID].binding.Runtime()
 	c.mu.Unlock()
 	reportFinalizeTailDone(t, c, lease, runtime)
 	c.mu.Lock()
@@ -819,7 +819,7 @@ func TestDelegateControllerFinishNoActionAppendFailureRetainsRecoveryState(t *te
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	live := c.live["dlg_target"]
-	if c.settlementClaims[claim.token] != claim || live == nil || live.binding == nil || live.binding.evidence == nil || live.binding.evidence.fallback == nil ||
+	if c.settlementClaims[claim.token] != claim || live == nil || live.binding == nil || live.binding.evidence == nil || live.binding.evidence.Fallback() == nil ||
 		!live.recoveryRequired || !live.finalizationRecoveryRequired || !live.recoveryRunnerPending || c.drivesInUse != 1 || !c.durable["dlg_target"].CurrentRunOpen {
 		t.Fatalf("append failure recovery state = claim:%#v live:%#v drives:%d aggregate:%#v", c.settlementClaims[claim.token], live, c.drivesInUse, c.durable["dlg_target"])
 	}

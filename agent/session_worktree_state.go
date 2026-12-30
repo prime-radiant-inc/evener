@@ -463,7 +463,7 @@ func (s *Session) TransferWorktreeLaneTo(newSessionID string) (func(), error) {
 	}
 	oldMarker := worktree.FormatSessionMarker(s.id)
 	newMarker := worktree.FormatSessionMarker(newSessionID)
-	if err := s.rewriteLaneLock(files, path, oldMarker, newMarker); err != nil {
+	if err := worktree.RewriteLaneLock(files, path, oldMarker, newMarker, s.cfg.testOnly.worktree.beforeLaneLockRewrite); err != nil {
 		return nil, fmt.Errorf("rewrite the lane lock for the replacement: %w", err)
 	}
 	return func() {
@@ -472,36 +472,8 @@ func (s *Session) TransferWorktreeLaneTo(newSessionID string) (func(), error) {
 			return
 		}
 		defer undoDone()
-		_ = s.rewriteLaneLock(undoFiles, path, newMarker, oldMarker)
+		_ = worktree.RewriteLaneLock(undoFiles, path, newMarker, oldMarker, s.cfg.testOnly.worktree.beforeLaneLockRewrite)
 	}, nil
-}
-
-// rewriteLaneLock replaces the lane lock file's marker without unlocking it:
-// through the lane's registry entry descriptor (laneRegistryEntry), the
-// expected marker is verified and then replaced in one step, so a competing git
-// worktree lock sees the path occupied throughout and the edit stays in the
-// entry it opened. The control policy's write authority is checked before
-// anything is written.
-func (s *Session) rewriteLaneLock(files execenv.FileMutator, lanePath, expected, marker string) error {
-	entry, err := laneRegistryEntry(files, lanePath)
-	if err != nil {
-		return err
-	}
-	defer entry.Close()
-	current, err := entry.read("locked")
-	if err != nil {
-		return err
-	}
-	if strings.TrimSpace(string(current)) != expected {
-		return errors.New("lane lock is no longer the expected marker")
-	}
-	if err := requireWritableDir(files, entry.path); err != nil {
-		return err
-	}
-	if hook := s.cfg.testOnly.worktree.beforeLaneLockRewrite; hook != nil {
-		hook(lanePath)
-	}
-	return entry.replace("locked", []byte(marker+"\n"))
 }
 
 // exitWorktree restores the saved pre-worktree env and clears it so the next

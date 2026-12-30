@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 // DrainStallTimeout bounds how long the one-shot drain will keep blocking on a
@@ -75,19 +76,6 @@ const drainIdleBackoffDeepAfter = 48
 // spaces out the expensive fan-out while nothing is changing.
 const drainIdleBackoffDeepEvery = 20
 
-// isOwnedDrainJob reports whether rec is a managed job owned by sessionID. The
-// durable record does not reliably preserve a shell's original execution mode,
-// so ownership and job type are the complete drain contract.
-func isOwnedDrainJob(rec *jobstore.JobRecord, sessionID string) bool {
-	if rec == nil {
-		return false
-	}
-	if rec.OwnerSessionID != "" && rec.OwnerSessionID != sessionID {
-		return false
-	}
-	return rec.Type == jobstore.JobShell
-}
-
 // outstandingDrainJobCount reports how many managed jobs still owe this session
 // a completion notification turn. A managed job counts while it is either still
 // in the running map (not yet finalized) or recorded terminal with an owner
@@ -140,77 +128,29 @@ func (jm *jobManager) outstandingDrainJobIDs() ([]string, error) {
 // outstandingDrainJobIDsByBackground returns outstandingDrainJobIDs together
 // with the subset of them that are LIVE background shells, read from one
 // running-map snapshot so the two lists can never disagree.
-//
-// background is read off the RUNNING MAP's own record. JobRecord.Background is
-// json:"-" — no event carries it, it is stamped in memory at launch or
-// promotion and nowhere else — so a record folded from the store always reads
-// false whatever the job did. That is what isOwnedDrainJob's "does not
-// reliably preserve a shell's original execution mode" comment refers to, and
-// it is why the durable NotifyPending half below contributes to `all` only: a
-// terminal job still owing a notification is deliverable work the drain
-// resolves on its own, and calling it background would let the undisposed-job
-// announcement fire while real progress was one turn away.
 func (jm *jobManager) outstandingDrainJobIDsByBackground() (all, background []string, err error) {
 	jm.mu.Lock()
-	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
-		_, running := jm.running[rec.JobID]
-		return running || (rec.NotifyState == jobstore.NotifyPending && isOwnedDrainJob(rec, jm.sessionID))
+	stableOwner := jm.stableOwner
+	var parentDelegateID string
+	if stableOwner != nil {
+		parentDelegateID = jm.parentDelegateID
+	}
+	drain, err := job.LoadDrain(jm.store, jm.sessionID, parentDelegateID, func(id string) bool {
+		_, running := jm.running[id]
+		return running
 	})
 	if err != nil {
 		jm.mu.Unlock()
 		return nil, nil, err
 	}
-	stableOwner := jm.stableOwner
-	parentDelegateID := jm.parentDelegateID
-	counted := make(map[string]bool)
-	var ids []string
-	finalizing := make(map[string]string)
 	for id, run := range jm.running {
-		if isOwnedDrainJob(run.rec, jm.sessionID) {
-			// The arm that wakes the owner runs while the job is still in the
-			// running map. Once the completion has reached the delegate's
-			// attention rail, the delegate's un-presented attention row keeps
-			// the subtree drainable (subagentHasDrainableWork), so this job must
-			// not also read as work the completion wake still owes. Otherwise
-			// the woken delegate quietly yields instead of sending its report.
-			if rec := recs[id]; rec != nil && run.terminal != nil &&
-				rec.TerminalGen == run.terminal.generation &&
-				(rec.NotifyState == jobstore.NotifyDelivered || rec.NotifyState == jobstore.NotifyConsumed) {
-				continue
-			}
-			counted[id] = true
-			ids = append(ids, id)
-			if stableOwner != nil && parentDelegateID != "" && run.terminal != nil &&
-				run.rec != nil && run.rec.Type == jobstore.JobShell && run.rec.ParentDelegateID == parentDelegateID {
-				finalizing[id] = stableShellAttentionID(id, run.terminal.generation)
-			}
-			// A job whose terminal record exists is finalizing (armFinalizedJob
-			// is between its EventJobFinished and its running-map delete): one
-			// wake from delivery, never an undisposed job to announce.
-			if run.rec.Background && run.stopStatus == "" && run.terminal == nil {
-				background = append(background, id)
-			}
+		var terminalGen *string
+		if run.terminal != nil {
+			terminalGen = &run.terminal.generation
 		}
+		drain.AddRunning(id, run.rec, run.stopStatus, terminalGen)
 	}
-	for id, rec := range recs {
-		if counted[id] {
-			continue
-		}
-		// Only this session's OWN managed-job notifications hold the drain open. A
-		// forwarded descendant copy (OwnerSessionID names a child, not this
-		// session) is a drive signal for that child's attention; the child is
-		// covered by the recursive tree walk — and skipped there when stop-gated.
-		// Counting the forwarded copy here would hang the drain on a stop-gated
-		// child that nothing will ever settle (matches the owned-records filter in
-		// armPendingTerminalNotifications).
-		if isOwnedDrainJob(rec, jm.sessionID) && rec.NotifyState == jobstore.NotifyPending {
-			ids = append(ids, id)
-			if stableOwner != nil && parentDelegateID != "" && rec.Type == jobstore.JobShell &&
-				rec.ParentDelegateID == parentDelegateID && rec.TerminalGen != "" {
-				finalizing[id] = stableShellAttentionID(id, rec.TerminalGen)
-			}
-		}
-	}
+	ids, background, finalizing := drain.Outstanding()
 	jm.mu.Unlock()
 	// Probe the delegate store only after releasing jm.mu: the controller lock
 	// must never nest inside the job manager's, and a committed attention row
@@ -221,11 +161,12 @@ func (jm *jobManager) outstandingDrainJobIDsByBackground() (all, background []st
 	if stableOwner != nil && len(finalizing) > 0 {
 		kept := ids[:0]
 		for _, id := range ids {
-			attentionID, isFinalizingShell := finalizing[id]
-			if isFinalizingShell &&
-				(stableOwner.delegateController.delegateAttentionCommittedOrResolved(parentDelegateID, attentionID) ||
-					stableOwner.hasPresentedAttentionInActiveTurn(attentionID)) {
-				continue
+			if generation, ok := finalizing[id]; ok {
+				attentionID := stableShellAttentionID(id, generation)
+				if stableOwner.delegateController.delegateAttentionCommittedOrResolved(parentDelegateID, attentionID) ||
+					stableOwner.hasPresentedAttentionInActiveTurn(attentionID) {
+					continue
+				}
 			}
 			kept = append(kept, id)
 		}
@@ -242,7 +183,7 @@ func (jm *jobManager) hasRunningDrainJob() bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	for _, run := range jm.running {
-		if isOwnedDrainJob(run.rec, jm.sessionID) {
+		if job.OwnedShell(run.rec, jm.sessionID) {
 			return true
 		}
 	}
@@ -264,7 +205,7 @@ func (jm *jobManager) runningOwnedShellJobs() (int, time.Time) {
 	count := 0
 	var oldest time.Time
 	for _, run := range jm.running {
-		if !isOwnedDrainJob(run.rec, jm.sessionID) {
+		if !job.OwnedShell(run.rec, jm.sessionID) {
 			continue
 		}
 		count++
@@ -1679,37 +1620,24 @@ func (s *Session) rematerializeDurablePendings() error {
 	if s.peekNotifications() > 0 {
 		return nil
 	}
-	jm := s.jobManager
-	// A job still in the running map is mid-finalization in armFinalizedJob:
-	// its NotifyPending record is the transient state between the
-	// EventJobNotificationPending append and the NotifyPending→NotifyDelivered
-	// transition (persistStableShellAttention) or the plain owner enqueue, both
-	// of which run before the job is deleted from the running map. Re-enqueuing
-	// such a record during that window double-delivers (issue #140):
-	// armFinalizedJob still owns its notification. rematerialize is for pendings
-	// that survive ONLY in the durable store after the run is gone, so skip any
-	// record whose run is still live.
-	//
-	// The durable load and the running-map snapshot are taken under the SAME
-	// jm.mu hold, for the reason documented on outstandingDrainJobIDs: a
-	// finalizing job is either still in the running map (its delete under jm.mu
-	// is blocked) or its NotifyDelivered append — which precedes that delete —
-	// is already visible to Load. Loading outside the lock would let a
-	// finalization complete between the load and the snapshot, and the stale
-	// NotifyPending record would be re-enqueued after its delivery — the same
-	// extra finalization turn through a narrower window. jm.mu -> store.mu is
-	// the established order; the store never acquires jm.mu.
+	return s.jobManager.enqueueStrandedShellNotifications()
+}
+
+// armFinalizedJob owns the notification until it removes the run under jm.mu.
+// Exclude those runs during the durable load under the same lock: testing live
+// membership later could re-enqueue a pending already delivered by the arm.
+func (jm *jobManager) enqueueStrandedShellNotifications() error {
 	jm.mu.Lock()
 	recs, err := jm.store.LoadJobsWhere(func(rec *jobstore.JobRecord) bool {
-		return rec.NotifyState == jobstore.NotifyPending && rec.TerminalGen != "" && isOwnedDrainJob(rec, jm.sessionID)
+		if rec.TerminalGen == "" || !job.PendingShell(rec, jm.sessionID) {
+			return false
+		}
+		_, running := jm.running[rec.JobID]
+		return !running
 	})
 	if err != nil {
 		jm.mu.Unlock()
 		return err
-	}
-	liveRunning := make(map[string]struct{}, len(jm.running))
-	for id := range jm.running {
-		liveRunning[id] = struct{}{}
 	}
 	hook := jm.testOnlyAfterRematerializeDurableLoad
 	jm.mu.Unlock()
@@ -1717,9 +1645,6 @@ func (s *Session) rematerializeDurablePendings() error {
 		hook()
 	}
 	for _, rec := range recs {
-		if _, live := liveRunning[rec.JobID]; live {
-			continue
-		}
 		if jm.enqueue != nil {
 			jm.enqueue(delivery.FromRecord(rec))
 		}

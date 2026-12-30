@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
@@ -124,9 +125,7 @@ func TestAgentNotesAndURLToolsKeepTranscriptRowWhileSuppressingModelSelfEcho(t *
 		t.Fatalf("NewSession: %v", err)
 	}
 	t.Cleanup(s.Close)
-	s.mu.Lock()
-	s.naming.set = true
-	s.mu.Unlock()
+	seedNamingState(s, "Test Session", naming.SourceUser)
 
 	if _, err := s.ProcessInput(t.Context(), "start", nil); err != nil {
 		t.Fatalf("ProcessInput: %v", err)

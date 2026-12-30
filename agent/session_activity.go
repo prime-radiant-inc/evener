@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -9,7 +8,6 @@ import (
 	"path/filepath"
 	"slices"
 
-	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 
 	"primeradiant.com/evener/agent/internal/activityquery"
@@ -112,7 +110,7 @@ func (s *Session) activityRead(ctx context.Context, params appwire.SessionActivi
 			index.release()
 			return nil, err
 		}
-		read.context.AncestryKnown = activityContextFromDelegates(&read.context, rootID, index.Delegates, rootTitle)
+		read.context.AncestryKnown = activityquery.ContextFromDelegates(&read.context, rootID, index.Delegates, rootTitle)
 		if !read.context.AncestryKnown && index.DelegateComplete {
 			index.release()
 			return nil, appwire.Unavailable("delegate ancestry unavailable")
@@ -131,7 +129,7 @@ func (s *Session) activityRead(ctx context.Context, params appwire.SessionActivi
 		rootTitle = activityRootTitle(root, s.stateDir, rootID)
 	}
 	controller.mu.Lock()
-	read.context.AncestryKnown = activityContextFromDelegates(&read.context, rootID, controller.durable, rootTitle)
+	read.context.AncestryKnown = activityquery.ContextFromDelegates(&read.context, rootID, controller.durable, rootTitle)
 	live := id == rootID
 	if !live {
 		if delegateID := read.context.DelegateID; delegateID != "" {
@@ -192,14 +190,14 @@ func retainedActivityRead(ctx context.Context, stateDir, sessionID string, param
 	read.context = appwire.SessionActivityContext{Ref: params.Ref, SessionID: id, RootRef: encodeRef("", rootID), Epoch: index.Epoch, Availability: "retained", AncestryKnown: id == rootID, ReportPreview: true}
 	if id != rootID {
 		rootTitle := activityRootTitle(nil, stateDir, rootID)
-		read.context.AncestryKnown = activityContextFromDelegates(&read.context, rootID, index.Delegates, rootTitle)
+		read.context.AncestryKnown = activityquery.ContextFromDelegates(&read.context, rootID, index.Delegates, rootTitle)
 		if !read.context.AncestryKnown {
 			_, err = read.advanceDelegates(ctx)
 			if err != nil {
 				index.release()
 				return nil, err
 			}
-			read.context.AncestryKnown = activityContextFromDelegates(&read.context, rootID, index.Delegates, rootTitle)
+			read.context.AncestryKnown = activityquery.ContextFromDelegates(&read.context, rootID, index.Delegates, rootTitle)
 			if !read.context.AncestryKnown && index.DelegateComplete {
 				index.release()
 				return nil, appwire.Unavailable("retained delegate ancestry unavailable")
@@ -208,21 +206,6 @@ func retainedActivityRead(ctx context.Context, stateDir, sessionID string, param
 	}
 
 	return read.withBoundedContext()
-}
-
-// sessionSubtreeDelegateIDs lists, in id order, the delegates in sessionID's
-// subtree: for a root its whole tree, for a subagent the delegates its own
-// delegation chain reaches.
-func sessionSubtreeDelegateIDs(state delegatestore.State, sessionID string) []string {
-	owners := activityquery.SubtreeOwners(state, sessionID)
-	var ids []string
-	for id, row := range state {
-		if row != nil && owners[activityquery.DelegateOwner(state, row)] {
-			ids = append(ids, id)
-		}
-	}
-	slices.Sort(ids)
-	return ids
 }
 
 // activityRootTitle names the root ancestor row from the root session's own
@@ -237,70 +220,6 @@ func activityRootTitle(root *Session, stateDir, rootID string) string {
 	return activityLabelFromMeta(rootID, meta, err)
 }
 
-// Immutable Created descriptors prove lineage independently of status history.
-//
-// rootTitle names the root row; an empty one leaves its session id, the last
-// resort every other session label shares.
-func activityContextFromDelegates(result *appwire.SessionActivityContext, rootID string, state delegatestore.State, rootTitle string) bool {
-	if result.SessionID == rootID {
-		return true
-	}
-	target := result
-	proven := *result
-	result = &proven
-	child := result.SessionID
-	seen := make(map[string]bool)
-	var chain []appwire.SessionActivityAncestor
-	for child != rootID {
-		if seen[child] {
-			return false
-		}
-		seen[child] = true
-		var aggregate *delegatestore.Aggregate
-		for _, candidate := range state {
-			if candidate != nil && candidate.Descriptor.ChildSessionID == child {
-				aggregate = candidate
-				break
-			}
-		}
-		if aggregate == nil {
-			return false
-		}
-		d := aggregate.Descriptor
-		owner := activityquery.DelegateOwner(state, aggregate)
-		if owner == "" {
-			return false
-		}
-		if result.DelegateID == "" {
-			result.DelegateID = aggregate.DelegateID
-			result.DelegateName = activitybound.Truncate(d.Name, activityMaxLabelRunes)
-			result.ParentRef = encodeRef("", owner)
-		}
-		parentDelegateID := d.ParentDelegateID
-		chain = append(chain, appwire.SessionActivityAncestor{Ref: encodeRef("", owner), SessionID: owner, DelegateID: parentDelegateID, Title: activitybound.Truncate(owner, activityMaxLabelRunes)})
-		if parentDelegateID != "" {
-			parent := state[parentDelegateID]
-			if parent == nil || parent.Descriptor.ChildSessionID != owner {
-				return false
-			}
-			// An ancestor is titled from the parent descriptor's
-			// Description, or its Task when none was recorded; an empty
-			// title would push the display back onto the opaque session ref.
-			chain[len(chain)-1].Title = activitybound.Truncate(cmp.Or(parent.Descriptor.Description, parent.Descriptor.Task), activityMaxLabelRunes)
-			chain[len(chain)-1].DelegateName = activitybound.Truncate(parent.Descriptor.Name, activityMaxLabelRunes)
-		} else if owner != rootID {
-			return false
-		}
-		child = owner
-	}
-	slices.Reverse(chain)
-	if rootTitle != "" {
-		chain[0].Title = activitybound.Truncate(rootTitle, activityMaxLabelRunes)
-	}
-	result.Ancestors = chain
-	*target = *result
-	return true
-}
 func (read *sessionActivityRead) delegatePath() string {
 	return schema.SessionDelegateJournalPath(read.stateDir, read.rootID)
 }
@@ -452,28 +371,11 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 	}
 	owners := read.owners()
 	if controller != nil || read.retainedDelegatesCurrent() {
-		result.Delegates.Known = true
 		keys := read.index.DelegateKeys
 		if controller != nil {
 			keys = controller.activityKeys
 		}
-		state := read.state()
-		prefix := 0
-		for _, key := range slices.Backward(keys) {
-			row := state[key.ID]
-			if row != nil && owners[activityquery.DelegateOwner(state, row)] {
-				result.Delegates.Total++
-				if !delegateRunTerminal(row.LatestOutcome, row.CurrentRunOpen) {
-					result.Delegates.Active++
-					prefix = result.Delegates.Total
-				} else if activityDelegateOutcome(string(row.LatestOutcome.Status)) == "failure" {
-					result.Delegates.Failed++
-				} else {
-					result.Delegates.Completed++
-				}
-			}
-		}
-		result.ActiveDelegatePrefix = &prefix
+		activityquery.SummarizeDelegates(&result, read.state(), keys, owners)
 	}
 	if controller != nil {
 		controller.mu.Unlock()

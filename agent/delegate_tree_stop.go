@@ -322,7 +322,7 @@ func (c *delegateTreeController) waitFinalizationQuiesced(ctx context.Context, d
 		fin := c.finalizingLocked(delegateID)
 		var released <-chan struct{}
 		if fin != nil {
-			released = fin.released
+			released = fin.Released()
 		}
 		c.mu.Unlock()
 		if released == nil {
@@ -445,12 +445,12 @@ func (c *delegateTreeController) stopSubtreeLocked(actor delegateActor, targetID
 	memberIDs := c.memberIDsLeafFirstLocked(members)
 	for _, id := range memberIDs {
 		if live := c.live[id]; live != nil && live.binding != nil {
-			stop.active[live.binding.lease] = struct{}{}
+			stop.active[live.binding.Lease()] = struct{}{}
 			if live.binding.cancel != nil {
 				plan.cancel = append(plan.cancel, live.binding.cancel)
 			}
-			if live.binding.runtime != nil {
-				plan.children = append(plan.children, live.binding.runtime)
+			if live.binding.Runtime() != nil {
+				plan.children = append(plan.children, live.binding.Runtime())
 			}
 		}
 		reservationTokens := make([]uint64, 0)
@@ -573,11 +573,11 @@ func (c *delegateTreeController) cancelPlanForStopLocked(stop *delegateStopState
 	plan.waiters = append(plan.waiters, stop.waiters...)
 	for _, id := range c.memberIDsLeafFirstLocked(stop.members) {
 		if live := c.live[id]; live != nil && live.binding != nil {
-			if _, active := stop.active[live.binding.lease]; active && live.binding.cancel != nil {
+			if _, active := stop.active[live.binding.Lease()]; active && live.binding.cancel != nil {
 				plan.cancel = append(plan.cancel, live.binding.cancel)
 			}
-			if _, active := stop.active[live.binding.lease]; active && live.binding.runtime != nil {
-				plan.children = append(plan.children, live.binding.runtime)
+			if _, active := stop.active[live.binding.Lease()]; active && live.binding.Runtime() != nil {
+				plan.children = append(plan.children, live.binding.Runtime())
 			}
 		}
 		reservationTokens := make([]uint64, 0)

@@ -45,6 +45,15 @@ selects and binds the winning runtime before publishing it. Callers release
 the lock before [waiting for reconstruction](../../agent/internal/supervision/children/reconstruction.go)
 or closing a child.
 
+Under the [controller lock](../../agent/delegate_tree_start.go),
+[`children.Generation`](../../agent/internal/supervision/children/generation.go)
+checks the lease against the open run and consumes the exact input claim even
+when a Stop prevents the runtime from becoming ready.
+[Completion evidence](../../agent/internal/supervision/children/completion.go)
+is independent of delivery. An existing terminal result takes precedence. In
+its absence, an attention-only run can finish with a recorded no-action
+decision; other runs need a prompt to report.
+
 ## Delegate report preservation
 
 A successfully reported generation's terminal packet `message` is the accepted
@@ -414,8 +423,8 @@ store, run tools, or appear as a delegate item in `job_list`. Verified call
 sites:
 
 - `web_fetch` cheap-model summarization (`agent/internal/webfetch/fetch.go` `fetch`),
-- session auto-naming (`agent/session_namer.go` `nameSession`, advisory — failure does
-  not fail the session),
+- session auto-naming ([`naming.Infer`](../../agent/internal/naming/inference.go),
+  an advisory call whose failure leaves the session usable),
 - image description (`describeImage`, `agent/session_tools_vision.go` — side-channel call, no
   `Tools` set),
 - prompt hooks (`agent/internal/hooks/hooks.go` `clientAdapter`/`executePromptHook`),

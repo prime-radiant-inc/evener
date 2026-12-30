@@ -37,7 +37,7 @@ func (jm *jobManager) expireJobWatchesLocked(jobID string) ([]jobstore.Event, []
 		if key.Target != jobID {
 			continue
 		}
-		registryEvents = append(registryEvents, watchClearedEvent(jm, cfg, "auto_removed_terminal", cfg.deliveries))
+		registryEvents = append(registryEvents, watchClearedEvent(jm, cfg, "auto_removed_terminal", cfg.accounting.Deliveries()))
 		expired = append(expired, expiredJobWatch{key: key, cfg: cfg, endReason: "auto_removed_terminal"})
 	}
 
@@ -72,7 +72,7 @@ func (jm *jobManager) completeExpiredJobWatchesLocked(jobID string, expired []ex
 			// only thing that ever tells it to stop waiting.
 			//
 			// It is teardown, not a condition fire, which settles both accounting
-			// questions: it is not counted into cfg.deliveries (that count is what
+			// questions: it is not counted into cfg.accounting.Deliveries() (that count is what
 			// reports "this watch never matched" to job_list), and it carries no
 			// self-influence depth (a runaway fuse drop would silently reopen the
 			// hole this frame exists to close, and one frame from a config that is
@@ -101,7 +101,7 @@ func (jm *jobManager) completeExpiredJobWatchesLocked(jobID string, expired []ex
 // per send frame built, so a send that fired and is still in flight counts as
 // spoken even though nothing has settled yet.
 func watchEverDelivered(cfg *watchConfig) bool {
-	return cfg != nil && (cfg.deliveries > 0 || cfg.nextUpdateSeq > 0)
+	return cfg != nil && (cfg.accounting.Deliveries() > 0 || cfg.nextUpdateSeq > 0)
 }
 
 // noticeUnrestoredWatchEnds is the restart-side half of the watch teardown

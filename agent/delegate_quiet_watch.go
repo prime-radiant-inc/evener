@@ -357,8 +357,8 @@ func (c *delegateTreeController) CompleteQuietAttention(claim *delegateQuietAtte
 	untrackStopLocked(c, func(s *delegateStopState) map[uint64]struct{} { return s.quietClaims }, claim.token)
 	var result error
 	if committed {
-		aggregate := c.durable[claim.lease.delegateID]
-		if aggregate == nil || aggregate.Generation != claim.lease.generation || !aggregate.CurrentRunOpen || aggregate.Phase != delegatestore.PhaseRunning || live == nil || live.binding == nil || live.binding.lease != claim.lease || live.quietSequence != claim.sequence || !live.activityAt.Equal(claim.activityAt) {
+		aggregate, _, err := c.exactLeaseLocked(claim.lease)
+		if err != nil || aggregate.Phase != delegatestore.PhaseRunning || live.quietSequence != claim.sequence || !live.activityAt.Equal(claim.activityAt) {
 			result = errDelegateStaleLease
 		} else {
 			live.quietNotified = true

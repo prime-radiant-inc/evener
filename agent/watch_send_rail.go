@@ -883,7 +883,7 @@ func (jm *jobManager) releaseWatchSendReservation(record watchSendPendingRecord)
 	jm.releaseWatchSendDeliveryClaim(record.reservedDelivery)
 	jm.mu.Lock()
 	if !jm.conditionFrameCanSettleLocked(record.cfg, record.reservedDelivery) {
-		delete(record.cfg.conditionFrames, record.reservedDelivery)
+		record.cfg.accounting.DiscardFrame(record.reservedDelivery)
 	}
 	jm.mu.Unlock()
 }
@@ -951,7 +951,7 @@ func (jm *jobManager) storeWatchSendPendingRecord(record watchSendPendingRecord,
 	// condition marker goes unless a delivery claim or the settlement retry
 	// still owes it a settle.
 	if current != nil && current.DeliveryID != persisted.DeliveryID && !jm.conditionFrameCanSettleLocked(cfg, current.DeliveryID) {
-		delete(cfg.conditionFrames, current.DeliveryID)
+		cfg.accounting.DiscardFrame(current.DeliveryID)
 	}
 	if detached || cfg.rejectingDelivery || jm.closing {
 		jm.rememberDetachedPendingLocked(cfg)
@@ -1496,7 +1496,7 @@ func (jm *jobManager) hasLiveUnfiredWatchOnTarget(jobID string) bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	for key, cfg := range jm.watches {
-		if key.Target == jobID && cfg.conditionFires == 0 {
+		if key.Target == jobID && cfg.accounting.Matches() == 0 {
 			return true
 		}
 	}

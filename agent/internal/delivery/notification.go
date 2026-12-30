@@ -73,9 +73,8 @@ type JobNotification struct {
 	// orphaned tick once its watch detaches. Job-targeted fires, teardown
 	// notices, and send-rail diagnostics stamp this; timer fires keep WatchID.
 	OriginWatchID string
-	// BackstopFires, when set, is how many times the originating watch has
-	// delivered within watchBackstopWindow; the rendered notification then
-	// carries the hourly backstop notice (watchBackstopNotice).
+	// BackstopFires counts deliveries in the last hour when the originating
+	// watch includes a backstop notice.
 	BackstopFires int
 	// OwnMessageHops, when set, is how many of the receiving session's own
 	// messages this fire's event descends from; the rendered notification then

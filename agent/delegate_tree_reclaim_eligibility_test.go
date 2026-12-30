@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
 // ---------------------------------------------------------------------------
@@ -239,7 +240,6 @@ func TestRuntimeReclamationIntersectsProcessWorkLockedNoStop(t *testing.T) {
 	c := &delegateTreeController{
 		reclaiming:   map[string]uint64{},
 		reservations: map[uint64]*delegateStartRecord{},
-		inputClaims:  map[uint64]delegateLease{},
 	}
 	if c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
 		t.Fatalf("expected false with no process work")
@@ -584,14 +584,12 @@ func TestRuntimeReclamationIntersectsProcessWorkLocked_ReservationsNil(t *testin
 	}
 }
 
-// TestRuntimeReclamationIntersectsProcessWorkLocked_InputClaims covers the
-// inputClaims branch (lines 269-273).
 func TestRuntimeReclamationIntersectsProcessWorkLocked_InputClaims(t *testing.T) {
 	t.Parallel()
-	c := &delegateTreeController{
-		inputClaims: map[uint64]delegateLease{
-			1: {delegateID: "dlg_1"},
-		},
+	c := &delegateTreeController{}
+	binding := children.Bind(delegateLease{delegateID: "dlg_1", generation: 1}, &Session{}, false)
+	if !binding.ClaimInput(&c.inputClaims, 1) {
+		t.Fatal("could not claim start input")
 	}
 	if !c.runtimeReclamationIntersectsProcessWorkLocked(map[string]struct{}{"dlg_1": {}}) {
 		t.Fatal("expected true for inputClaims match")

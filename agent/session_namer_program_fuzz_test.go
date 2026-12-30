@@ -8,15 +8,12 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"unicode"
-	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/sessionlog"
-	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
-	"primeradiant.com/evener/llm/registry"
 )
 
 // FuzzSessionNamerProgram drives the session naming pipeline with an offline
@@ -24,7 +21,6 @@ import (
 // the session-owned prompt/compaction lifecycle without issuing a provider call.
 //
 // Oracles:
-//   - canonicalization is deterministic and keeps its documented rune bound;
 //   - a scripted model's JSON name is applied exactly once with the expected
 //     source/model selection; and
 //   - prompt and compaction launchers preserve their precedence rules.
@@ -52,71 +48,14 @@ func FuzzSessionNamerProgram(f *testing.F) {
 		text = namerFuzzText(text)
 		candidate = namerFuzzText(candidate)
 
-		// The pure normalization helpers define the model-facing contract. Repeat
-		// them rather than comparing against a hand-written duplicate algorithm.
 		source := "unexpected"
 		if mode&1 != 0 {
-			source = sessionNameSourceCompaction
+			source = naming.SourceCompaction
 		}
-		prompt := sessionNamerUserPrompt(source, text, "")
-		if again := sessionNamerUserPrompt(source, text, ""); prompt != again {
-			t.Fatalf("session namer prompt was not deterministic")
-		}
-		clean := sanitizeSessionName(candidate)
-		if again := sanitizeSessionName(candidate); clean != again {
-			t.Fatalf("session name sanitization was not deterministic")
-		}
-		if utf8.RuneCountInString(clean) > sessionNameMaxRunes {
-			t.Fatalf("sanitized name has %d runes, exceeds %d", utf8.RuneCountInString(clean), sessionNameMaxRunes)
-		}
-		if clean != "" {
-			last, _ := utf8.DecodeLastRuneInString(clean)
-			if unicode.IsPunct(last) || unicode.IsSpace(last) {
-				t.Fatalf("sanitized name retains trailing punctuation or space: %q", clean)
-			}
-		}
-		if len([]rune(trimForSessionNamer(text))) > 4015 { // 4,000 input runes plus the marker.
-			t.Fatalf("trimmed model input exceeded its bound")
-		}
-		if !strings.Contains(prompt, trimForSessionNamer(text)) {
-			t.Fatalf("model prompt omitted normalized source text")
-		}
-
 		profile := NewOpenAIProfile("gpt-main")
 		if mode&2 != 0 {
 			profile = WithCheapModel(profile, "gpt-cheap")
 		}
-		if sessionNamerEnabled(nil) || sessionNamerModel(nil) != "" || configuredSessionNamerModel(nil) != "" {
-			t.Fatal("nil profile unexpectedly enabled the namer")
-		}
-		if !sessionNamerEnabled(NewOpenAIProfile("gpt-main")) {
-			t.Fatal("active model did not enable automatic naming")
-		}
-		if !sessionNamerEnabled(WithCheapModel(NewOpenAIProfile("gpt-main"), "gpt-cheap")) {
-			t.Fatal("configured cheap model did not enable automatic naming")
-		}
-
-		// Exercise public input guards before constructing a valid scripted call.
-		if _, err := nameSession(context.Background(), nil, profile, source, text, "", noNamerSleep); err == nil {
-			t.Fatal("nil client was accepted")
-		}
-		if _, err := nameSession(context.Background(), llm.NewClient(), nil, source, text, "", noNamerSleep); err == nil {
-			t.Fatal("nil profile was accepted")
-		}
-		if _, err := nameSession(context.Background(), llm.NewClient(), profile, source, " ", "", noNamerSleep); err == nil {
-			t.Fatal("empty source text was accepted")
-		}
-		// A record with no model id: the degenerate profile the namer must refuse.
-		emptyModel := provider.FromResolved(registry.Resolved{Instance: "openai"}, nil)
-		if _, err := nameSession(context.Background(), llm.NewClient(), emptyModel, source, text, "", noNamerSleep); err == nil {
-			t.Fatal("empty model was accepted")
-		}
-		failureClient := llm.NewClient()
-		failureClient.Register(namerFuzzErrorAdapter{})
-		if _, err := nameSession(context.Background(), failureClient, profile, source, text, "", noNamerSleep); err == nil || !strings.Contains(err.Error(), "scripted failure") {
-			t.Fatalf("scripted provider error = %v", err)
-		}
-
 		responseName := candidate
 		wantNameError := mode%5 == 4
 		if wantNameError {
@@ -131,18 +70,18 @@ func FuzzSessionNamerProgram(f *testing.F) {
 		})
 		client := llm.NewClient()
 		client.Register(adapter)
-		result, err := nameSession(context.Background(), client, profile, source, text, "", noNamerSleep)
+		result, err := naming.Infer(context.Background(), client, profile, source, text, "", noNamerSleep)
 		if wantNameError {
-			if err == nil || !strings.Contains(err.Error(), "generated name is empty") {
+			if _, providerFailure := errors.AsType[llm.Error](err); err == nil || providerFailure || result.Name != "" {
 				t.Fatalf("empty scripted name error = %v", err)
 			}
 			return
 		}
 		if err != nil {
-			t.Fatalf("nameSession: %v", err)
+			t.Fatalf("naming.Infer: %v", err)
 		}
-		if result.Name != clean || result.Source != normalizeSessionNameSource(source) || result.Usage.TotalTokens != 7 {
-			t.Fatalf("name result = %#v, want name=%q source=%q usage=7", result, clean, normalizeSessionNameSource(source))
+		if result.Name == "" || result.Source != naming.NormalizeSource(source) || result.Usage.TotalTokens != 7 {
+			t.Fatalf("name result = %#v, want a nonempty name, source=%q usage=7", result, naming.NormalizeSource(source))
 		}
 		requests := adapter.Requests()
 		if len(requests) != 1 {
@@ -156,7 +95,7 @@ func FuzzSessionNamerProgram(f *testing.F) {
 			t.Fatalf("namer request = provider=%q model=%q, want openai/%q", requests[0].Provider, requests[0].Model, wantModel)
 		}
 
-		namerFuzzSessionLifecycle(t, mode, text, clean)
+		namerFuzzSessionLifecycle(t, mode, text, result.Name)
 	})
 }
 
@@ -188,18 +127,18 @@ func namerFuzzSessionLifecycle(t *testing.T, mode byte, text, name string) {
 	}
 	defer sess.Close()
 
-	if err := sess.nameSessionFromText(context.Background(), sessionNameSourcePrompt, text); err != nil {
+	if err := sess.nameSessionFromText(context.Background(), naming.SourcePrompt, text); err != nil {
 		t.Fatalf("nameSessionFromText: %v", err)
 	}
 	meta := sess.Meta()
-	if meta.Name != name || meta.NameSource != sessionNameSourcePrompt || meta.NameUpdatedAt.IsZero() {
+	if meta.Name != name || meta.NameSource != naming.SourcePrompt || meta.NameUpdatedAt.IsZero() {
 		t.Fatalf("applied session name meta = %#v", meta)
 	}
 
 	compactionCalls := 0
 	sess.nameSessionFromTextFunc = func(_ context.Context, source, gotText string) error {
 		compactionCalls++
-		if source != sessionNameSourceCompaction || strings.TrimSpace(gotText) == "" {
+		if source != naming.SourceCompaction || strings.TrimSpace(gotText) == "" {
 			t.Fatalf("compaction naming input = source=%q text=%q", source, gotText)
 		}
 		return nil
@@ -207,8 +146,7 @@ func namerFuzzSessionLifecycle(t *testing.T, mode byte, text, name string) {
 	turn := schema.NewTurn(schema.TurnSummary, llm.User("[CONTEXT SUMMARY] "+text))
 	if mode&8 != 0 {
 		sess.mu.Lock()
-		sess.naming.value = "Manual Name"
-		sess.naming.source = sessionNameSourceUser
+		sess.naming.ApplyUser("Manual Name", sess.sclock().Now().UTC())
 		sess.mu.Unlock()
 	}
 	if err := sess.nameSessionFromCompactionTurn(context.Background(), turn); err != nil {
@@ -232,10 +170,7 @@ func namerFuzzSessionLifecycle(t *testing.T, mode byte, text, name string) {
 	// real goroutine paths. WaitGroup joins make this deterministic without sleep
 	// or polling.
 	sess.mu.Lock()
-	sess.naming.value = ""
-	sess.naming.source = ""
-	sess.naming.set = false
-	sess.naming.promptPending = false
+	sess.naming = naming.State{}
 	sess.mu.Unlock()
 	launcherCalls := 0
 	launcherProblem := ""
@@ -247,11 +182,11 @@ func namerFuzzSessionLifecycle(t *testing.T, mode byte, text, name string) {
 		}
 		switch launcherCalls {
 		case 1:
-			if source != sessionNameSourcePrompt {
+			if source != naming.SourcePrompt {
 				launcherProblem = "initial launcher source = " + source
 			}
 		case 2, 3:
-			if source != sessionNameSourceCompaction {
+			if source != naming.SourceCompaction {
 				launcherProblem = "compaction launcher source = " + source
 			}
 		default:
@@ -267,7 +202,7 @@ func namerFuzzSessionLifecycle(t *testing.T, mode byte, text, name string) {
 	if launcherProblem != "" {
 		t.Fatal(launcherProblem)
 	}
-	if sess.naming.promptPending {
+	if sess.naming.Status().PromptPending {
 		t.Fatal("completed initial launcher left promptPending set")
 	}
 	sess.launchInitialPromptNamer(context.Background(), " ")
@@ -292,16 +227,4 @@ func namerFuzzSessionLifecycle(t *testing.T, mode byte, text, name string) {
 		t.Fatal(launcherProblem)
 	}
 	(&Session{}).appendSessionNamerLog(sessionlog.SessionLogEntry{})
-}
-
-type namerFuzzErrorAdapter struct{}
-
-func (namerFuzzErrorAdapter) Name() string { return "openai" }
-
-func (namerFuzzErrorAdapter) Complete(context.Context, llm.Request) (llm.Response, error) {
-	return llm.Response{}, errors.New("scripted failure")
-}
-
-func (namerFuzzErrorAdapter) Stream(context.Context, llm.Request) (llm.Stream, error) {
-	return nil, llm.ErrStreamUnsupported
 }

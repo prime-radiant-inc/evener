@@ -1319,7 +1319,7 @@ func delegateActorForTest(owner *Session) (delegateActor, error) {
 	if live == nil || live.binding == nil {
 		return delegateActor{}, fmt.Errorf("delegate %q has no live generation binding to act as", owner.owningDelegateID)
 	}
-	lease := live.binding.lease
+	lease := live.binding.Lease()
 	return delegateActor{lease: &lease}, nil
 }
 
@@ -1742,7 +1742,7 @@ func TestDelegateResourceCreate_RegisteredNestedCreateUsesCurrentLease(t *testin
 		root.delegateController.mu.Unlock()
 		t.Fatalf("registered parent %q has no live generation binding", parentID)
 	}
-	parentLease := parentLive.binding.lease
+	parentLease := parentLive.binding.Lease()
 	root.delegateController.mu.Unlock()
 	leaseContext := context.WithValue(context.Background(), delegateRunLeaseContextKey{}, parentLease)
 	childResult := executeTask6RegisteredDelegate(leaseContext, t, parent.sess, "registered nested child", 0)

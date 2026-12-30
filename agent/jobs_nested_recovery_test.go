@@ -132,6 +132,8 @@ func TestChildRestoreRecoversTerminalJobParentLacks(t *testing.T) {
 func TestChildRestoreDoesNotReforwardPendingNotification(t *testing.T) {
 	parent, child := forwardingChild(t)
 	finishChildJob(t, child, "job-a", "gen-a")
+	finishChildJob(t, child, "job-unarmed", "gen-unarmed")
+	journalJobRecord(t, child, "job-running", child.sessionID, child.parentJobID, jobstore.StatusRunning, "", "")
 	if err := child.store.Append(jobstore.Event{Kind: jobstore.EventJobNotificationPending, TS: child.now(), JobID: "job-a", TerminalGen: "gen-a"}); err != nil {
 		t.Fatalf("append pending: %v", err)
 	}
@@ -145,7 +147,17 @@ func TestChildRestoreDoesNotReforwardPendingNotification(t *testing.T) {
 		}
 	}
 
-	if got := countParentEvents(t, parent, jobstore.EventJobNotificationPending, "job-a", "gen-a"); got != 1 {
-		t.Fatalf("parent pending notification count = %d, want 1", got)
+	events, err := parent.store.LoadEvents()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pending []jobstore.Event
+	for _, e := range events {
+		if e.Kind == jobstore.EventJobNotificationPending {
+			pending = append(pending, e)
+		}
+	}
+	if len(pending) != 1 || pending[0].JobID != "job-a" || pending[0].TerminalGen != "gen-a" {
+		t.Fatalf("forwarded %+v, want only the pending notice for job-a once", pending)
 	}
 }

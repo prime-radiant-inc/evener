@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
@@ -34,7 +35,7 @@ type jobManager struct {
 	// retirementOwner is installed before publication and never rebound. Unlike
 	// stable-parent routing, process admission follows the Session's atomic pointer.
 	retirementOwner *Session
-	mu              tracedMutex
+	mu              locktrace.Mutex
 	// liveActivityFold folds this manager's own journal for the live activity
 	// path. It lives here, not in the process-wide fold cache, so the activity
 	// read has a committed boundary (this manager's store), a lifetime tied to
@@ -43,7 +44,7 @@ type jobManager struct {
 	liveActivityFold       jobview.LiveFold
 	watchActivityMu        sync.Mutex
 	watchActivityReceivers map[string]struct{}
-	watchNotifyMu          tracedMutex
+	watchNotifyMu          locktrace.Mutex
 	watchPersistMu         sync.Mutex
 	// watchPersistDone is non-nil while one watch-journal transition owns the
 	// process-local serialization token. Waiters observe it under watchPersistMu
@@ -159,8 +160,8 @@ type jobManager struct {
 	// prove a receiver woken by the arm never treats the already-told completion
 	// as drainable work.
 	testOnlyAfterStableAttentionArm func(jobID string)
-	// testOnlyAfterRematerializeDurableLoad fires inside rematerializeDurablePendings
-	// after it has read the durable records, before it decides what to re-enqueue.
+	// testOnlyAfterRematerializeDurableLoad fires after selecting stranded shell
+	// notifications, before re-enqueueing them.
 	// It is nil in production; deterministic tests use it to hold a rematerialize
 	// pass on its already-loaded durable snapshot while a finalization completes,
 	// proving the pass cannot re-enqueue a record whose NotifyPending state is
@@ -347,7 +348,7 @@ func (jm *jobManager) currentCausalProvenance() *provenance.Causal {
 // delivery.LongRunningJobMaxRemindersPerStretch. Once those automatic reminders stop
 // for a silent stretch, only a target in transition or a progress watch that
 // can still deliver a tick sustains the hold. Progress watches coalesce ticks
-// that carry no new output (decideProgressTick), so after automatic silence
+// that carry no new output (watch.Clock.DecideTick), so after automatic silence
 // reminders cap out, a watch that already delivered over a quiet target does
 // not qualify until new output arrives or the target transitions.
 //
@@ -365,7 +366,7 @@ func (jm *jobManager) hasSupervisedRunningJobs() bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	for _, run := range jm.running {
-		if run != nil && isOwnedDrainJob(run.rec, jm.sessionID) && runningShellGuaranteesFutureWakeLocked(run) {
+		if run != nil && job.OwnedShell(run.rec, jm.sessionID) && runningShellGuaranteesFutureWakeLocked(run) {
 			return true
 		}
 	}
@@ -392,7 +393,7 @@ func (jm *jobManager) runningBackgroundShells() []backgroundShellInfo {
 	defer jm.mu.Unlock()
 	var ids []string
 	for id, run := range jm.running {
-		if run != nil && isOwnedDrainJob(run.rec, jm.sessionID) && run.rec.Background && run.terminal == nil {
+		if run != nil && job.OwnedShell(run.rec, jm.sessionID) && run.rec.Background && run.terminal == nil {
 			ids = append(ids, id)
 		}
 	}
@@ -441,10 +442,7 @@ func (run *runningJob) isTransitioningLocked() bool {
 // watchGuaranteesFutureWakeLocked reports whether one progress watch over a
 // running target is certain to deliver another model-bearing tick, i.e. whether
 // holding a goal on it is waiting on a wake rather than on the passage of time.
-// It is the per-watch half of hasSupervisedRunningJobs and mirrors the gates
-// decideProgressTick applies, so the two cannot disagree about what counts as a
-// guaranteed wake: a tick is never coalesced outside those gates, and a tick
-// inside them is never delivered.
+// It uses the same output gates as watch.Clock.DecideTick.
 //
 // A target in transition answers first: its next tick is never coalesced. Then
 // the two shapes that make the next tick certain to carry something — an
@@ -453,13 +451,8 @@ func (run *runningJob) isTransitioningLocked() bool {
 // delivered tick moves the baseline, so the next tick compares a larger length
 // against the same baseline. The caller must hold jm.mu.
 func watchGuaranteesFutureWakeLocked(cfg *watchConfig, run *runningJob) bool {
-	if run.isTransitioningLocked() {
-		return true
-	}
-	if !cfg.tickFired {
-		return true
-	}
-	return runOutputBytesLocked(run) > cfg.lastTickOutputBytes
+	return !cfg.clock.NeedsOutput(run.isTransitioningLocked()) ||
+		cfg.clock.HasNewOutput(runOutputBytesLocked(run))
 }
 
 type runningJob struct {
@@ -648,9 +641,9 @@ func jobsDir(stateDir, sessionID string) string {
 type jobStoreOpener func(string) (*jobstore.Store, error)
 type outputStoreOpener func(string, int64) (*jobstore.OutputStore, error)
 
-func (jm *jobManager) nameLocks(tracer *lockTracer) {
-	jm.mu.name("jobManager.mu", tracer)
-	jm.watchNotifyMu.name("jobManager.watchNotifyMu", tracer)
+func (jm *jobManager) nameLocks(tracer *locktrace.Tracer) {
+	jm.mu.Name("jobManager.mu", tracer)
+	jm.watchNotifyMu.Name("jobManager.watchNotifyMu", tracer)
 }
 
 func newJobManager(stateDir, sessionID string, enqueue func(delivery.JobNotification)) (*jobManager, error) {
@@ -794,7 +787,7 @@ func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 			cfg:        cfg,
 			terminal:   watchSendTerminalSnapshotsLocked(cfg, jobstore.EventWatchSendDropped, "job manager closed", jm.now()),
 			endReason:  "job_manager_closed",
-			deliveries: cfg.deliveries,
+			deliveries: cfg.accounting.Deliveries(),
 		})
 	}
 	markWatchConfigSnapshotsRejectingLocked(targets)
@@ -1288,7 +1281,7 @@ func (jm *jobManager) reconcileLostJobsWithLoad(loadJobs func() (map[string]*job
 	// The delegate tree has read the journals of its own delegates by now. One
 	// that cannot be read belongs to a delegate the tree no longer knows: its
 	// copies stay as they are for the next restore.
-	ends, err := endsRecordedByOwners(jm.dir, copies, jm.now())
+	ends, err := job.EndsRecordedByOwners(jm.dir, copies, jm.now())
 	if err != nil && jm.emit != nil {
 		jm.emit(events.EventWarning, warningDataFromError("the state of a delegate's commands may be out of date, because its record of them could not be read", err), nil)
 	}

@@ -65,7 +65,7 @@ func TestWatchSendDeliveryPublishesOneNoticeAfterItIsCounted(t *testing.T) {
 	jm.watchReceiptBoundary = func() {
 		journaled := countExactWatchSendEvents(loadJobStoreEvents(t, jm), jobstore.EventWatchSendDelivered, state) == 1
 		jm.mu.Lock()
-		counted := cfg.deliveries
+		counted := cfg.accounting.Deliveries()
 		jm.mu.Unlock()
 		if journaled && counted == 0 {
 			flushedInWindow = true
