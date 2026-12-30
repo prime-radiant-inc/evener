@@ -931,20 +931,15 @@ func (s *Session) planResponsesContinuation(ctx context.Context, profile *provid
 		req.HistoryMode = llm.HistoryModeFullHistory
 		return route.WithInputEstimate(req), nil, nil
 	}
-	support, decision := model.ContinuationPlanDecision(registry, req, plan)
-	if decision.HistoryMode != llm.HistoryModeResponsesDelta {
-		req.HistoryMode = llm.HistoryModeFullHistory
-		return route.WithInputEstimate(req), nil, nil
-	}
-	if model.ContinuationStorageOverrideNeeded(plan, support) {
-		storedReq, _ := llm.ApplyResponsesContinuationStoreOverride(req, llm.ResponsesStoragePolicyPublicOpenAIStore)
-		storedPlan, err := s.client.PlanResponsesContinuation(ctx, storedReq)
+	decision, storedReq := model.ContinuationPlanDecision(registry, req, plan)
+	if storedReq != nil {
+		storedPlan, err := s.client.PlanResponsesContinuation(ctx, *storedReq)
 		if err == nil && storedPlan.ContinuationStorageAllowed {
-			req = storedReq
+			req = *storedReq
 			plan = storedPlan
 		}
 	}
-	if !plan.ContinuationStorageAllowed {
+	if decision.HistoryMode != llm.HistoryModeResponsesDelta || !plan.ContinuationStorageAllowed {
 		req.HistoryMode = llm.HistoryModeFullHistory
 		return route.WithInputEstimate(req), nil, nil
 	}
@@ -956,13 +951,11 @@ func (s *Session) planResponsesContinuation(ctx context.Context, profile *provid
 		return route.WithInputEstimate(model.ContinuationFullHistoryRequest(req, plan, boundary)), nil, nil
 	}
 
-	override := s.cfg.testOnly.responsesContinuationHistoryCurrentFunc
-	reservation := model.ReserveContinuationHistory(historyTurns)
-	current := reservation.StillCurrent(historyTurns)
-	if override != nil {
-		current = override(reservation, historyTurns)
+	current := s.cfg.testOnly.responsesContinuationHistoryCurrentFunc
+	if current == nil {
+		current = model.ContinuationReservation.StillCurrent
 	}
-	if !current {
+	if !current(model.ReserveContinuationHistory(historyTurns), historyTurns) {
 		req.HistoryMode = llm.HistoryModeFullHistory
 		return route.WithInputEstimate(req), nil, nil
 	}
@@ -2242,13 +2235,14 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 	// warning — must describe that same model.
 	usedProfile := profile
 	afterPrimary := func(err error, hasFullHistory bool) model.GroupAction {
-		result := model.GroupResult{Err: err}
-		if err != nil {
-			result.ProviderContextLength = isProviderContextLengthError(err)
-			result.ContinuationRejected = model.ShouldRetryContinuationAsFullHistory(req, err)
-			result.ToolImageRejected = (isUnsupportedImageRejection(err) || isImageCountLimitRejection(err)) && hasToolResultImage(req)
+		result := model.GroupResult{
+			Err:                   err,
+			ProviderContextLength: err != nil && isProviderContextLengthError(err),
+			ToolImageRejected: func() bool {
+				return (isUnsupportedImageRejection(err) || isImageCountLimitRejection(err)) && hasToolResultImage(req)
+			},
 		}
-		return result.AfterPrimary(hasFullHistory, fallbacks, policy)
+		return result.AfterPrimary(&req, hasFullHistory, fallbacks, policy)
 	}
 	modelResp, err := call(primaryRoute, &req)
 	next := afterPrimary(err, len(fullHistory) > 0)
@@ -2364,10 +2358,12 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 					usedProfile = fbProfile
 				}
 			}
-			result := model.GroupResult{Err: err}
-			if err != nil {
-				result.ProviderContextLength = isProviderContextLengthError(err)
-				result.ToolImageRejected = isImageCountLimitRejection(err) && hasToolResultImage(fbReq)
+			result := model.GroupResult{
+				Err:                   err,
+				ProviderContextLength: err != nil && isProviderContextLengthError(err),
+				ToolImageRejected: func() bool {
+					return isImageCountLimitRejection(err) && hasToolResultImage(fbReq)
+				},
 			}
 			switch result.AfterFallback() {
 			case model.TryFallback:

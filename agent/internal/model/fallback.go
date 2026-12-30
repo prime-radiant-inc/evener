@@ -11,8 +11,8 @@ import (
 type GroupResult struct {
 	Err                   error
 	ProviderContextLength bool
-	ContinuationRejected  bool
-	ToolImageRejected     bool
+	// Inspect the error and request only if neither compaction nor replay wins.
+	ToolImageRejected func() bool
 }
 
 type GroupAction int
@@ -28,14 +28,14 @@ const (
 // Context disagreement belongs to the outer compaction loop. A rejected delta
 // needs a nonempty history to replay; only the replay's own failure can then
 // open the fallback chain. Recover tool images on the primary before switching.
-func (r GroupResult) AfterPrimary(hasFullHistory bool, fallbacks []string, policy llm.RetryPolicy) GroupAction {
+func (r GroupResult) AfterPrimary(req *llm.Request, hasFullHistory bool, fallbacks []string, policy llm.RetryPolicy) GroupAction {
 	if r.Err == nil || r.ProviderContextLength {
 		return FinishSequence
 	}
-	if hasFullHistory && r.ContinuationRejected {
+	if hasFullHistory && ShouldRetryContinuationAsFullHistory(*req, r.Err) {
 		return RetryFullHistory
 	}
-	if !r.ToolImageRejected && len(fallbacks) > 0 && FallbackEligible(r.Err, policy) {
+	if !r.ToolImageRejected() && len(fallbacks) > 0 && FallbackEligible(r.Err, policy) {
 		return TryFallback
 	}
 	return FinishSequence
@@ -45,7 +45,7 @@ func (r GroupResult) AfterPrimary(hasFullHistory bool, fallbacks []string, polic
 // Once the walk starts, ordinary failures advance regardless of retry class.
 // An unhealthy verdict must survive as the round's terminal error.
 func (r GroupResult) AfterFallback() GroupAction {
-	if r.Err == nil || r.ProviderContextLength || r.ToolImageRejected {
+	if r.Err == nil || r.ProviderContextLength || r.ToolImageRejected() {
 		return UseFallback
 	}
 	if _, ok := errors.AsType[*llm.ProviderUnhealthyError](r.Err); ok {

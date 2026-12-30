@@ -43,15 +43,17 @@ func ContinuationRegistryHasEnabledSupport(registry map[llm.ResponsesEndpointFam
 	return false
 }
 
-func ContinuationPlanDecision(registry map[llm.ResponsesEndpointFamily]llm.ResponsesContinuationSupport, req llm.Request, plan llm.ResponsesContinuationPlan) (llm.ResponsesContinuationSupport, llm.ResponsesContinuationDecision) {
+// ContinuationPlanDecision proposes a stored request only when the provider
+// must replan. The caller keeps the original until the provider allows storage.
+func ContinuationPlanDecision(registry map[llm.ResponsesEndpointFamily]llm.ResponsesContinuationSupport, req llm.Request, plan llm.ResponsesContinuationPlan) (llm.ResponsesContinuationDecision, *llm.Request) {
 	support := llm.ResponsesContinuationSupportFor(registry, plan.EndpointFamily)
-	return support, llm.DecideResponsesContinuationForRequest(llm.ResponsesContinuationAuto, support, req)
-}
-
-func ContinuationStorageOverrideNeeded(plan llm.ResponsesContinuationPlan, support llm.ResponsesContinuationSupport) bool {
-	return !plan.ContinuationStorageAllowed &&
-		support.StorageShapeProven &&
-		plan.StoragePolicyLabel == llm.ResponsesStoragePolicyPublicOpenAINoStore
+	decision := llm.DecideResponsesContinuationForRequest(llm.ResponsesContinuationAuto, support, req)
+	if decision.HistoryMode == llm.HistoryModeResponsesDelta && !plan.ContinuationStorageAllowed &&
+		support.StorageShapeProven && plan.StoragePolicyLabel == llm.ResponsesStoragePolicyPublicOpenAINoStore {
+		stored, _ := llm.ApplyResponsesContinuationStoreOverride(req, llm.ResponsesStoragePolicyPublicOpenAIStore)
+		return decision, &stored
+	}
+	return decision, nil
 }
 
 func responsesContinuationCandidateMatchesPlan(candidate ContinuationAnchor, plan llm.ResponsesContinuationPlan) bool {

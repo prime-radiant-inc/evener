@@ -12,6 +12,33 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
+func TestResponsesContinuationPlanStorageOverride(t *testing.T) {
+	t.Parallel()
+	registry := llm.DefaultResponsesContinuationSupportRegistry()
+	plan := continuationPlan()
+	req := llm.Request{Store: new(bool)}
+	if _, stored := ContinuationPlanDecision(registry, req, plan); stored != nil {
+		t.Fatal("a plan that already allows storage should not need a second provider call")
+	}
+	plan.ContinuationStorageAllowed = false
+	plan.StoragePolicyLabel = llm.ResponsesStoragePolicyPublicOpenAINoStore
+	decision, stored := ContinuationPlanDecision(registry, req, plan)
+	if decision.HistoryMode != llm.HistoryModeResponsesDelta || stored == nil || stored.Store == nil || !*stored.Store || *req.Store {
+		t.Fatal("eligible public plan must propose storage on a separate request")
+	}
+	req.ConversationID = "existing"
+	if _, stored := ContinuationPlanDecision(registry, req, plan); stored != nil {
+		t.Fatal("an ineligible request must not ask to replan with storage")
+	}
+	req.ConversationID = ""
+	support := registry[plan.EndpointFamily]
+	support.StorageShapeProven = false
+	registry[plan.EndpointFamily] = support
+	if _, stored := ContinuationPlanDecision(registry, req, plan); stored != nil {
+		t.Fatal("an unproven storage shape must not request storage")
+	}
+}
+
 // The full-history request for a plan carries the plan's identity under the
 // current context marker and keeps the request's messages whole.
 func TestResponsesContinuationFullHistoryRequestForPlanCarriesPlanIdentity(t *testing.T) {
