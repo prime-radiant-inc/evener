@@ -8,6 +8,31 @@
 // preserving ancestor wrappers, ordered-list starts, and table cell positions,
 // while clipping wrappers touched only at a boundary. Both rich HTML and
 // Markdown serialize from that same fragment.
+import type {
+  AlignType,
+  BlockContent,
+  Blockquote,
+  Break,
+  Code,
+  Delete,
+  Emphasis,
+  Heading,
+  InlineCode,
+  Link,
+  List,
+  ListItem,
+  Paragraph,
+  PhrasingContent,
+  Root,
+  RootContent,
+  Strong,
+  Table,
+  TableCell,
+  TableRow,
+} from "mdast";
+import remarkGfm from "remark-gfm";
+import remarkStringify from "remark-stringify";
+import { unified } from "unified";
 import { ownerDocumentOf } from "../../../widgets/internal/documentRealm";
 import type { MessageContentRange } from "./selectionQuoteLogic";
 
@@ -92,16 +117,6 @@ function escapeHtml(value: string): string {
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
     .replace(/'/g, "&#39;");
-}
-
-function escapeMarkdownText(value: string): string {
-  return value
-    .replace(/([\\`*_{}[\]<>#~!|])/g, "\\$1")
-    .replace(/&(?=#?\w+;)/g, "\\&")
-    .replace(/^([ \t\n\f\r]*\d+)([.)])(?=[ \t\n\f\r]|$)/, "$1\\$2")
-    .replace(/^([ \t\n\f\r]*)(-)(?=[- \t]*$)/, "$1\\$2")
-    .replace(/^([ \t\n\f\r]*)(=)(?=[= \t]*$)/, "$1\\$2")
-    .replace(/^([ \t\n\f\r]*)([-+])(?=[ \t\n\f\r]|$)/, "$1\\$2");
 }
 
 function normalizeInlineText(value: string): string {
@@ -240,6 +255,41 @@ function clipNestedListWrappers(node: Node): void {
   parent.removeChild(node);
 }
 
+function hasSerializableContent(node: Node): boolean {
+  if (node.nodeType === 3) return trimCollapsible(node.nodeValue ?? "") !== "";
+  if (!isElement(node) || shouldSkip(node)) return false;
+  const children = Array.from(node.childNodes);
+  if (children.length === 0) return true;
+  return children.some(hasSerializableContent);
+}
+
+function hasSkippedControl(node: Node): boolean {
+  if (!isElement(node)) return false;
+  if (shouldSkip(node)) return true;
+  return Array.from(node.childNodes).some(hasSkippedControl);
+}
+
+function isControlOnlyListItem(item: Element): boolean {
+  const children = Array.from(item.childNodes);
+  if (children.length === 0) return false;
+  if (children.some(hasSerializableContent)) return false;
+  return children.some(hasSkippedControl);
+}
+
+function pruneControlOnlyListItems(node: Node): void {
+  if (!isElement(node)) return;
+  for (const child of Array.from(node.childNodes)) pruneControlOnlyListItems(child);
+  const tag = tagOf(node);
+  if (tag !== "UL" && tag !== "OL") return;
+  const items = Array.from(node.children).filter((child) => tagOf(child) === "LI");
+  for (const item of items) {
+    if (isControlOnlyListItem(item)) node.removeChild(item);
+  }
+  if (items.length > 0 && !Array.from(node.children).some((child) => tagOf(child) === "LI")) {
+    node.parentNode?.removeChild(node);
+  }
+}
+
 function cloneRangeContents(range: Range, messageRoot: Element): Node {
   const common = range.commonAncestorContainer;
   const commonElement = isElement(common) ? common : common.parentElement;
@@ -343,57 +393,6 @@ function htmlFromNode(node: Node): string {
   }
 }
 
-function wrapInline(marker: string, content: string): string {
-  const leading = content.match(/^[ \t\n\f\r]*/)?.[0] ?? "";
-  const trailing = content.match(/[ \t\n\f\r]*$/)?.[0] ?? "";
-  const inner = content.slice(leading.length, content.length - trailing.length);
-  if (inner === "") return content;
-  return `${leading}${marker}${inner}${marker}${trailing}`;
-}
-
-function longestRun(value: string, character: string): number {
-  let longest = 0;
-  let current = 0;
-  for (const char of value) {
-    if (char === character) {
-      current += 1;
-      longest = Math.max(longest, current);
-    } else {
-      current = 0;
-    }
-  }
-  return longest;
-}
-
-function inlineCode(content: string): string {
-  if (content === "") return "";
-  const fence = "`".repeat(longestRun(content, "`") + 1);
-  const needsPadding =
-    content.startsWith("`") ||
-    content.endsWith("`") ||
-    (content.startsWith(" ") && content.endsWith(" ") && trimCollapsible(content) !== "");
-  return `${fence}${needsPadding ? " " : ""}${content}${needsPadding ? " " : ""}${fence}`;
-}
-
-function markdownLink(label: string, href: string | null, title: string | null): string {
-  if (!href) return label;
-  const leading = label.match(/^[ \t\n\f\r]*/)?.[0] ?? "";
-  const trailing = label.match(/[ \t\n\f\r]*$/)?.[0] ?? "";
-  const text = label.slice(leading.length, label.length - trailing.length);
-  if (text === "") return label;
-  const destination = /[\s()<>]/.test(href) ? `<${href.replace(/</g, "%3C").replace(/>/g, "%3E")}>` : href;
-  const titlePart = title ? ` "${title.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : "";
-  return `${leading}[${text}](${destination}${titlePart})${trailing}`;
-}
-
-function markdownCodeBlock(element: Element, languageOverride?: string): string {
-  const content = visibleText(element);
-  const language = (languageOverride ?? element.getAttribute("data-code-language") ?? "").trim();
-  const fenceCharacter = language.includes("`") ? "~" : "`";
-  const fence = fenceCharacter.repeat(Math.max(3, longestRun(content, fenceCharacter) + 1));
-  return `${fence}${language}\n${content}\n${fence}\n\n`;
-}
-
 function tableCells(row: Element): Element[] {
   return Array.from(row.children).filter((cell) => {
     const tag = tagOf(cell);
@@ -455,268 +454,357 @@ function alignClonedTable(table: Element, rowSources: Map<Element, ClonedRowSour
   }
 }
 
-function tableCellFragmentMarkdown(cell: Element): string {
-  return trimCollapsible(markdownChildren(cell).replace(/\n+/g, " "));
+type EmphasisKind = "strong" | "emphasis" | "delete";
+
+const markdownStringifierOptions = {
+  bullet: "-" as const,
+  bulletOther: "+" as const,
+  bulletOrdered: "." as const,
+  emphasis: "*" as const,
+  strong: "*" as const,
+  fence: "`" as const,
+  fences: true,
+  rule: "*" as const,
+  ruleRepetition: 3,
+  ruleSpaces: false,
+  listItemIndent: "one" as const,
+  handlers: {
+    break(_node: Break, _parent: unknown, state: { stack: string[] }) {
+      return state.stack.includes("tableCell") ? " " : "  \n";
+    },
+  },
+};
+
+function createRemarkStringifier(fence: "`" | "~") {
+  return unified()
+    .use(remarkGfm)
+    .use(remarkStringify, { ...markdownStringifierOptions, fence })
+    .freeze();
 }
 
-function escapeTablePipes(value: string): string {
-  let out = "";
-  let backslashes = 0;
-  for (const character of value) {
-    if (character === "\\") {
-      backslashes += 1;
-      out += character;
-      continue;
-    }
-    if (character === "|" && backslashes % 2 === 0) out += "\\";
-    out += character;
-    backslashes = 0;
-  }
-  return out;
+const backtickStringifier = createRemarkStringifier("`");
+const tildeStringifier = createRemarkStringifier("~");
+const markdownProcessor = unified()
+  .use(remarkGfm)
+  .use(remarkStringify, {
+    ...markdownStringifierOptions,
+    handlers: {
+      ...markdownStringifierOptions.handlers,
+      code(node: Code) {
+        const stringifier = node.lang?.includes("`") ? tildeStringifier : backtickStringifier;
+        return stringifier.stringify({ type: "root", children: [node] }).replace(/\n$/, "");
+      },
+    },
+  })
+  .freeze();
+
+function isFlowBlockNode(node: Node | null): boolean {
+  if (node === null || !isElement(node)) return false;
+  if (PLAIN_TEXT_BLOCK_TAGS.has(tagOf(node))) return true;
+  return node.hasAttribute("data-mermaid-diagram") || node.querySelector("pre") !== null;
 }
 
-function tableCellMarkdown(cell: Element): string {
-  return escapeTablePipes(tableCellFragmentMarkdown(cell));
-}
-
-function tableAlignment(element: Element): string {
-  const align = element.getAttribute("align");
-  if (align === "center") return ":---:";
-  if (align === "right") return "---:";
-  if (align === "left") return ":---";
-  return "---";
-}
-
-function markdownTable(table: Element): string {
-  const rows = Array.from(table.querySelectorAll("tr")).filter((row) => !shouldSkip(row));
-  if (rows.length === 0) return "";
-  const header = tableHeaderRow(table);
-  if (!header) {
-    const rowCells = rows.map(tableCells);
-    const width = rowCells.reduce((max, cells) => Math.max(max, cells.length), 0);
-    const needsTable = rows.length > 1 || rowCells.some((cells) => cells.length > 1);
-    if (needsTable) {
-      if (width === 0) return "";
-      const emptyHeader = Array.from({ length: width }, () => "").join(" | ");
-      const separator = Array.from({ length: width }, (_, columnIndex) => {
-        const cell = rowCells.map((cells) => cells[columnIndex]).find((candidate) => candidate !== undefined);
-        return cell ? tableAlignment(cell) : "---";
-      }).join(" | ");
-      const lines = [`| ${emptyHeader} |`, `| ${separator} |`];
-      for (const cells of rowCells) {
-        lines.push(`| ${cells.map(tableCellMarkdown).join(" | ")} |`);
-      }
-      return `${lines.join("\n")}\n\n`;
-    }
-    return `${rowCells.map((cells) => cells.map(tableCellFragmentMarkdown).join(" | ")).join("\n")}\n\n`;
-  }
-  const headerCells = tableCells(header);
-  if (headerCells.length === 0) return "";
-  const bodyRows = rows.filter((row) => row !== header);
-  const lines = [
-    `| ${headerCells.map(tableCellMarkdown).join(" | ")} |`,
-    `| ${headerCells.map(tableAlignment).join(" | ")} |`,
-  ];
-  for (const row of bodyRows) {
-    lines.push(`| ${tableCells(row).map(tableCellMarkdown).join(" | ")} |`);
-  }
-  return `${lines.join("\n")}\n\n`;
-}
-
-function renderListItem(item: Element, marker: string, indent: string): string[] {
-  const continuation = `${indent}${" ".repeat(marker.length)}`;
-  const chunks: string[] = [];
-  let inline = "";
-  let hasInline = false;
-  let afterNestedList = false;
-  const flushInline = () => {
-    const trimmed = trimCollapsible(inline);
-    if (trimmed !== "") {
-      if (afterNestedList && chunks.length > 0) chunks.push("");
-      chunks.push(trimmed);
-      hasInline = true;
-      afterNestedList = false;
-    }
-    inline = "";
-  };
-  const childNodes = Array.from(item.childNodes);
-  let childIndex = 0;
-  while (childIndex < childNodes.length) {
-    const child = childNodes[childIndex];
-    if (!child) break;
-    if (isElement(child) && (tagOf(child) === "UL" || tagOf(child) === "OL")) {
-      flushInline();
-      if (
-        tagOf(child) === "OL" &&
-        listStartNumber(child) !== 1 &&
-        chunks.length > 0 &&
-        chunks[chunks.length - 1] !== ""
-      ) {
-        chunks.push("");
-      }
-      chunks.push(renderList(child, ""));
-      afterNestedList = true;
-      childIndex += 1;
-      continue;
-    }
-    const isBlockChild = isElement(child) && (BLOCK_TAGS.has(tagOf(child)) || child.querySelector("pre") !== null);
-    if (isBlockChild) {
-      if (inline !== "" && !inline.endsWith("\n")) inline += "\n";
-      inline += markdownFromNode(child);
-      childIndex += 1;
-      continue;
-    }
-    const inlineRun: Node[] = [];
-    while (childIndex < childNodes.length) {
-      const candidate = childNodes[childIndex];
-      if (!candidate) break;
-      if (isElement(candidate) && (tagOf(candidate) === "UL" || tagOf(candidate) === "OL")) break;
-      const candidateIsBlock =
-        isElement(candidate) && (BLOCK_TAGS.has(tagOf(candidate)) || candidate.querySelector("pre") !== null);
-      if (candidateIsBlock) break;
-      inlineRun.push(candidate);
-      childIndex += 1;
-    }
-    inline += markdownInlineChildren(inlineRun);
-  }
-  flushInline();
-  if (!hasInline) {
-    const nested = chunks.join("\n").replace(/^\n+|\n+$/g, "");
-    if (nested === "") return [`${indent}${marker.trimEnd()}`];
-    const nestedLines = nested.split("\n");
-    const lines = [`${indent}${marker.trimEnd()}`];
-    for (const line of nestedLines) {
-      lines.push(line === "" ? "" : `${continuation}${line}`);
-    }
-    return lines;
-  }
-  const content = chunks.join("\n").replace(/^\n+|\n+$/g, "");
-  const contentLines = content.split("\n");
-  const first = contentLines[0] ?? "";
-  const lines = [`${indent}${marker}${first}`];
-  for (const line of contentLines.slice(1)) {
-    lines.push(line === "" ? "" : `${continuation}${line}`);
-  }
-  return lines;
-}
-
-function renderList(list: Element, indent: string): string {
-  const ordered = tagOf(list) === "OL";
-  const start = listStartNumber(list);
-  let familyIndex = 0;
-  let previous = list.previousElementSibling;
-  while (previous && tagOf(previous) === tagOf(list)) {
-    familyIndex += 1;
-    previous = previous.previousElementSibling;
-  }
-  const orderedDelimiter = familyIndex % 2 === 0 ? "." : ")";
-  const bulletMarker = familyIndex % 2 === 0 ? "-" : "+";
-  const items = Array.from(list.children).filter((child) => tagOf(child) === "LI");
-  const loose = items.some((item) => Array.from(item.children).some((child) => tagOf(child) === "P"));
-  const lines: string[] = [];
-  let itemIndex = 0;
-  for (const child of items) {
-    const marker = ordered ? `${start + itemIndex}${orderedDelimiter} ` : `${bulletMarker} `;
-    lines.push(...renderListItem(child, marker, indent));
-    if (loose && itemIndex < items.length - 1) lines.push("");
-    itemIndex += 1;
-  }
-  return lines.join("\n");
-}
-
-function emphasisMarker(node: Node): string | null {
-  if (!isElement(node)) return null;
+function emphasisKind(node: Node | null): EmphasisKind | null {
+  if (node === null || !isElement(node)) return null;
   const tag = tagOf(node);
-  if (tag === "STRONG" || tag === "B") return "**";
-  if (tag === "EM" || tag === "I") return "*";
-  if (tag === "DEL" || tag === "S") return "~~";
+  if (tag === "STRONG" || tag === "B") return "strong";
+  if (tag === "EM" || tag === "I") return "emphasis";
+  if (tag === "DEL" || tag === "S") return "delete";
   return null;
 }
 
-function markdownInlineChildren(childNodes: Node[]): string {
-  const parts: string[] = [];
-  for (let index = 0; index < childNodes.length; index += 1) {
-    const child = childNodes[index];
-    if (!child) continue;
-    const marker = emphasisMarker(child);
-    if (marker && isElement(child)) {
-      let content = "";
+function emphasisNode(kind: EmphasisKind, children: PhrasingContent[]): Strong | Emphasis | Delete {
+  if (kind === "strong") return { type: "strong", children };
+  if (kind === "emphasis") return { type: "emphasis", children };
+  return { type: "delete", children };
+}
+
+function splitPhrasingWhitespace(nodes: PhrasingContent[]): {
+  leading: string;
+  trailing: string;
+  children: PhrasingContent[];
+} {
+  const children = [...nodes];
+  let leading = "";
+  let trailing = "";
+  while (children.length > 0) {
+    const first = children[0];
+    if (first?.type !== "text") break;
+    const match = first.value.match(/^[ \t\n\f\r]+/);
+    if (!match) break;
+    leading += match[0];
+    const rest = first.value.slice(match[0].length);
+    if (rest === "") children.shift();
+    else {
+      children[0] = { ...first, value: rest };
+      break;
+    }
+  }
+  while (children.length > 0) {
+    const last = children[children.length - 1];
+    if (last?.type !== "text") break;
+    const match = last.value.match(/[ \t\n\f\r]+$/);
+    if (!match) break;
+    trailing = match[0] + trailing;
+    const rest = last.value.slice(0, last.value.length - match[0].length);
+    if (rest === "") children.pop();
+    else {
+      children[children.length - 1] = { ...last, value: rest };
+      break;
+    }
+  }
+  return { leading, trailing, children };
+}
+
+function trimPhrasingEdges(nodes: PhrasingContent[]): PhrasingContent[] {
+  return splitPhrasingWhitespace(nodes).children;
+}
+
+function wrapPhrasing(kind: EmphasisKind, children: PhrasingContent[]): PhrasingContent[] {
+  const { leading, trailing, children: inner } = splitPhrasingWhitespace(children);
+  if (inner.length === 0) return children;
+  const result: PhrasingContent[] = [];
+  if (leading !== "") result.push({ type: "text", value: leading });
+  result.push(emphasisNode(kind, inner));
+  if (trailing !== "") result.push({ type: "text", value: trailing });
+  return result;
+}
+
+function linkNodesFromElement(element: Element): PhrasingContent[] {
+  const href = linkDestination(element);
+  const children = inlineNodesFromNodes(Array.from(element.childNodes));
+  if (!href) return children;
+  const { leading, trailing, children: label } = splitPhrasingWhitespace(children);
+  if (label.length === 0) return children;
+  const link: Link = { type: "link", url: href, children: label };
+  const title = element.getAttribute("title");
+  if (title !== null) link.title = title;
+  const result: PhrasingContent[] = [];
+  if (leading !== "") result.push({ type: "text", value: leading });
+  result.push(link);
+  if (trailing !== "") result.push({ type: "text", value: trailing });
+  return result;
+}
+
+function codeNodesFromElement(element: Element): PhrasingContent[] {
+  const value = element.textContent ?? "";
+  if (value === "") return [];
+  const code: InlineCode = { type: "inlineCode", value };
+  const link = element.querySelector("a[href], [data-entity-href]");
+  const href = link ? linkDestination(link) : null;
+  if (!link || !href) return [code];
+  const linkNode: Link = { type: "link", url: href, children: [code] };
+  const title = link.getAttribute("title");
+  if (title !== null) linkNode.title = title;
+  return [linkNode];
+}
+
+function inlineNodesFromNodes(nodes: Node[]): PhrasingContent[] {
+  const result: PhrasingContent[] = [];
+  for (let index = 0; index < nodes.length; index += 1) {
+    const node = nodes[index];
+    if (!node) continue;
+    if (node.nodeType === 3) {
+      if (whitespaceBetweenBlocks(node as Text)) continue;
+      const value = normalizeInlineText(node.nodeValue ?? "");
+      if (value !== "") result.push({ type: "text", value });
+      continue;
+    }
+    if (!isElement(node) || shouldSkip(node)) continue;
+    if (node.hasAttribute("data-mermaid-diagram")) continue;
+    const tag = tagOf(node);
+    if (tag === "BR") {
+      result.push({ type: "break" });
+      continue;
+    }
+    const kind = emphasisKind(node);
+    if (kind) {
+      const content: PhrasingContent[] = [];
       let end = index;
-      while (end < childNodes.length) {
-        const candidate = childNodes[end];
+      while (end < nodes.length) {
+        const candidate = nodes[end];
         if (!candidate) break;
         if (candidate.nodeType === 3 && (candidate.nodeValue ?? "") === "") {
           end += 1;
           continue;
         }
-        if (emphasisMarker(candidate) !== marker || !isElement(candidate)) break;
-        content += markdownChildren(candidate);
+        if (emphasisKind(candidate) !== kind || !isElement(candidate)) break;
+        content.push(...inlineNodesFromNodes(Array.from(candidate.childNodes)));
         end += 1;
       }
-      parts.push(wrapInline(marker, content));
+      result.push(...wrapPhrasing(kind, content));
       index = end - 1;
       continue;
     }
-    parts.push(markdownFromNode(child));
+    if (tag === "CODE") {
+      result.push(...codeNodesFromElement(node));
+      continue;
+    }
+    if (tag === "A" || tag === "SPAN") {
+      result.push(...linkNodesFromElement(node));
+      continue;
+    }
+    result.push(...inlineNodesFromNodes(Array.from(node.childNodes)));
   }
-  return parts.join("");
+  return result;
 }
 
-function markdownChildren(node: Element): string {
-  return markdownInlineChildren(Array.from(node.childNodes));
+function codeNodeFromPre(element: Element, languageOverride?: string): Code {
+  const value = visibleText(element);
+  const language = (languageOverride ?? element.getAttribute("data-code-language") ?? "").trim();
+  const node: Code = { type: "code", value };
+  if (language !== "") node.lang = language;
+  return node;
 }
 
-function markdownBlockquote(element: Element): string {
-  const inner = trimCollapsible(Array.from(element.childNodes).map(markdownFromNode).join(""));
-  const quoted = inner
-    .split("\n")
-    .map((line) => (line === "" ? ">" : `> ${line}`))
-    .join("\n");
-  return `${quoted}\n\n`;
+function listNodeFromElement(list: Element): List | null {
+  const items = Array.from(list.children).filter(
+    (child): child is Element => isElement(child) && tagOf(child) === "LI",
+  );
+  if (items.length === 0) return null;
+  const ordered = tagOf(list) === "OL";
+  const loose = items.some((item) => Array.from(item.children).some((child) => tagOf(child) === "P"));
+  const children: ListItem[] = items.map((item) => ({
+    type: "listItem",
+    spread: false,
+    children: flowNodesFromContainer(item) as BlockContent[],
+  }));
+  return {
+    type: "list",
+    ordered,
+    start: ordered ? listStartNumber(list) : null,
+    spread: loose,
+    children,
+  };
 }
 
-function markdownFromNode(node: Node): string {
-  if (node.nodeType === 3) {
-    if (whitespaceBetweenBlocks(node as Text)) return "";
-    return escapeMarkdownText(normalizeInlineText(node.nodeValue ?? ""));
-  }
-  if (!isElement(node) || shouldSkip(node)) return "";
-  if (node.hasAttribute("data-mermaid-diagram")) {
-    const pre = node.querySelector("pre");
-    return pre ? markdownCodeBlock(pre, "mermaid") : "";
-  }
-  const tag = tagOf(node);
-  const children = () => markdownChildren(node);
+function tableAlignValue(cell: Element): AlignType {
+  const align = cell.getAttribute("align");
+  return align === "left" || align === "center" || align === "right" ? align : null;
+}
 
+function cellPhrasing(cell: Element): PhrasingContent[] {
+  const phrasing: PhrasingContent[] = [];
+  let inlineRun: Node[] = [];
+  const appendGroup = (children: PhrasingContent[]) => {
+    if (children.length === 0) return;
+    if (phrasing.length > 0) {
+      const last = phrasing[phrasing.length - 1];
+      if (last?.type === "text" && !last.value.endsWith(" ")) phrasing.push({ type: "text", value: " " });
+    }
+    phrasing.push(...children);
+  };
+  const flushInline = () => {
+    if (inlineRun.length === 0) return;
+    appendGroup(trimPhrasingEdges(inlineNodesFromNodes(inlineRun)));
+    inlineRun = [];
+  };
+  for (const child of Array.from(cell.childNodes)) {
+    if (isElement(child) && !shouldSkip(child) && isFlowBlockNode(child)) {
+      flushInline();
+      appendGroup(trimPhrasingEdges(inlineNodesFromNodes(Array.from(child.childNodes))));
+    } else {
+      inlineRun.push(child);
+    }
+  }
+  flushInline();
+  return trimPhrasingEdges(phrasing);
+}
+
+function tableRowNode(cells: Element[], width: number): TableRow {
+  const children: TableCell[] = cells.map((cell) => ({ type: "tableCell", children: cellPhrasing(cell) }));
+  while (children.length < width) children.push({ type: "tableCell", children: [] });
+  return { type: "tableRow", children };
+}
+
+function emptyTableRow(width: number): TableRow {
+  return {
+    type: "tableRow",
+    children: Array.from({ length: width }, () => ({ type: "tableCell", children: [] })),
+  };
+}
+
+function tableNodesFromElement(table: Element): RootContent[] {
+  const rows = Array.from(table.querySelectorAll("tr")).filter((row) => !shouldSkip(row));
+  if (rows.length === 0) return [];
+  const header = tableHeaderRow(table);
+  if (!header) {
+    const rowCells = rows.map(tableCells);
+    const width = rowCells.reduce((max, cells) => Math.max(max, cells.length), 0);
+    const needsTable = rows.length > 1 || rowCells.some((cells) => cells.length > 1);
+    if (!needsTable) {
+      const cell = rowCells[0]?.[0];
+      if (!cell) return [];
+      const children = cellPhrasing(cell);
+      return children.length > 0 ? [{ type: "paragraph", children }] : [];
+    }
+    if (width === 0) return [];
+    const align: AlignType[] = [];
+    for (let column = 0; column < width; column += 1) {
+      const cell = rowCells
+        .map((cells) => cells[column])
+        .find((candidate): candidate is Element => candidate !== undefined);
+      align.push(cell ? tableAlignValue(cell) : null);
+    }
+    const tableNode: Table = {
+      type: "table",
+      align,
+      children: [emptyTableRow(width), ...rowCells.map((cells) => tableRowNode(cells, width))],
+    };
+    return [tableNode];
+  }
+  const headerCells = tableCells(header);
+  if (headerCells.length === 0) return [];
+  const bodyRows = rows.filter((row) => row !== header);
+  const width = Math.max(headerCells.length, ...bodyRows.map((row) => tableCells(row).length));
+  const align: AlignType[] = Array.from({ length: width }, (_, index) => {
+    const cell = headerCells[index];
+    return cell ? tableAlignValue(cell) : null;
+  });
+  const tableNode: Table = {
+    type: "table",
+    align,
+    children: [tableRowNode(headerCells, width), ...bodyRows.map((row) => tableRowNode(tableCells(row), width))],
+  };
+  return [tableNode];
+}
+
+function flowNodesFromContainer(container: Element): RootContent[] {
+  const blocks: RootContent[] = [];
+  let inlineRun: Node[] = [];
+  const flushInline = () => {
+    if (inlineRun.length === 0) return;
+    const children = trimPhrasingEdges(inlineNodesFromNodes(inlineRun));
+    if (children.length > 0) {
+      const paragraph: Paragraph = { type: "paragraph", children };
+      blocks.push(paragraph);
+    }
+    inlineRun = [];
+  };
+  for (const child of Array.from(container.childNodes)) {
+    if (isElement(child) && shouldSkip(child)) continue;
+    if (isFlowBlockNode(child)) {
+      flushInline();
+      blocks.push(...flowNodesFromElement(child as Element));
+    } else {
+      inlineRun.push(child);
+    }
+  }
+  flushInline();
+  return blocks;
+}
+
+function flowNodesFromElement(element: Element): RootContent[] {
+  if (shouldSkip(element)) return [];
+  if (element.hasAttribute("data-mermaid-diagram")) {
+    const pre = element.querySelector("pre");
+    return pre ? [codeNodeFromPre(pre, "mermaid")] : [];
+  }
+  const tag = tagOf(element);
   switch (tag) {
-    case "BR":
-      return "  \n";
-    case "HR":
-      return "***\n\n";
-    case "PRE":
-      return markdownCodeBlock(node);
-    case "CODE": {
-      const link = node.querySelector("a[href], [data-entity-href]");
-      const href = link ? linkDestination(link) : null;
-      const code = inlineCode(node.textContent ?? "");
-      if (link && href && code !== "") return markdownLink(code, href, link.getAttribute("title"));
-      return code;
-    }
-    case "STRONG":
-    case "B":
-      return wrapInline("**", children());
-    case "EM":
-    case "I":
-      return wrapInline("*", children());
-    case "DEL":
-    case "S":
-      return wrapInline("~~", children());
-    case "A": {
-      return markdownLink(children(), linkDestination(node), node.getAttribute("title"));
-    }
-    case "SPAN": {
-      const href = linkDestination(node);
-      return href ? markdownLink(children(), href, node.getAttribute("title")) : children();
+    case "P": {
+      const children = trimPhrasingEdges(inlineNodesFromNodes(Array.from(element.childNodes)));
+      return children.length > 0 ? [{ type: "paragraph", children }] : [];
     }
     case "H1":
     case "H2":
@@ -724,30 +812,39 @@ function markdownFromNode(node: Node): string {
     case "H4":
     case "H5":
     case "H6": {
-      const level = Number.parseInt(tag.slice(1), 10);
-      const content = trimCollapsible(children());
-      if ((level === 1 || level === 2) && content.includes("\n")) {
-        const underline = level === 1 ? "===" : "---";
-        return `${content}\n${underline}\n\n`;
-      }
-      return `${"#".repeat(level)} ${content}\n\n`;
+      const children = trimPhrasingEdges(inlineNodesFromNodes(Array.from(element.childNodes)));
+      if (children.length === 0) return [];
+      const depth = Number.parseInt(tag.slice(1), 10) as Heading["depth"];
+      const heading: Heading = { type: "heading", depth, children };
+      return [heading];
     }
-    case "P":
-      return `${trimCollapsible(children())}\n\n`;
+    case "PRE":
+      return [codeNodeFromPre(element)];
+    case "HR":
+      return [{ type: "thematicBreak" }];
     case "UL":
-    case "OL":
-      return `${renderList(node, "")}\n\n`;
-    case "BLOCKQUOTE":
-      return markdownBlockquote(node);
-    case "TABLE":
-      return markdownTable(node);
-    case "DIV": {
-      const content = trimCollapsible(children());
-      return content === "" ? "" : `${content}\n\n`;
+    case "OL": {
+      const list = listNodeFromElement(element);
+      return list ? [list] : [];
     }
+    case "BLOCKQUOTE": {
+      const children = flowNodesFromContainer(element) as BlockContent[];
+      if (children.length === 0) return [];
+      const quote: Blockquote = { type: "blockquote", children };
+      return [quote];
+    }
+    case "TABLE":
+      return tableNodesFromElement(element);
     default:
-      return children();
+      return flowNodesFromContainer(element);
   }
+}
+
+function markdownFromContainer(container: Element): string {
+  const blocks = flowNodesFromContainer(container);
+  if (blocks.length === 0) return "";
+  const root: Root = { type: "root", children: blocks };
+  return markdownProcessor.stringify(root);
 }
 
 function tidyMarkdown(value: string): string {
@@ -797,9 +894,10 @@ function selectionFormatsForRange(range: Range, messageRoot: Element, selectedTe
     const container = doc.createElement("div");
     container.appendChild(cloneRangeContents(range, messageRoot));
     clipNestedListWrappers(container);
+    pruneControlOnlyListItems(container);
     const text = selectedText ?? tidyPlainText(Array.from(container.childNodes).map(plainTextFromNode).join(""));
     const html = htmlFromNode(container) || escapeHtml(text);
-    const markdown = tidyMarkdown(markdownFromNode(container)) || text;
+    const markdown = tidyMarkdown(markdownFromContainer(container)) || text;
     return { text, html, markdown };
   } catch {
     return fallback;

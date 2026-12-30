@@ -104,8 +104,8 @@ test("serializes a rendered heading, paragraph, code span, and link", () => {
 });
 
 test.each([
-  { tag: "h1", underline: "===" },
-  { tag: "h2", underline: "---" },
+  { tag: "h1", underline: "===========" },
+  { tag: "h2", underline: "-----------" },
 ])("uses Setext syntax for a multi-line $tag heading with a hard break", ({ tag, underline }) => {
   const source = `First line  \nSecond line\n${underline}`;
   const { container } = render(
@@ -157,7 +157,7 @@ test("serializes a selected table as GFM and a semantic HTML table", () => {
       const last = cells[cells.length - 1]?.firstChild;
       if (!last) throw new Error("fixture has no body cell");
       const formats = selectionFormatsForRanges([selectRange(header, 0, last, 1)], messageRoot);
-      expect(formats.markdown).toBe("| A | B |\n| --- | :---: |\n| 1 | 2 |");
+      expect(formats.markdown).toBe("| A |  B  |\n| - | :-: |\n| 1 |  2  |");
       expect(formats.html).toContain("<table>");
       expect(formats.html).toContain('<th align="center">B</th>');
       expect(formats.html).toContain("<td>2</td>");
@@ -253,7 +253,7 @@ test("escapes literal Markdown characters and link labels", () => {
         [selectRange(paragraph, 0, paragraph, paragraph.childNodes.length)],
         messageRoot,
       );
-      expect(formats.markdown).toBe("Use \\*\\*bold\\*\\* and \\<tag\\> and [a \\] b](https://example.com)");
+      expect(formats.markdown).toBe("Use \\*\\*bold\\*\\* and \\<tag> and [a \\] b](https://example.com)");
     },
   );
 });
@@ -279,7 +279,7 @@ test("keeps table columns aligned when the selection starts inside a later heade
       const active = root.querySelectorAll("td")[1]?.firstChild;
       if (!statusHeader || !active) throw new Error("fixture has no selected status cells");
       const formats = selectionFormatsForRanges([selectRange(statusHeader, 0, active, 6)], messageRoot);
-      expect(formats.markdown).toBe("|  | Status |\n| --- | --- |\n| Alpha | Active |");
+      expect(formats.markdown).toBe("|       | Status |\n| ----- | ------ |\n| Alpha | Active |");
       expect(formats.html).toContain("<th></th><th>Status</th>");
       expect(formats.html).toContain("<td>Alpha</td><td>Active</td>");
       expect(formats.markdown).not.toContain("Name");
@@ -346,7 +346,9 @@ test("aligns a multi-row body selection to its original columns", () => {
       const inactive = rows[1]?.querySelectorAll("td")[1]?.firstChild;
       if (!active || !inactive) throw new Error("fixture has no selected body cells");
       const formats = selectionFormatsForRanges([selectRange(active, 0, inactive, 8)], messageRoot);
-      expect(formats.markdown).toBe("|  |  |\n| --- | :---: |\n|  | Active |\n| Beta | Inactive |");
+      expect(formats.markdown).toBe(
+        "|      |          |\n| ---- | :------: |\n|      |  Active  |\n| Beta | Inactive |",
+      );
       expect(formats.html).toContain('<tr><td></td><td align="center">Active</td></tr>');
       expect(formats.html).toContain('<tr><td>Beta</td><td align="center">Inactive</td></tr>');
       expect(formats.markdown).not.toContain("Name");
@@ -427,7 +429,7 @@ test("keeps the parent list marker when a nested selection also includes a paren
       const sibling = root.querySelectorAll("ol > li")[1]?.firstChild;
       if (!nested || !sibling) throw new Error("fixture has no list selection endpoints");
       const formats = selectionFormatsForRanges([selectRange(nested, 0, sibling, 10)], messageRoot);
-      expect(formats.markdown).toBe("1.\n   - Nested a\n   - Nested b\n2. Parent two");
+      expect(formats.markdown).toBe("1. - Nested a\n   - Nested b\n2. Parent two");
       const { container } = render(<Markdown source={formats.markdown} />);
       expect(container.querySelectorAll("ol")).toHaveLength(1);
       expect(container.querySelectorAll("ol > li")).toHaveLength(2);
@@ -446,7 +448,7 @@ test("uses an empty-header GFM table for one row with multiple selected cells", 
       const score = cells[2]?.firstChild;
       if (!active || !score) throw new Error("fixture has no selected body cells");
       const formats = selectionFormatsForRanges([selectRange(active, 0, score, 1)], messageRoot);
-      expect(formats.markdown).toBe("|  |  |  |\n| --- | :---: | ---: |\n|  | Active | 7 |");
+      expect(formats.markdown).toBe("|   |        |    |\n| - | :----: | -: |\n|   | Active |  7 |");
       expect(formats.html).toContain('<tr><td></td><td align="center">Active</td><td align="right">7</td></tr>');
     },
   );
@@ -469,7 +471,7 @@ test("omits a code block only touched at its text boundary", () => {
 test("preserves an intentionally selected empty code block", () => {
   withFixture('<p>Before</p><pre data-code-language="go"><code></code></pre>', (root, messageRoot) => {
     const formats = selectionFormatsForRanges([selectRange(root, 0, root, root.childNodes.length)], messageRoot);
-    expect(formats.markdown).toBe("Before\n\n```go\n\n```");
+    expect(formats.markdown).toBe("Before\n\n```go\n```");
     expect(formats.html).toBe("<p>Before</p><pre><code></code></pre>");
   });
 });
@@ -648,12 +650,28 @@ test("preserves nonbreaking spaces in prose", () => {
   });
 });
 
+test("omits attachment-only list wrappers while preserving authored empty items", () => {
+  withFixture(
+    '<p>Before</p><ul><li><button type="button">report.pdf</button></li></ul><p>After</p>',
+    (root, messageRoot) => {
+      const formats = selectionFormatsForRanges([selectRange(root, 0, root, root.childNodes.length)], messageRoot);
+      expect(formats.markdown).toBe("Before\n\nAfter");
+      expect(formats.html).toBe("<p>Before</p><p>After</p>");
+    },
+  );
+  withFixture("<ol><li>one</li><li></li><li>three</li></ol>", (root, messageRoot) => {
+    const formats = selectionFormatsForRanges([selectRange(root, 0, root, root.childNodes.length)], messageRoot);
+    expect(formats.markdown).toBe("1. one\n2.\n3. three");
+    expect(formats.html).toBe("<ol><li>one</li><li></li><li>three</li></ol>");
+  });
+});
+
 test("preserves a thematic break inside a list item", () => {
   withFixture("<ul><li>Intro<hr>Details</li></ul>", (root, messageRoot) => {
     const item = root.querySelector("li");
     if (!item) throw new Error("fixture has no list item");
     const formats = selectionFormatsForRanges([selectRange(item, 0, item, item.childNodes.length)], messageRoot);
-    expect(formats.markdown).toBe("- Intro\n  ***\n\n  Details");
+    expect(formats.markdown).toBe("- Intro\n  ***\n  Details");
     const { container } = render(<Markdown source={formats.markdown} />);
     expect(container.querySelector("li hr")).not.toBeNull();
     expect(container.querySelector("li h2")).toBeNull();
@@ -808,7 +826,7 @@ test("uses a tilde fence when a code language label contains a backtick", () => 
 test("keeps the numbered parent marker when selection covers a list with only a sublist", () => {
   withFixture("<ol><li><ul><li>Run tests</li></ul></li></ol>", (root, messageRoot) => {
     const formats = selectionFormatsForRanges([selectRange(root, 0, root, root.childNodes.length)], messageRoot);
-    expect(formats.markdown).toBe("1.\n   - Run tests");
+    expect(formats.markdown).toBe("1. - Run tests");
     const { container } = render(<Markdown source={formats.markdown} />);
     expect(container.querySelector("ol > li > ul > li")?.textContent).toBe("Run tests");
   });
@@ -865,7 +883,7 @@ test("builds cross-message plain text with block and br line breaks", () => {
 test("escapes literal pipe-table syntax in prose", () => {
   withFixture("<p>| Name | Status |<br>| --- | --- |</p>", (root, messageRoot) => {
     const formats = selectionFormatsForRanges([selectRange(root, 0, root, root.childNodes.length)], messageRoot);
-    expect(formats.markdown).toBe("\\| Name \\| Status \\|  \n\\| --- \\| --- \\|");
+    expect(formats.markdown).toBe("\\| Name | Status |  \n\\| --- | --- |");
     const { container } = render(<Markdown source={formats.markdown} />);
     expect(container.querySelector("table")).toBeNull();
     expect(container.querySelector("p")?.textContent).toContain("| Name | Status |");
