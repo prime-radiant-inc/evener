@@ -1,29 +1,32 @@
-package agent
+package jobview
 
 import (
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
-	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 )
 
-// TestLocalJobEnvelopeStatus covers the localJobEnvelopeStatus function
+// TestLocalJobEnvelopeStatus covers the EnvelopeStatus function
 // for both terminal and running/nil cases.
 func TestLocalJobEnvelopeStatus(t *testing.T) {
 	t.Parallel()
-	if got := localJobEnvelopeStatus(nil); got != "running" {
+	if got := EnvelopeStatus(nil); got != "running" {
 		t.Fatalf("nil record: got %q, want running", got)
 	}
 	rec := &jobstore.JobRecord{Status: jobstore.StatusRunning}
-	if got := localJobEnvelopeStatus(rec); got != "running" {
+	if got := EnvelopeStatus(rec); got != "running" {
 		t.Fatalf("running record: got %q, want running", got)
 	}
 	rec.Status = jobstore.StatusCompleted
-	if got := localJobEnvelopeStatus(rec); got != "terminal" {
+	if got := EnvelopeStatus(rec); got != "terminal" {
 		t.Fatalf("terminal record: got %q, want terminal", got)
 	}
 }
@@ -33,12 +36,12 @@ func TestLocalJobEnvelopeStatus(t *testing.T) {
 func TestValidateLocalJobRetainedTotal(t *testing.T) {
 	t.Parallel()
 	// nil record: no error.
-	if err := validateLocalJobRetainedTotal(localJobRetainedTarget{}, 100); err != nil {
+	if err := validateLocalJobRetainedTotal(RetainedTarget{}, 100); err != nil {
 		t.Fatalf("nil record: unexpected error %v", err)
 	}
 	// non-terminal: no error.
 	rec := &jobstore.JobRecord{Status: jobstore.StatusRunning, OutputBytes: 50}
-	target := localJobRetainedTarget{JobID: "job1", Record: rec}
+	target := RetainedTarget{JobID: "job1", Record: rec}
 	if err := validateLocalJobRetainedTotal(target, 100); err != nil {
 		t.Fatalf("non-terminal: unexpected error %v", err)
 	}
@@ -73,7 +76,7 @@ func TestLocalJobRetainedErrorHelpers(t *testing.T) {
 // localJobRetainedReadError.
 func TestLocalJobRetainedReadError(t *testing.T) {
 	t.Parallel()
-	target := localJobRetainedTarget{JobID: "job1", Record: &jobstore.JobRecord{Status: jobstore.StatusCompleted}}
+	target := RetainedTarget{JobID: "job1", Record: &jobstore.JobRecord{Status: jobstore.StatusCompleted}}
 	snap := jobstore.OutputWindowSnapshot{RetainedStart: 10, TotalBytes: 100}
 
 	cases := []struct {
@@ -96,8 +99,6 @@ func TestLocalJobRetainedReadError(t *testing.T) {
 	}
 }
 
-// TestReadLocalJobRetainedMetadata covers readLocalJobRetainedMetadata error
-// paths: changed, not-exist, generic error, and success.
 func TestReadLocalJobRetainedMetadata(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -106,12 +107,12 @@ func TestReadLocalJobRetainedMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Success: running job (no terminal byte validation).
-	target := localJobRetainedTarget{
+	target := RetainedTarget{
 		JobID:      "job_ok",
 		OutputPath: outputPath,
 		Record:     &jobstore.JobRecord{Status: jobstore.StatusRunning},
 	}
-	snap, err := readLocalJobRetainedMetadata(target)
+	snap, err := target.ReadMetadata()
 	if err != nil {
 		t.Fatalf("success: unexpected error %v", err)
 	}
@@ -120,36 +121,34 @@ func TestReadLocalJobRetainedMetadata(t *testing.T) {
 	}
 
 	// Not-exist: missing file.
-	target = localJobRetainedTarget{JobID: "job_missing", OutputPath: filepath.Join(dir, "nope.log")}
-	_, err = readLocalJobRetainedMetadata(target)
+	target = RetainedTarget{JobID: "job_missing", OutputPath: filepath.Join(dir, "nope.log")}
+	_, err = target.ReadMetadata()
 	if err == nil {
 		t.Fatal("not-exist: expected error")
 	}
-	// localJobRetainedMissingError wraps the error as a new fmt.Errorf,
-	// so it won't satisfy errors.Is(err, os.ErrNotExist). Just check the text.
 	if err.Error() == "" {
 		t.Fatalf("not-exist: error should have text, got %v", err)
 	}
 
 	// Terminal mismatch: terminal record with wrong output bytes.
-	target = localJobRetainedTarget{
+	target = RetainedTarget{
 		JobID:      "job_mismatch",
 		OutputPath: outputPath,
 		Record:     &jobstore.JobRecord{Status: jobstore.StatusCompleted, OutputBytes: 999},
 	}
-	_, err = readLocalJobRetainedMetadata(target)
+	_, err = target.ReadMetadata()
 	if err == nil {
 		t.Fatal("terminal mismatch: expected error")
 	}
 
 	// Unreadable: output path that causes a read error.
 	// Use a path with a null byte which causes stat to fail.
-	target = localJobRetainedTarget{
+	target = RetainedTarget{
 		JobID:      "job_bad",
 		OutputPath: filepath.Join(dir, "bad\x00name"), //nolint:gocritic // test needs null byte in path
 		Record:     &jobstore.JobRecord{Status: jobstore.StatusRunning},
 	}
-	_, err = readLocalJobRetainedMetadata(target)
+	_, err = target.ReadMetadata()
 	if err == nil {
 		t.Fatal("bad path: expected error")
 	}
@@ -165,11 +164,11 @@ func TestLocalJobSearchSource_ReadWindow(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Success with running job.
-	src := localJobSearchSource{target: localJobRetainedTarget{
+	src := RetainedTarget{
 		JobID:      "job1",
 		OutputPath: outputPath,
 		Record:     &jobstore.JobRecord{Status: jobstore.StatusRunning},
-	}}
+	}
 	snap, err := src.ReadWindow(0, 5)
 	if err != nil {
 		t.Fatalf("success: unexpected error %v", err)
@@ -179,21 +178,21 @@ func TestLocalJobSearchSource_ReadWindow(t *testing.T) {
 	}
 
 	// Error: missing file.
-	src = localJobSearchSource{target: localJobRetainedTarget{
+	src = RetainedTarget{
 		JobID:      "job2",
 		OutputPath: filepath.Join(dir, "missing.log"),
-	}}
+	}
 	_, err = src.ReadWindow(0, 5)
 	if err == nil {
 		t.Fatal("missing file: expected error")
 	}
 
 	// Validation failure: terminal record with mismatch.
-	src = localJobSearchSource{target: localJobRetainedTarget{
+	src = RetainedTarget{
 		JobID:      "job3",
 		OutputPath: outputPath,
 		Record:     &jobstore.JobRecord{Status: jobstore.StatusCompleted, OutputBytes: 999},
-	}}
+	}
 	_, err = src.ReadWindow(0, 5)
 	if err == nil {
 		t.Fatal("terminal mismatch: expected error")
@@ -201,121 +200,113 @@ func TestLocalJobSearchSource_ReadWindow(t *testing.T) {
 }
 
 // TestReadLocalJobSnapshot_MissingOutput covers the not-exist error path
-// in readLocalJobSnapshot.
+// in ReadLocalSnapshot.
 func TestReadLocalJobSnapshot_MissingOutput(t *testing.T) {
 	t.Parallel()
 	flat := t.TempDir()
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
-	// Seed a running job with an output path that doesn't exist on disk.
-	seedLocalJobRecord(t, flat, owner, jobID, "/nonexistent/path.log", "", maxJobOutputRetentionBytes, false, 0, nil)
+	jobtest.Seed(t, flat, owner, jobID, "/nonexistent/path.log", "", false)
+	derivedOutputPath := filepath.Join(schema.SessionWorkDir(flat, owner), "jobs", jobID+".log")
+	if err := os.Remove(derivedOutputPath); err != nil {
+		t.Fatal(err)
+	}
 
-	// The output file at the default derived path doesn't exist because we
-	// didn't write real content (seedLocalJobRecord creates the derived path,
-	// but with 0 bytes for empty output). Actually it does create it.
-	// Let's use a jobID whose derived output path does not exist.
-	// Instead, remove the derived output file.
-	derivedOutputPath := filepath.Join(jobsDir(flat, owner), "jobs", jobID+".log")
-	os.Remove(derivedOutputPath)
-
-	_, err := readLocalJobSnapshot(flat, jobID, 1024)
+	_, err := ReadLocalSnapshot(flat, jobID, 1024)
 	if err == nil {
 		t.Fatal("expected error for missing output")
 	}
 }
 
-// TestFindLocalJobInProject_CorruptRecord covers the corrupt-record path
-// where record coordinates don't match.
-func TestFindLocalJobInProject_CorruptRecord(t *testing.T) {
+func TestReadLocalJobSnapshotIgnoresPersistedAbsoluteOutputPath(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
+	flat := t.TempDir()
 	owner := identifier.MustNewSessionID()
-	otherOwner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
-	// Write a jobs.jsonl under the owner's session dir, but with a record
-	// whose OwnerSessionID field doesn't match the owner we query with.
-	jobsPath := filepath.Join(jobsDir(dir, owner), "jobs.jsonl")
-	if err := os.MkdirAll(filepath.Dir(jobsPath), 0o755); err != nil {
+	decoy := filepath.Join(t.TempDir(), "decoy.log")
+	if err := os.WriteFile(decoy, []byte("DECOY\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	store, err := jobstore.OpenNoSync(jobsPath)
+	jobtest.Seed(t, flat, owner, jobID, decoy, "REAL\n", true)
+
+	snapshot, err := ReadLocalSnapshot(flat, jobID, 1024)
+	if err != nil {
+		t.Fatalf("read local snapshot: %v", err)
+	}
+	if snapshot.Content != "REAL\n" || strings.Contains(snapshot.Content, "DECOY") {
+		t.Fatalf("snapshot content = %q, want derived output", snapshot.Content)
+	}
+	if snapshot.TotalBytes != 5 || snapshot.DroppedBytes != 0 || snapshot.Record.JobID != jobID {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+}
+
+func TestReadLocalJobSnapshotRejectsTerminalByteMismatch(t *testing.T) {
+	t.Parallel()
+	flat := t.TempDir()
+	owner := identifier.MustNewSessionID()
+	jobID := identifier.MustNewJobID(owner)
+	jobtest.SeedRecord(t, flat, owner, jobID, "/decoy", "bytes\n", 8<<20, true, 99, nil)
+
+	_, err := ReadLocalSnapshot(flat, jobID, 1024)
+	if err == nil || errors.Is(err, ErrNotFound) {
+		t.Fatalf("terminal byte mismatch error = %v", err)
+	}
+}
+
+func TestReadLocalJobSnapshotReportsRetainedMetadata(t *testing.T) {
+	t.Parallel()
+	flat := t.TempDir()
+	owner := identifier.MustNewSessionID()
+	jobID := identifier.MustNewJobID(owner)
+	const output = "DROP_ME:RETAINED"
+	jobtest.SeedRecord(t, flat, owner, jobID, "/decoy", output, int64(len("RETAINED")), true, int64(len(output)), nil)
+
+	snapshot, err := ReadLocalSnapshot(flat, jobID, 1024)
+	if err != nil {
+		t.Fatalf("read retained snapshot: %v", err)
+	}
+	if snapshot.Content != "RETAINED" || snapshot.TotalBytes != 16 || snapshot.DroppedBytes != 8 || !snapshot.Truncated {
+		t.Fatalf("snapshot = %+v, want retained tail with lifetime metadata", snapshot)
+	}
+}
+
+func TestReadLocalJobSnapshot_ChangedDuringRead(t *testing.T) {
+	checkRetainedReadFailure(t, jobstore.ErrOutputChangedDuringRead, "output_changed_during_read")
+}
+
+func TestReadLocalJobSnapshot_NotExist(t *testing.T) {
+	checkRetainedReadFailure(t, os.ErrNotExist, "output_unavailable")
+}
+
+func TestReadLocalJobSnapshot_GenericError(t *testing.T) {
+	t.Run("open failure", func(t *testing.T) {
+		checkRetainedReadFailure(t, &os.PathError{Op: "open", Path: "/sentinel/job.log", Err: os.ErrPermission}, "output_unavailable")
+	})
+	t.Run("read failure", func(t *testing.T) {
+		checkRetainedReadFailure(t, &os.PathError{Op: "read", Path: "/sentinel/job.log", Err: io.ErrUnexpectedEOF}, "output_unavailable")
+	})
+}
+
+func checkRetainedReadFailure(t *testing.T, cause error, code string) {
+	t.Helper()
+	bucket := t.TempDir()
+	owner := identifier.MustNewSessionID()
+	jobID := identifier.MustNewJobID(owner)
+	jobtest.Seed(t, bucket, owner, jobID, "/decoy", "bytes", true)
+	target, err := LocateRetainedTarget(bucket, jobID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	now := time.Now()
-	// Start with the correct owner.
-	if err := store.Append(jobstore.Event{
-		Kind: jobstore.EventJobStarted, TS: now, JobID: jobID,
-		Type: jobstore.JobShell, OwnerSessionID: otherOwner,
-		VisibleToSession: otherOwner, StartedAt: &now,
-	}); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	// Now look for the job under the original owner — the record will be
-	// found by jobID but have a mismatched OwnerSessionID.
-	_, found, err := findLocalJobInProject(dir, owner, jobID)
-	if err == nil {
-		t.Fatal("expected corrupt-record error")
-	}
-	if found {
-		t.Fatal("expected found=false for corrupt record")
-	}
-}
-
-// TestLocateLocalJob_InvalidBucketDir covers a lookup in a non-project state
-// dir. The bucket-name guard was removed (FU3); the lookup proceeds to
-// findLocalJobInProject and fails downstream — no jobs.jsonl exists at the
-// path — not because the bucket name was rejected.
-func TestLocateLocalJob_InvalidBucketDir(t *testing.T) {
-	t.Parallel()
-	owner := identifier.MustNewSessionID()
-	jobID := identifier.MustNewJobID(owner)
-	// A flat dir that is not under evener/projects. The job does not exist
-	// here, so the lookup fails downstream (read error or job-not-found),
-	// not because the bucket name was rejected.
-	_, err := locateLocalJob("/tmp/../invalid", jobID)
-	if err == nil {
-		t.Fatal("expected error for job lookup in non-project dir")
-	}
-}
-
-// TestLocateLocalJob_OpenError covers the open-projects-directory error
-// path.
-func TestLocateLocalJob_OpenError(t *testing.T) {
-	t.Parallel()
-	stateHome := t.TempDir()
-	current := localJobProjectBucket(t, stateHome, localJobCurrentProject)
-	owner := identifier.MustNewSessionID()
-	jobID := identifier.MustNewJobID(owner)
-
-	// Make the projects directory inaccessible by making it a file.
-	projectsPath := filepath.Join(stateHome, "evener", "projects")
-	os.RemoveAll(projectsPath)
-	if err := os.WriteFile(projectsPath, []byte("not a dir"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	_, err := locateLocalJob(current, jobID)
-	if err == nil {
-		t.Fatal("expected error for open failure")
-	}
-}
-
-// TestFinishLocalJobLookup covers both branches of finishLocalJobLookup.
-func TestFinishLocalJobLookup(t *testing.T) {
-	t.Parallel()
-	// Found: returns match.
-	loc := localJobLocation{StateDir: "/some/dir"}
-	got, err := finishLocalJobLookup(loc, true, nil, "job1")
-	if err != nil || got.StateDir != "/some/dir" {
-		t.Fatalf("found: got=%v err=%v", got, err)
-	}
-	// Not found: returns job-not-found error.
-	_, err = finishLocalJobLookup(localJobLocation{}, false, nil, "job1")
-	if err == nil || !isJobNotFoundErr(err) {
-		t.Fatalf("not found: expected job-not-found, got %v", err)
+	open := openJobOutputFile
+	t.Cleanup(func() { openJobOutputFile = open })
+	openJobOutputFile = func(string) (*os.File, error) { return nil, cause }
+	_, snapshotErr := ReadLocalSnapshot(bucket, jobID, 1024)
+	_, metadataErr := target.ReadMetadata()
+	_, windowErr := target.ReadWindow(0, 1024)
+	for op, err := range map[string]error{"snapshot": snapshotErr, "metadata": metadataErr, "window": windowErr} {
+		if err == nil || !strings.HasPrefix(err.Error(), code+":") || !strings.Contains(err.Error(), jobID) || strings.Contains(err.Error(), "/") {
+			t.Errorf("%s: want path-free %s for %s, got %v", op, code, jobID, err)
+		}
 	}
 }

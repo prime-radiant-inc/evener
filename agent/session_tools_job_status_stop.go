@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 )
@@ -523,7 +524,7 @@ func findJobRecord(jm *jobManager, jobID string) (*jobstore.JobRecord, error) {
 		return live, nil
 	}
 	if rec == nil {
-		return nil, errJobNotFound(jobID)
+		return nil, jobview.NotFound(jobID)
 	}
 	return rec, nil
 }

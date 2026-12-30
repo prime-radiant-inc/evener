@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolexec"
@@ -499,11 +500,11 @@ func pageJobTranscript(deps *toolDeps, args retainedReadArgs) (any, error) {
 	if err := flushLiveJobOutput(deps, jobID); err != nil {
 		return nil, err
 	}
-	target, err := locateLocalJobRetainedTarget(deps.stateDir, jobID)
+	target, err := jobview.LocateRetainedTarget(deps.stateDir, jobID)
 	if err != nil {
 		return nil, err
 	}
-	snapshot, err := (localJobSearchSource{target: target}).ReadWindow(args.OffsetBytes, retainedoutput.PageBytes)
+	snapshot, err := target.ReadWindow(args.OffsetBytes, retainedoutput.PageBytes)
 	if err != nil {
 		return nil, err
 	}
@@ -511,7 +512,7 @@ func pageJobTranscript(deps *toolDeps, args retainedReadArgs) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return retainedPageResult(args.Ref, snapshot.RetainedStart, localJobEnvelopeStatus(target.Record), page), nil
+	return retainedPageResult(args.Ref, snapshot.RetainedStart, jobview.EnvelopeStatus(target.Record), page), nil
 }
 
 func searchJobTranscript(deps *toolDeps, args retainedReadArgs) (any, error) {
@@ -529,11 +530,11 @@ func searchJobTranscript(deps *toolDeps, args retainedReadArgs) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	target, err := locateLocalJobRetainedTarget(deps.stateDir, jobID)
+	target, err := jobview.LocateRetainedTarget(deps.stateDir, jobID)
 	if err != nil {
 		return nil, err
 	}
-	metadata, err := readLocalJobRetainedMetadata(target)
+	metadata, err := target.ReadMetadata()
 	if err != nil {
 		return nil, err
 	}
@@ -547,10 +548,10 @@ func searchJobTranscript(deps *toolDeps, args retainedReadArgs) (any, error) {
 	if offset > metadata.TotalBytes {
 		return nil, fmt.Errorf(
 			"invalid_request: offset_bytes %d is beyond EOF %d; valid byte interval is [%d,%d]; job_status=%s",
-			offset, metadata.TotalBytes, metadata.RetainedStart, metadata.TotalBytes, localJobEnvelopeStatus(target.Record),
+			offset, metadata.TotalBytes, metadata.RetainedStart, metadata.TotalBytes, jobview.EnvelopeStatus(target.Record),
 		)
 	}
-	result, err := retainedoutput.Search(localJobSearchSource{target: target}, retainedoutput.SearchOptions{
+	result, err := retainedoutput.Search(target, retainedoutput.SearchOptions{
 		Regexp:            compiled,
 		StartOffset:       offset,
 		ContextLines:      args.ContextLines,
@@ -561,7 +562,7 @@ func searchJobTranscript(deps *toolDeps, args retainedReadArgs) (any, error) {
 		return nil, err
 	}
 	args.OffsetBytes = offset
-	return boundedRetainedSearchResult(args, localJobEnvelopeStatus(target.Record), result)
+	return boundedRetainedSearchResult(args, jobview.EnvelopeStatus(target.Record), result)
 }
 
 func parseJobTranscriptID(ref string) (string, error) {
@@ -736,7 +737,7 @@ func readJobTranscript(deps *toolDeps, ref, rangeArg, format string) (any, error
 	if err := flushLiveJobOutput(deps, jobID); err != nil {
 		return nil, err
 	}
-	snap, err := readLocalJobSnapshot(deps.stateDir, jobID, maxJobOutputRetentionBytes)
+	snap, err := jobview.ReadLocalSnapshot(deps.stateDir, jobID, maxJobOutputRetentionBytes)
 	if err != nil {
 		return nil, err
 	}

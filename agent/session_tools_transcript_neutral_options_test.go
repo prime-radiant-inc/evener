@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolexec"
@@ -28,7 +29,7 @@ func TestReadTranscriptNeutralMaterializedRetainedOptions(t *testing.T) {
 		stateDir := t.TempDir()
 		owner := identifier.MustNewSessionID()
 		jobID := identifier.MustNewJobID(owner)
-		seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
+		jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
 		deps := &toolDeps{stateDir: stateDir, sessionID: owner}
 		ref := "job:" + jobID
 
@@ -83,7 +84,7 @@ func TestRegistryExecuteCallNormalizesMaterializedRetainedDefaults(t *testing.T)
 		stateDir := t.TempDir()
 		owner := identifier.MustNewSessionID()
 		jobID := identifier.MustNewJobID(owner)
-		seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
+		jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
 		assertRegistryRetainedDefaultView(t, &toolDeps{stateDir: stateDir, sessionID: owner}, "job:"+jobID, map[string]any{
 			"range": "", "expand_turn": "0", "format": "", "output_match": "", "context_lines": "0",
 		})
@@ -110,7 +111,7 @@ func TestRegistryExecuteCallNormalizesStringifiedSearchContextZero(t *testing.T)
 	stateDir := t.TempDir()
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
-	seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
 	reg := tool.NewRegistry()
 	if err := reg.Register(readTranscriptTool(&toolDeps{stateDir: stateDir, sessionID: owner})); err != nil {
 		t.Fatalf("register read_transcript: %v", err)
@@ -193,7 +194,7 @@ func TestSessionPreToolUseUpdatedInputNormalizesRetainedDefaultsAtExecution(t *t
 		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
 	}))
 	jobID := identifier.MustNewJobID(sess.ID())
-	seedLocalJobRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
+	jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
 	hookClient := llm.NewClient()
 	hookClient.Register(&agenttest.ScriptedAdapter{Provider: "openai", Responder: func(llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant(`{"hookSpecificOutput":{"updatedInput":{"range":"","expand_turn":"0","format":"","output_match":"","context_lines":"0"}}}`)}
@@ -224,7 +225,7 @@ func TestSessionRetainedReadNormalizationTelemetrySurvivesFinalSchemaFailure(t *
 		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
 	}))
 	jobID := identifier.MustNewJobID(sess.ID())
-	seedLocalJobRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
+	jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
 	eventsCh := make(chan retainedReadEventCapture, 1)
 	go func() {
 		var captured retainedReadEventCapture
@@ -283,7 +284,7 @@ func TestSessionSecondPassRetainedNormalizationTelemetryAppliesFinalArgs(t *test
 		testOnly:         testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
 	}))
 	jobID := identifier.MustNewJobID(sess.ID())
-	seedLocalJobRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
+	jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
 	eventsCh := make(chan retainedReadEventCapture, 1)
 	go func() {
 		var captured retainedReadEventCapture
@@ -380,7 +381,7 @@ func TestSessionExecToolRepairsMaterializedRetainedReadDefaults(t *testing.T) {
 			},
 		}))
 		jobID := identifier.MustNewJobID(sess.ID())
-		seedLocalJobRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
+		jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
 		repairedCh := drainRepairedEvents(sess)
 
 		result := execReadTranscriptThroughSession(t, sess, "job-defaults", map[string]any{
@@ -475,7 +476,7 @@ func TestReadTranscriptCompositeInvalidJobReportsParseAndModeFields(t *testing.T
 	stateDir := t.TempDir()
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
-	seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
 	_, err := execReadTranscript(context.Background(), &toolDeps{stateDir: stateDir, sessionID: owner}, map[string]any{
 		"transcript_ref": "job:" + jobID,
 		"range":          "1-2",
@@ -507,7 +508,7 @@ func TestSessionExecToolNormalizesCoercedRetainedReadDefaults(t *testing.T) {
 			},
 		}))
 		jobID := identifier.MustNewJobID(sess.ID())
-		seedLocalJobRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
+		jobtest.SeedRecord(t, stateDir, sess.ID(), jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
 		ref := "job:" + jobID
 		repairedCh := drainRepairedEvents(sess)
 
@@ -741,7 +742,7 @@ func TestRetainedReadDiagnosticBoundsLongReceivedRange(t *testing.T) {
 	stateDir := t.TempDir()
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
-	seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
 	_, err := execReadTranscript(context.Background(), &toolDeps{stateDir: stateDir, sessionID: owner}, map[string]any{
 		"transcript_ref": "job:" + jobID,
 		"range":          strings.Repeat("界", 300),

@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/appwire"
@@ -182,7 +183,7 @@ func TestSessionActivityLegacyForegroundDataRemainReadable(t *testing.T) {
 	savePastActivityMeta(t, stateDir, id, "Root")
 	outputPath := filepath.Join(jobsDir(stateDir, id), "jobs", jobID+".log")
 	const output = "retained foreground evidence\nline two\n"
-	seedLocalJob(t, stateDir, id, jobID, outputPath, output, true)
+	jobtest.Seed(t, stateDir, id, jobID, outputPath, output, true)
 	journalPath := filepath.Join(jobsDir(stateDir, id), "jobs.jsonl")
 	before := make(map[string][]byte)
 	for _, path := range []string{journalPath, outputPath} {

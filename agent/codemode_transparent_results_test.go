@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -91,11 +92,11 @@ func transparentResultsSeedJob(t *testing.T, sess *Session, owner string, output
 		EndedAt: &finished, TerminalGen: "gen_tr", OutputBytes: totalBytes,
 	})
 	closeJobJournal(t, endStore)
-	target, err := locateLocalJobRetainedTarget(stateDir, jobID)
+	target, err := jobview.LocateRetainedTarget(stateDir, jobID)
 	if err != nil {
 		t.Fatalf("locate seeded job: %v", err)
 	}
-	meta, err := readLocalJobRetainedMetadata(target)
+	meta, err := target.ReadMetadata()
 	if err != nil {
 		t.Fatalf("read seeded job metadata: %v", err)
 	}
@@ -389,11 +390,11 @@ func TestArtifactsJobRefs(t *testing.T) {
 		}
 		payload := b.String()
 		jobID, _, retained := transparentResultsSeedJob(t, sess, owner, payload, 2048)
-		target, err := locateLocalJobRetainedTarget(sess.stateDir, jobID)
+		target, err := jobview.LocateRetainedTarget(sess.stateDir, jobID)
 		if err != nil {
 			t.Fatalf("locate job: %v", err)
 		}
-		meta, err := readLocalJobRetainedMetadata(target)
+		meta, err := target.ReadMetadata()
 		if err != nil {
 			t.Fatalf("read metadata: %v", err)
 		}
@@ -2074,11 +2075,11 @@ func TestArtifactsCanonicalToolFilterEmptyOutputAndJobReaderBounds(t *testing.T)
 		sess, _ := transparentResultsSession(t)
 		owner := identifier.MustNewSessionID()
 		jobID, _, _ := transparentResultsSeedJob(t, sess, owner, "abcdef", 1<<20)
-		target, err := locateLocalJobRetainedTarget(sess.stateDir, jobID)
+		target, err := jobview.LocateRetainedTarget(sess.stateDir, jobID)
 		if err != nil {
 			t.Fatal(err)
 		}
-		r := &jobRetainedReaderAt{source: localJobSearchSource{target: target}, base: 0, total: 6}
+		r := &jobRetainedReaderAt{source: target, base: 0, total: 6}
 
 		buf := make([]byte, 4)
 		if _, err := r.ReadAt(buf, -1); err == nil || errors.Is(err, io.EOF) {

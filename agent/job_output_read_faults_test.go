@@ -60,10 +60,10 @@ func TestReadJobOutputRefusesUnreadableOrUnvouchedOutput(t *testing.T) {
 			if got, err := read(jm, "vouched"); err != nil || got != written {
 				t.Fatalf("read of a vouched job = (%q, %v), want (%q, nil)", got, err, written)
 			}
-			if got, err := read(jm, "unvouched"); err == nil || isJobNotFoundErr(err) || got != "" {
+			if got, err := read(jm, "unvouched"); err == nil || errors.Is(err, jobview.ErrNotFound) || got != "" {
 				t.Fatalf("read of output the record does not vouch for = (%q, %v), want an error and no content", got, err)
 			}
-			if _, err := read(jm, "missing"); !isJobNotFoundErr(err) {
+			if _, err := read(jm, "missing"); !errors.Is(err, jobview.ErrNotFound) {
 				t.Fatalf("read of an unknown job = %v, want job not found", err)
 			}
 			if err := jm.store.Close(); err != nil {

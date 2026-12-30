@@ -1,4 +1,4 @@
-package agent
+package jobview
 
 import (
 	"os"
@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 )
 
@@ -16,12 +18,12 @@ func TestLocalJobRetainedReadsRefusePostLocateLeafSwap(t *testing.T) {
 	for _, replacement := range []string{"symlink", "fifo", "directory"} {
 		for _, reader := range []string{"metadata", "window"} {
 			t.Run(replacement+"/"+reader, func(t *testing.T) {
-				bucket := localJobProjectBucket(t, t.TempDir(), localJobCurrentProject)
+				bucket := jobtest.Bucket(t, t.TempDir(), jobtest.CurrentProject)
 				owner := identifier.MustNewSessionID()
 				jobID := identifier.MustNewJobID(owner)
-				seedLocalJob(t, bucket, owner, jobID, "/dev/null", "ORIGINAL\n", false)
+				jobtest.Seed(t, bucket, owner, jobID, "/dev/null", "ORIGINAL\n", false)
 
-				target, err := locateLocalJobRetainedTarget(bucket, jobID)
+				target, err := LocateRetainedTarget(bucket, jobID)
 				if err != nil {
 					t.Fatalf("locate retained target: %v", err)
 				}
@@ -59,11 +61,11 @@ func TestLocalJobRetainedReadsRefusePostLocateLeafSwap(t *testing.T) {
 				done := make(chan result, 1)
 				go func() {
 					if reader == "metadata" {
-						got, err := readLocalJobRetainedMetadata(target)
+						got, err := target.ReadMetadata()
 						done <- result{content: got.Content, err: err}
 						return
 					}
-					got, err := (localJobSearchSource{target: target}).ReadWindow(0, 1024)
+					got, err := (target).ReadWindow(0, 1024)
 					done <- result{content: got.Content, err: err}
 				}()
 
@@ -95,12 +97,12 @@ func TestLocalJobRetainedReadsRefusePostLocateLeafSwap(t *testing.T) {
 func TestLocalJobRetainedReadsRefusePostLocateIntermediateSymlinkSwap(t *testing.T) {
 	for _, reader := range []string{"metadata", "window"} {
 		t.Run(reader, func(t *testing.T) {
-			bucket := localJobProjectBucket(t, t.TempDir(), localJobCurrentProject)
+			bucket := jobtest.Bucket(t, t.TempDir(), jobtest.CurrentProject)
 			owner := identifier.MustNewSessionID()
 			jobID := identifier.MustNewJobID(owner)
-			seedLocalJob(t, bucket, owner, jobID, "/dev/null", "ORIGINAL\n", false)
+			jobtest.Seed(t, bucket, owner, jobID, "/dev/null", "ORIGINAL\n", false)
 
-			target, err := locateLocalJobRetainedTarget(bucket, jobID)
+			target, err := LocateRetainedTarget(bucket, jobID)
 			if err != nil {
 				t.Fatalf("locate retained target: %v", err)
 			}
@@ -125,11 +127,11 @@ func TestLocalJobRetainedReadsRefusePostLocateIntermediateSymlinkSwap(t *testing
 			done := make(chan result, 1)
 			go func() {
 				if reader == "metadata" {
-					got, err := readLocalJobRetainedMetadata(target)
+					got, err := target.ReadMetadata()
 					done <- result{content: got.Content, err: err}
 					return
 				}
-				got, err := (localJobSearchSource{target: target}).ReadWindow(0, 1024)
+				got, err := (target).ReadWindow(0, 1024)
 				done <- result{content: got.Content, err: err}
 			}()
 
@@ -180,24 +182,22 @@ func copyOutputMetadata(t *testing.T, sourceOutputPath, destinationOutputPath st
 }
 
 func TestReadLocalJobSnapshotUsesOutputReadSeam(t *testing.T) {
-	bucket := localJobProjectBucket(t, t.TempDir(), localJobCurrentProject)
+	bucket := jobtest.Bucket(t, t.TempDir(), jobtest.CurrentProject)
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
-	seedLocalJob(t, bucket, owner, jobID, "/dev/null", "original\n", false)
-
-	oldRead := readLocalJobOutputSnapshot
-	t.Cleanup(func() { readLocalJobOutputSnapshot = oldRead })
-	called := false
-	readLocalJobOutputSnapshot = func(string, int, bool) (jobstore.OutputSnapshot, error) {
-		called = true
-		return jobstore.OutputSnapshot{Content: []byte("through seam\n"), TotalBytes: 13}, nil
+	jobtest.Seed(t, bucket, owner, jobID, "/dev/null", "original\n", false)
+	open := openJobOutputFile
+	t.Cleanup(func() { openJobOutputFile = open })
+	var opened string
+	openJobOutputFile = func(path string) (*os.File, error) {
+		opened = path
+		return open(path)
 	}
-
-	got, err := readLocalJobSnapshot(bucket, jobID, 1024)
+	got, err := ReadLocalSnapshot(bucket, jobID, 4)
 	if err != nil {
-		t.Fatalf("readLocalJobSnapshot: %v", err)
+		t.Fatal(err)
 	}
-	if !called || got.Content != "through seam\n" {
-		t.Fatalf("called=%v snapshot=%+v, want seam result", called, got)
+	if opened != filepath.Join(schema.SessionWorkDir(bucket, owner), "jobs", jobID+".log") || got.Content != "nal\n" || !got.Truncated || got.TotalBytes != 9 {
+		t.Fatalf("opened %q, snapshot=%+v", opened, got)
 	}
 }

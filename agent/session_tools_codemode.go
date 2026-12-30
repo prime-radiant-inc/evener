@@ -850,7 +850,7 @@ func (s *Session) readResolvedArtifactPage(
 		if err != nil {
 			return retainedoutput.Page{}, 0, err
 		}
-		snapshot, err := (ctxSearchSource{ctx: ctx, src: localJobSearchSource{target: target}}).ReadWindow(offset, max(maxBytes, utf8.UTFMax))
+		snapshot, err := (ctxSearchSource{ctx: ctx, src: target}).ReadWindow(offset, max(maxBytes, utf8.UTFMax))
 		if err != nil {
 			return retainedoutput.Page{}, 0, artifactReadHostError(err)
 		}
@@ -922,15 +922,14 @@ func (s *Session) searchResolvedArtifact(
 		if err != nil {
 			return nil, err
 		}
-		jobSrc := localJobSearchSource{target: target}
 		if startOff > meta.RetainedStart {
-			rAt := &jobRetainedReaderAt{source: jobSrc, base: meta.RetainedStart, total: meta.TotalBytes}
+			rAt := &jobRetainedReaderAt{source: target, base: meta.RetainedStart, total: meta.TotalBytes}
 			baseLine, err = countNewlinesBefore(ctx, ctxReader{ctx: ctx, r: io.NewSectionReader(rAt, 0, startOff-meta.RetainedStart)})
 			if err != nil {
 				return nil, artifactReadHostError(err)
 			}
 		}
-		src = jobSrc
+		src = target
 		skipPartial = meta.RetainedStartPartial && startOff == meta.RetainedStart
 		deferEOF = target.Record != nil && !target.Record.Status.IsTerminal()
 	} else {

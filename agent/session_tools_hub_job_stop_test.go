@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appserver"
 )
@@ -224,7 +225,7 @@ func TestManagerStopJobTerminalRace(t *testing.T) {
 			}
 		}
 		_, err := s.StopJobForManager(t.Context(), appwire.SessionJobStopParams{JobID: "job_unknown"})
-		if !errors.Is(err, errJobNotFoundSentinel) || appserver.WireError(err).Code != appwire.CodeInternalError {
+		if !errors.Is(err, jobview.ErrNotFound) || appserver.WireError(err).Code != appwire.CodeInternalError {
 			t.Fatalf("unknown job should retain not-found error and InternalError wire code: %v", err)
 		}
 		if err := jm.store.Close(); err != nil {

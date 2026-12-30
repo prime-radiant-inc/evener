@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/identifier"
 )
@@ -69,7 +70,7 @@ func TestReadJobTranscriptRefusesAnUnservableRequest(t *testing.T) {
 		// A malformed identifier is refused before any lookup, so it is
 		// not reported as a well-formed job that is merely absent.
 		_, err := readJobTranscript(deps, "job:missing", "", "")
-		if err == nil || errors.Is(err, errJobNotFoundSentinel) {
+		if err == nil || errors.Is(err, jobview.ErrNotFound) {
 			t.Fatalf("error = %v, want a refusal that is not a missing job", err)
 		}
 	})

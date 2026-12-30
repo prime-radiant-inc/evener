@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -1441,7 +1442,7 @@ func TestExecReadTranscriptJobDefaultOp(t *testing.T) {
 	deps := &toolDeps{stateDir: t.TempDir()}
 	jobID := identifier.MustNewJobID(identifier.MustNewSessionID())
 	_, err := execReadTranscript(context.Background(), deps, map[string]any{"transcript_ref": "job:" + jobID})
-	if err == nil || !isJobNotFoundErr(err) {
+	if err == nil || !errors.Is(err, jobview.ErrNotFound) {
 		t.Fatalf("err = %v, want the arguments accepted and the job not found", err)
 	}
 }

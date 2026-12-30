@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
@@ -118,7 +119,7 @@ func TestReadTranscriptJobRefTreatsNullStringsAsAbsent(t *testing.T) {
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	output := "ready\nvalue is null\n"
-	seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, true, int64(len(output)), nil)
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, true, int64(len(output)), nil)
 	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
 	ref := "job:" + jobID
 	omitted, err := execReadTranscript(context.Background(), deps, map[string]any{"transcript_ref": ref})
@@ -144,7 +145,7 @@ func TestReadTranscriptRetainedRefSearchesLiteralNull(t *testing.T) {
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	output := "ready\nvalue is null\n"
-	seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, true, int64(len(output)), nil)
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, true, int64(len(output)), nil)
 	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
 	for _, args := range []map[string]any{
 		{"transcript_ref": "job:" + jobID, "output_match": "null"},

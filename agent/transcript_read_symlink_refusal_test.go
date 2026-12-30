@@ -12,7 +12,6 @@ import (
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
-	"primeradiant.com/evener/identifier"
 )
 
 // TestReadMarkdownTranscript_LegacyBucketBareIDOmitsEmptyTranscriptRef asserts
@@ -118,38 +117,6 @@ func TestReadRawTranscript_LegacyBucketBareIDOmitsEmptyTranscriptRef(t *testing.
 	}
 	if ref, ok := env["transcript_ref"]; ok {
 		t.Fatalf("transcript_ref = %q for a bucket no ref can name, want the field absent", ref)
-	}
-}
-
-// TestLocateLocalJob_SymlinkedCurrentBucketDirRejected asserts that
-// locateLocalJob does not find a job in a bucket whose dir itself is a
-// symlink. findLocalJobInProject calls validateLayoutPrefix, which today
-// checks only ancestors above the bucket dir — a symlinked bucket dir is
-// invisible, and the job journal behind it is read through the symlink.
-// A symlinked bucket dir must not expose jobs from outside the state root.
-func TestLocateLocalJob_SymlinkedCurrentBucketDirRejected(t *testing.T) {
-	t.Parallel()
-	sh := transcripttest.NewStateHome(t)
-	bucket := transcripttest.NewBucketUnder(t, sh)
-	owner := identifier.MustNewSessionID()
-	jobID := identifier.MustNewJobID(owner)
-	seedLocalJob(t, bucket, owner, jobID, "/dev/null", "MARKER\n", true)
-
-	// Move the real bucket dir and replace it with a symlink.
-	realDir := filepath.Join(t.TempDir(), "real-bucket")
-	if err := os.Rename(bucket, realDir); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(realDir, bucket); err != nil {
-		t.Fatal(err)
-	}
-
-	// locateLocalJob should return an error — the symlinked bucket dir must
-	// not be searched.
-	_, err := locateLocalJob(bucket, jobID)
-	if err == nil {
-		t.Fatal("locateLocalJob found a job through a symlinked bucket dir; " +
-			"the bucket dir is a symlink and must not be searched")
 	}
 }
 

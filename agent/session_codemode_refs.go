@@ -256,7 +256,7 @@ func (s *Session) openArtifactsReader(deps *toolDeps, ref string) (artifactsSour
 
 // jobRetainedReaderAt adapts a job's retained output window to io.ReaderAt anchored at retainedStart.
 type jobRetainedReaderAt struct {
-	source localJobSearchSource
+	source jobview.RetainedTarget
 	base   int64
 	total  int64
 }
@@ -284,24 +284,24 @@ func (r *jobRetainedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-func (s *Session) openJobRetainedTarget(deps *toolDeps, ref string) (string, localJobRetainedTarget, jobstore.OutputSnapshot, error) {
+func (s *Session) openJobRetainedTarget(deps *toolDeps, ref string) (string, jobview.RetainedTarget, jobstore.OutputSnapshot, error) {
 	if deps == nil {
-		return "", localJobRetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: "job transcript unavailable: session state is not readable"}
+		return "", jobview.RetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: "job transcript unavailable: session state is not readable"}
 	}
 	jobID, err := parseJobTranscriptID(normalizeArtifactsRef(ref))
 	if err != nil {
-		return "", localJobRetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrValidation, Message: err.Error()}
+		return "", jobview.RetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrValidation, Message: err.Error()}
 	}
 	if err := flushLiveJobOutput(deps, jobID); err != nil {
-		return "", localJobRetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
+		return "", jobview.RetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
 	}
-	target, err := locateLocalJobRetainedTarget(deps.stateDir, jobID)
+	target, err := jobview.LocateRetainedTarget(deps.stateDir, jobID)
 	if err != nil {
-		return "", localJobRetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
+		return "", jobview.RetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
 	}
-	meta, err := readLocalJobRetainedMetadata(target)
+	meta, err := target.ReadMetadata()
 	if err != nil {
-		return "", localJobRetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
+		return "", jobview.RetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
 	}
 	return jobID, target, meta, nil
 }
@@ -337,5 +337,5 @@ func (s *Session) openJobRetainedReader(deps *toolDeps, ref string) (io.ReaderAt
 	if err != nil {
 		return nil, 0, err
 	}
-	return &jobRetainedReaderAt{source: localJobSearchSource{target: target}, base: meta.RetainedStart, total: meta.TotalBytes}, meta.TotalBytes - meta.RetainedStart, nil
+	return &jobRetainedReaderAt{source: target, base: meta.RetainedStart, total: meta.TotalBytes}, meta.TotalBytes - meta.RetainedStart, nil
 }

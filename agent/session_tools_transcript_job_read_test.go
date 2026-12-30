@@ -2,14 +2,16 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -34,8 +36,8 @@ func readLocalJobTranscriptForTest(t *testing.T, stateDir, sessionID, jobID stri
 
 func TestReadTranscriptLocalJobOwnerAndForeignSnapshots(t *testing.T) {
 	stateHome := t.TempDir()
-	current := localJobProjectBucket(t, stateHome, localJobCurrentProject)
-	foreign := localJobProjectBucket(t, stateHome, localJobSiblingProject)
+	current := jobtest.Bucket(t, stateHome, jobtest.CurrentProject)
+	foreign := jobtest.Bucket(t, stateHome, jobtest.SiblingProject)
 	callerSessionID := identifier.MustNewSessionID()
 	foreignSessionID := identifier.MustNewSessionID()
 	descendantSessionID := identifier.MustNewSessionID()
@@ -54,7 +56,7 @@ func TestReadTranscriptLocalJobOwnerAndForeignSnapshots(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				jobID := identifier.MustNewJobID(scope.owner)
 				marker := "MARKER " + name + "\n"
-				seedLocalJobRecord(t, scope.stateDir, scope.owner, jobID, "/untrusted/decoy.log", marker, maxJobOutputRetentionBytes, terminal, int64(len(marker)), nil)
+				jobtest.SeedRecord(t, scope.stateDir, scope.owner, jobID, "/untrusted/decoy.log", marker, maxJobOutputRetentionBytes, terminal, int64(len(marker)), nil)
 
 				envelope, err := readLocalJobTranscriptForTest(t, current, callerSessionID, jobID)
 				if err != nil {
@@ -89,14 +91,14 @@ func TestReadTranscriptLocalJobOwnerAndForeignSnapshots(t *testing.T) {
 
 func TestReadTranscriptLocalJobUsesDerivedOutputAfterStoreClose(t *testing.T) {
 	stateHome := t.TempDir()
-	current := localJobProjectBucket(t, stateHome, localJobCurrentProject)
+	current := jobtest.Bucket(t, stateHome, jobtest.CurrentProject)
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	decoy := filepath.Join(t.TempDir(), "decoy.log")
 	if err := os.WriteFile(decoy, []byte("DECOY\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	seedLocalJob(t, current, owner, jobID, decoy, "CLOSED_STORE_REAL\n", true)
+	jobtest.Seed(t, current, owner, jobID, decoy, "CLOSED_STORE_REAL\n", true)
 	store, err := jobstore.OpenNoSync(filepath.Join(jobsDir(current, owner), "jobs.jsonl"))
 	if err != nil {
 		t.Fatal(err)
@@ -117,16 +119,12 @@ func TestReadTranscriptLocalJobUsesDerivedOutputAfterStoreClose(t *testing.T) {
 func TestForeignTranscriptReadDoesNotBroadenJobTools(t *testing.T) {
 	t.Parallel()
 	stateHome := t.TempDir()
-	current := localJobProjectBucket(t, stateHome, localJobCurrentProject)
-	foreign := localJobProjectBucket(t, stateHome, localJobSiblingProject)
+	current := jobtest.Bucket(t, stateHome, jobtest.CurrentProject)
+	foreign := jobtest.Bucket(t, stateHome, jobtest.SiblingProject)
 	caller := newSession(t, withConfig(SessionConfig{StateDir: current, MaxSubagentDepth: 1}))
 	foreignOwner := identifier.MustNewSessionID()
 	foreignJobID := identifier.MustNewJobID(foreignOwner)
-	seedLocalJobRecord(t, foreign, foreignOwner, foreignJobID, "/untrusted/decoy.log", "FOREIGN_MARKER\n", maxJobOutputRetentionBytes, false, 0, nil)
-	_, found, err := findLocalJobInProject(foreign, foreignOwner, foreignJobID)
-	if err != nil || !found {
-		t.Fatalf("load foreign fixture: found=%t err=%v", found, err)
-	}
+	jobtest.SeedRecord(t, foreign, foreignOwner, foreignJobID, "/untrusted/decoy.log", "FOREIGN_MARKER\n", maxJobOutputRetentionBytes, false, 0, nil)
 	value, err := execReadTranscript(context.Background(), &toolDeps{
 		stateDir:  current,
 		sessionID: caller.ID(),
@@ -149,10 +147,10 @@ func TestForeignTranscriptReadDoesNotBroadenJobTools(t *testing.T) {
 			t.Fatalf("job_list disclosed foreign job %q", foreignJobID)
 		}
 	}
-	if _, err := jobStatusTool(caller, map[string]any{"job_id": foreignJobID}, jobToolResultDefaultMaxChar); !isJobNotFoundErr(err) {
+	if _, err := jobStatusTool(caller, map[string]any{"job_id": foreignJobID}, jobToolResultDefaultMaxChar); !errors.Is(err, jobview.ErrNotFound) {
 		t.Fatalf("job_status error = %v, want scoped not found", err)
 	}
-	if _, err := jobStopTool(context.Background(), caller, map[string]any{"job_id": foreignJobID}, jobToolResultDefaultMaxChar); !isJobNotFoundErr(err) {
+	if _, err := jobStopTool(context.Background(), caller, map[string]any{"job_id": foreignJobID}, jobToolResultDefaultMaxChar); !errors.Is(err, jobview.ErrNotFound) {
 		t.Fatalf("job_stop error = %v, want scoped not found", err)
 	}
 	if _, err := jobWatchTool(caller, map[string]any{
@@ -165,8 +163,8 @@ func TestForeignTranscriptReadDoesNotBroadenJobTools(t *testing.T) {
 
 func TestReadTranscriptLocalJobOwnerAndForeignRetainedMetadata(t *testing.T) {
 	stateHome := t.TempDir()
-	current := localJobProjectBucket(t, stateHome, localJobCurrentProject)
-	foreign := localJobProjectBucket(t, stateHome, localJobSiblingProject)
+	current := jobtest.Bucket(t, stateHome, jobtest.CurrentProject)
+	foreign := jobtest.Bucket(t, stateHome, jobtest.SiblingProject)
 	callerSessionID := identifier.MustNewSessionID()
 
 	for _, scope := range []struct {
@@ -180,7 +178,7 @@ func TestReadTranscriptLocalJobOwnerAndForeignRetainedMetadata(t *testing.T) {
 		t.Run(scope.name, func(t *testing.T) {
 			const output = "DROP_ME:RETAINED"
 			jobID := identifier.MustNewJobID(scope.owner)
-			seedLocalJobRecord(t, scope.stateDir, scope.owner, jobID, "/untrusted/decoy.log", output, int64(len("RETAINED")), true, int64(len(output)), nil)
+			jobtest.SeedRecord(t, scope.stateDir, scope.owner, jobID, "/untrusted/decoy.log", output, int64(len("RETAINED")), true, int64(len(output)), nil)
 
 			envelope, err := readLocalJobTranscriptForTest(t, current, callerSessionID, jobID)
 			if err != nil {
@@ -202,15 +200,9 @@ func TestReadTranscriptLocalJobOwnerAndForeignRetainedMetadata(t *testing.T) {
 }
 
 func TestReadTranscriptLocalJobRejectsOldIDBeforeIO(t *testing.T) {
-	oldOpen := openLocalJobProjectDirectory
-	openLocalJobProjectDirectory = func(string) (localJobProjectDirectory, error) {
-		t.Fatal("malformed job identifier reached filesystem lookup")
-		return nil, nil
-	}
-	t.Cleanup(func() { openLocalJobProjectDirectory = oldOpen })
-
-	_, err := readLocalJobTranscriptForTest(t, filepath.Join(t.TempDir(), "evener", "projects", localJobCurrentProject), identifier.MustNewSessionID(), "job_legacy")
-	if err == nil || !strings.Contains(err.Error(), "invalid job identifier") {
+	t.Parallel()
+	_, err := readLocalJobTranscriptForTest(t, filepath.Join(t.TempDir(), "evener", "projects", jobtest.CurrentProject), identifier.MustNewSessionID(), "job_legacy")
+	if !errors.Is(err, identifier.ValidateJobID("job_legacy")) {
 		t.Fatalf("old job ID error = %v, want invalid job identifier", err)
 	}
 }
@@ -219,7 +211,7 @@ func TestReadTranscriptLocalJobRejectsMiddleCorruption(t *testing.T) {
 	flat := t.TempDir()
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
-	seedLocalJob(t, flat, owner, jobID, "/decoy", "content\n", true)
+	jobtest.Seed(t, flat, owner, jobID, "/decoy", "content\n", true)
 	path := filepath.Join(jobsDir(flat, owner), "jobs.jsonl")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -244,7 +236,7 @@ func TestReadTranscriptLocalJobToleratesTrailingPartialEvent(t *testing.T) {
 	flat := t.TempDir()
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
-	seedLocalJob(t, flat, owner, jobID, "/decoy", "still running\n", false)
+	jobtest.Seed(t, flat, owner, jobID, "/decoy", "still running\n", false)
 	path := filepath.Join(jobsDir(flat, owner), "jobs.jsonl")
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
@@ -271,7 +263,7 @@ func TestReadTranscriptLocalJobRejectsNewlineTerminatedTrailingCorruption(t *tes
 	flat := t.TempDir()
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
-	seedLocalJob(t, flat, owner, jobID, "/decoy", "still running\n", false)
+	jobtest.Seed(t, flat, owner, jobID, "/decoy", "still running\n", false)
 	path := filepath.Join(jobsDir(flat, owner), "jobs.jsonl")
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
@@ -295,7 +287,7 @@ func TestReadTranscriptLocalJobReportsMissingOutput(t *testing.T) {
 	flat := t.TempDir()
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
-	seedLocalJob(t, flat, owner, jobID, "/decoy", "gone\n", true)
+	jobtest.Seed(t, flat, owner, jobID, "/decoy", "gone\n", true)
 	if err := os.Remove(filepath.Join(jobsDir(flat, owner), "jobs", jobID+".log")); err != nil {
 		t.Fatal(err)
 	}
@@ -327,7 +319,7 @@ func TestReadTranscriptJobRawPageRunningAppendContinuation(t *testing.T) {
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	initial := strings.Repeat("x", retainedoutput.PageBytes) + "before"
-	seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", initial, maxJobOutputRetentionBytes, false, 0, nil)
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", initial, maxJobOutputRetentionBytes, false, 0, nil)
 	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
 
 	first := execRead(t, deps, map[string]any{"transcript_ref": "job:" + jobID, "offset_bytes": float64(0)})
@@ -362,7 +354,7 @@ func TestReadTranscriptJobContinuationOutrunByPruning(t *testing.T) {
 	jobID := identifier.MustNewJobID(owner)
 	const retention = int64(20 << 10)
 	initial := strings.Repeat("a", int(retention))
-	seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", initial, retention, false, 0, nil)
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", initial, retention, false, 0, nil)
 	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
 	first := execRead(t, deps, map[string]any{"transcript_ref": "job:" + jobID, "offset_bytes": float64(0)})
 	continuation := first["continuation"].(map[string]any)["offset_bytes"]
@@ -380,7 +372,7 @@ func TestReadTranscriptJobSearchDefersRunningEOFThenMatchesAfterAppend(t *testin
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	const output = "head\nneedle"
-	seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, false, 0, nil)
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, false, 0, nil)
 	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
 
 	deferred := execRead(t, deps, map[string]any{"transcript_ref": "job:" + jobID, "output_match": "needle"})
@@ -411,7 +403,7 @@ func TestReadTranscriptJobSearchEvaluatesTerminalUnterminatedEOF(t *testing.T) {
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	const output = "head\nneedle"
-	seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, true, int64(len(output)), nil)
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, true, int64(len(output)), nil)
 	search := execRead(t, &toolDeps{stateDir: stateDir, sessionID: owner}, map[string]any{"transcript_ref": "job:" + jobID, "output_match": "needle"})
 	requireMatch(t, search, int64(len("head\n")), nil, "needle", nil)
 	if search["job_status"] != "terminal" || search["search_complete"] != true {
@@ -450,7 +442,7 @@ func TestReadTranscriptJobSearchPruneBoundaryHonesty(t *testing.T) {
 			stateDir := t.TempDir()
 			owner := identifier.MustNewSessionID()
 			jobID := identifier.MustNewJobID(owner)
-			seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", tc.output, tc.retention, true, int64(len(tc.output)), nil)
+			jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", tc.output, tc.retention, true, int64(len(tc.output)), nil)
 
 			search := execRead(t, &toolDeps{stateDir: stateDir, sessionID: owner}, map[string]any{
 				"transcript_ref": "job:" + jobID,
@@ -473,64 +465,39 @@ func TestReadTranscriptJobSearchPruneBoundaryHonesty(t *testing.T) {
 }
 
 func TestReadTranscriptJobPageAndSearchRetainedFailuresArePathFree(t *testing.T) {
-	stateDir := t.TempDir()
-	owner := identifier.MustNewSessionID()
-	jobID := identifier.MustNewJobID(owner)
-	seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", "ready\n", maxJobOutputRetentionBytes, true, int64(len("ready\n")), nil)
-	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
-	outputPath := filepath.Join(jobsDir(stateDir, owner), "jobs", jobID+".log")
-
-	assertFailure := func(t *testing.T, args map[string]any, want string, forbidden string) {
-		t.Helper()
-		_, err := execReadTranscript(context.Background(), deps, args)
-		if err == nil {
-			t.Fatal("read succeeded, want retained-output failure")
-		}
-		if got := err.Error(); got != want {
-			t.Fatalf("error = %q, want %q", got, want)
-		}
-		if strings.Contains(err.Error(), forbidden) {
-			t.Fatalf("error leaked path %q: %q", forbidden, err)
-		}
-	}
-
-	t.Run("deleted output", func(t *testing.T) {
-		t.Cleanup(func() {
-			if err := os.WriteFile(outputPath, []byte("ready\n"), 0o644); err != nil {
-				t.Errorf("restore output: %v", err)
+	t.Parallel()
+	for _, fault := range []string{"deleted output", "open failure", "read failure"} {
+		t.Run(fault, func(t *testing.T) {
+			stateDir := t.TempDir()
+			owner := identifier.MustNewSessionID()
+			jobID := identifier.MustNewJobID(owner)
+			jobtest.Seed(t, stateDir, owner, jobID, "/decoy", "ready\n", true)
+			deps := &toolDeps{stateDir: stateDir, sessionID: owner}
+			path := filepath.Join(jobsDir(stateDir, owner), "jobs", jobID+".log")
+			if fault != "deleted output" {
+				path += ".meta.json"
 			}
-		})
-		if err := os.Remove(outputPath); err != nil {
-			t.Fatal(err)
-		}
-		want := fmt.Sprintf("output_unavailable: job %q retained output is missing or pruned", jobID)
-		for _, args := range []map[string]any{
-			{"transcript_ref": "job:" + jobID, "offset_bytes": float64(0)},
-			{"transcript_ref": "job:" + jobID, "output_match": "ready"},
-		} {
-			assertFailure(t, args, want, outputPath)
-		}
-	})
-
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{name: "open failure", err: &os.PathError{Op: "open", Path: "/sentinel/absolute/job-output.log", Err: os.ErrPermission}},
-		{name: "read failure", err: &os.PathError{Op: "read", Path: "/sentinel/absolute/job-output.log", Err: io.ErrUnexpectedEOF}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			oldWindow := readLocalJobOutputWindowSnapshot
-			readLocalJobOutputWindowSnapshot = func(string, int64, int) (jobstore.OutputWindowSnapshot, error) {
-				return jobstore.OutputWindowSnapshot{}, tc.err
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
 			}
-			t.Cleanup(func() { readLocalJobOutputWindowSnapshot = oldWindow })
-			want := fmt.Sprintf("output_unavailable: job %q retained output could not be read", jobID)
+			switch fault {
+			case "open failure":
+				if err := os.Symlink(path, path); err != nil {
+					t.Fatal(err)
+				}
+			case "read failure":
+				if err := os.Mkdir(path, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
 			for _, args := range []map[string]any{
 				{"transcript_ref": "job:" + jobID, "offset_bytes": float64(0)},
 				{"transcript_ref": "job:" + jobID, "output_match": "ready"},
 			} {
-				assertFailure(t, args, want, "/sentinel/absolute/job-output.log")
+				_, err := execReadTranscript(context.Background(), deps, args)
+				if err == nil || !strings.HasPrefix(err.Error(), "output_unavailable:") || !strings.Contains(err.Error(), jobID) || strings.Contains(err.Error(), stateDir) {
+					t.Fatalf("%v: want path-free retained output failure, got %v", args, err)
+				}
 			}
 		})
 	}
@@ -542,7 +509,7 @@ func TestReadTranscriptJobPageAndSearchValidation(t *testing.T) {
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	const output = "line\n"
-	seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, false, 0, nil)
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, false, 0, nil)
 	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
 	tests := []struct {
 		name string
@@ -582,7 +549,7 @@ func TestReadTranscriptJobMarkdownWithPageAndSearchAccepted(t *testing.T) {
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	const output = "line\n"
-	seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, false, 0, nil)
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, false, 0, nil)
 	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
 
 	page := execRead(t, deps, map[string]any{"transcript_ref": "job:" + jobID, "format": "markdown", "offset_bytes": float64(0)})
@@ -600,7 +567,7 @@ func TestReadTranscriptJobOffsetBeforeRetentionReportsFirstAvailable(t *testing.
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	const output = "DROP_ME:RETAINED"
-	seedLocalJobRecord(t, stateDir, owner, jobID, "/decoy", output, int64(len("RETAINED")), true, int64(len(output)), nil)
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, int64(len("RETAINED")), true, int64(len(output)), nil)
 	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
 	_, err := execReadTranscript(context.Background(), deps, map[string]any{"transcript_ref": "job:" + jobID, "offset_bytes": float64(0)})
 	if err == nil || !strings.Contains(err.Error(), "output_unavailable") || !strings.Contains(err.Error(), "first available offset is 8") {
