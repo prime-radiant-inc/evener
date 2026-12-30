@@ -92,7 +92,7 @@ type toolDeps struct {
 	registerTool func(*tool.Registry, tool.RegisteredTool) error
 
 	// readGuard exposes read-before-write checks without exposing the history.
-	readGuard readGuard
+	readGuard filetool.Tracker
 
 	// taskGuard exposes task-store access and the task reminder bookkeeping,
 	// all guarded by the session's own mutex.
@@ -236,62 +236,16 @@ type artifactReadSeekCloser interface {
 	io.Closer
 }
 
-// readGuard lets handlers record reads and changes through the session,
-// which resolves paths and serializes access to the file history.
-type readGuard struct {
-	trackRead              func(path string)
-	trackChange            func(path string, deleted bool)
-	patchFileState         func(path string) tool.PatchFileState
-	readBeforeWriteWarning func(path string) string
-}
-
-func (g readGuard) TrackRead(path string) { g.trackRead(path) }
-
-func (g readGuard) TrackChange(path string, deleted bool) {
-	if g.trackChange != nil {
-		g.trackChange(path, deleted)
-	} else if !deleted && g.trackRead != nil {
-		g.trackRead(path)
-	}
-}
-
-func (g readGuard) PatchFileState(path string) tool.PatchFileState {
-	if g.patchFileState != nil {
-		return g.patchFileState(path)
-	}
-	return tool.PatchFileStateUnknown
-}
-
-func (g readGuard) ReadBeforeWriteWarning(path string) string {
-	return g.readBeforeWriteWarning(path)
-}
-
-func (s *Session) fileReadGuard(env execenv.ExecutionEnvironment) readGuard {
+func (s *Session) fileToolTracker(env execenv.ExecutionEnvironment) filetool.Tracker {
 	warn := s.readBeforeWriteWarning
 	if env != nil {
 		warn = func(path string) string { return s.readBeforeWriteWarningIn(env, path) }
 	}
-	return readGuard{
-		trackRead:              s.trackReadFile,
-		trackChange:            s.trackFileChange,
-		patchFileState:         s.patchFileState,
-		readBeforeWriteWarning: warn,
-	}
-}
-
-// fileToolTracker is the session's read-before-write guard for file
-// operations over env, as the file tools' tracker.
-func (s *Session) fileToolTracker(env execenv.ExecutionEnvironment) filetool.Tracker {
-	return fileToolTrackerFrom(s.fileReadGuard(env))
-}
-
-// fileToolTrackerFrom adapts a read guard to the file tools' tracker.
-func fileToolTrackerFrom(g readGuard) filetool.Tracker {
 	return filetool.Tracker{
-		TrackRead:              g.trackRead,
-		TrackChange:            g.trackChange,
-		PatchFileState:         g.patchFileState,
-		ReadBeforeWriteWarning: g.readBeforeWriteWarning,
+		TrackRead:              s.trackReadFile,
+		TrackChange:            s.trackFileChange,
+		PatchFileState:         s.patchFileState,
+		ReadBeforeWriteWarning: warn,
 	}
 }
 
@@ -379,7 +333,7 @@ func newToolDeps(s *Session) *toolDeps {
 		cmdTimeouts: func() (int, int) {
 			return s.cfg.DefaultCommandTimeoutMS, s.cfg.MaxCommandTimeoutMS
 		},
-		readGuard: s.fileReadGuard(nil),
+		readGuard: s.fileToolTracker(nil),
 		taskGuard: taskGuard{
 			getOrCreateTaskStore: s.getOrCreateTaskStore,
 			markUsed: func() {
@@ -538,7 +492,7 @@ func registerMinimalWorktreeTools(reg *tool.Registry, s *Session) error {
 // the provider-visible list_dir name.
 func registerListingTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
 	return filetool.RegisterListing(reg, deps.register, filetool.Listing{
-		Tracker: deps.fileToolTracker(),
+		Tracker: deps.readGuard,
 		ProviderVisibleToolName: func() string {
 			if s == nil {
 				return ""

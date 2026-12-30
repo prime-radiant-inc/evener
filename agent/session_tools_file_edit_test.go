@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/transcript"
@@ -121,9 +122,9 @@ func TestEditFile_MultiEditSessionEndToEnd(t *testing.T) {
 		t.Parallel()
 		warnCalls := 0
 		deps := &toolDeps{
-			readGuard: readGuard{
-				trackRead: func(string) {},
-				readBeforeWriteWarning: func(string) string {
+			readGuard: filetool.Tracker{
+				TrackRead: func(string) {},
+				ReadBeforeWriteWarning: func(string) string {
 					warnCalls++
 					return "[RBW_SENTINEL]\n"
 				},

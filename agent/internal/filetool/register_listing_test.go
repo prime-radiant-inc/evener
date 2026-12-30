@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -70,10 +71,8 @@ func TestListDirFooterUsesProviderNameAtExecutionTime(t *testing.T) {
 	}
 }
 
-// The file tools run over any environment a caller binds: here a scope
-// directory with its own tracker, with no session involved. Reads and
-// changes record through the tracker, and the caller's warning (which it
-// derives for an existing unread file) prefixes the result it applies to.
+// A caller that supplies only a read recorder still receives changes to
+// its files. The warning check runs for each change, including creation.
 func TestFileToolsRunOverACallerBoundScopeWithoutASession(t *testing.T) {
 	t.Parallel()
 	scope := t.TempDir()
@@ -81,24 +80,15 @@ func TestFileToolsRunOverACallerBoundScopeWithoutASession(t *testing.T) {
 	if err := os.WriteFile(page, []byte("old\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	tracked := map[string]bool{}
+	var tracked, checked []string
 	env := execenv.NewLocalExecutionEnvironment(scope)
 	t.Cleanup(env.Cleanup)
 	reg := tool.NewRegistry()
 	err := RegisterCore(reg, (*tool.Registry).Register, Core{Tracker: Tracker{
-		TrackRead: func(path string) { tracked[path] = true },
-		TrackChange: func(path string, deleted bool) {
-			if !deleted {
-				tracked[path] = true
-			}
-		},
-		// The owner warns only for a file that exists and was never read;
-		// a new file is exempt.
+		TrackRead: func(path string) { tracked = append(tracked, ResolvePathIn(env, path)) },
 		ReadBeforeWriteWarning: func(path string) string {
-			if tracked[path] || !env.FileExists(path) {
-				return ""
-			}
-			return "[WARNING: not read]\n"
+			checked = append(checked, ResolvePathIn(env, path))
+			return ""
 		},
 	}})
 	if err != nil {
@@ -113,18 +103,19 @@ func TestFileToolsRunOverACallerBoundScopeWithoutASession(t *testing.T) {
 	}
 
 	read := call("read_file", map[string]any{"file_path": "MEMORY.md"})
-	if read.IsError || !tracked[filepath.Join(scope, "MEMORY.md")] && !tracked["MEMORY.md"] {
+	if read.IsError || !slices.Equal(tracked, []string{page}) {
 		t.Fatalf("read = (isError=%t, output=%q), tracked %v", read.IsError, read.Output, tracked)
 	}
 	edit := call("edit_file", map[string]any{"file_path": "MEMORY.md", "edits": []any{map[string]any{"old_string": "old", "new_string": "new"}}})
 	if edit.IsError {
 		t.Fatalf("edit after read = %q", edit.Output)
 	}
-	if strings.Contains(edit.Output, "WARNING") {
-		t.Fatalf("edit of a file read in this scope warned: %q", edit.Output)
-	}
 	write := call("write_file", map[string]any{"file_path": "other.md", "content": "x"})
-	if write.IsError || strings.Contains(write.Output, "WARNING") {
-		t.Fatalf("write of a new file = %q, want no warning", write.Output)
+	if write.IsError {
+		t.Fatal(write.Output)
+	}
+	other := filepath.Join(scope, "other.md")
+	if !slices.Equal(checked, []string{page, other}) || !slices.Equal(tracked, []string{page, page, other}) {
+		t.Fatalf("checked %v, tracked %v", checked, tracked)
 	}
 }

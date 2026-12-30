@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -166,9 +167,9 @@ func TestReadFile_RealPDF_DetectedByItsBytes(t *testing.T) {
 
 	tracked := ""
 	reg := tool.NewRegistry()
-	if err := registerFileTools(reg, &toolDeps{readGuard: readGuard{
-		trackRead:              func(path string) { tracked = path },
-		readBeforeWriteWarning: func(string) string { return "" },
+	if err := registerFileTools(reg, &toolDeps{readGuard: filetool.Tracker{
+		TrackRead:              func(path string) { tracked = path },
+		ReadBeforeWriteWarning: func(string) string { return "" },
 	}}); err != nil {
 		t.Fatalf("registerFileTools: %v", err)
 	}

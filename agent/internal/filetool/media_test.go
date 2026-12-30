@@ -20,8 +20,8 @@ import (
 // raster behind the media fixtures.
 func readFileMediaImage(width, height int) image.Image {
 	img := image.NewRGBA(image.Rect(0, 0, width, height))
-	for y := 0; y < height; y++ {
-		for x := 0; x < width; x++ {
+	for y := range height {
+		for x := range width {
 			if (x+y)%2 == 0 {
 				img.SetRGBA(x, y, color.RGBA{R: 0x30, G: 0x90, B: 0xC0, A: 0xFF})
 			} else {

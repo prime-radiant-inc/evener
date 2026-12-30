@@ -69,8 +69,7 @@ func TestListingToolRegistrationFailuresReachSessionConstruction(t *testing.T) {
 			if !seen {
 				t.Fatalf("registration of %q did not reach the session's registration seam", name)
 			}
-			var cfgErr *llm.ConfigurationError
-			if !errors.As(err, &cfgErr) {
+			if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
 				t.Fatalf("NewSession error for rejected %q = %v, want *llm.ConfigurationError", name, err)
 			}
 		})

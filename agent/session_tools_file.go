@@ -1,10 +1,11 @@
 package agent
 
 import (
+	"strings"
+
 	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/skill"
-	"strings"
 )
 
 // registerFileTools registers read_file, write_file and edit_file at the
@@ -12,15 +13,9 @@ import (
 // guard and advertised bundled files.
 func registerFileTools(reg *tool.Registry, deps *toolDeps) error {
 	return filetool.RegisterCore(reg, deps.register, filetool.Core{
-		Tracker:               deps.fileToolTracker(),
+		Tracker:               deps.readGuard,
 		AdvertisedBundledFile: deps.advertisedBundledFile,
 	})
-}
-
-// fileToolTracker is the session's read-before-write guard as the file
-// tools' tracker.
-func (d *toolDeps) fileToolTracker() filetool.Tracker {
-	return fileToolTrackerFrom(d.readGuard)
 }
 
 // readAdvertisedBundledFile returns one raw embedded file under a bundled

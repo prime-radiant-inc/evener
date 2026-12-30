@@ -2884,18 +2884,18 @@ func TestMemoryReadGuardIsolation(t *testing.T) {
 		if local.FileExists(path) {
 			t.Fatal("workspace can inspect memory")
 		}
-		if s.fileReadGuard(env).ReadBeforeWriteWarning(path) == "" {
+		if s.fileToolTracker(env).ReadBeforeWriteWarning(path) == "" {
 			t.Fatalf("%s inherited read", scope)
 		}
 		if res := memoryExec(t, s, "memory_read", map[string]any{"scope": scope, "file_path": "same.txt"}); res.IsError {
 			t.Fatal(res.Output)
 		}
-		if s.fileReadGuard(env).ReadBeforeWriteWarning(path) != "" {
+		if s.fileToolTracker(env).ReadBeforeWriteWarning(path) != "" {
 			t.Fatalf("%s actual read not tracked", scope)
 		}
 		if scope == "personal" {
 			project, _ := s.openMemoryEnvironment("project")
-			if s.fileReadGuard(project).ReadBeforeWriteWarning(filepath.Join(project.WorkingDirectory(), "same.txt")) == "" {
+			if s.fileToolTracker(project).ReadBeforeWriteWarning(filepath.Join(project.WorkingDirectory(), "same.txt")) == "" {
 				t.Fatal("project inherited personal read")
 			}
 		}
@@ -3437,7 +3437,7 @@ func TestMemoryWarningDeliveryRestricted(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(env.WorkingDirectory(), "unread.txt")
-	warn := s.fileReadGuard(env).ReadBeforeWriteWarning(path)
+	warn := s.fileToolTracker(env).ReadBeforeWriteWarning(path)
 	if warn == "" || local.FileExists(path) {
 		t.Fatal("scope warning not independent of workspace policy")
 	}

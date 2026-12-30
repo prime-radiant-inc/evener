@@ -264,7 +264,7 @@ func TestCodeFSOpReadFileRefusesEncodedOverflowAndKeepsReadUntracked(t *testing.
 	if err := os.WriteFile(filepath.Join(root, "control.bin"), control, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	guard := sess.fileReadGuard(sess.currentEnv())
+	guard := sess.fileToolTracker(sess.currentEnv())
 	if warn := guard.ReadBeforeWriteWarning("control.bin"); warn == "" {
 		t.Fatal("an unseen existing file must carry a read-first warning before the read")
 	}
@@ -714,7 +714,7 @@ func TestCodeFSOpReadTracksOnTheReadRail(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "blind.txt"), []byte("untouched"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	guard := sess.fileReadGuard(sess.currentEnv())
+	guard := sess.fileToolTracker(sess.currentEnv())
 	if warn := guard.ReadBeforeWriteWarning("blind.txt"); warn == "" {
 		t.Fatal("a session-unseen existing file must carry a read-first warning")
 	}
@@ -2245,7 +2245,7 @@ func TestCodeFSOpHookHardeningAndCanonicalKeys(t *testing.T) {
 func TestCodeFSOpReadBeforeWriteRailEdgeCases(t *testing.T) {
 	t.Parallel()
 	sess, host, root := fsTestSession(t)
-	guard := sess.fileReadGuard(sess.currentEnv())
+	guard := sess.fileToolTracker(sess.currentEnv())
 
 	// Delete clears readFiles so a newly reappearing file warns again.
 	if err := os.WriteFile(filepath.Join(root, "del.txt"), []byte("v1"), 0o644); err != nil {
@@ -2286,7 +2286,7 @@ func TestCodeFSOpReadBeforeWriteRailEdgeCases(t *testing.T) {
 	if warn := guard.ReadBeforeWriteWarning("unread_app.txt"); warn == "" {
 		t.Fatal("appendFile on existing unread file must not mark it read")
 	}
-	if st := guard.PatchFileState("unread_app.txt"); st == tool.PatchFileStateUnchanged {
+	if st := guard.FileState("unread_app.txt"); st == tool.PatchFileStateUnchanged {
 		t.Fatal("appendFile on existing unread file must not stamp PatchFileStateUnchanged")
 	}
 
@@ -2305,7 +2305,7 @@ func TestCodeFSOpReadBeforeWriteRailEdgeCases(t *testing.T) {
 	if warn, _ := renRes["warning"].(string); warn == "" {
 		t.Fatal("rename overwriting existing unread destination must warn")
 	}
-	if st := guard.PatchFileState("r_dst.txt"); st == tool.PatchFileStateUnchanged {
+	if st := guard.FileState("r_dst.txt"); st == tool.PatchFileStateUnchanged {
 		t.Fatal("rename of unread src must not stamp dst as PatchFileStateUnchanged")
 	}
 
