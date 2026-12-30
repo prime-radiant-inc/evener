@@ -29,7 +29,7 @@ struct NeedsYouDeckTests {
             scope.questions.setResolution(resolution, for: question.key)
             scope.questions.setNote(answer.note, for: question.key)
             let destination = try #require(hub.deck.next(from: scope))
-            weak var departed = scope
+            weak let departed = scope
             harness.app.deferDecision(from: scope, to: destination)
             scope = try #require(hub.conversation)
             try #require(scope.ref == destination && scope.ref != ref)
