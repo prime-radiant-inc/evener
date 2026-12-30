@@ -1,4 +1,4 @@
-package agent
+package transcripttool
 
 import (
 	"context"
@@ -17,10 +17,10 @@ import (
 // benchOverbudgetTranscript writes a session transcript whose rendered
 // markdown exceeds the conversation budget, so a read must drop turns from
 // both ends of the window.
-func benchOverbudgetTranscript(b *testing.B) (*toolDeps, error) {
+func benchOverbudgetTranscript(b *testing.B) (*Sources, error) {
 	dir := transcripttest.NewBucket(b)
 	sessionID := identifier.MustNewSessionID()
-	path := transcriptPath(dir, sessionID)
+	path := schema.SessionTranscriptPath(dir, sessionID)
 	fixed := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
 	w, err := transcript.NewWriter(path, transcript.Header{SessionID: sessionID, Model: "test-model"})
 	if err != nil {
@@ -39,7 +39,7 @@ func benchOverbudgetTranscript(b *testing.B) (*toolDeps, error) {
 		return nil, err
 	}
 	transcripttest.SaveSessionSpec(b, dir, transcripttest.SessionSpec{ID: sessionID, UpdatedAt: fixed})
-	return &toolDeps{stateDir: dir, sessionID: sessionID}, nil
+	return &Sources{StateDir: dir, SessionID: sessionID}, nil
 }
 
 // BenchmarkReadSessionTranscriptBudgetedMarkdown measures a markdown read that

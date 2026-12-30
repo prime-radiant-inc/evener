@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
+	"primeradiant.com/evener/agent/internal/transcripttool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -97,11 +98,19 @@ func tdrpRun(t *testing.T, program []byte) tdrpTrace {
 		}
 	}
 
+	find := func(request transcriptsearch.Request) transcriptsearch.Envelope {
+		t.Helper()
+		result, err := transcriptsearch.Find(t.Context(), deps.StateDir, deps.SessionID, deps.CurrentMeta, request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
 	catalogArgs := map[string]any{"limit": float64(3)}
-	catalog := findOne(t, deps, catalogArgs)
+	catalog := find(transcriptsearch.Request{Limit: 3})
 	tdrpAssertFindEnvelope(t, catalog, 3)
 	catalogText := tdrpExecute(t, reg, env, "find_session_transcripts", catalogArgs)
-	tdrpAssertTextResult(t, catalogText)
+	tdrpAssertTextResult(t, catalogText, catalog)
 
 	query := contentNeedle
 	queryArgs := map[string]any{
@@ -110,16 +119,16 @@ func tdrpRun(t *testing.T, program []byte) tdrpTrace {
 		"scope": []string{"current_project", "all_projects"}[int(r.next())%2],
 		"limit": float64(4),
 	}
-	queryResult := findOne(t, deps, queryArgs)
+	queryResult := find(transcriptsearch.Request{Query: query, Scope: queryArgs["scope"].(string), Limit: 4})
 	tdrpAssertFindEnvelope(t, queryResult, 4)
 	queryText := tdrpExecute(t, reg, env, "find_session_transcripts", queryArgs)
-	tdrpAssertTextResult(t, queryText)
+	tdrpAssertTextResult(t, queryText, queryResult)
 
 	childrenArgs := map[string]any{"children_of": parentRef, "query": query, "limit": float64(4)}
-	children := findOne(t, deps, childrenArgs)
+	children := find(transcriptsearch.Request{ChildrenOf: parentRef, Query: query, Limit: 4})
 	tdrpAssertFindEnvelope(t, children, 4)
 	childrenText := tdrpExecute(t, reg, env, "find_session_transcripts", childrenArgs)
-	tdrpAssertTextResult(t, childrenText)
+	tdrpAssertTextResult(t, childrenText, children)
 
 	markdown := tdrpExecute(t, reg, env, "read_transcript", map[string]any{
 		"transcript_ref": currentRef,
@@ -162,7 +171,7 @@ func tdrpRun(t *testing.T, program []byte) tdrpTrace {
 	}
 }
 
-func tdrpFixture(t *testing.T, r *tdrpReader) (*toolDeps, *tool.Registry, *agenttest.DenyEnv, string, string, string, string) {
+func tdrpFixture(t *testing.T, r *tdrpReader) (*transcripttool.Sources, *tool.Registry, *agenttest.DenyEnv, string, string, string, string) {
 	t.Helper()
 	root := t.TempDir()
 	const otherProject = "project-b-0123456789"
@@ -187,15 +196,15 @@ func tdrpFixture(t *testing.T, r *tdrpReader) (*toolDeps, *tool.Registry, *agent
 	tdrpWriteSession(t, currentDir, tdrpSessionSpec{id: childID, name: "child " + token, prompt: "child", content: contentNeedle, parentID: parentID, subagent: true, turns: 4})
 	tdrpWriteSession(t, siblingDir, tdrpSessionSpec{id: otherID, name: "other " + token, prompt: token, content: contentNeedle, turns: 6})
 
-	deps := &toolDeps{
-		stateDir:  currentDir,
-		sessionID: currentID,
-		currentMeta: func() schema.SessionMeta {
+	deps := &transcripttool.Sources{
+		StateDir:  currentDir,
+		SessionID: currentID,
+		CurrentMeta: func() schema.SessionMeta {
 			return schema.SessionMeta{ID: currentID, Name: "current " + token, TurnCount: 99, UpdatedAt: tdrpTime}
 		},
 	}
 	reg := tool.NewRegistry()
-	for _, registered := range transcriptTools(deps) {
+	for _, registered := range transcripttool.Tools(deps) {
 		if err := reg.Register(registered); err != nil {
 			t.Fatalf("register transcript tool %q: %v", registered.Definition.Name, err)
 		}
@@ -324,9 +333,9 @@ func tdrpAssertFindEnvelope(t *testing.T, env transcriptsearch.Envelope, limit i
 	}
 }
 
-func tdrpAssertTextResult(t *testing.T, res tool.ExecResult) {
+func tdrpAssertTextResult(t *testing.T, res tool.ExecResult, expected transcriptsearch.Envelope) {
 	t.Helper()
-	if res.IsError || strings.TrimSpace(res.Output) == "" {
+	if res.IsError || strings.TrimSpace(res.Output) == "" || res.Output != transcriptsearch.FormatFindings(expected) {
 		t.Fatalf("find registry wrapper failed: %#v", res)
 	}
 }

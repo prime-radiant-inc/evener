@@ -4,8 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
+	"os"
 	"sync"
 	"time"
 
@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcripttool"
 	"primeradiant.com/evener/agent/internal/webfetch"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -185,28 +186,7 @@ type toolDeps struct {
 	// reasoningEffortLevels is captured once for the task_list tool definition.
 	reasoningEffortLevels []string
 
-	// stateDir and sessionID locate the current session's transcript bucket and
-	// transcript file. They are the inputs the transcript tools pass to
-	// transcriptsearch.Resolve; an empty stateDir means state persistence is off, in
-	// which case archived session transcript tools are not advertised.
-	stateDir  string
-	sessionID string
-
-	// flushLiveJobOutput publishes a job's output metadata when this process
-	// still runs the job, so a path-based transcript or artifact read observes
-	// bytes appended since the output store's last periodic barrier. A closed or
-	// out-of-process job has no live owner and needs no flush.
-	flushLiveJobOutput func(jobID string) error
-
-	// currentMeta returns the live SessionMeta of the current session, used as
-	// the render metadata when a transcript read resolves to the current session
-	// (a non-current session's meta is loaded from its meta.json instead).
-	currentMeta func() schema.SessionMeta
-
-	// openArtifact resolves only opaque capabilities in this root session tree.
-	// The store, its paths, and the owning Session remain hidden behind this
-	// read-only closure.
-	openArtifact func(ref string) (artifactReadSeekCloser, error)
+	stateDir string
 }
 
 // sendTaskCompletionSteering keeps direct toolDeps constructions compatible
@@ -229,12 +209,6 @@ func (d *toolDeps) register(reg *tool.Registry, t tool.RegisteredTool) error {
 		return d.registerTool(reg, t)
 	}
 	return reg.Register(t)
-}
-
-type artifactReadSeekCloser interface {
-	io.ReaderAt
-	io.Seeker
-	io.Closer
 }
 
 func (s *Session) fileToolTracker(env execenv.ExecutionEnvironment) filetool.Tracker {
@@ -312,6 +286,22 @@ type notesGuard struct {
 // SnapshotAll reads human note, agent note, and URL list together.
 func (g notesGuard) SnapshotAll() (human, agent string, urls []schema.SessionURL) {
 	return g.snapshotAll()
+}
+
+func (s *Session) transcriptSources() *transcripttool.Sources {
+	return &transcripttool.Sources{
+		StateDir:       s.stateDir,
+		SessionID:      s.id,
+		CurrentMeta:    s.Meta,
+		JobOutputBytes: maxJobOutputRetentionBytes,
+		FlushJobOutput: s.flushLiveJobOutput,
+		OpenArtifact: func(ref string) (*os.File, error) {
+			if s.artifactStore == nil {
+				return nil, artifactstore.ErrExpired
+			}
+			return s.artifactStore.Open(ref)
+		},
+	}
 }
 
 // newToolDeps builds the tool dependency surface from a session. Every member
@@ -397,15 +387,6 @@ func newToolDeps(s *Session) *toolDeps {
 		advertisedBundledFile:             s.readAdvertisedBundledFile,
 		reasoningEffortLevels:             s.profile.ReasoningEffortLevels(),
 		stateDir:                          s.stateDir,
-		sessionID:                         s.id,
-		flushLiveJobOutput:                s.flushLiveJobOutput,
-		currentMeta:                       s.Meta,
-		openArtifact: func(ref string) (artifactReadSeekCloser, error) {
-			if s.artifactStore == nil {
-				return nil, artifactstore.ErrExpired
-			}
-			return s.artifactStore.Open(ref)
-		},
 	}
 }
 
@@ -525,7 +506,7 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 	if err := registerJobTools(reg, s, deps); err != nil {
 		return err
 	}
-	for _, rt := range transcriptTools(deps) {
+	for _, rt := range transcripttool.Tools(s.transcriptSources()) {
 		if err := deps.register(reg, rt); err != nil {
 			return err
 		}
@@ -592,7 +573,7 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 	if err := registerSkillTool(reg, deps); err != nil {
 		return err
 	}
-	if err := deps.register(reg, doctortool.Tool(deps.stateDir, transcriptToolMaxChars)); err != nil {
+	if err := deps.register(reg, doctortool.Tool(deps.stateDir, transcripttool.MaxChars)); err != nil {
 		return err
 	}
 	if err := registerCodeModeTools(reg, s); err != nil {

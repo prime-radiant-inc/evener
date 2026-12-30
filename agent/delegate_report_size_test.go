@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/retainedoutput"
 	"primeradiant.com/evener/llm"
 )
 
@@ -190,12 +191,12 @@ func retainedSuffixLength(complete, delivered string) int {
 // read_transcript route.
 func requireArtifactSearch(t *testing.T, root *Session, ref, pattern string) {
 	t.Helper()
-	page := execRead(t, newToolDeps(root), map[string]any{
+	var search retainedoutput.SearchEnvelope
+	readBoundTranscript(t, root.transcriptSources(), map[string]any{
 		"transcript_ref": ref,
 		"output_match":   pattern,
-	})
-	matches, _ := page["matches"].([]any)
-	if len(matches) != 1 || page["search_complete"] != true {
-		t.Fatalf("artifact search %q = %#v, want one match and a complete search", pattern, page)
+	}, &search)
+	if len(search.Matches) != 1 || !search.SearchComplete {
+		t.Fatalf("artifact search %q = %#v, want one match and a complete search", pattern, search)
 	}
 }

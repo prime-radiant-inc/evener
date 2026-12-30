@@ -1,4 +1,4 @@
-package agent
+package transcripttool
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 // findSessionTranscriptsTool registers find_session_transcripts. The search
 // over stored transcripts lives in internal/transcriptsearch; this layer only
 // adapts the model's JSON arguments to it and renders the result.
-func findSessionTranscriptsTool(deps *toolDeps) tool.RegisteredTool {
+func findSessionTranscriptsTool(deps *Sources) tool.RegisteredTool {
 	return tool.RegisteredTool{
 		Definition: tool.DefFindSessionTranscripts(), ReadOnly: true,
 		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
@@ -30,7 +30,7 @@ func findSessionTranscriptsTool(deps *toolDeps) tool.RegisteredTool {
 // execFindSessionTranscripts parses the model's arguments into one search
 // request. children_of takes precedence over query per spec; the filters are
 // parsed first so they compose with either mode.
-func execFindSessionTranscripts(ctx context.Context, deps *toolDeps, args map[string]any) (transcriptsearch.Envelope, error) {
+func execFindSessionTranscripts(ctx context.Context, deps *Sources, args map[string]any) (transcriptsearch.Envelope, error) {
 	filters, err := parseFindFilters(args)
 	if err != nil {
 		return transcriptsearch.Envelope{}, err
@@ -39,7 +39,7 @@ func execFindSessionTranscripts(ctx context.Context, deps *toolDeps, args map[st
 	if p := tool.OptionalIntArg(args, "limit"); p != nil {
 		limit = *p
 	}
-	return transcriptsearch.Find(ctx, deps.stateDir, deps.sessionID, deps.currentMeta, transcriptsearch.Request{
+	return transcriptsearch.Find(ctx, deps.StateDir, deps.SessionID, deps.CurrentMeta, transcriptsearch.Request{
 		Query:      strings.TrimSpace(tool.StringArg(args, "query")),
 		ChildrenOf: strings.TrimSpace(tool.StringArg(args, "children_of")),
 		Scope:      strings.TrimSpace(tool.StringArg(args, "scope")),

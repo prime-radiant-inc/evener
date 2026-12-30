@@ -13,6 +13,8 @@ import (
 
 	"primeradiant.com/evener/agent/doctor"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/transcripttool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
@@ -85,7 +87,7 @@ func TestDoctorEvener_ReadOnlyEnforced(t *testing.T) {
 	if !rt.ReadOnly {
 		t.Fatal("doctor_evener must be registered ReadOnly:true")
 	}
-	if want := (schema.ToolOutputLimit{MaxChars: transcriptToolMaxChars, Strategy: schema.TruncTail}); rt.Limit != want {
+	if want := (schema.ToolOutputLimit{MaxChars: transcripttool.MaxChars, Strategy: schema.TruncTail}); rt.Limit != want {
 		t.Errorf("doctor_evener output limit = %+v, want %+v", rt.Limit, want)
 	}
 }
@@ -165,7 +167,7 @@ func TestDoctorTranscriptTurnNumbersAgreeWithReadTranscript(t *testing.T) {
 		t.Fatalf("doctor counts total/rendered/elided = %d/%d/%d, want 3/3/0", whole.TurnsTotal, whole.TurnsRendered, whole.Elided)
 	}
 
-	deps := &toolDeps{stateDir: bucket, sessionID: "02wMz5TxvFpYrooBkiqxAp"}
+	deps := &transcripttool.Sources{StateDir: bucket, SessionID: "02wMz5TxvFpYrooBkiqxAp"}
 	for _, row := range whole.Turns {
 		if row.Turn == nil {
 			continue
@@ -178,8 +180,9 @@ func TestDoctorTranscriptTurnNumbersAgreeWithReadTranscript(t *testing.T) {
 		if len(narrowed.Turns) == 0 || narrowed.Turns[0].Turn == nil || *narrowed.Turns[0].Turn != *row.Turn || narrowed.TurnsRendered != 1 {
 			t.Fatalf("doctor range %s = %+v, want turn %d first and alone among turns", window, narrowed.Turns, *row.Turn)
 		}
-		env := decodeReadEnvelope(t, marshalRead(t, deps, map[string]any{"transcript_ref": "local:" + sid, "range": window}))
-		content, _ := env["content"].(string)
+		var env transcriptview.MarkdownEnvelope
+		readBoundTranscript(t, deps, map[string]any{"transcript_ref": "local:" + sid, "range": window}, &env)
+		content := env.Content
 		if !strings.Contains(content, fmt.Sprintf("## Turn %d ", *row.Turn)) || !strings.Contains(content, row.Text) {
 			t.Errorf("read_transcript range %s does not show doctor's turn %d (%q):\n%s", window, *row.Turn, row.Text, content)
 		}

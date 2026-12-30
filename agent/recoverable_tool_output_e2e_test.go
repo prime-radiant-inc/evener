@@ -153,7 +153,7 @@ func TestRecoverableGrepReceiptReplayEndToEnd(t *testing.T) {
 	if replayed.Truncated {
 		t.Fatalf("artifact search was generically truncated: %s", replayed.Output)
 	}
-	var search retainedSearchResult
+	var search liveRetainedSearch
 	if err := json.Unmarshal(toolResultJSON(replayed), &search); err != nil {
 		t.Fatalf("decode artifact replay: %v (output: %s)", err, replayed.Output)
 	}
@@ -228,9 +228,20 @@ func task7AwaitOutputBytes(t *testing.T, output *jobstore.OutputStore, want int6
 	}
 }
 
-func task7DecodeRetainedPage(t *testing.T, res tool.ExecResult) retainedPageEnvelope {
+type liveRetainedPage struct {
+	JobStatus    string                       `json:"job_status"`
+	Page         retainedoutput.Page          `json:"page"`
+	Continuation *retainedoutput.Continuation `json:"continuation"`
+}
+
+type liveRetainedSearch struct {
+	retainedoutput.SearchEnvelope
+	JobStatus string `json:"job_status"`
+}
+
+func task7DecodeRetainedPage(t *testing.T, res tool.ExecResult) liveRetainedPage {
 	t.Helper()
-	var page retainedPageEnvelope
+	var page liveRetainedPage
 	if err := json.Unmarshal(toolResultJSON(res), &page); err != nil {
 		t.Fatalf("decode retained page: %v (output: %s)", err, res.Output)
 	}
@@ -284,7 +295,7 @@ func TestRecoverableRunningJobEndToEnd(t *testing.T) {
 		"transcript_ref": ref,
 		"output_match":   "^needle complete$",
 	})
-	var deferred retainedSearchResult
+	var deferred liveRetainedSearch
 	if err := json.Unmarshal(toolResultJSON(deferredRes), &deferred); err != nil {
 		t.Fatalf("decode deferred search: %v", err)
 	}
@@ -316,7 +327,7 @@ func TestRecoverableRunningJobEndToEnd(t *testing.T) {
 		"output_match":   "^needle complete$",
 		"offset_bytes":   searchContinuation,
 	})
-	var completedLine retainedSearchResult
+	var completedLine liveRetainedSearch
 	if err := json.Unmarshal(toolResultJSON(completedLineRes), &completedLine); err != nil {
 		t.Fatalf("decode completed-line search: %v", err)
 	}

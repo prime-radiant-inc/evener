@@ -16,6 +16,8 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/transcripttool"
+	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
 )
@@ -209,19 +211,10 @@ func TestSessionActivityLegacyForegroundDataRemainReadable(t *testing.T) {
 	if err != nil || !found || tail.Data != output {
 		t.Fatalf("direct output = %+v, found %v, error %v", tail, found, err)
 	}
-	transcript, err := readJobTranscript(&toolDeps{stateDir: stateDir}, "job:"+jobID, "", "markdown")
-	if err != nil {
-		t.Fatal(err)
-	}
-	encoded, err := json.Marshal(transcript)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var envelope struct {
-		Content string `json:"content"`
-	}
-	if err := json.Unmarshal(encoded, &envelope); err != nil || !strings.Contains(envelope.Content, "```text\n"+output+"```") {
-		t.Fatalf("transcript lost exact output bytes: %q, error %v", envelope.Content, err)
+	var envelope transcriptview.MarkdownEnvelope
+	readBoundTranscript(t, &transcripttool.Sources{StateDir: stateDir, JobOutputBytes: maxJobOutputRetentionBytes}, map[string]any{"transcript_ref": "job:" + jobID, "format": "markdown"}, &envelope)
+	if !strings.Contains(envelope.Content, "```text\n"+output+"```") {
+		t.Fatalf("transcript lost exact output bytes: %q", envelope.Content)
 	}
 	for path, original := range before {
 		current, err := os.ReadFile(path)

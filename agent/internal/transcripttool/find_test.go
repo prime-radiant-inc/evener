@@ -1,4 +1,4 @@
-package agent
+package transcripttool
 
 import (
 	"context"
@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -27,16 +29,16 @@ func TestFind_CurrentSessionUsesLiveTurnCount(t *testing.T) {
 	at := time.Unix(1700000000, 0).UTC()
 	// Disk metadata can lag the current session until the turn finishes.
 	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: id, UpdatedAt: at, TurnCount: 0}, "hello world")
-	deps := &toolDeps{
-		stateDir:  dir,
-		sessionID: id,
-		currentMeta: func() schema.SessionMeta {
+	deps := &Sources{
+		StateDir:  dir,
+		SessionID: id,
+		CurrentMeta: func() schema.SessionMeta {
 			return schema.SessionMeta{ID: id, UpdatedAt: at, TurnCount: 7}
 		},
 	}
 	for _, args := range []map[string]any{{}, {"min_turns": float64(7)}} {
 		matches := matchesFromEnvelope(t, decodeEnvelope(t, marshalFind(t, deps, args)))
-		if len(matches) != 1 || matches[0]["transcript_ref"] != encodeRef("", id) || matches[0]["is_current"] != true || matches[0]["approx_turns"] != float64(7) {
+		if len(matches) != 1 || matches[0]["transcript_ref"] != bucketref.RefFor("", id) || matches[0]["is_current"] != true || matches[0]["approx_turns"] != float64(7) {
 			t.Fatalf("find %v = %v, want current session %s with 7 live turns", args, matches, id)
 		}
 	}
@@ -52,8 +54,8 @@ func TestFind_AllProjectsLimit(t *testing.T) {
 	transcripttest.SeedSessionSpec(t, local, transcripttest.SessionSpec{ID: identifier.MustNewSessionID(), UpdatedAt: at}, "older")
 	transcripttest.SeedSessionSpec(t, sibling, transcripttest.SessionSpec{ID: newest, UpdatedAt: at.Add(time.Hour)}, "newer")
 
-	matches := findOne(t, &toolDeps{stateDir: local}, map[string]any{"scope": "all_projects", "limit": float64(1)}).Matches
-	if want := encodeRef(filepath.Base(sibling), newest); len(matches) != 1 || matches[0].TranscriptRef != want {
+	matches := findOne(t, &Sources{StateDir: local}, map[string]any{"scope": "all_projects", "limit": float64(1)}).Matches
+	if want := bucketref.RefFor(filepath.Base(sibling), newest); len(matches) != 1 || matches[0].TranscriptRef != want {
 		t.Fatalf("matches = %+v, want only %s", matches, want)
 	}
 }
@@ -67,14 +69,14 @@ func TestFind_TimeBoundsInclusive(t *testing.T) {
 	at := time.Now().UTC().Truncate(time.Second)
 	id := identifier.MustNewSessionID()
 	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: id, Name: "at", UpdatedAt: at, TurnCount: 3}, "body")
-	deps := &toolDeps{stateDir: dir}
+	deps := &Sources{StateDir: dir}
 	stamp := at.Format(time.RFC3339)
 	for _, args := range []map[string]any{
 		{"updated_after": stamp, "updated_before": stamp},
 		{"updated_after": stamp},
 		{"updated_before": stamp},
 	} {
-		if got := findRefSet(t, deps, args); len(got) != 1 || !got[encodeRef("", id)] {
+		if got := findRefSet(t, deps, args); len(got) != 1 || !got[bucketref.RefFor("", id)] {
 			t.Fatalf("bounds %v refs = %v, want the session updated exactly at the bound", args, got)
 		}
 	}
@@ -90,7 +92,7 @@ func TestFind_TimeBoundsInclusive(t *testing.T) {
 // rather than silently ignoring them.
 func TestFind_FilterValidation(t *testing.T) {
 	t.Parallel()
-	deps := &toolDeps{stateDir: transcripttest.NewBucket(t)}
+	deps := &Sources{StateDir: transcripttest.NewBucket(t)}
 	cases := []struct {
 		name string
 		args map[string]any
@@ -121,7 +123,7 @@ func TestFindSessionTranscriptsToolHonorsCancelledContext(t *testing.T) {
 	dir := transcripttest.NewBucket(t)
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
 	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID}, "semantic turn")
-	registered := findSessionTranscriptsTool(&toolDeps{stateDir: dir, sessionID: sessionID})
+	registered := findSessionTranscriptsTool(&Sources{StateDir: dir, SessionID: sessionID})
 	args := map[string]any{"query": "semantic"}
 
 	if _, err := registered.Exec(t.Context(), nil, args); err != nil {
@@ -136,13 +138,13 @@ func TestFindSessionTranscriptsToolHonorsCancelledContext(t *testing.T) {
 
 func TestFindSessionTranscriptsRejectsAMalformedChildrenRef(t *testing.T) {
 	dir := transcripttest.NewBucket(t)
-	registered := findSessionTranscriptsTool(&toolDeps{stateDir: dir, sessionID: "02wMz5Txv1C3Hut0M8GCeB"})
+	registered := findSessionTranscriptsTool(&Sources{StateDir: dir, SessionID: "02wMz5Txv1C3Hut0M8GCeB"})
 	if _, err := registered.Exec(context.Background(), nil, map[string]any{"children_of": "local:bad/path"}); err == nil {
 		t.Fatal("a malformed children_of ref was accepted")
 	}
 }
 
-func findOne(t *testing.T, deps *toolDeps, args map[string]any) transcriptsearch.Envelope {
+func findOne(t *testing.T, deps *Sources, args map[string]any) transcriptsearch.Envelope {
 	t.Helper()
 	env, err := execFindSessionTranscripts(context.Background(), deps, args)
 	if err != nil {
@@ -152,7 +154,7 @@ func findOne(t *testing.T, deps *toolDeps, args map[string]any) transcriptsearch
 }
 
 // findRefSet returns the transcript_ref values of a find envelope as a set.
-func findRefSet(t *testing.T, deps *toolDeps, args map[string]any) map[string]bool {
+func findRefSet(t *testing.T, deps *Sources, args map[string]any) map[string]bool {
 	t.Helper()
 	set := map[string]bool{}
 	for _, m := range findOne(t, deps, args).Matches {
@@ -162,7 +164,7 @@ func findRefSet(t *testing.T, deps *toolDeps, args map[string]any) map[string]bo
 }
 
 // marshalFind returns the search envelope before model-facing formatting.
-func marshalFind(t *testing.T, deps *toolDeps, args map[string]any) []byte {
+func marshalFind(t *testing.T, deps *Sources, args map[string]any) []byte {
 	t.Helper()
 	b, err := json.Marshal(findOne(t, deps, args))
 	if err != nil {
@@ -221,41 +223,41 @@ func TestFind_MetadataFilters(t *testing.T) {
 	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: forkID, Name: "fork", ParentSessionID: rootID, DivergenceTurn: 1, UpdatedAt: now.Add(-2 * time.Hour), TurnCount: 12}, "fork body")
 	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: loneID, Name: "lone", UpdatedAt: now.Add(-1 * time.Hour), TurnCount: 20}, "lone body")
 
-	deps := &toolDeps{stateDir: dir}
+	deps := &Sources{StateDir: dir}
 
-	if got := findRefSet(t, deps, map[string]any{"kind": "root"}); len(got) != 2 || !got[encodeRef("", rootID)] || !got[encodeRef("", loneID)] {
+	if got := findRefSet(t, deps, map[string]any{"kind": "root"}); len(got) != 2 || !got[bucketref.RefFor("", rootID)] || !got[bucketref.RefFor("", loneID)] {
 		t.Fatalf("kind=root refs = %v, want root+lone", got)
 	}
-	if got := findRefSet(t, deps, map[string]any{"kind": "subagent"}); len(got) != 1 || !got[encodeRef("", childID)] {
+	if got := findRefSet(t, deps, map[string]any{"kind": "subagent"}); len(got) != 1 || !got[bucketref.RefFor("", childID)] {
 		t.Fatalf("kind=subagent refs = %v, want only child", got)
 	}
-	if got := findRefSet(t, deps, map[string]any{"kind": "fork"}); len(got) != 1 || !got[encodeRef("", forkID)] {
+	if got := findRefSet(t, deps, map[string]any{"kind": "fork"}); len(got) != 1 || !got[bucketref.RefFor("", forkID)] {
 		t.Fatalf("kind=fork refs = %v, want only fork", got)
 	}
-	if got := findRefSet(t, deps, map[string]any{"has_children": true}); len(got) != 1 || !got[encodeRef("", rootID)] {
+	if got := findRefSet(t, deps, map[string]any{"has_children": true}); len(got) != 1 || !got[bucketref.RefFor("", rootID)] {
 		t.Fatalf("has_children=true refs = %v, want only root", got)
 	}
-	if got := findRefSet(t, deps, map[string]any{"has_children": false}); len(got) != 3 || got[encodeRef("", rootID)] {
+	if got := findRefSet(t, deps, map[string]any{"has_children": false}); len(got) != 3 || got[bucketref.RefFor("", rootID)] {
 		t.Fatalf("has_children=false refs = %v, want child/fork/lone", got)
 	}
-	if got := findRefSet(t, deps, map[string]any{"min_turns": float64(15)}); len(got) != 2 || !got[encodeRef("", rootID)] || !got[encodeRef("", loneID)] {
+	if got := findRefSet(t, deps, map[string]any{"min_turns": float64(15)}); len(got) != 2 || !got[bucketref.RefFor("", rootID)] || !got[bucketref.RefFor("", loneID)] {
 		t.Fatalf("min_turns=15 refs = %v, want root+lone", got)
 	}
-	if got := findRefSet(t, deps, map[string]any{"max_turns": float64(10)}); len(got) != 1 || !got[encodeRef("", childID)] {
+	if got := findRefSet(t, deps, map[string]any{"max_turns": float64(10)}); len(got) != 1 || !got[bucketref.RefFor("", childID)] {
 		t.Fatalf("max_turns=10 refs = %v, want only child", got)
 	}
 	after := now.Add(-150 * time.Minute).Format(time.RFC3339)
-	if got := findRefSet(t, deps, map[string]any{"updated_after": after}); len(got) != 2 || !got[encodeRef("", forkID)] || !got[encodeRef("", loneID)] {
+	if got := findRefSet(t, deps, map[string]any{"updated_after": after}); len(got) != 2 || !got[bucketref.RefFor("", forkID)] || !got[bucketref.RefFor("", loneID)] {
 		t.Fatalf("updated_after=%s refs = %v, want fork+lone", after, got)
 	}
 	before := now.Add(-150 * time.Minute).Format(time.RFC3339)
-	if got := findRefSet(t, deps, map[string]any{"updated_before": before}); len(got) != 2 || !got[encodeRef("", rootID)] || !got[encodeRef("", childID)] {
+	if got := findRefSet(t, deps, map[string]any{"updated_before": before}); len(got) != 2 || !got[bucketref.RefFor("", rootID)] || !got[bucketref.RefFor("", childID)] {
 		t.Fatalf("updated_before=%s refs = %v, want root+child", before, got)
 	}
 
 	// A content query must respect the same filters: kind=root drops the
 	// subagent even though its body matches.
-	if got := findRefSet(t, deps, map[string]any{"query": "body", "kind": "root"}); len(got) != 2 || !got[encodeRef("", rootID)] || !got[encodeRef("", loneID)] {
+	if got := findRefSet(t, deps, map[string]any{"query": "body", "kind": "root"}); len(got) != 2 || !got[bucketref.RefFor("", rootID)] || !got[bucketref.RefFor("", loneID)] {
 		t.Fatalf("query+kind=root refs = %v, want root+lone", got)
 	}
 }
@@ -273,19 +275,41 @@ func TestFind_ChildrenOfComposesWithFilters(t *testing.T) {
 	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: rootID, Name: "root", UpdatedAt: now.Add(-3 * time.Hour), TurnCount: 10}, "root body")
 	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: subID, Name: "sub", IsSubagent: true, ParentSessionID: rootID, UpdatedAt: now.Add(-2 * time.Hour), TurnCount: 4}, "sub body")
 	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: forkID, Name: "fork", ParentSessionID: rootID, DivergenceTurn: 1, UpdatedAt: now.Add(-1 * time.Hour), TurnCount: 40}, "fork body")
-	deps := &toolDeps{stateDir: dir}
-	rootRef := encodeRef("", rootID)
+	deps := &Sources{StateDir: dir}
+	rootRef := bucketref.RefFor("", rootID)
 
 	if got := findRefSet(t, deps, map[string]any{"children_of": rootRef}); len(got) != 2 {
 		t.Fatalf("children_of refs = %v, want sub+fork", got)
 	}
-	if got := findRefSet(t, deps, map[string]any{"children_of": rootRef, "kind": "subagent"}); len(got) != 1 || !got[encodeRef("", subID)] {
+	if got := findRefSet(t, deps, map[string]any{"children_of": rootRef, "kind": "subagent"}); len(got) != 1 || !got[bucketref.RefFor("", subID)] {
 		t.Fatalf("children_of+kind=subagent refs = %v, want only sub", got)
 	}
-	if got := findRefSet(t, deps, map[string]any{"children_of": rootRef, "min_turns": float64(20)}); len(got) != 1 || !got[encodeRef("", forkID)] {
+	if got := findRefSet(t, deps, map[string]any{"children_of": rootRef, "min_turns": float64(20)}); len(got) != 1 || !got[bucketref.RefFor("", forkID)] {
 		t.Fatalf("children_of+min_turns refs = %v, want only fork", got)
 	}
 	if _, err := execFindSessionTranscripts(context.Background(), deps, map[string]any{"children_of": rootRef, "kind": "bogus"}); err == nil || !strings.Contains(err.Error(), "invalid_request") {
 		t.Fatalf("children_of+bogus kind err = %v, want invalid_request", err)
+	}
+}
+func TestW2Tail_FindSessionTranscriptsTool_Exec(t *testing.T) {
+	t.Parallel()
+	deps := &Sources{StateDir: t.TempDir(), SessionID: "sess-x"}
+	tl := findSessionTranscriptsTool(deps)
+
+	// A successful empty catalog still produces a result.
+	out, err := tl.Exec(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), map[string]any{})
+	if err != nil {
+		t.Fatalf("Exec: %v", err)
+	}
+	s, ok := out.(string)
+	if !ok || strings.TrimSpace(s) == "" || s != transcriptsearch.FormatFindings(transcriptsearch.Envelope{ScopeApplied: "current_project"}) {
+		t.Fatalf("Exec output = %#v", out)
+	}
+
+	// An unresolvable children_of ref surfaces an error through the wrapper.
+	if _, err := tl.Exec(context.Background(), execenv.NewLocalExecutionEnvironment(t.TempDir()), map[string]any{
+		"children_of": "local:bad/id",
+	}); err == nil {
+		t.Fatalf("expected error for bad children_of ref")
 	}
 }

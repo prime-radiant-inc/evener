@@ -29,6 +29,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/toolexec"
+	"primeradiant.com/evener/agent/internal/transcripttool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -826,7 +827,7 @@ func formatArtifactSearchResult(env retainedoutput.SearchEnvelope, baseLine int)
 	return res
 }
 
-func (s *Session) openResolvedArtifactsSource(deps *toolDeps, preResolved *codemode.ResultEntry, effectiveRef string) (artifactsSource, int64, error) {
+func (s *Session) openResolvedArtifactsSource(deps *transcripttool.Sources, preResolved *codemode.ResultEntry, effectiveRef string) (artifactsSource, int64, error) {
 	if effectiveRef == "" && preResolved != nil {
 		return closeWrapReaderAt{strings.NewReader(preResolved.Output)}, int64(len(preResolved.Output)), nil
 	}
@@ -835,7 +836,7 @@ func (s *Session) openResolvedArtifactsSource(deps *toolDeps, preResolved *codem
 
 func (s *Session) readResolvedArtifactPage(
 	ctx context.Context,
-	deps *toolDeps,
+	deps *transcripttool.Sources,
 	preResolved *codemode.ResultEntry,
 	effectiveRef string,
 	req codemode.BridgeArtifactRequest,
@@ -881,7 +882,7 @@ func (s *Session) readResolvedArtifactPage(
 
 func (s *Session) searchResolvedArtifact(
 	ctx context.Context,
-	deps *toolDeps,
+	deps *transcripttool.Sources,
 	preResolved *codemode.ResultEntry,
 	effectiveRef string,
 	req codemode.BridgeArtifactRequest,
@@ -951,7 +952,7 @@ func (s *Session) searchResolvedArtifact(
 				return nil, artifactReadHostError(err)
 			}
 		}
-		src = artifactSearchSource{reader: reader, total: total}
+		src = transcripttool.ArtifactSearchSource{Reader: reader, Total: total}
 	}
 
 	env, err := retainedoutput.Search(
@@ -982,7 +983,7 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 	if err := ctx.Err(); err != nil {
 		return nil, &codemode.ArtifactHostError{Code: codeErrCanceled, Message: err.Error()}
 	}
-	deps := newToolDeps(s)
+	deps := s.transcriptSources()
 	effectiveRef := ""
 	switch {
 	case preResolved != nil && backingRef != "":

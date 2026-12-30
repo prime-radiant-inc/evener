@@ -1,4 +1,4 @@
-package agent
+package transcripttool
 
 import (
 	"context"
@@ -36,7 +36,7 @@ var strictSchemaPlaceholders = []struct {
 	}},
 }
 
-func readTranscriptRegistry(t *testing.T, deps *toolDeps) *tool.Registry {
+func readTranscriptRegistry(t *testing.T, deps *Sources) *tool.Registry {
 	t.Helper()
 	reg := tool.NewRegistry()
 	if err := reg.Register(readTranscriptTool(deps)); err != nil {
@@ -49,7 +49,7 @@ func TestReadTranscriptSessionRefTreatsStrictSchemaPlaceholdersAsAbsent(t *testi
 	dir := transcripttest.NewBucket(t)
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
 	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID}, "semantic turn")
-	deps := &toolDeps{stateDir: dir, sessionID: sessionID}
+	deps := &Sources{JobOutputBytes: jobOutputBytes, StateDir: dir, SessionID: sessionID}
 	reg := readTranscriptRegistry(t, deps)
 
 	omitted, err := execReadTranscript(context.Background(), deps, map[string]any{})
@@ -86,7 +86,7 @@ func TestReadTranscriptSessionRefStillRefusesContradictoryOptions(t *testing.T) 
 	dir := transcripttest.NewBucket(t)
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
 	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID}, "semantic turn")
-	deps := &toolDeps{stateDir: dir, sessionID: sessionID}
+	deps := &Sources{JobOutputBytes: jobOutputBytes, StateDir: dir, SessionID: sessionID}
 	reg := readTranscriptRegistry(t, deps)
 
 	for _, tc := range []struct {
@@ -94,10 +94,10 @@ func TestReadTranscriptSessionRefStillRefusesContradictoryOptions(t *testing.T) 
 		args map[string]any
 		want string
 	}{
-		{"real offset without expand_turn", map[string]any{"offset_bytes": float64(5)}, "offset_bytes requires expand_turn"},
-		{"real offset beside placeholders", map[string]any{"offset_bytes": float64(5), "output_match": "null", "context_lines": float64(0)}, "offset_bytes requires expand_turn"},
-		{"real context without output_match", map[string]any{"context_lines": float64(3)}, "context_lines requires output_match"},
-		{"real output_match on a session ref", map[string]any{"output_match": "ready"}, "output_match applies only"},
+		{"real offset without expand_turn", map[string]any{"offset_bytes": float64(5)}, "invalid_request: offset_bytes"},
+		{"real offset beside placeholders", map[string]any{"offset_bytes": float64(5), "output_match": "null", "context_lines": float64(0)}, "invalid_request: offset_bytes"},
+		{"real context without output_match", map[string]any{"context_lines": float64(3)}, "invalid_request: context_lines"},
+		{"real output_match on a session ref", map[string]any{"output_match": "ready"}, "invalid_request: output_match"},
 	} {
 		t.Run("exec "+tc.name, func(t *testing.T) {
 			_, err := execReadTranscript(context.Background(), deps, tc.args)
@@ -119,8 +119,8 @@ func TestReadTranscriptJobRefTreatsNullStringsAsAbsent(t *testing.T) {
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	output := "ready\nvalue is null\n"
-	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, true, int64(len(output)), nil)
-	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, jobOutputBytes, true, int64(len(output)), nil)
+	deps := &Sources{JobOutputBytes: jobOutputBytes, StateDir: stateDir, SessionID: owner}
 	ref := "job:" + jobID
 	omitted, err := execReadTranscript(context.Background(), deps, map[string]any{"transcript_ref": ref})
 	if err != nil {
@@ -145,8 +145,8 @@ func TestReadTranscriptRetainedRefSearchesLiteralNull(t *testing.T) {
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	output := "ready\nvalue is null\n"
-	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, true, int64(len(output)), nil)
-	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, jobOutputBytes, true, int64(len(output)), nil)
+	deps := &Sources{JobOutputBytes: jobOutputBytes, StateDir: stateDir, SessionID: owner}
 	for _, args := range []map[string]any{
 		{"transcript_ref": "job:" + jobID, "output_match": "null"},
 		{"transcript_ref": "job:" + jobID, "output_match": "NULL", "context_lines": float64(1)},
@@ -168,7 +168,7 @@ func TestReadTranscriptToolHonorsCancelledContext(t *testing.T) {
 	dir := transcripttest.NewBucket(t)
 	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
 	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: sessionID}, "semantic turn")
-	registered := readTranscriptTool(&toolDeps{stateDir: dir, sessionID: sessionID})
+	registered := readTranscriptTool(&Sources{JobOutputBytes: jobOutputBytes, StateDir: dir, SessionID: sessionID})
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 

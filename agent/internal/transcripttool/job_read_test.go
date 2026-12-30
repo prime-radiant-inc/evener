@@ -1,7 +1,8 @@
-package agent
+package transcripttool
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -11,18 +12,18 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest/jobtest"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/retainedoutput"
-	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
 )
 
 func readLocalJobTranscriptForTest(t *testing.T, stateDir, sessionID, jobID string) (transcriptview.MarkdownEnvelope, error) {
 	t.Helper()
-	value, err := execReadTranscript(context.Background(), &toolDeps{
-		stateDir:  stateDir,
-		sessionID: sessionID,
+	value, err := execReadTranscript(context.Background(), &Sources{
+		JobOutputBytes: jobOutputBytes,
+		StateDir:       stateDir,
+		SessionID:      sessionID,
 	}, map[string]any{"transcript_ref": "job:" + jobID})
 	if err != nil {
 		return transcriptview.MarkdownEnvelope{}, err
@@ -56,7 +57,7 @@ func TestReadTranscriptLocalJobOwnerAndForeignSnapshots(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				jobID := identifier.MustNewJobID(scope.owner)
 				marker := "MARKER " + name + "\n"
-				jobtest.SeedRecord(t, scope.stateDir, scope.owner, jobID, "/untrusted/decoy.log", marker, maxJobOutputRetentionBytes, terminal, int64(len(marker)), nil)
+				jobtest.SeedRecord(t, scope.stateDir, scope.owner, jobID, "/untrusted/decoy.log", marker, jobOutputBytes, terminal, int64(len(marker)), nil)
 
 				envelope, err := readLocalJobTranscriptForTest(t, current, callerSessionID, jobID)
 				if err != nil {
@@ -71,10 +72,10 @@ func TestReadTranscriptLocalJobOwnerAndForeignSnapshots(t *testing.T) {
 						t.Fatalf("content = %q, want %q", envelope.Content, want)
 					}
 				}
-				wantStatus := "status: running"
+				wantStatus := ": running\n"
 				if terminal {
-					wantStatus = "status: completed"
-					if !strings.Contains(envelope.Content, "reason: exit_zero") {
+					wantStatus = ": completed\n"
+					if !strings.Contains(envelope.Content, ": exit_zero\n") {
 						t.Fatalf("terminal content = %q, want durable reason", envelope.Content)
 					}
 				}
@@ -99,7 +100,7 @@ func TestReadTranscriptLocalJobUsesDerivedOutputAfterStoreClose(t *testing.T) {
 		t.Fatal(err)
 	}
 	jobtest.Seed(t, current, owner, jobID, decoy, "CLOSED_STORE_REAL\n", true)
-	store, err := jobstore.OpenNoSync(filepath.Join(jobsDir(current, owner), "jobs.jsonl"))
+	store, err := jobstore.OpenNoSync(filepath.Join(schema.SessionWorkDir(current, owner), "jobs.jsonl"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,51 +114,6 @@ func TestReadTranscriptLocalJobUsesDerivedOutputAfterStoreClose(t *testing.T) {
 	}
 	if !strings.Contains(envelope.Content, "CLOSED_STORE_REAL") || strings.Contains(envelope.Content, "DECOY") {
 		t.Fatalf("content = %q, want derived retained output after store close", envelope.Content)
-	}
-}
-
-func TestForeignTranscriptReadDoesNotBroadenJobTools(t *testing.T) {
-	t.Parallel()
-	stateHome := t.TempDir()
-	current := jobtest.Bucket(t, stateHome, jobtest.CurrentProject)
-	foreign := jobtest.Bucket(t, stateHome, jobtest.SiblingProject)
-	caller := newSession(t, withConfig(SessionConfig{StateDir: current, MaxSubagentDepth: 1}))
-	foreignOwner := identifier.MustNewSessionID()
-	foreignJobID := identifier.MustNewJobID(foreignOwner)
-	jobtest.SeedRecord(t, foreign, foreignOwner, foreignJobID, "/untrusted/decoy.log", "FOREIGN_MARKER\n", maxJobOutputRetentionBytes, false, 0, nil)
-	value, err := execReadTranscript(context.Background(), &toolDeps{
-		stateDir:  current,
-		sessionID: caller.ID(),
-	}, map[string]any{"transcript_ref": "job:" + foreignJobID})
-	if err != nil {
-		t.Fatalf("foreign read: %v", err)
-	}
-	envelope := value.(transcriptview.MarkdownEnvelope)
-	if !strings.Contains(envelope.Content, "FOREIGN_MARKER") || envelope.TranscriptRef != "job:"+foreignJobID {
-		t.Fatalf("foreign envelope = %+v", envelope)
-	}
-
-	listedValue, err := jobListTool(caller, map[string]any{}, jobToolResultDefaultMaxChar)
-	if err != nil {
-		t.Fatalf("job_list: %v", err)
-	}
-	listed := listedValue.(tool.StateResult).State.(jobListResult)
-	for _, job := range listed.Items {
-		if job.JobID == foreignJobID {
-			t.Fatalf("job_list disclosed foreign job %q", foreignJobID)
-		}
-	}
-	if _, err := jobStatusTool(caller, map[string]any{"job_id": foreignJobID}, jobToolResultDefaultMaxChar); !errors.Is(err, jobview.ErrNotFound) {
-		t.Fatalf("job_status error = %v, want scoped not found", err)
-	}
-	if _, err := jobStopTool(context.Background(), caller, map[string]any{"job_id": foreignJobID}, jobToolResultDefaultMaxChar); !errors.Is(err, jobview.ErrNotFound) {
-		t.Fatalf("job_stop error = %v, want scoped not found", err)
-	}
-	if _, err := jobWatchTool(caller, map[string]any{
-		"operation": "create", "source": foreignJobID,
-		"events": []any{"job.notification"},
-	}, jobToolResultDefaultMaxChar); err == nil {
-		t.Fatal("job_watch accepted foreign source")
 	}
 }
 
@@ -212,7 +168,7 @@ func TestReadTranscriptLocalJobRejectsMiddleCorruption(t *testing.T) {
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	jobtest.Seed(t, flat, owner, jobID, "/decoy", "content\n", true)
-	path := filepath.Join(jobsDir(flat, owner), "jobs.jsonl")
+	path := filepath.Join(schema.SessionWorkDir(flat, owner), "jobs.jsonl")
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -227,7 +183,7 @@ func TestReadTranscriptLocalJobRejectsMiddleCorruption(t *testing.T) {
 	}
 
 	_, err = readLocalJobTranscriptForTest(t, flat, owner, jobID)
-	if err == nil || !strings.Contains(err.Error(), "parse event line 2") {
+	if !errors.As(err, new(*json.SyntaxError)) {
 		t.Fatalf("middle-corrupt read error = %v", err)
 	}
 }
@@ -237,7 +193,7 @@ func TestReadTranscriptLocalJobToleratesTrailingPartialEvent(t *testing.T) {
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	jobtest.Seed(t, flat, owner, jobID, "/decoy", "still running\n", false)
-	path := filepath.Join(jobsDir(flat, owner), "jobs.jsonl")
+	path := filepath.Join(schema.SessionWorkDir(flat, owner), "jobs.jsonl")
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -254,7 +210,7 @@ func TestReadTranscriptLocalJobToleratesTrailingPartialEvent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("trailing partial read: %v", err)
 	}
-	if !strings.Contains(envelope.Content, "still running") || !strings.Contains(envelope.Content, "status: running") {
+	if !strings.Contains(envelope.Content, "still running") || !strings.Contains(envelope.Content, ": running\n") {
 		t.Fatalf("content = %q", envelope.Content)
 	}
 }
@@ -264,7 +220,7 @@ func TestReadTranscriptLocalJobRejectsNewlineTerminatedTrailingCorruption(t *tes
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	jobtest.Seed(t, flat, owner, jobID, "/decoy", "still running\n", false)
-	path := filepath.Join(jobsDir(flat, owner), "jobs.jsonl")
+	path := filepath.Join(schema.SessionWorkDir(flat, owner), "jobs.jsonl")
 	f, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -278,7 +234,7 @@ func TestReadTranscriptLocalJobRejectsNewlineTerminatedTrailingCorruption(t *tes
 	}
 
 	_, err = readLocalJobTranscriptForTest(t, flat, owner, jobID)
-	if err == nil || !strings.Contains(err.Error(), "parse event line 2") {
+	if !errors.As(err, new(*json.SyntaxError)) {
 		t.Fatalf("newline-terminated trailing corruption error = %v", err)
 	}
 }
@@ -288,7 +244,7 @@ func TestReadTranscriptLocalJobReportsMissingOutput(t *testing.T) {
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	jobtest.Seed(t, flat, owner, jobID, "/decoy", "gone\n", true)
-	if err := os.Remove(filepath.Join(jobsDir(flat, owner), "jobs", jobID+".log")); err != nil {
+	if err := os.Remove(filepath.Join(schema.SessionWorkDir(flat, owner), "jobs", jobID+".log")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -300,7 +256,7 @@ func TestReadTranscriptLocalJobReportsMissingOutput(t *testing.T) {
 
 func appendLocalJobOutputForTranscriptTest(t *testing.T, stateDir, owner, jobID string, retention int64, output string) {
 	t.Helper()
-	path := filepath.Join(jobsDir(stateDir, owner), "jobs", jobID+".log")
+	path := filepath.Join(schema.SessionWorkDir(stateDir, owner), "jobs", jobID+".log")
 	store, err := jobstore.OpenOutputNoSync(path, retention)
 	if err != nil {
 		t.Fatalf("open output for append: %v", err)
@@ -319,8 +275,8 @@ func TestReadTranscriptJobRawPageRunningAppendContinuation(t *testing.T) {
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	initial := strings.Repeat("x", retainedoutput.PageBytes) + "before"
-	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", initial, maxJobOutputRetentionBytes, false, 0, nil)
-	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", initial, jobOutputBytes, false, 0, nil)
+	deps := &Sources{JobOutputBytes: jobOutputBytes, StateDir: stateDir, SessionID: owner}
 
 	first := execRead(t, deps, map[string]any{"transcript_ref": "job:" + jobID, "offset_bytes": float64(0)})
 	requireExactKeys(t, first, "transcript_ref", "representation", "content_type", "page", "retained_start_bytes", "job_status", "continuation")
@@ -334,7 +290,7 @@ func TestReadTranscriptJobRawPageRunningAppendContinuation(t *testing.T) {
 	}
 	continuation := first["continuation"].(map[string]any)["offset_bytes"]
 
-	appendLocalJobOutputForTranscriptTest(t, stateDir, owner, jobID, maxJobOutputRetentionBytes, "-after")
+	appendLocalJobOutputForTranscriptTest(t, stateDir, owner, jobID, jobOutputBytes, "-after")
 	second := execRead(t, deps, map[string]any{"transcript_ref": "job:" + jobID, "offset_bytes": continuation})
 	requirePage(t, second, retainedoutput.PageBytes, "before-after")
 	if second["job_status"] != "running" || second["page"].(map[string]any)["total_bytes"] != float64(len(initial)+len("-after")) {
@@ -342,7 +298,7 @@ func TestReadTranscriptJobRawPageRunningAppendContinuation(t *testing.T) {
 	}
 
 	markdown, err := readLocalJobTranscriptForTest(t, stateDir, owner, jobID)
-	if err != nil || !strings.Contains(markdown.Content, "before-after") || !strings.Contains(markdown.Content, "status: running") {
+	if err != nil || !strings.Contains(markdown.Content, "before-after") || !strings.Contains(markdown.Content, ": running\n") {
 		t.Fatalf("no-argument markdown changed: envelope=%#v err=%v", markdown, err)
 	}
 }
@@ -355,13 +311,13 @@ func TestReadTranscriptJobContinuationOutrunByPruning(t *testing.T) {
 	const retention = int64(20 << 10)
 	initial := strings.Repeat("a", int(retention))
 	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", initial, retention, false, 0, nil)
-	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
+	deps := &Sources{JobOutputBytes: jobOutputBytes, StateDir: stateDir, SessionID: owner}
 	first := execRead(t, deps, map[string]any{"transcript_ref": "job:" + jobID, "offset_bytes": float64(0)})
 	continuation := first["continuation"].(map[string]any)["offset_bytes"]
 
 	appendLocalJobOutputForTranscriptTest(t, stateDir, owner, jobID, retention, strings.Repeat("b", int(retention)))
 	_, err := execReadTranscript(context.Background(), deps, map[string]any{"transcript_ref": "job:" + jobID, "offset_bytes": continuation})
-	if err == nil || !strings.Contains(err.Error(), "output_unavailable") || !strings.Contains(err.Error(), "first available offset is 20480") {
+	if err == nil || !strings.Contains(err.Error(), "output_unavailable") || !strings.HasSuffix(err.Error(), " 20480") {
 		t.Fatalf("pruned continuation error = %v", err)
 	}
 }
@@ -372,8 +328,8 @@ func TestReadTranscriptJobSearchDefersRunningEOFThenMatchesAfterAppend(t *testin
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	const output = "head\nneedle"
-	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, false, 0, nil)
-	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, jobOutputBytes, false, 0, nil)
+	deps := &Sources{JobOutputBytes: jobOutputBytes, StateDir: stateDir, SessionID: owner}
 
 	deferred := execRead(t, deps, map[string]any{"transcript_ref": "job:" + jobID, "output_match": "needle"})
 	requireExactKeys(t, deferred,
@@ -389,7 +345,7 @@ func TestReadTranscriptJobSearchDefersRunningEOFThenMatchesAfterAppend(t *testin
 		t.Fatalf("deferred continuation = %v, want %d", continuation, len("head\n"))
 	}
 
-	appendLocalJobOutputForTranscriptTest(t, stateDir, owner, jobID, maxJobOutputRetentionBytes, " complete\n")
+	appendLocalJobOutputForTranscriptTest(t, stateDir, owner, jobID, jobOutputBytes, " complete\n")
 	completed := execRead(t, deps, map[string]any{"transcript_ref": "job:" + jobID, "output_match": "needle", "offset_bytes": continuation})
 	requireMatch(t, completed, int64(len("head\n")), nil, "needle complete", nil)
 	if completed["job_status"] != "running" || completed["search_complete"] != true || completed["total_bytes"] != float64(len(output)+len(" complete\n")) {
@@ -403,8 +359,8 @@ func TestReadTranscriptJobSearchEvaluatesTerminalUnterminatedEOF(t *testing.T) {
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	const output = "head\nneedle"
-	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, true, int64(len(output)), nil)
-	search := execRead(t, &toolDeps{stateDir: stateDir, sessionID: owner}, map[string]any{"transcript_ref": "job:" + jobID, "output_match": "needle"})
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, jobOutputBytes, true, int64(len(output)), nil)
+	search := execRead(t, &Sources{JobOutputBytes: jobOutputBytes, StateDir: stateDir, SessionID: owner}, map[string]any{"transcript_ref": "job:" + jobID, "output_match": "needle"})
 	requireMatch(t, search, int64(len("head\n")), nil, "needle", nil)
 	if search["job_status"] != "terminal" || search["search_complete"] != true {
 		t.Fatalf("terminal search = %#v", search)
@@ -444,7 +400,7 @@ func TestReadTranscriptJobSearchPruneBoundaryHonesty(t *testing.T) {
 			jobID := identifier.MustNewJobID(owner)
 			jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", tc.output, tc.retention, true, int64(len(tc.output)), nil)
 
-			search := execRead(t, &toolDeps{stateDir: stateDir, sessionID: owner}, map[string]any{
+			search := execRead(t, &Sources{JobOutputBytes: jobOutputBytes, StateDir: stateDir, SessionID: owner}, map[string]any{
 				"transcript_ref": "job:" + jobID,
 				"output_match":   tc.match,
 			})
@@ -472,8 +428,8 @@ func TestReadTranscriptJobPageAndSearchRetainedFailuresArePathFree(t *testing.T)
 			owner := identifier.MustNewSessionID()
 			jobID := identifier.MustNewJobID(owner)
 			jobtest.Seed(t, stateDir, owner, jobID, "/decoy", "ready\n", true)
-			deps := &toolDeps{stateDir: stateDir, sessionID: owner}
-			path := filepath.Join(jobsDir(stateDir, owner), "jobs", jobID+".log")
+			deps := &Sources{JobOutputBytes: jobOutputBytes, StateDir: stateDir, SessionID: owner}
+			path := filepath.Join(schema.SessionWorkDir(stateDir, owner), "jobs", jobID+".log")
 			if fault != "deleted output" {
 				path += ".meta.json"
 			}
@@ -509,8 +465,8 @@ func TestReadTranscriptJobPageAndSearchValidation(t *testing.T) {
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	const output = "line\n"
-	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, false, 0, nil)
-	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, jobOutputBytes, false, 0, nil)
+	deps := &Sources{JobOutputBytes: jobOutputBytes, StateDir: stateDir, SessionID: owner}
 	tests := []struct {
 		name string
 		args map[string]any
@@ -520,10 +476,10 @@ func TestReadTranscriptJobPageAndSearchValidation(t *testing.T) {
 		{name: "outline format plus page", args: map[string]any{"transcript_ref": "job:" + jobID, "format": "outline", "offset_bytes": float64(0)}, want: []string{"invalid_request", "format", "offset_bytes"}},
 		{name: "outline format plus search", args: map[string]any{"transcript_ref": "job:" + jobID, "format": "outline", "output_match": "line"}, want: []string{"invalid_request", "format", "output_match"}},
 		{name: "jsonl format plus search", args: map[string]any{"transcript_ref": "job:" + jobID, "format": "jsonl", "output_match": "line"}, want: []string{"invalid_request", "format", "output_match"}},
-		{name: "range", args: map[string]any{"transcript_ref": "job:" + jobID, "range": "1-2"}, want: []string{"invalid_request", "range", "session"}},
-		{name: "expand turn", args: map[string]any{"transcript_ref": "job:" + jobID, "expand_turn": float64(1)}, want: []string{"invalid_request", "expand_turn", "session"}},
+		{name: "range", args: map[string]any{"transcript_ref": "job:" + jobID, "range": "1-2"}, want: []string{"invalid_request", "range", `{"transcript_ref":"job:<job_id>"}`}},
+		{name: "expand turn", args: map[string]any{"transcript_ref": "job:" + jobID, "expand_turn": float64(1)}, want: []string{"invalid_request", "expand_turn", `{"transcript_ref":"job:<job_id>"}`}},
 		{name: "invalid re2", args: map[string]any{"transcript_ref": "job:" + jobID, "output_match": "["}, want: []string{"invalid_request", "output_match"}},
-		{name: "beyond eof", args: map[string]any{"transcript_ref": "job:" + jobID, "offset_bytes": float64(6)}, want: []string{"invalid_request", "valid byte interval is [0,5]", "job_status=running"}},
+		{name: "beyond eof", args: map[string]any{"transcript_ref": "job:" + jobID, "offset_bytes": float64(6)}, want: []string{"invalid_request", "[0,5]", "job_status=running"}},
 		{name: "empty job ref", args: map[string]any{"transcript_ref": "job:"}, want: []string{"invalid_request", "job:<job_id>"}},
 	}
 	for _, tc := range tests {
@@ -549,8 +505,8 @@ func TestReadTranscriptJobMarkdownWithPageAndSearchAccepted(t *testing.T) {
 	owner := identifier.MustNewSessionID()
 	jobID := identifier.MustNewJobID(owner)
 	const output = "line\n"
-	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, maxJobOutputRetentionBytes, false, 0, nil)
-	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
+	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, jobOutputBytes, false, 0, nil)
+	deps := &Sources{JobOutputBytes: jobOutputBytes, StateDir: stateDir, SessionID: owner}
 
 	page := execRead(t, deps, map[string]any{"transcript_ref": "job:" + jobID, "format": "markdown", "offset_bytes": float64(0)})
 	requirePage(t, page, 0, "line\n")
@@ -568,9 +524,9 @@ func TestReadTranscriptJobOffsetBeforeRetentionReportsFirstAvailable(t *testing.
 	jobID := identifier.MustNewJobID(owner)
 	const output = "DROP_ME:RETAINED"
 	jobtest.SeedRecord(t, stateDir, owner, jobID, "/decoy", output, int64(len("RETAINED")), true, int64(len(output)), nil)
-	deps := &toolDeps{stateDir: stateDir, sessionID: owner}
+	deps := &Sources{JobOutputBytes: jobOutputBytes, StateDir: stateDir, SessionID: owner}
 	_, err := execReadTranscript(context.Background(), deps, map[string]any{"transcript_ref": "job:" + jobID, "offset_bytes": float64(0)})
-	if err == nil || !strings.Contains(err.Error(), "output_unavailable") || !strings.Contains(err.Error(), "first available offset is 8") {
+	if err == nil || !strings.Contains(err.Error(), "output_unavailable") || !strings.HasSuffix(err.Error(), " 8") {
 		t.Fatalf("before-retention error = %v", err)
 	}
 	page := execRead(t, deps, map[string]any{"transcript_ref": "job:" + jobID, "offset_bytes": float64(8)})

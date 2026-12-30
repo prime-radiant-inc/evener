@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
+	"primeradiant.com/evener/agent/internal/transcripttool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
@@ -71,7 +72,7 @@ func (s *Session) composeHubRegistry() {
 		ordinary := s.hubOrdinaryAvailable(name)
 		registered.Definition = hubtool.ReadDefinition(registered.Definition, ordinary)
 		registered.Schema = nil
-		registered.Limit = schema.ToolOutputLimit{MaxChars: transcriptToolMaxChars}
+		registered.Limit = schema.ToolOutputLimit{MaxChars: transcripttool.MaxChars}
 		registered.ReadOnly = true
 		registered.Execute = nil
 		if name == "job_status" {

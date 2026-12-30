@@ -1,4 +1,4 @@
-package agent
+package transcripttool
 
 import (
 	"context"
@@ -31,7 +31,7 @@ func TestReadMarkdownTranscript_LegacyBucketBareIDOmitsEmptyTranscriptRef(t *tes
 		UpdatedAt: time.Now().UTC(),
 	}, "legacy content")
 
-	deps := &toolDeps{stateDir: current, sessionID: "02wMz5TxvEMoJEDTDGOTil"}
+	deps := &Sources{StateDir: current, SessionID: "02wMz5TxvEMoJEDTDGOTil"}
 	result, err := execReadTranscript(context.Background(), deps, map[string]any{
 		"transcript_ref": "02wMz5Txv5aIxgf9yVdd0N",
 		"format":         "markdown",
@@ -65,7 +65,7 @@ func TestReadOutlineTranscript_LegacyBucketBareIDOmitsEmptyTranscriptRef(t *test
 		UpdatedAt: time.Now().UTC(),
 	}, "legacy content")
 
-	deps := &toolDeps{stateDir: current, sessionID: "02wMz5TxvEMoJEDTDGOTil"}
+	deps := &Sources{StateDir: current, SessionID: "02wMz5TxvEMoJEDTDGOTil"}
 	result, err := execReadTranscript(context.Background(), deps, map[string]any{
 		"transcript_ref": "02wMz5Txv5aIxgf9yVdd0N",
 		"format":         "outline",
@@ -99,7 +99,7 @@ func TestReadRawTranscript_LegacyBucketBareIDOmitsEmptyTranscriptRef(t *testing.
 		UpdatedAt: time.Now().UTC(),
 	}, "legacy content")
 
-	deps := &toolDeps{stateDir: current, sessionID: "02wMz5TxvEMoJEDTDGOTil"}
+	deps := &Sources{StateDir: current, SessionID: "02wMz5TxvEMoJEDTDGOTil"}
 	result, err := execReadTranscript(context.Background(), deps, map[string]any{
 		"transcript_ref": "02wMz5Txv5aIxgf9yVdd0N",
 		"format":         "jsonl",
@@ -201,7 +201,7 @@ func TestListSessionMetas_SymlinkedMetaJSONRejected(t *testing.T) {
 
 	// find must not return a record for the symlinked meta either.
 	transcripttest.WriteTranscript(t, bucket, sid) // transcript must exist for find to consider it
-	deps := &toolDeps{stateDir: bucket, sessionID: "02wMz5TxvAAAAAAAAAAAAAA"}
+	deps := &Sources{StateDir: bucket, SessionID: "02wMz5TxvAAAAAAAAAAAAAA"}
 	env := decodeEnvelope(t, marshalFind(t, deps, map[string]any{}))
 	// matches may be nil if the symlinked metadata was the only candidate
 	// and was rejected — that is the expected outcome.

@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/wirenames"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/transcripttool"
 	"primeradiant.com/evener/llm"
 )
 
@@ -164,7 +165,7 @@ func isCanonicalJobRef(ref string) bool {
 }
 
 func isConcreteArtifactsRef(ref string) bool {
-	return validArtifactTranscriptRef(ref) || isCanonicalJobRef(ref)
+	return transcripttool.ValidArtifactRef(ref) || isCanonicalJobRef(ref)
 }
 
 func isCallResultRef(ref string) bool {
@@ -236,9 +237,9 @@ type closeWrapReaderAt struct{ io.ReaderAt }
 func (closeWrapReaderAt) Close() error { return nil }
 
 // openArtifactsReader opens a concrete artifact:<id> or job:<job_id> ref to a bounded reader plus total size.
-func (s *Session) openArtifactsReader(deps *toolDeps, ref string) (artifactsSource, int64, error) {
-	if validArtifactTranscriptRef(ref) {
-		reader, total, err := openArtifactTranscript(deps, ref)
+func (s *Session) openArtifactsReader(deps *transcripttool.Sources, ref string) (artifactsSource, int64, error) {
+	if transcripttool.ValidArtifactRef(ref) {
+		reader, total, err := transcripttool.OpenArtifact(deps, ref)
 		if err != nil {
 			return nil, 0, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
 		}
@@ -284,18 +285,18 @@ func (r *jobRetainedReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	return n, nil
 }
 
-func (s *Session) openJobRetainedTarget(deps *toolDeps, ref string) (string, jobview.RetainedTarget, jobstore.OutputSnapshot, error) {
+func (s *Session) openJobRetainedTarget(deps *transcripttool.Sources, ref string) (string, jobview.RetainedTarget, jobstore.OutputSnapshot, error) {
 	if deps == nil {
 		return "", jobview.RetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: "job transcript unavailable: session state is not readable"}
 	}
-	jobID, err := parseJobTranscriptID(normalizeArtifactsRef(ref))
+	jobID, err := transcripttool.ParseJobID(normalizeArtifactsRef(ref))
 	if err != nil {
 		return "", jobview.RetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrValidation, Message: err.Error()}
 	}
-	if err := flushLiveJobOutput(deps, jobID); err != nil {
+	if err := deps.FlushJob(jobID); err != nil {
 		return "", jobview.RetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
 	}
-	target, err := jobview.LocateRetainedTarget(deps.stateDir, jobID)
+	target, err := jobview.LocateRetainedTarget(deps.StateDir, jobID)
 	if err != nil {
 		return "", jobview.RetainedTarget{}, jobstore.OutputSnapshot{}, &codemode.ArtifactHostError{Code: codeErrToolError, Message: err.Error()}
 	}
@@ -332,7 +333,7 @@ func resolveJobLifetimeOffset(jobID string, meta jobstore.OutputSnapshot, req co
 	return offset, nil
 }
 
-func (s *Session) openJobRetainedReader(deps *toolDeps, ref string) (io.ReaderAt, int64, error) {
+func (s *Session) openJobRetainedReader(deps *transcripttool.Sources, ref string) (io.ReaderAt, int64, error) {
 	_, target, meta, err := s.openJobRetainedTarget(deps, ref)
 	if err != nil {
 		return nil, 0, err

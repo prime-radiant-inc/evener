@@ -77,7 +77,9 @@ func TestStartSessionOffersTaskOnlyAndReturnsCanonicalLink(t *testing.T) {
 		t.Fatal("start_session unavailable")
 	}
 	props, _ := def.Parameters["properties"].(map[string]any)
-	requireExactKeys(t, props, "task")
+	if _, ok := props["task"]; !ok || len(props) != 1 {
+		t.Fatalf("start_session properties = %v", props)
+	}
 
 	call := func(id, args string) tool.ExecResult {
 		t.Helper()
