@@ -43,20 +43,26 @@ func TestWatchSendTokenResolvesAndSettlesByDurableKey(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	_, key, deliveryID := installCallerSendWatchWithCurrentFrame(t, jm, "frame-v2")
-	s := &Session{id: jm.sessionID, jobManager: jm, subagents: newSubagentManager(nil)}
-
-	resolvedJM, cfg, state, ok := s.resolveWatchSendToken(&delivery.WatchSendToken{Key: key, UpdateSeq: 2, DeliveryID: deliveryID})
-	if !ok || state.Frame != "frame-v2" || resolvedJM != jm {
-		t.Fatalf("resolved token = manager:%t state:%#v ok:%t", resolvedJM == jm, state, ok)
+	tok := &delivery.WatchSendToken{Key: key, UpdateSeq: 2, DeliveryID: deliveryID}
+	send, ok := jm.resolveWatchSendToken(tok)
+	if !ok {
+		t.Fatal("current token did not resolve")
 	}
-	if _, _, _, ok := s.resolveWatchSendToken(&delivery.WatchSendToken{Key: key, UpdateSeq: 1, DeliveryID: deliveryID}); ok {
+	if _, ok := jm.resolveWatchSendToken(&delivery.WatchSendToken{Key: key, UpdateSeq: 1, DeliveryID: deliveryID}); ok {
 		t.Fatal("stale update token resolved")
 	}
-	if err := resolvedJM.settleWatchSendDelivered(cfg, state); err != nil {
+	n := delivery.JobNotification{WatchSend: tok}
+	if render, err := send.prepare(&n); err != nil || !render || n.WatchSendFrame != "frame-v2" {
+		t.Fatalf("prepare: frame=%q render=%t err=%v", n.WatchSendFrame, render, err)
+	}
+	if err := send.settle(); err != nil {
 		t.Fatalf("settle watch send: %v", err)
 	}
+	if _, ok := jm.resolveWatchSendToken(tok); ok {
+		t.Fatal("settled token resolved again")
+	}
 	for _, event := range loadJobStoreEvents(t, jm) {
-		if event.Kind == jobstore.EventWatchSendDelivered && event.WatchSend != nil && event.WatchSend.Key == key {
+		if event.Kind == jobstore.EventWatchSendDelivered && event.WatchSend != nil && event.WatchSend.Key == key && event.WatchSend.DeliveryID == deliveryID {
 			if jm.hasPendingWatchSends() {
 				t.Fatal("settled caller frame remains pending")
 			}
@@ -64,6 +70,36 @@ func TestWatchSendTokenResolvesAndSettlesByDurableKey(t *testing.T) {
 		}
 	}
 	t.Fatal("durable watch_send_delivered event missing")
+}
+
+func TestWatchSendTokenSettlementPreservesReplacement(t *testing.T) {
+	t.Parallel()
+	jm := newTestJM(t)
+	cfg, key, id := installCallerSendWatchWithCurrentFrame(t, jm, "original")
+	tok := &delivery.WatchSendToken{Key: key, UpdateSeq: 2, DeliveryID: id}
+	send, ok := jm.resolveWatchSendToken(tok)
+	if !ok {
+		t.Fatal("current token did not resolve")
+	}
+	fireCommunicate(jm, "replacement")
+	n := delivery.JobNotification{WatchSend: tok}
+	if render, err := send.prepare(&n); err != nil || !render || n.WatchSendFrame != "original" {
+		t.Fatalf("bound frame = %q render=%t err=%v", n.WatchSendFrame, render, err)
+	}
+	if err := send.settle(); err != nil {
+		t.Fatal(err)
+	}
+	pending := jm.pendingWatchSendDeliveries()
+	if len(pending) != 1 || pending[0].state.Key != key || pending[0].state.UpdateSeq <= tok.UpdateSeq || !jm.watchSendDelivered(id) {
+		t.Fatalf("expected original delivered and replacement pending, got %+v", pending)
+	}
+	next := pending[0].state
+	if err := jm.dropWatchSend(next, cfg, "test drop"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := jm.resolveWatchSendToken(delivery.WatchSendTokenNotification("", next).WatchSend); ok {
+		t.Fatal("dropped token still resolved")
+	}
 }
 
 func TestJobManagerWakeAndHasPendingWatchSends(t *testing.T) {
@@ -91,8 +127,14 @@ func TestJobManagerWakeAndHasPendingWatchSends(t *testing.T) {
 func TestJobManagerForTokenWithAChildThatHasNoSession(t *testing.T) {
 	parent := &Session{jobManager: newOutputWatchManager(t), subagents: newSubagentManager(nil)}
 	parent.subagents.track(&subagent{id: "child-empty"})
-	if got := parent.jobManagerForToken(&delivery.WatchSendToken{ChildSessionID: "child-empty"}); got != nil {
+	_, key, id := installCallerSendWatchWithCurrentFrame(t, parent.jobManager, "parent")
+	tok := &delivery.WatchSendToken{ChildSessionID: "child-empty", Key: key, UpdateSeq: 2, DeliveryID: id}
+	if got := parent.jobManagerForToken(tok); got != nil {
 		t.Fatalf("manager for a child without a session = %p, want none", got)
+	}
+	got, retry, injected := parent.filterDeliverableJobNotifications([]delivery.JobNotification{{WatchSend: tok}})
+	if len(got)+len(retry)+len(injected) != 0 || !parent.jobManager.hasPendingWatchSends() {
+		t.Fatal("child token must be ignored without consuming the parent's matching frame")
 	}
 }
 

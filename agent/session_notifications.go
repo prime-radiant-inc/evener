@@ -14,16 +14,6 @@ import (
 	"primeradiant.com/evener/agent/schema"
 )
 
-// watchSendSettlement is the live bundle a watch frame's deliverable carries:
-// the owning job manager, the watch and its pending send, so the session can
-// note and settle the frame once its reminder is durable. Delivery stores the
-// bundle and never reads it.
-type watchSendSettlement struct {
-	jm    *jobManager
-	cfg   *watchConfig
-	state jobstore.WatchSendState
-}
-
 // deliverableJobNotification binds the delivery owner's deliverable to the
 // live watch settlement bundle.
 type deliverableJobNotification = delivery.Deliverable[watchSendSettlement]
@@ -155,9 +145,7 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 // them.
 func (s *Session) settleDeliveredJobNotifications(ctx context.Context, jobNotifs []deliverableJobNotification) {
 	for _, d := range jobNotifs {
-		if d.Watch.jm != nil {
-			d.Watch.jm.noteWatchSendTranscribed(d.Watch.state.DeliveryID)
-		}
+		d.Watch.noteTranscribed()
 	}
 	deliveredFailures := s.markJobNotificationsDelivered(jobNotifs)
 	s.requeueJobNotifications(deliveredFailures)
@@ -169,9 +157,6 @@ func (s *Session) settleDeliveredJobNotifications(ctx context.Context, jobNotifs
 	// persisted (above): the durable pending survives an appendSteeringTurnDurablyForOwner
 	// failure for re-token (at-least-once contract, spec §4.3).
 	for _, d := range jobNotifs {
-		if d.Watch.jm == nil {
-			continue
-		}
 		s.settleDeliveredWatchNotification(ctx, d)
 	}
 }
@@ -278,7 +263,7 @@ func (s *Session) endTurnForJobNotificationsAwaitingRequest(admitted bool) {
 }
 
 func (s *Session) settleDeliveredWatchNotification(ctx context.Context, d deliverableJobNotification) {
-	if err := d.Watch.jm.settleWatchSendDelivered(d.Watch.cfg, d.Watch.state); err != nil {
+	if err := d.Watch.settle(); err != nil {
 		s.emit(events.WarningData{Message: "watch send settle failed: " + err.Error()})
 	}
 }
@@ -304,7 +289,7 @@ func (s *Session) filterDeliverableJobNotifications(raw []delivery.JobNotificati
 	seenTok := make(map[jobstore.WatchSendKey]bool)
 	for _, n := range raw {
 		if n.WatchSend != nil {
-			jm, cfg, state, ok := s.resolveWatchSendToken(n.WatchSend)
+			send, ok := s.jobManagerForToken(n.WatchSend).resolveWatchSendToken(n.WatchSend)
 			if !ok {
 				continue // stale token: replaced, cleared, dropped, or settled
 			}
@@ -312,19 +297,13 @@ func (s *Session) filterDeliverableJobNotifications(raw []delivery.JobNotificati
 				continue
 			}
 			seenTok[n.WatchSend.Key] = true
-			// The model already has this frame; only its settle is owed.
-			if jm.watchSendTranscribed(state.DeliveryID) {
-				if err := jm.settleTranscribedWatchSend(cfg, state); err != nil {
-					s.emit(events.WarningData{Message: "watch send settle failed: " + err.Error()})
-				}
-				continue
+			render, err := send.prepare(&n)
+			if err != nil {
+				s.emit(events.WarningData{Message: "watch send settle failed: " + err.Error()})
 			}
-			n.WatchSendFrame = state.Frame
-			if n.BackstopFires = jm.watchSendBackstopFires(cfg, state); n.BackstopFires > 0 && n.OriginWatchID == "" {
-				n.OriginWatchID = cfg.watchID
+			if render {
+				survivors = append(survivors, deliverableJobNotification{Notification: n, Watch: send})
 			}
-			n.Provenance = provenance.Union(n.Provenance, state.Provenance)
-			survivors = append(survivors, deliverableJobNotification{Notification: n, Watch: watchSendSettlement{jm: jm, cfg: cfg, state: state}})
 			continue
 		}
 		if n.IsWatch() {

@@ -2,9 +2,9 @@ package agent
 
 import (
 	"context"
-	"sync"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 )
 
 type delegateWorkToken struct{ processID uint64 }
@@ -19,67 +19,21 @@ type delegateShellWork struct {
 
 // Each start keeps the generation that admitted it, even after its parent
 // binds the job manager to another generation.
-func (c *delegateTreeController) shellAdmission(owner delegateLease) shellAdmission {
+func (c *delegateTreeController) shellAdmission(owner delegateLease) job.ShellAdmission {
 	if c == nil || owner.delegateID == "" {
 		return nil
 	}
-	return func(jobID string) (shellReceipt, error) {
+	return func(jobID string) (*job.ShellReceipt, error) {
 		token, err := c.BeginShellWork(owner)
 		if err != nil {
 			return nil, err
 		}
-		return &delegateShellReceipt{controller: c, token: token, jobID: jobID}, nil
+		return job.NewShellReceipt(
+			func(cancel context.CancelFunc) (bool, error) { return c.CommitShellWork(token, jobID, cancel) },
+			func() { _ = c.AbortShellWork(token) },
+			func() { _, _ = c.ReportShellFinished(token, jobID) },
+		), nil
 	}
-}
-
-type delegateShellReceipt struct {
-	mu         sync.Mutex
-	controller *delegateTreeController
-	token      delegateWorkToken
-	jobID      string
-	committed  bool
-	resolved   bool
-}
-
-func (receipt *delegateShellReceipt) commit(cancel context.CancelFunc) error {
-	receipt.mu.Lock()
-	defer receipt.mu.Unlock()
-	if receipt.resolved || receipt.committed {
-		return nil
-	}
-	cancelNow, err := receipt.controller.CommitShellWork(receipt.token, receipt.jobID, cancel)
-	if err != nil {
-		return err
-	}
-	receipt.committed = true
-	if cancelNow {
-		cancel()
-	}
-	return nil
-}
-
-func (receipt *delegateShellReceipt) abort() {
-	receipt.mu.Lock()
-	defer receipt.mu.Unlock()
-	if receipt.resolved || receipt.committed {
-		return
-	}
-	_ = receipt.controller.AbortShellWork(receipt.token)
-	receipt.resolved = true
-}
-
-func (receipt *delegateShellReceipt) finish() {
-	receipt.mu.Lock()
-	defer receipt.mu.Unlock()
-	if receipt.resolved {
-		return
-	}
-	if receipt.committed {
-		_, _ = receipt.controller.ReportShellFinished(receipt.token, receipt.jobID)
-	} else {
-		_ = receipt.controller.AbortShellWork(receipt.token)
-	}
-	receipt.resolved = true
 }
 
 func (c *delegateTreeController) BeginShellWork(owner delegateLease) (delegateWorkToken, error) {

@@ -52,14 +52,6 @@ func shellStartFailure(text string) shelltool.Result {
 	}
 }
 
-type shellAdmission func(jobID string) (shellReceipt, error)
-
-type shellReceipt interface {
-	commit(context.CancelFunc) error
-	abort()
-	finish()
-}
-
 type shellOutputWriter struct {
 	jm     *jobManager
 	jobID  string
@@ -271,7 +263,7 @@ func (jm *jobManager) newDelayedShell(args shelltool.Request) (*runningJob, erro
 		return nil, err
 	}
 	parentJobID, parentDelegateID, begin := jm.currentJobParent()
-	var receipt shellReceipt
+	var receipt *job.ShellReceipt
 	if begin != nil {
 		receipt, err = begin(jobID)
 		if err != nil {
@@ -310,7 +302,7 @@ func (jm *jobManager) newDelayedShell(args shelltool.Request) (*runningJob, erro
 	if jm.closing {
 		jm.mu.Unlock()
 		if receipt != nil {
-			receipt.abort()
+			receipt.Abort()
 		}
 		_ = output.Close()
 		_ = jobstore.RemoveOutputArtifacts(outputPath)
@@ -323,7 +315,7 @@ func (jm *jobManager) newDelayedShell(args shelltool.Request) (*runningJob, erro
 	// activity evidence from its start until the last running job ends —
 	// the child may settle with this job still live.
 	if parent != nil {
-		parent.started()
+		parent.Started()
 	}
 	return run, nil
 }
@@ -407,7 +399,7 @@ func (jm *jobManager) commitDelayedShell(run *runningJob) error {
 			finished()
 		}
 		if run.delegateShell != nil {
-			run.delegateShell.abort()
+			run.delegateShell.Abort()
 		}
 		run.closeDone()
 		return err
@@ -418,7 +410,7 @@ func (jm *jobManager) commitDelayedShell(run *runningJob) error {
 	}
 	jm.mu.Unlock()
 	if run.delegateShell != nil {
-		if err := run.delegateShell.commit(run.signal); err != nil {
+		if err := run.delegateShell.Commit(run.signal); err != nil {
 			return err
 		}
 	}
@@ -438,7 +430,7 @@ func (jm *jobManager) discardDelayedShell(run *runningJob) {
 	}
 
 	if run.delegateShell != nil {
-		run.delegateShell.abort()
+		run.delegateShell.Abort()
 	}
 	_ = run.output.Close()
 	_ = jobstore.RemoveOutputArtifacts(run.rec.OutputPath)

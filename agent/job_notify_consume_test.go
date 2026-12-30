@@ -694,32 +694,52 @@ func TestMarkJobNotificationsDeliveredReportsOnlyFailedAppends(t *testing.T) {
 	}
 }
 
-// A watch notification that reached the model but whose delivery cannot be
-// recorded warns once; one that is recorded stays silent.
+// External delivery has no transcript receipt. A failed record warns once
+// and leaves the frame available for startup replay.
 func TestSettleDeliveredWatchNotificationWarnsWhenTheRecordFails(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name      string
-		appendErr error
-		warnings  int
+		name     string
+		failures int
 	}{
-		{"recorded", nil, 0},
-		{"record fails", errors.New("append failed"), 1},
+		{"recorded", 0},
+		{"record fails", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			s := newSession(t)
+			s, jm, _ := installCallerCommunicateWatch(t)
 			col := newChanCollector()
 			go col.drain(s)
-			jm := &jobManager{
-				appendEvent: func(jobstore.Event) error { return tc.appendErr },
-				now:         func() time.Time { return time.Unix(2, 0) },
+			attempts := failAppendN(jm, jobstore.EventWatchSendDelivered, tc.failures)
+			fireCommunicate(jm, "first")
+			fireCommunicate(jm, "latest")
+			s.enqueueOwnCallerWatchSendTokens()
+			calls := 0
+			s.DrainExternalNotifications(func(ExternalNotification) error {
+				if attempts.Load() != 0 {
+					t.Fatal("recorded delivery before the external callback succeeded")
+				}
+				calls++
+				return nil
+			})
+			if calls != 1 || attempts.Load() != 1 || jm.hasPendingWatchSends() != (tc.failures > 0) {
+				t.Fatalf("calls=%d records=%d pending=%t", calls, attempts.Load(), jm.hasPendingWatchSends())
 			}
-			s.settleDeliveredWatchNotification(context.Background(), deliverableJobNotification{Watch: watchSendSettlement{jm: jm}})
+			if err := s.retryRestoredPendingWatchSends(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.DrainExternalNotificationsBatch(func(batch []ExternalNotification) error {
+				if len(batch) != tc.failures {
+					t.Fatalf("replayed %d frames, want %d unrecorded", len(batch), tc.failures)
+				}
+				return nil
+			}); err != nil || jm.hasPendingWatchSends() || int(attempts.Load()) != 1+tc.failures {
+				t.Fatalf("retry: err=%v pending=%t records=%d", err, jm.hasPendingWatchSends(), attempts.Load())
+			}
 			s.Close()
 			<-col.done
-			if got := len(col.warnings()); got != tc.warnings {
-				t.Fatalf("warnings = %d, want %d: %v", got, tc.warnings, col.messages())
+			if got := len(col.warnings()); got != tc.failures {
+				t.Fatalf("warnings = %d, want %d: %v", got, tc.failures, col.messages())
 			}
 		})
 	}

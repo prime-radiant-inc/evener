@@ -32,6 +32,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
@@ -316,7 +317,7 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 		{
 			name: "job-shell-attention",
 			note: "A stable shell job a subagent started, delivered to its owner through the attention path: no steering kind.",
-			turn: notificationWireAttention(stableShellAttentionID("job_10", "gen_1"), frame(shellUnderDelegate, notificationExcerpt{})),
+			turn: notificationWireAttention(job.ShellAttentionID("job_10", "gen_1"), frame(shellUnderDelegate, notificationExcerpt{})),
 		},
 		{
 			name: "job-pair",

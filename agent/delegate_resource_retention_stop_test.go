@@ -666,7 +666,7 @@ func TestDelegateResourceStop_FinishedShellWaitOutlivesRunningMapRemoval(t *test
 	if err != nil {
 		t.Fatalf("begin stable shell receipt: %v", err)
 	}
-	if err := receipt.commit(func() {}); err != nil {
+	if err := receipt.Commit(func() {}); err != nil {
 		t.Fatalf("commit stable shell receipt: %v", err)
 	}
 
@@ -676,7 +676,7 @@ func TestDelegateResourceStop_FinishedShellWaitOutlivesRunningMapRemoval(t *test
 	// looks past the running map at all can settle here.
 	setShellReceiptPollHook(t, func(polled string) {
 		if polled == jobID {
-			receipt.finish()
+			receipt.Finish()
 		}
 	})
 
@@ -708,7 +708,7 @@ func TestDelegateResourceStop_ShellAdmissionSurvivesWatchDetachAndClose(t *testi
 	// A close can abandon the running entry as the start commits. Either
 	// ordering must settle the original reservation exactly once.
 	go jm.abandonRunningJobs()
-	if err := run.delegateShell.commit(run.signal); err != nil {
+	if err := run.delegateShell.Commit(run.signal); err != nil {
 		t.Error(err)
 	}
 	select {

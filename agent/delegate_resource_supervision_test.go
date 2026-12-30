@@ -29,6 +29,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/supervision/children"
+	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
@@ -1240,7 +1241,7 @@ func TestDelegateResourceSupervision_QuietShellAttentionCompletesNoActionWithout
 		t.Fatalf("provider requests = %d, want warm report plus one quiet shell-attention response", got)
 	}
 	stored := loadStableShellRecord(t, sub.sess.jobManager, shell.JobID)
-	attentionID := stableShellAttentionID(shell.JobID, stored.TerminalGen)
+	attentionID := job.ShellAttentionID(shell.JobID, stored.TerminalGen)
 	// A quiet shell attention row is consumed in the store when a settled
 	// request presents it, not by a resolution marker in the transcript.
 	pendingShell, err := sub.sess.pendingDelegateAttentionIDs()

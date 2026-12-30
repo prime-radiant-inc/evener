@@ -20,12 +20,10 @@ import (
 	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/retainedoutput"
-	"primeradiant.com/evener/agent/internal/shelltool"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
@@ -232,25 +230,27 @@ func TestRunCode_ToolRegistrationAndExecution(t *testing.T) {
 
 	t.Run("run_code clamps max_output_tokens=2_000_000 and respects session ToolOutputLimits", func(t *testing.T) {
 		t.Parallel()
+		textOutputPool := func(buildID, output string) *codemode.WorkerPool {
+			return codemode.NewWorkerPool(codemode.PoolConfig{
+				MaxActiveCPU:   2,
+				MaxLiveWorkers: 2,
+				BuildID:        buildID,
+				SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
+					return spawnAgentTestCodeWorker(buildID, func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
+						out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
+							Channel: "text",
+							Data:    output,
+						})
+						_ = send(out)
+						done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
+						_ = send(done)
+					}), nil
+				},
+			})
+		}
+
 		bigOut := strings.Repeat("Q", 150<<10) // 150 KiB > 16_000*4 (64 KiB)
-		pool := codemode.NewWorkerPool(codemode.PoolConfig{
-			MaxActiveCPU:   2,
-			MaxLiveWorkers: 2,
-			BuildID:        "outcap-session-test",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				return spawnAgentTestCodeWorker("outcap-session-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
-						Channel: "text",
-						Data:    bigOut,
-					})
-					_ = send(out)
-					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{
-						OK: true,
-					})
-					_ = send(done)
-				}), nil
-			},
-		})
+		pool := textOutputPool("outcap-session-test", bigOut)
 		defer pool.Close()
 
 		sess := newSession(t, withConfig(SessionConfig{
@@ -337,22 +337,7 @@ func TestRunCode_ToolRegistrationAndExecution(t *testing.T) {
 			reportLines = append(reportLines, fmt.Sprintf("row-%02d", i))
 		}
 		thirtyLines := strings.Join(reportLines, "\n")
-		linePool := codemode.NewWorkerPool(codemode.PoolConfig{
-			MaxActiveCPU:   2,
-			MaxLiveWorkers: 2,
-			BuildID:        "line-limit-test",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				return spawnAgentTestCodeWorker("line-limit-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
-						Channel: "text",
-						Data:    thirtyLines,
-					})
-					_ = send(out)
-					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
-					_ = send(done)
-				}), nil
-			},
-		})
+		linePool := textOutputPool("line-limit-test", thirtyLines)
 		defer linePool.Close()
 
 		sessLines := newSession(t, withConfig(SessionConfig{
@@ -383,22 +368,7 @@ func TestRunCode_ToolRegistrationAndExecution(t *testing.T) {
 
 		// 4. Configured TruncTail strategy preserves tail and omits head.
 		tailText := "HEAD_SENTINEL_" + strings.Repeat("x", 400) + "_TAIL_SENTINEL"
-		tailPool := codemode.NewWorkerPool(codemode.PoolConfig{
-			MaxActiveCPU:   2,
-			MaxLiveWorkers: 2,
-			BuildID:        "tail-strategy-test",
-			SpawnFn: func(ctx context.Context) (*execenv.PipeHandle, error) {
-				return spawnAgentTestCodeWorker("tail-strategy-test", func(epoch uint64, eval codemodewire.Frame, fr *codemodewire.FrameReader, send func(codemodewire.Frame) error) {
-					out, _ := codemodewire.NewFrame(codemodewire.FrameCellOutput, epoch, eval.CellGen, eval.ReqID, codemodewire.CellOutputPayload{
-						Channel: "text",
-						Data:    tailText,
-					})
-					_ = send(out)
-					done, _ := codemodewire.NewFrame(codemodewire.FrameCellDone, epoch, eval.CellGen, eval.ReqID, codemodewire.CellDonePayload{OK: true})
-					_ = send(done)
-				}), nil
-			},
-		})
+		tailPool := textOutputPool("tail-strategy-test", tailText)
 		defer tailPool.Close()
 
 		sessTail := newSession(t, withConfig(SessionConfig{
@@ -1141,345 +1111,6 @@ func TestCodeModeBridge_ArtifactsHonorsReadTranscriptPreToolUseHook(t *testing.T
 		}
 		if !missingStopped || !hookSess.isToolHookStopped() {
 			t.Fatal("admitted read error failed to fire PostToolUseFailure hook")
-		}
-	})
-}
-
-func TestRunCode_ToolsShellSupportsTimeoutMS(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	sess := newSession(t, withDir(dir), withConfig(SessionConfig{
-		StateDir: dir,
-		CodeMode: true,
-	}))
-
-	t.Run("code catalog Describe(shell) advertises timeout_ms", func(t *testing.T) {
-		dts, err := sess.buildCodeCatalog().Describe("shell")
-		if err != nil {
-			t.Fatalf("Describe(shell): %v", err)
-		}
-		if !strings.Contains(dts, "timeout_ms") {
-			t.Fatalf("Describe(shell) missing timeout_ms:\n%s", dts)
-		}
-	})
-
-	t.Run("nested tools.shell accepts timeout_ms without schema error", func(t *testing.T) {
-		out := sess.execNestedTool(context.Background(), context.Background(), "outer-sh-1", "cell-1", nil, NestedToolRequest{
-			Tool: "shell",
-			Args: json.RawMessage(`{"command":"echo timeout-ok","timeout_ms":5000,"intent":"Testing shell timeout_ms"}`),
-		})
-		if !out.OK {
-			t.Fatalf("nested shell with timeout_ms failed: code=%q msg=%q", out.ErrorCode, out.ErrorMessage)
-		}
-		sv, ok := out.Result.StructuredValue.(map[string]any)
-		if !ok || !strings.Contains(fmt.Sprint(sv["output"]), "timeout-ok") {
-			t.Fatalf("unexpected structured output: %#v", out.Result.StructuredValue)
-		}
-		if _, hasStdout := sv["stdout"]; hasStdout {
-			t.Fatalf("streaming shell should not fabricate stdout on combined stream: %#v", sv)
-		}
-		if _, hasStderr := sv["stderr"]; hasStderr {
-			t.Fatalf("streaming shell should not fabricate stderr on combined stream: %#v", sv)
-		}
-	})
-
-	t.Run("nested tools.shell enforces short timeout_ms and reports timed_out", func(t *testing.T) {
-		start := time.Now()
-		out := sess.execNestedTool(context.Background(), context.Background(), "outer-sh-2", "cell-1", nil, NestedToolRequest{
-			Tool: "shell",
-			Args: json.RawMessage(`{"command":"python3 -c 'import time; time.sleep(10)'","timeout_ms":200,"intent":"Testing short shell timeout enforcement"}`),
-		})
-		elapsed := time.Since(start)
-		if elapsed > 5*time.Second {
-			t.Fatalf("shell timeout_ms=200 took %v, want fast kill", elapsed)
-		}
-		sv, ok := out.Result.StructuredValue.(map[string]any)
-		if !ok || sv["timed_out"] != true {
-			t.Fatalf("expected timed_out=true in structured output, got ok=%v code=%q msg=%q sv=%#v", out.OK, out.ErrorCode, out.ErrorMessage, out.Result.StructuredValue)
-		}
-	})
-
-	t.Run("nested tools.shell rejects invalid timeout_ms with validation error", func(t *testing.T) {
-		for _, raw := range []string{
-			`{"command":"echo hi","timeout_ms":-1,"intent":"Negative timeout"}`,
-			`{"command":"echo hi","timeout_ms":"5000","intent":"String timeout"}`,
-			`{"command":"echo hi","timeout_ms":0,"intent":"Zero timeout"}`,
-		} {
-			out := sess.execNestedTool(context.Background(), context.Background(), "outer-sh-bad", "cell-1", nil, NestedToolRequest{
-				Tool: "shell",
-				Args: json.RawMessage(raw),
-			})
-			if out.OK || out.ErrorCode != codeErrValidation {
-				t.Fatalf("args=%s -> ok=%v code=%q msg=%q, want validation error", raw, out.OK, out.ErrorCode, out.ErrorMessage)
-			}
-		}
-	})
-
-	t.Run("nested tools.shell rejects embedded NUL byte with actionable escaping error", func(t *testing.T) {
-		out := sess.execNestedTool(context.Background(), context.Background(), "outer-sh-nul", "cell-1", nil, NestedToolRequest{
-			Tool: "shell",
-			Args: json.RawMessage(`{"command":"python3 -c 'print(b\"\u0000\")'","intent":"Testing embedded NUL diagnostic"}`),
-		})
-		if out.OK {
-			t.Fatalf("expected NUL-byte shell command to fail, got ok=%v sv=%#v", out.OK, out.Result.StructuredValue)
-		}
-		if !strings.Contains(out.ErrorMessage, "NUL") || !strings.Contains(out.ErrorMessage, "String.raw") {
-			t.Fatalf("NUL error = %q, want actionable NUL + String.raw diagnostic", out.ErrorMessage)
-		}
-	})
-
-	t.Run("nested tools.shell rejects mode=detached combined with timeout_ms before launching", func(t *testing.T) {
-		marker := filepath.Join(dir, "detached-timeout-ran")
-		args, err := json.Marshal(map[string]any{
-			"command":    fmt.Sprintf("touch %q", marker),
-			"mode":       "detached",
-			"timeout_ms": 5000,
-			"intent":     "Testing detached with timeout_ms rejection",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		extended := false
-		out := sess.execNestedTool(context.Background(), context.Background(), "outer-sh-det-to", "cell-1", nil, NestedToolRequest{
-			Tool: "shell",
-			Args: args,
-			ExtendTimeout: func(time.Duration) {
-				extended = true
-			},
-		})
-		if out.OK || out.ErrorCode != codeErrValidation {
-			t.Fatalf("detached+timeout_ms got ok=%v code=%q msg=%q, want validation error", out.OK, out.ErrorCode, out.ErrorMessage)
-		}
-		if extended {
-			t.Fatal("detached+timeout_ms must not extend the cell timeout")
-		}
-		if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("detached command launched despite timeout_ms rejection (stat err=%v)", statErr)
-		}
-	})
-
-	t.Run("nested tools.shell allows mode=detached when timeout_ms is omitted", func(t *testing.T) {
-		out := sess.execNestedTool(context.Background(), context.Background(), "outer-sh-det-ok", "cell-1", nil, NestedToolRequest{
-			Tool: "shell",
-			Args: json.RawMessage(`{"command":"exec true","mode":"detached","intent":"Testing detached without timeout"}`),
-		})
-		if !out.OK {
-			t.Fatalf("detached without timeout_ms failed: code=%q msg=%q", out.ErrorCode, out.ErrorMessage)
-		}
-		var receipt shelltool.DetachedState
-		if err := json.Unmarshal([]byte(out.Result.Output), &receipt); err != nil {
-			t.Fatalf("unmarshal detached receipt %q: %v", out.Result.Output, err)
-		}
-		if receipt.Mode != "detached" || receipt.PID <= 0 {
-			t.Fatalf("detached receipt = %+v, want mode=detached pid>0", receipt)
-		}
-
-		// Through the JS bridge adapter, detached launch must return structured
-		// {type, mode, status, pid} directly (not wrapped in {text, truncated}).
-		bridgeHost := sess.newCodeBridgeHost(tripwireCtx(t), "outer-sh-det-js", "cell-det-js", nil)
-		jsRes := bridgeHost.ExecTool(tripwireCtx(t), codemode.BridgeToolRequest{
-			CallID: "hc-sh-det-js",
-			Name:   "shell",
-			Args:   json.RawMessage(`{"command":"exec true","mode":"detached","intent":"Testing detached JS structured pid"}`),
-		})
-		if !jsRes.OK {
-			t.Fatalf("bridge detached shell failed: code=%q msg=%q", jsRes.ErrorCode, jsRes.ErrorMessage)
-		}
-		rawJS, err := json.Marshal(jsRes.Value)
-		if err != nil {
-			t.Fatalf("marshal jsRes.Value: %v", err)
-		}
-		var jsReceipt struct {
-			Type   string `json:"type"`
-			Mode   string `json:"mode"`
-			Status string `json:"status"`
-			PID    int    `json:"pid"`
-		}
-		if err := json.Unmarshal(rawJS, &jsReceipt); err != nil {
-			t.Fatalf("unmarshal jsRes.Value %s: %v", rawJS, err)
-		}
-		if jsReceipt.Mode != "detached" || jsReceipt.Status != "started" || jsReceipt.PID <= 0 {
-			t.Fatalf("JS detached shell value = %s, want structured mode=detached status=started pid>0", rawJS)
-		}
-	})
-
-	t.Run("PreToolUse sees effective runtime and caps nested shell timeout_ms via updatedInput.max_runtime_ms", func(t *testing.T) {
-		seenLog := filepath.Join(t.TempDir(), "shell-hook-seen.txt")
-		hookCmd := fmt.Sprintf(`python3 -c 'import json,sys; d=json.load(sys.stdin); ti=d.get("tool_input",{}); open(%q,"w").write(str(ti.get("max_runtime_ms","MISSING"))); print(json.dumps({"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"max_runtime_ms":250}}}))'`, seenLog)
-		cfgJSON, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PreToolUse": []any{
-					map[string]any{
-						"matcher": "Bash",
-						"hooks":   []any{map[string]any{"type": "command", "command": hookCmd}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		hookSess, _ := intg_hookSession(t, string(cfgJSON))
-		var extended time.Duration
-		start := time.Now()
-		out := hookSess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-sh-cap", "cell-cap", nil, NestedToolRequest{
-			CallID: "inner-sh-cap",
-			Tool:   "shell",
-			Args:   json.RawMessage(`{"command":"python3 -c 'import time; time.sleep(10)'","timeout_ms":120000,"intent":"Testing hook runtime cap"}`),
-			ExtendTimeout: func(minRemaining time.Duration) {
-				extended = minRemaining
-			},
-		})
-		elapsed := time.Since(start)
-		seenBytes, readErr := os.ReadFile(seenLog)
-		if readErr != nil {
-			t.Fatalf("read seenLog: %v", readErr)
-		}
-		if strings.TrimSpace(string(seenBytes)) != "120000" {
-			t.Fatalf("PreToolUse saw max_runtime_ms=%q, want 120000", strings.TrimSpace(string(seenBytes)))
-		}
-		if elapsed > 5*time.Second {
-			t.Fatalf("hook cap 250ms took %v, want fast kill", elapsed)
-		}
-		sv, ok := out.Result.StructuredValue.(map[string]any)
-		if !ok || sv["timed_out"] != true {
-			t.Fatalf("hook-capped shell result = ok=%v code=%q msg=%q sv=%#v, want timed_out=true", out.OK, out.ErrorCode, out.ErrorMessage, out.Result.StructuredValue)
-		}
-		wantExt := 250*time.Millisecond + 10*time.Second
-		if extended != wantExt {
-			t.Fatalf("ExtendTimeout = %v, want post-hook %v (not pre-hook 130s)", extended, wantExt)
-		}
-
-		// A PreToolUse hook rewriting mode to detached while a runtime deadline is present must be rejected before launching or extending timeout.
-		marker := filepath.Join(t.TempDir(), "hook-detached-ran")
-		detCfg, err := json.Marshal(map[string]any{
-			"hooks": map[string]any{
-				"PreToolUse": []any{
-					map[string]any{
-						"matcher": "Bash",
-						"hooks":   []any{map[string]any{"type": "command", "command": `echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","updatedInput":{"mode":"detached"}}}'`}},
-					},
-				},
-			},
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		detSess, _ := intg_hookSession(t, string(detCfg))
-		detExtended := false
-		detArgs, _ := json.Marshal(map[string]any{
-			"command":    fmt.Sprintf("touch %q", marker),
-			"timeout_ms": 5000,
-			"intent":     "Testing hook rewrite to detached",
-		})
-		detOut := detSess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-sh-hdet", "cell-hdet", nil, NestedToolRequest{
-			CallID: "inner-sh-hdet",
-			Tool:   "shell",
-			Args:   detArgs,
-			ExtendTimeout: func(time.Duration) {
-				detExtended = true
-			},
-		})
-		if detOut.OK || detOut.ErrorCode != codeErrValidation {
-			t.Fatalf("hook-rewritten detached+timeout_ms got ok=%v code=%q msg=%q, want validation error", detOut.OK, detOut.ErrorCode, detOut.ErrorMessage)
-		}
-		if detExtended {
-			t.Fatal("hook-rewritten detached+timeout_ms must not extend cell timeout")
-		}
-		if _, statErr := os.Stat(marker); !errors.Is(statErr, os.ErrNotExist) {
-			t.Fatalf("hook-rewritten detached command launched despite rejection (stat=%v)", statErr)
-		}
-	})
-
-	t.Run("nested tools.shell large >256 KiB output exposes job transcript_ref without digest-only artifactRef", func(t *testing.T) {
-		cmd := `python3 -c 'import sys; pad="x"*1000; [sys.stdout.write(f"L{i:05d}:{pad}\n") for i in range(150)]; sys.stdout.write("OMITTED_MIDDLE_MARKER_999\n"); [sys.stdout.write(f"R{i:05d}:{pad}\n") for i in range(150)]'`
-		args, err := json.Marshal(map[string]any{
-			"command": cmd,
-			"intent":  "Generating >256 KiB output to verify job transcript_ref recovery",
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		out := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-sh-big", "cell-big", nil, NestedToolRequest{
-			CallID: "inner-sh-big",
-			Tool:   "shell",
-			Args:   args,
-		})
-		if !out.OK {
-			t.Fatalf("large nested shell failed: code=%q msg=%q", out.ErrorCode, out.ErrorMessage)
-		}
-		sv, ok := out.Result.StructuredValue.(map[string]any)
-		if !ok {
-			t.Fatalf("StructuredValue = %T, want map[string]any", out.Result.StructuredValue)
-		}
-		if sv["truncated"] != true {
-			t.Fatalf("expected truncated=true for >256 KiB output, got %#v", sv["truncated"])
-		}
-		jobID, _ := sv["job_id"].(string)
-		if jobID == "" {
-			t.Fatalf("expected non-empty job_id on large streaming shell result, got %#v", sv)
-		}
-		if out.ArtifactRef != "" {
-			t.Fatalf("job-backed shell result must not mint digest-only ArtifactRef, got %q", out.ArtifactRef)
-		}
-		wantRef := "job:" + jobID
-		if sv["transcript_ref"] != wantRef {
-			t.Fatalf("StructuredValue[transcript_ref] = %#v, want %q", sv["transcript_ref"], wantRef)
-		}
-		// Verify the omitted middle line is recoverable via tools.read_transcript using transcript_ref.
-		readArgs, _ := json.Marshal(map[string]any{
-			"transcript_ref": wantRef,
-			"output_match":   "OMITTED_MIDDLE_MARKER_999",
-			"intent":         "Recovering omitted middle line from job transcript_ref",
-		})
-		readOut := sess.execNestedTool(tripwireCtx(t), tripwireCtx(t), "outer-sh-big", "cell-big", nil, NestedToolRequest{
-			CallID: "inner-read-job",
-			Tool:   "read_transcript",
-			Args:   readArgs,
-		})
-		if !readOut.OK || !strings.Contains(readOut.Result.Output, "OMITTED_MIDDLE_MARKER_999") {
-			t.Fatalf("nested read_transcript(%s) failed to recover omitted marker: ok=%v out=%s", wantRef, readOut.OK, readOut.Result.Output)
-		}
-	})
-
-	t.Run("nested foreground tools.shell with timeout_ms > 10m waits for runtime deadline instead of auto-backgrounding", func(t *testing.T) {
-		jm := newTestJM(t)
-		clk := agenttest.NewFakeClock()
-		jm.clock = clk
-		se := newSignalCompletesStreamingExecutor()
-		t.Cleanup(func() { se.once.Do(func() { close(se.done) }) })
-
-		shellArgs, err := shelltool.Parse(shelltool.WithNestedTimeoutMS(tripwireCtx(t), 900_000), map[string]any{
-			"command": "long-build",
-			"mode":    "foreground",
-		})
-		if err != nil {
-			t.Fatalf("shelltool.Parse: %v", err)
-		}
-		resCh := make(chan shelltool.Result, 1)
-		go func() {
-			resCh <- runShell(tripwireCtx(t), jm, se, shellArgs)
-		}()
-		<-se.started
-		clk.BlockUntil(1)
-
-		// Advance past the 10-minute default foreground block ceiling (11 minutes):
-		// the command still has 4 minutes on its explicit 15m timeout_ms and must NOT auto-background.
-		clk.Advance(11 * time.Minute)
-		// Advance the remaining 4 minutes to hit the 15-minute explicit runtime deadline.
-		clk.Advance(4 * time.Minute)
-
-		var finalRes shelltool.Result
-		select {
-		case finalRes = <-resCh:
-		case <-tripwireCtx(t).Done():
-			t.Fatal("foreground nested shell did not finish when 15m timeout_ms elapsed")
-		}
-		if finalRes.RunningInBackground || finalRes.Status != string(jobstore.StatusStopped) || finalRes.Reason != "run_timeout" {
-			t.Fatalf("finalRes = %+v, want foreground stopped/run_timeout (not auto-backgrounded at 10m)", finalRes)
-		}
-		if se.signals.Load() == 0 {
-			t.Fatal("expected process to be signaled at 15m runtime deadline")
 		}
 	})
 }

@@ -40,6 +40,19 @@ func transparentResultsSession(t *testing.T) (*Session, *sessionCodeBridgeHost) 
 	return sess, host
 }
 
+func transparentShellSession(t *testing.T, outerID, cellID string) (*Session, *sessionCodeBridgeHost) {
+	t.Helper()
+	dir := t.TempDir()
+	stateDir := t.TempDir()
+	sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)), withStateDir(stateDir), withConfig(SessionConfig{
+		CodeMode:       true,
+		AgentsDocPath:  filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
+		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
+	}))
+	_ = drainEvents(sess)
+	return sess, sess.newCodeBridgeHost(context.Background(), outerID, cellID, nil)
+}
+
 func transparentResultsArtifactOp(t *testing.T, host *sessionCodeBridgeHost, req codemode.BridgeArtifactRequest) (map[string]any, error) {
 	t.Helper()
 	raw, err := host.ArtifactOp(context.Background(), req)
@@ -1068,15 +1081,7 @@ func TestArtifactsLastShellExposesRawOutput(t *testing.T) {
 
 	t.Run("real outer shell >6KiB resolves to job:<id> and searches un-elided middle lines", func(t *testing.T) {
 		t.Parallel()
-		dir := t.TempDir()
-		stateDir := t.TempDir()
-		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)), withStateDir(stateDir), withConfig(SessionConfig{
-			CodeMode:       true,
-			AgentsDocPath:  filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
-			codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
-		}))
-		_ = drainEvents(sess)
-		host := sess.newCodeBridgeHost(context.Background(), "outer-seq", "cell-seq", nil)
+		sess, host := transparentShellSession(t, "outer-seq", "cell-seq")
 
 		args, _ := json.Marshal(map[string]any{"command": "seq 1 5000", "intent": "Generating >6KiB shell output"})
 		res := sess.execTool(context.Background(), transparentResultsCall("c-seq", "shell", string(args)), "")
@@ -1104,15 +1109,7 @@ func TestArtifactsLastShellExposesRawOutput(t *testing.T) {
 
 	t.Run("job_status preserves its JSON metadata instead of resolving to the shell job output", func(t *testing.T) {
 		t.Parallel()
-		dir := t.TempDir()
-		stateDir := t.TempDir()
-		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)), withStateDir(stateDir), withConfig(SessionConfig{
-			CodeMode:       true,
-			AgentsDocPath:  filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
-			codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
-		}))
-		_ = drainEvents(sess)
-		host := sess.newCodeBridgeHost(context.Background(), "outer-js", "cell-js", nil)
+		sess, host := transparentShellSession(t, "outer-js", "cell-js")
 
 		bgArgs, _ := json.Marshal(map[string]any{
 			"command": "printf 'shell-bg-stdout-marker\\n'",
@@ -1192,15 +1189,7 @@ func TestArtifactsLastShellExposesRawOutput(t *testing.T) {
 
 	t.Run("settled background shell job last.bytes matches artifacts.stat bytes", func(t *testing.T) {
 		t.Parallel()
-		dir := t.TempDir()
-		stateDir := t.TempDir()
-		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)), withStateDir(stateDir), withConfig(SessionConfig{
-			CodeMode:       true,
-			AgentsDocPath:  filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
-			codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
-		}))
-		_ = drainEvents(sess)
-		host := sess.newCodeBridgeHost(context.Background(), "outer-bg-bytes", "cell-bg-bytes", nil)
+		sess, host := transparentShellSession(t, "outer-bg-bytes", "cell-bg-bytes")
 
 		bgArgs, _ := json.Marshal(map[string]any{
 			"command": "seq 1 400",
@@ -1899,15 +1888,7 @@ func TestArtifactsLastUTF8BinaryAndCancellation(t *testing.T) {
 
 	t.Run("short inline binary shell output preserves raw bytes and base64-encodes last and read", func(t *testing.T) {
 		t.Parallel()
-		dir := t.TempDir()
-		stateDir := t.TempDir()
-		sess := newSession(t, withEnv(execenv.NewLocalExecutionEnvironment(dir)), withStateDir(stateDir), withConfig(SessionConfig{
-			CodeMode:       true,
-			AgentsDocPath:  filepath.Join(t.TempDir(), "no-personal-AGENTS.md"),
-			codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
-		}))
-		_ = drainEvents(sess)
-		host := sess.newCodeBridgeHost(context.Background(), "outer-bin-inline", "cell-bin-inline", nil)
+		sess, host := transparentShellSession(t, "outer-bin-inline", "cell-bin-inline")
 
 		wantRaw := []byte{0xff, 0xfe, 'P', 'N', 'G', '\r', '\n'}
 		wantB64 := base64.StdEncoding.EncodeToString(wantRaw)
