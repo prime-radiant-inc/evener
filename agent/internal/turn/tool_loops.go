@@ -68,14 +68,14 @@ func (l *ToolLoops) Observe(calls []llm.ToolCallData, results []tool.ExecResult,
 
 // repeats checks for whole periods of one, two or three calls. The outcome
 // of each call affects the intervention, not whether the pattern repeats.
-func (recent ToolLoops) repeats() bool {
+func (l ToolLoops) repeats() bool {
 	for patLen := 1; patLen <= 3; patLen++ {
-		if len(recent)%patLen != 0 {
+		if len(l)%patLen != 0 {
 			continue
 		}
 		allMatch := true
-		for i := patLen; i < len(recent); i++ {
-			if recent[i].signature != recent[i%patLen].signature {
+		for i := patLen; i < len(l); i++ {
+			if l[i].signature != l[i%patLen].signature {
 				allMatch = false
 				break
 			}
@@ -89,10 +89,10 @@ func (recent ToolLoops) repeats() bool {
 
 // toolNames returns distinct names in first-seen order. Only the final colon
 // separates the tool name from the argument hash.
-func (recent ToolLoops) toolNames() []string {
-	seen := make(map[string]bool, len(recent))
-	names := make([]string, 0, len(recent))
-	for _, call := range recent {
+func (l ToolLoops) toolNames() []string {
+	seen := make(map[string]bool, len(l))
+	names := make([]string, 0, len(l))
+	for _, call := range l {
 		name, _, _ := strings.CutLast(call.signature, ":")
 		if !seen[name] {
 			seen[name] = true
