@@ -7,11 +7,8 @@ import (
 	"time"
 )
 
-// Decoders for model-supplied tool arguments, shared by every tool handler.
-// This file imports only the standard library and holds no state.
-// The optional*Arg helpers are strict: a present value of the wrong shape is
-// rejected as invalid_request. StringArg, OptionalIntArg, BoolArg and IntArg
-// are lenient: a value of the wrong shape reads as absent.
+// Decoders that return an error reject values of the wrong type. The others
+// treat them as absent. Each tool chooses which behavior its arguments need.
 
 // StringArg returns args[key] as a string, or "" when absent or not a string.
 func StringArg(args map[string]any, key string) string {
@@ -21,7 +18,8 @@ func StringArg(args map[string]any, key string) string {
 	return ""
 }
 
-// OptionalIntArg extracts an optional integer pointer from tool arguments.
+// OptionalIntArg truncates a decoded JSON number. Unlike IntArg it ignores
+// native ints, and unlike OptionalWholeIntArg it accepts negative fractions.
 func OptionalIntArg(args map[string]any, key string) *int {
 	v, ok := args[key]
 	if !ok {
