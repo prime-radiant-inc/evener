@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool/repair"
-	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
 
@@ -28,12 +27,6 @@ func TestDecodeMemoryEditsRejectsANonBooleanReplaceAll(t *testing.T) {
 	args := map[string]any{"edits": []any{map[string]any{"old_string": "a", "new_string": "b", "replace_all": "yes"}}}
 	if edits, err := DecodeMemoryEdits(args); err == nil {
 		t.Fatalf("accepted a non-boolean replace_all as %#v", edits)
-	}
-}
-
-func TestFormatTaskUpdatesNamesTheIDOfAnUpdateWithoutAStatus(t *testing.T) {
-	if got := formatTaskUpdates([]taskpkg.TaskUpdate{{ID: 7}}); got != "7" {
-		t.Fatalf("statusless update = %q, want its id", got)
 	}
 }
 

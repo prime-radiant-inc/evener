@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/singlecall"
@@ -1208,11 +1209,11 @@ func readArtifactLineWindow(ctx context.Context, r io.Reader, startLine, count i
 				trimmed = runetrim.Cut(trimmed, maxArtifactLineBytes)
 				clipped = true
 			}
-			lineDelta := jsonEncodedBytes(trimmed) + 1
+			lineDelta := filetool.JSONEncodedBytes(trimmed) + 1
 			if len(lines) == 0 && usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
 				for len(trimmed) > 0 && usedBytes+lineDelta > maxArtifactLinesEncodedBytes {
 					trimmed = runetrim.Cut(trimmed, len(trimmed)/2)
-					lineDelta = jsonEncodedBytes(trimmed) + 1
+					lineDelta = filetool.JSONEncodedBytes(trimmed) + 1
 				}
 				clipped = true
 				budgetFull = true

@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/artifactstore"
+	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -278,6 +279,22 @@ func (s *Session) fileReadGuard(env execenv.ExecutionEnvironment) readGuard {
 	}
 }
 
+// fileToolTracker is the session's read-before-write guard for file
+// operations over env, as the file tools' tracker.
+func (s *Session) fileToolTracker(env execenv.ExecutionEnvironment) filetool.Tracker {
+	return fileToolTrackerFrom(s.fileReadGuard(env))
+}
+
+// fileToolTrackerFrom adapts a read guard to the file tools' tracker.
+func fileToolTrackerFrom(g readGuard) filetool.Tracker {
+	return filetool.Tracker{
+		TrackRead:              g.trackRead,
+		TrackChange:            g.trackChange,
+		PatchFileState:         g.patchFileState,
+		ReadBeforeWriteWarning: g.readBeforeWriteWarning,
+	}
+}
+
 // taskGuard is a thin facade over Session-owned task state. It uses the same
 // s.mu as the rest of the session — it does NOT introduce a second mutex.
 type taskGuard struct {
@@ -516,6 +533,21 @@ func registerMinimalWorktreeTools(reg *tool.Registry, s *Session) error {
 	return registerCommunicateTool(reg, deps)
 }
 
+// registerListingTools registers list_dir, grep, glob and apply_patch at the
+// session's registration point, binding them to the session's read guard and
+// the provider-visible list_dir name.
+func registerListingTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
+	return filetool.RegisterListing(reg, deps.register, filetool.Listing{
+		Tracker: deps.fileToolTracker(),
+		ProviderVisibleToolName: func() string {
+			if s == nil {
+				return ""
+			}
+			return s.providerVisibleToolName("list_dir")
+		},
+	})
+}
+
 func registerCoreTools(reg *tool.Registry, s *Session) error {
 	deps := newToolDeps(s)
 	if err := registerFileTools(reg, deps); err != nil {
@@ -530,6 +562,9 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 		return err
 	}
 	if err := registerShellTools(reg, s, deps); err != nil {
+		return err
+	}
+	if err := registerListingTools(reg, s, deps); err != nil {
 		return err
 	}
 	if err := registerJobTools(reg, s, deps); err != nil {

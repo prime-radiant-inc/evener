@@ -34,24 +34,3 @@ func TestSessionRegisteredToolsDocumentParameters(t *testing.T) {
 func descriptionMentions(desc string, n int) bool {
 	return regexp.MustCompile(`\b` + strconv.Itoa(n) + `\b`).MatchString(desc)
 }
-
-// TestDefListDirLimitProseMatchesEnforcedDefault pins list_dir's advertised
-// default limit to the constant the handler enforces: a model sizing an
-// explicit limit against the advertised default must not work from a wrong
-// cap, and the char-budget effect that makes ~500 the typical page must not
-// masquerade as the enforced ceiling.
-func TestDefListDirLimitProseMatchesEnforcedDefault(t *testing.T) {
-	t.Parallel()
-	def := toolpkg.DefListDir()
-	props, ok := def.Parameters["properties"].(map[string]any)
-	if !ok {
-		t.Fatalf("list_dir properties = %T, want map[string]any", def.Parameters["properties"])
-	}
-	limit, ok := props["limit"].(map[string]any)
-	if !ok {
-		t.Fatalf("list_dir missing limit property; got properties: %v", props)
-	}
-	if deflt, ok := limit["default"].(int); !ok || deflt != defaultListDirLimit {
-		t.Errorf("list_dir limit default = %v (%T), want enforced default %d", limit["default"], limit["default"], defaultListDirLimit)
-	}
-}

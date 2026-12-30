@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/sysmsg"
+	"primeradiant.com/evener/agent/internal/tasktool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
@@ -194,7 +195,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 	// task_list mutation that initializes the store concurrently.
 	store := s.getOrCreateTaskStore()
 	if current, ok := store.CurrentInProgress(); ok {
-		effortOverride = normalizeTaskEffort(strings.TrimSpace(current.ReasoningEffort))
+		effortOverride = tasktool.NormalizeEffort(strings.TrimSpace(current.ReasoningEffort))
 	}
 	s.mu.Lock()
 	profile = s.profile

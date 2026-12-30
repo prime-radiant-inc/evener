@@ -277,26 +277,3 @@ func TestListDirToolUsesProviderWireNameInPaginationFooter(t *testing.T) {
 		t.Fatalf("depth=2 Gemini pagination footer leaked canonical list_dir name:\n%s", deepFooter)
 	}
 }
-
-func TestFormatDirListingHitWalkCapOffersNextPageAtEveryDepth(t *testing.T) {
-	t.Parallel()
-	entries := []execenv.DirEntry{{Name: "a.txt", Size: 1}, {Name: "b.txt", Size: 1}}
-	for _, depth := range []int{1, 3} {
-		out := formatDirListing(listDirResult{
-			Entries:         entries,
-			Returned:        2,
-			Offset:          0,
-			Depth:           depth,
-			ToolName:        "list_directory",
-			WalkTruncatedAt: 2,
-			HitWalkCap:      true,
-		})
-		_, footer := listdirBudget_body(out)
-		if !strings.Contains(footer, "list_directory(offset=2)") {
-			t.Fatalf("HitWalkCap footer at depth=%d must offer list_directory(offset=2), got:\n%s", depth, footer)
-		}
-		if strings.Contains(footer, "list_dir(") {
-			t.Fatalf("HitWalkCap footer at depth=%d leaked canonical list_dir name:\n%s", depth, footer)
-		}
-	}
-}

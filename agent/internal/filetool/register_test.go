@@ -1,4 +1,4 @@
-package agent
+package filetool
 
 import (
 	"context"
@@ -47,23 +47,22 @@ func (e *w3sub_readFileEnv) ExecCommand(context.Context, string, int, string, ma
 	return execenv.ExecResult{}, errors.New("not implemented")
 }
 
-func w3sub_readFileResult(t *testing.T, env execenv.ExecutionEnvironment, path string) tool.ExecResult {
+func readFileResult(t *testing.T, env execenv.ExecutionEnvironment, path string) tool.ExecResult {
 	t.Helper()
-	deps := &toolDeps{readGuard: readGuard{trackRead: func(string) {}}}
 	reg := tool.NewRegistry()
-	if err := registerFileTools(reg, deps); err != nil {
-		t.Fatalf("registerFileTools: %v", err)
+	if err := RegisterCore(reg, (*tool.Registry).Register, Core{Tracker: Tracker{TrackRead: func(string) {}}}); err != nil {
+		t.Fatalf("RegisterCore: %v", err)
 	}
 	args, _ := json.Marshal(map[string]any{"file_path": path, "vision_prompt": "inspect"})
 	return reg.ExecuteCall(context.Background(), env, llm.ToolCallData{ID: "c1", Name: "read_file", Arguments: args})
 }
 
 // read_file routes an [image: ...] ReadFile payload through the vision
-// side-channel (session_tools_file.go image arm).
+// side-channel (filetool.go image arm).
 func TestW3Sub_RegisterFileTools_ImageResult(t *testing.T) {
 	t.Parallel()
 	payload := "[image: pic.png]\n" + base64.StdEncoding.EncodeToString(validPNGFixture(t))
-	res := w3sub_readFileResult(t, &w3sub_readFileEnv{output: payload}, "pic.png")
+	res := readFileResult(t, &w3sub_readFileEnv{output: payload}, "pic.png")
 	if res.IsError {
 		t.Fatalf("unexpected error: %q", res.Output)
 	}
@@ -76,13 +75,13 @@ func TestW3Sub_RegisterFileTools_ImageResult(t *testing.T) {
 }
 
 // read_file routes a [document: ...] ReadFile payload (PDFs) through the same
-// side-channel (session_tools_file.go document arm).
+// side-channel (filetool.go document arm).
 func TestW3Sub_RegisterFileTools_DocumentResult(t *testing.T) {
 	t.Parallel()
 	// read_file validates document payloads as PDFs before dispatch, so the
 	// fixture must be a real one-page PDF rather than arbitrary bytes.
 	payload := "[document: doc.pdf]\n" + base64.StdEncoding.EncodeToString(validPDFFixture(t))
-	res := w3sub_readFileResult(t, &w3sub_readFileEnv{output: payload}, "doc.pdf")
+	res := readFileResult(t, &w3sub_readFileEnv{output: payload}, "doc.pdf")
 	if res.IsError {
 		t.Fatalf("unexpected error: %q", res.Output)
 	}

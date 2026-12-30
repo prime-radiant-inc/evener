@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/codemodewire"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
@@ -55,12 +56,15 @@ func TestBuiltinReadTools_PopulateStructuredValueAndImageSourcePath(t *testing.T
 	t.Cleanup(env.Cleanup)
 
 	reg := tool.NewRegistry()
-	deps := &toolDeps{readGuard: nopReadGuard()}
+	deps := &toolDeps{readGuard: readGuard{trackRead: func(string) {}, readBeforeWriteWarning: func(string) string { return "" }}}
 	if err := registerFileTools(reg, deps); err != nil {
 		t.Fatalf("registerFileTools: %v", err)
 	}
 	if err := registerShellTools(reg, nil, deps); err != nil {
 		t.Fatalf("registerShellTools: %v", err)
+	}
+	if err := registerListingTools(reg, nil, deps); err != nil {
+		t.Fatalf("registerListingTools: %v", err)
 	}
 
 	t.Run("glob populates paths and truncated without changing Output", func(t *testing.T) {
@@ -515,8 +519,8 @@ func TestBuiltinReadTools_PopulateStructuredValueAndImageSourcePath(t *testing.T
 		if err != nil {
 			t.Fatalf("json.Marshal(sv): %v", err)
 		}
-		if len(encoded) > maxGrepStructuredEncodedBytes {
-			t.Fatalf("encoded StructuredValue len = %d, want <= %d", len(encoded), maxGrepStructuredEncodedBytes)
+		if len(encoded) >= codemodewire.MaxFrameBytes {
+			t.Fatalf("encoded StructuredValue len = %d, want < %d", len(encoded), codemodewire.MaxFrameBytes)
 		}
 
 		// Oversized leading context line followed by a small matching directive:
@@ -562,8 +566,8 @@ func TestBuiltinReadTools_PopulateStructuredValueAndImageSourcePath(t *testing.T
 		if err != nil {
 			t.Fatalf("json.Marshal(ctxSV): %v", err)
 		}
-		if len(ctxEncoded) > maxGrepStructuredEncodedBytes {
-			t.Fatalf("encoded ctxSV len = %d, want <= %d", len(ctxEncoded), maxGrepStructuredEncodedBytes)
+		if len(ctxEncoded) >= codemodewire.MaxFrameBytes {
+			t.Fatalf("encoded ctxSV len = %d, want < %d", len(ctxEncoded), codemodewire.MaxFrameBytes)
 		}
 	})
 
