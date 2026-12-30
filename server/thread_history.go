@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -441,7 +440,7 @@ func (h *threadHistory) RecordedLength() (int64, error) {
 	if paired || recorded > 0 {
 		return recorded, nil
 	}
-	info, err := os.Stat(h.path)
+	info, err := transcript.StatHistory(h.path)
 	if err != nil {
 		return 0, fmt.Errorf("stat transcript: %w", err)
 	}
@@ -856,7 +855,7 @@ func (h *threadHistory) captureBoundary() (int64, error) {
 		return 0, err
 	}
 	if !found {
-		info, err := os.Stat(h.path)
+		info, err := transcript.StatHistory(h.path)
 		if err != nil {
 			return 0, fmt.Errorf("stat transcript: %w", err)
 		}
@@ -939,7 +938,7 @@ func readRecordedEntries(path string, from overlayGap, end int64) (records []tra
 	if end <= from.offset {
 		return nil, from.ordinal, nil
 	}
-	f, err := os.Open(path)
+	f, err := transcript.OpenHistory(path)
 	if err != nil {
 		return nil, from.ordinal, fmt.Errorf("open transcript: %w", err)
 	}

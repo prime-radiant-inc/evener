@@ -1,6 +1,7 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"primeradiant.com/evener/cmd/evener-hub/internal/hubcore"
 	"primeradiant.com/evener/internal/appserver"
 	"primeradiant.com/evener/internal/transcriptindex"
+	"primeradiant.com/evener/llm"
 )
 
 const editedForkMessage = "second task, but smaller"
@@ -180,74 +182,242 @@ func TestThreadForkAskedAgainAnswersWithTheSameFork(t *testing.T) {
 	}
 }
 
-// TestThreadForkFindsTheForkAHubThatDiedLeft stops the hub at two moments: when
-// every file of the child is written and nothing else is, and when only part of
-// its transcript is.
+// interruptedFork restores the journal as it stood just before the real writer
+// ran. Cut the resulting transcript at the desired write boundary, keeping its
+// original header, timestamps, inherited authorship and delivery IDs.
+func (m forkMachine) interruptedFork(t *testing.T, form forkForm, published bool) (string, []byte) {
+	t.Helper()
+	var journal []byte
+	var capture sync.Once
+	interceptForks(t, func(write func() (string, string, error)) (string, string, error) {
+		capture.Do(func() {
+			var err error
+			if journal, err = os.ReadFile(m.journalPath()); err != nil {
+				t.Errorf("no durable record before the child's files: %v", err)
+			}
+		})
+		return write()
+	})
+	id := fork(t, m.start(t), form.params).Thread.ID
+	capture.Do(func() { t.Fatal("writer not reached") })
+	if err := os.WriteFile(m.journalPath(), journal, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !published {
+		if err := os.Remove(schema.SessionMetaPath(m.stateDir, id)); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(schema.SessionsDir(m.stateDir), id+schema.SessionMetaLockSuffix)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	body, err := os.ReadFile(schema.SessionTranscriptPath(m.stateDir, id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, body
+}
+
 func TestThreadForkFindsTheForkAHubThatDiedLeft(t *testing.T) {
 	for _, form := range forkForms("") {
-		for _, whole := range []bool{true, false} {
-			name := form.name + "/half-written child"
-			if whole {
-				name = form.name + "/whole child"
-			}
-			t.Run(name, func(t *testing.T) {
+		for _, cut := range []string{"header", "one entry", "torn inherited entry", "all entries", "whole child"} {
+			t.Run(form.name+"/"+cut, func(t *testing.T) {
 				m := newForkMachine(t)
 				form.params.Ref = m.ref()
 				form.params.ClientMutationID = "fork-crash"
-				var journal []byte
-				var writtenID string
-				died := false
-				interceptForks(t, func(write func() (string, string, error)) (string, string, error) {
-					if died {
-						return write()
-					}
-					died = true
-					var err error
-					if journal, err = os.ReadFile(m.journalPath()); err != nil {
-						t.Errorf("no durable record before the child's files: %v", err)
-					}
-					id, input, err := write()
-					writtenID = id
-					if err != nil || whole {
-						return id, input, err
-					}
-					truncateToHalfWrittenFork(t, m, id)
-					return "", "", errors.New("hub died")
-				})
-				_, _ = appwiretest.ThreadFork(t.Context(), m.start(t), form.params)
-				// The hub that died never got past this record.
-				if err := os.WriteFile(m.journalPath(), journal, 0o600); err != nil {
-					t.Fatal(err)
+				id, body := m.interruptedFork(t, form, cut == "whole child")
+				path := schema.SessionTranscriptPath(m.stateDir, id)
+				created := readForkTranscriptHeader(t, path).CreatedAt
+				lines := bytes.SplitAfter(body, []byte{'\n'})
+				end := len(body)
+				switch cut {
+				case "header":
+					end = len(lines[0])
+				case "one entry":
+					end = len(lines[0]) + len(lines[1])
+				case "torn inherited entry":
+					end = len(lines[0]) + len(lines[1]) + len(lines[2])/2
 				}
-				if !whole {
-					truncateToHalfWrittenFork(t, m, writtenID)
+				want := body
+				if end < len(body) {
+					if err := os.Truncate(path, int64(end)); err != nil {
+						t.Fatal(err)
+					}
+					if form.params.EditedInput != "" {
+						// A missing final delivery gets a fresh timestamp and ID.
+						want = body[:len(body)-len(lines[3])]
+					}
 				}
-
-				resp := fork(t, m.start(t), form.params)
-				if whole && resp.Thread.ID != writtenID {
-					t.Fatalf("answer = %q, want the fork %q the dead hub finished", resp.Thread.ID, writtenID)
+				for attempt := range 2 {
+					resp := fork(t, m.start(t), form.params)
+					if resp.Thread.ID != id {
+						t.Fatalf("answer = %q, want the original fork %q", resp.Thread.ID, id)
+					}
+					m.requireOnlyChild(t, form, resp)
+					meta, err := schema.LoadSessionMeta(m.stateDir, id)
+					if err != nil || !meta.CreatedAt.Equal(created) || meta.TurnCount != 1 || meta.AcceptedInputTurns != form.entries-1 || meta.Revision != 1 {
+						t.Fatalf("recovered meta: created=%v turns=%d inputs=%d revision=%d: %v", meta.CreatedAt, meta.TurnCount, meta.AcceptedInputTurns, meta.Revision, err)
+					}
+					got, err := os.ReadFile(path)
+					newDelivery := attempt == 0 && end < len(body) && form.params.EditedInput != ""
+					if err != nil || !bytes.HasPrefix(got, want) || !newDelivery && len(got) != len(want) {
+						t.Fatalf("changed recorded bytes after restart at %d/%d: %v", end, len(body), err)
+					}
+					want = got
 				}
-				m.requireOnlyChild(t, form, resp)
 			})
 		}
 	}
 }
 
-// truncateToHalfWrittenFork leaves the child as a crash part way through its
-// transcript does: a header and at most one entry, and no meta.
-func truncateToHalfWrittenFork(t *testing.T, m forkMachine, childID string) {
-	t.Helper()
-	if err := os.Remove(schema.SessionMetaPath(m.stateDir, childID)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		t.Fatal(err)
+func TestThreadForkRetainsKeyAfterUnpublishedWrite(t *testing.T) {
+	m := newForkMachine(t)
+	form := forkForms(m.ref())[2]
+	form.params.ClientMutationID = "uncertain-fork"
+	var first sync.Once
+	var original string
+	interceptForks(t, func(write func() (string, string, error)) (string, string, error) {
+		id, input, err := write()
+		first.Do(func() {
+			original = id
+			if err != nil || os.Remove(schema.SessionMetaPath(m.stateDir, id)) != nil {
+				t.Errorf("could not interrupt child %s: %v", id, err)
+			}
+			err = os.ErrClosed
+		})
+		return id, input, err
+	})
+	_, err := appwiretest.ThreadFork(t.Context(), m.start(t), form.params)
+	if _, data := wireErrorData(t, err); data.MutationOutcome != appwire.MutationOutcomeUnknown {
+		t.Errorf("lost the creation record: %s", data.MutationOutcome)
 	}
-	path := schema.SessionTranscriptPath(m.stateDir, childID)
-	_ = os.Remove(path)
-	writer, err := transcript.NewWriter(path, transcript.Header{SessionID: childID, ParentSessionID: m.parentID, CreatedAt: time.Now().UTC()})
-	if err != nil {
-		t.Fatal(err)
+	got := fork(t, m.start(t), form.params)
+	if got.Thread.ID != original {
+		t.Fatalf("retried as %q instead of %q", got.Thread.ID, original)
 	}
-	if err := writer.Close(); err != nil {
-		t.Fatal(err)
+	m.requireOnlyChild(t, form, got)
+}
+
+func TestThreadForkRefusesConflictingPublication(t *testing.T) {
+	for _, conflict := range []string{"unrelated root", "delegate", "different branch"} {
+		t.Run(conflict, func(t *testing.T) {
+			m := newForkMachine(t)
+			form := forkForms(m.ref())[2]
+			form.params.ClientMutationID = "fork-conflict"
+			id, _ := m.interruptedFork(t, form, false)
+			meta := schema.SessionMeta{ID: id}
+			switch conflict {
+			case "delegate":
+				meta.ParentSessionID, meta.DivergenceTurn, meta.IsSubagent = m.parentID, 3, true
+			case "different branch":
+				meta.ParentSessionID, meta.DivergenceTurn = m.parentID, 1
+			}
+			if err := schema.SaveSessionMeta(m.stateDir, meta); err != nil {
+				t.Fatal(err)
+			}
+			journal, err := os.ReadFile(m.journalPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := appwiretest.ThreadFork(t.Context(), m.start(t), form.params)
+			if err == nil {
+				t.Errorf("accepted another publication as %s", resp.Thread.ID)
+			} else if _, data := wireErrorData(t, err); data.MutationOutcome != appwire.MutationOutcomeUnknown || data.ClientMutationID != form.params.ClientMutationID {
+				t.Errorf("lost uncertain fork: %+v", data)
+			}
+			if got, err := os.ReadFile(m.journalPath()); err != nil || !bytes.Equal(got, journal) {
+				t.Fatalf("changed pending creation record: %v", err)
+			}
+		})
+	}
+}
+
+func TestThreadForkRetryProtectsAnotherOwner(t *testing.T) {
+	for _, owner := range []string{"other child", "other parent", "other prompt", "other inherited input", "other edit", "joined writer", "active writer", "metadata writer"} {
+		t.Run(owner, func(t *testing.T) {
+			m := newForkMachine(t)
+			form := forkForms(m.ref())[2]
+			form.params.ClientMutationID = "fork-owner"
+			id, body := m.interruptedFork(t, form, false)
+			path := schema.SessionTranscriptPath(m.stateDir, id)
+			var release func()
+			switch owner {
+			case "metadata writer":
+				body = body[:bytes.IndexByte(body, '\n')+1]
+				unlock, err := schema.LockFile(filepath.Join(schema.SessionsDir(m.stateDir), id+schema.SessionMetaLockSuffix))
+				if err != nil {
+					t.Fatal(err)
+				}
+				release = sync.OnceFunc(unlock)
+				defer release()
+			case "other child", "other parent", "other prompt":
+				h := readForkTranscriptHeader(t, path)
+				switch owner {
+				case "other child":
+					h.SessionID = m.parentID
+				case "other parent":
+					h.ParentSessionID = id
+				case "other prompt":
+					h.SystemPrompt = "another owner's prompt"
+				}
+				var err error
+				body, err = json.Marshal(h)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body = append(body, '\n')
+			case "other inherited input":
+				body = bytes.Replace(body, []byte("first task"), []byte("other task"), 1)
+			case "other edit":
+				body = bytes.Replace(body, []byte(form.params.EditedInput), []byte("other edit"), 1)
+			}
+			if err := os.WriteFile(path, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if owner == "active writer" || owner == "joined writer" {
+				w, _, err := transcript.OpenWriterForSession(path, id)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer w.Close()
+				if owner == "active writer" {
+					release = func() {
+						if err := w.Close(); err != nil {
+							t.Fatal(err)
+						}
+					}
+				} else {
+					if _, err := w.Record(schema.NewTurn(schema.TurnUserInput, llm.User("after the fork")), transcript.RecordOptions{Door: transcript.DoorSynced}); err != nil {
+						t.Fatal(err)
+					}
+					if err := w.Close(); err != nil {
+						t.Fatal(err)
+					}
+					if body, err = os.ReadFile(path); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			for range 2 {
+				resp, err := appwiretest.ThreadFork(t.Context(), m.start(t), form.params)
+				if err == nil {
+					t.Errorf("adopted or duplicated an owned child as %q", resp.Thread.ID)
+				} else if _, data := wireErrorData(t, err); data.MutationOutcome != appwire.MutationOutcomeUnknown || data.ClientMutationID != form.params.ClientMutationID {
+					t.Errorf("retry lost the key or claimed no child: %+v", data)
+				}
+				if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, body) || len(m.children(t)) != 0 {
+					t.Fatalf("owner's transcript or publication changed: %v, children %v", err, m.children(t))
+				}
+			}
+			if release != nil {
+				release()
+				if got := fork(t, m.start(t), form.params); got.Thread.ID != id {
+					t.Fatalf("after release got %q, want %q", got.Thread.ID, id)
+				} else {
+					m.requireOnlyChild(t, form, got)
+				}
+			}
+		})
 	}
 }
 

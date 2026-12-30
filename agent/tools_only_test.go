@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -696,19 +697,23 @@ func TestToolsOnlyAskUserRootOnlyAndPendingSnapshot(t *testing.T) {
 		{Format: schema.TurnFormatIdentity, TurnID: "turn-acp-1", Kind: schema.TurnAssistant, Message: llm.Assistant("Waiting for your choice.")},
 		{Format: schema.TurnFormatIdentity, TurnID: "turn-acp-1", Kind: schema.TurnCompletion, Completion: &schema.TurnCompletionInfo{Status: schema.TurnCompleted}},
 	}
-	restored, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
-		ToolsOnly:       true,
-		ToolsOnlyResume: true,
-		StateDir:        stateDir,
-		testOnly:        testConfig{skipGitSnapshot: true},
-	})
-	if err != nil {
-		t.Fatalf("NewSession(restored): %v", err)
-	}
-	defer restored.Close()
-	restored.RestoreExternalPendingAskFromTranscript(writeTranscript(askTurnWithTrailingText))
-	if q, st := restored.PendingAskSnapshot(); q == nil || q.CallID != "acp-call-1" || q.TurnID != "turn-acp-1" || len(st.Calls) != 1 {
-		t.Fatalf("restored pending ask with trailing text = q:%+v st:%+v, want acp-call-1/turn-acp-1", q, st)
+	archived, _ := transcripttest.SeedIdle(t, t.TempDir(), root.ID(), askTurnWithTrailingText...)
+	for _, path := range []string{writeTranscript(askTurnWithTrailingText), archived} {
+		restored, err := NewSession(nil, prof, execenv.NewLocalExecutionEnvironment(workDir), SessionConfig{
+			ToolsOnly:       true,
+			ToolsOnlyResume: true,
+			StateDir:        stateDir,
+			testOnly:        testConfig{skipGitSnapshot: true},
+		})
+		if err != nil {
+			t.Fatalf("NewSession(restored): %v", err)
+		}
+		restored.RestoreExternalPendingAskFromTranscript(path)
+		q, st := restored.PendingAskSnapshot()
+		restored.Close()
+		if q == nil || q.CallID != "acp-call-1" || q.TurnID != "turn-acp-1" || len(st.Calls) != 1 {
+			t.Fatalf("restored pending ask from %s = q:%+v st:%+v, want acp-call-1/turn-acp-1", path, q, st)
+		}
 	}
 
 	// Interrupted turn (Stop) must not restore pending ask.

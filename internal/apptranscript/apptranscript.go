@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"strconv"
 	"strings"
 
@@ -1872,7 +1871,7 @@ func scanSemanticTranscriptContext(ctx context.Context, path string, maxLineByte
 	if err := ctx.Err(); err != nil {
 		return transcript.Header{}, err
 	}
-	f, err := os.Open(path)
+	f, err := transcript.OpenHistory(path)
 	if err != nil {
 		return transcript.Header{}, fmt.Errorf("open transcript: %w", err)
 	}

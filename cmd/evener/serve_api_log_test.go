@@ -45,10 +45,10 @@ func TestServeAPILogFlagSelectsAttachMode(t *testing.T) {
 			deps := defaultServeDeps()
 			deps.ensureConfigDirs = func() error { return nil }
 			deps.seedMarketplaces = func(context.Context) error { return nil }
-			deps.attachAPILogger = func(client *llm.Client, dir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
+			deps.attachAPILogger = func(ctx context.Context, client *llm.Client, dir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
 				value := recordAttempts
 				recorded = &value
-				return serveAttachSessionAPILogger(client, dir, warnings, recordAttempts)
+				return serveAttachSessionAPILogger(ctx, client, dir, warnings, recordAttempts)
 			}
 			deps.restoreSession = func(*llm.Client, *provider.Profile, execenv.ExecutionEnvironment, schema.SessionMeta, agent.RestoreSessionConfig) (*agent.Session, error) {
 				return nil, errors.New("restore reached")

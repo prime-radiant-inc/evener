@@ -156,9 +156,12 @@ func TestResumeWorktreeReentry_ChildInParentOwnedLaneLandsAtRestoreRoot(t *testi
 }
 
 func TestChildCreatedLaneCreatePauseRestorePreservesWork(t *testing.T) {
-	sr := newScriptedLaneRepo(t)
+	cfg := worktreeTestSessionConfig()
+	cfg.spawn.parentSessionID = "01PARENTSESSION00000000011"
+	cfg.spawn.depth = 1
+	cfg.spawn.delegationAllowance = 1
+	sr := newScriptedLaneRepoWithConfig(t, cfg)
 	r := sr.wt()
-	r.s.cfg.spawn.parentSessionID = "01PARENTSESSION00000000011"
 	res, err := r.create(t, map[string]any{"name": "child-lane"})
 	if err != nil {
 		t.Fatalf("create: %v", err)
@@ -187,8 +190,7 @@ func TestChildCreatedLaneCreatePauseRestorePreservesWork(t *testing.T) {
 	}
 
 	// delegate_send reads back the durable meta the create autosave wrote, then
-	// restores from the child's persisted transcript. The fixture has no
-	// transcript yet, so seed only that half.
+	// restores from the child's persisted transcript.
 	saved, err := schema.LoadSessionMeta(sr.stateDir, meta.ID)
 	if err != nil {
 		t.Fatalf("load saved child meta: %v", err)
@@ -196,7 +198,6 @@ func TestChildCreatedLaneCreatePauseRestorePreservesWork(t *testing.T) {
 	if saved.WorktreePath != lane || !saved.WorktreeManaged {
 		t.Fatalf("saved child meta = path %q managed=%t, want %s managed", saved.WorktreePath, saved.WorktreeManaged, lane)
 	}
-	writeColdRestorableTranscript(t, sr.stateDir, meta.ID, meta.ParentSessionID, "child native lane", sr.mainRoot, 1)
 	parentCfg := worktreeTestSessionConfig()
 	parentCfg.StateDir = sr.stateDir
 	parentCfg.testOnly.worktreeGitRunner = func(context.Context, execenv.ExecutionEnvironment) worktree.GitRunner {

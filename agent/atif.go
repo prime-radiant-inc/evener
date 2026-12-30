@@ -6,10 +6,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
+	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/internal/atif"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/execsupport/fsatomic"
 )
 
 // exportATIF reads a transcript JSONL file, converts it to an ATIF v1.7
@@ -32,10 +35,24 @@ func exportATIF(transcriptPath, outPath, providerHandleMode string) error {
 	if err != nil {
 		return fmt.Errorf("marshal ATIF: %w", err)
 	}
+	if strings.HasSuffix(strings.ToLower(filepath.Base(outPath)), schema.SessionTranscriptSuffix) {
+		return fmt.Errorf("cannot export ATIF over a transcript: %s", outPath)
+	}
 	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		return fmt.Errorf("create output dir: %w", err)
 	}
-	if err := os.WriteFile(outPath, data, 0o644); err != nil {
+	perm := os.FileMode(0o644)
+	if dst, err := os.Lstat(outPath); err == nil {
+		if !dst.Mode().IsRegular() {
+			return fmt.Errorf("ATIF output must be a regular file: %s", outPath)
+		}
+		perm = dst.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("inspect ATIF output: %w", err)
+	}
+	// Replace only the output name. Truncating its inode could destroy a
+	// different session's history through a hard link or a swapped symlink.
+	if err := fsatomic.WriteFS(afero.NewOsFs(), outPath, data, perm); err != nil {
 		return fmt.Errorf("write ATIF: %w", err)
 	}
 	return nil

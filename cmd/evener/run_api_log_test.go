@@ -56,10 +56,10 @@ func TestRunAPILogFlagSelectsAttachMode(t *testing.T) {
 				t.Fatalf("SaveSessionMeta: %v", err)
 			}
 			var recorded *bool
-			runAttachAPILogger = func(client *llm.Client, dir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
+			runAttachAPILogger = func(ctx context.Context, client *llm.Client, dir string, warnings io.Writer, recordAttempts bool) (func(string) error, func() error, error) {
 				value := recordAttempts
 				recorded = &value
-				return oldAttach(client, dir, warnings, recordAttempts)
+				return oldAttach(ctx, client, dir, warnings, recordAttempts)
 			}
 			cfg := runConfig{
 				workDir: stateDir, stateDir: stateDir, noDefaultMarketplaces: true,

@@ -619,9 +619,9 @@ func (x *Index) firstTurnCreatedAt(offset int64) (uint64, error) {
 	return slot, nil
 }
 
-// fail marks the index for a rebuild when a read found it inconsistent.
+// fail marks the index for a rebuild when its records or source are stale.
 func (x *Index) fail(err error) error {
-	if errors.Is(err, errCorrupt) {
+	if errors.Is(err, errCorrupt) || errors.Is(err, errAnotherFile) {
 		x.stale = true
 		if x.refusing {
 			// The refusal, not the raw error, so the repair registers

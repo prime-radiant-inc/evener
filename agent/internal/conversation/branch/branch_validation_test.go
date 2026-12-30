@@ -12,24 +12,42 @@ import (
 	"primeradiant.com/evener/identifier"
 )
 
-// A fork retried under a caller-chosen child ID clears the transcript an
-// interrupted earlier attempt left under that ID, through a relative state
-// dir exactly as through an absolute one: the cleanup runs before the child
-// is written and must not refuse the root it was given.
+// An interrupted fork resumes the same body through relative and absolute
+// state roots. An unrecognized file is not evidence of an interrupted fork.
 //
 // Not parallel: changes the process working directory.
 func TestForkSession_RelativeStateDirRetriesOverUnfinishedChild(t *testing.T) {
 	for _, root := range []string{"relative", "absolute"} {
 		t.Run(root, func(t *testing.T) {
 			absState, parentID := transcripttest.BuildParentSession(t)
-			requested := "01CHILD00000000000000001"
-			if err := os.WriteFile(schema.SessionTranscriptPath(absState, requested), []byte("unfinished"), 0o600); err != nil {
-				t.Fatalf("plant unfinished child transcript: %v", err)
-			}
 			stateDir := absState
 			if root == "relative" {
 				t.Chdir(filepath.Dir(absState))
 				stateDir = filepath.Base(absState)
+			}
+			const unknown = "01CHILD00000000000000001"
+			path := schema.SessionTranscriptPath(absState, unknown)
+			if err := os.WriteFile(path, []byte("unfinished"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := agent.ForkSession(stateDir, parentID, 1, "edited", "", agent.WithForkChildID(unknown)); err == nil {
+				t.Fatal("claimed an unrecognized transcript")
+			}
+			if data, err := os.ReadFile(path); err != nil || string(data) != "unfinished" {
+				t.Fatalf("unrecognized transcript changed: %q, %v", data, err)
+			}
+			// Stop at a real child header, before the edit or metadata publication.
+			requested, _, err := agent.ForkSessionAtUserTurn(absState, parentID, 1, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(schema.SessionMetaPath(absState, requested)); err != nil {
+				t.Fatal(err)
+			}
+			path = schema.SessionTranscriptPath(absState, requested)
+			before, err := os.Stat(path)
+			if err != nil {
+				t.Fatal(err)
 			}
 			childID, err := agent.ForkSession(stateDir, parentID, 1, "edited", "", agent.WithForkChildID(requested))
 			if err != nil {
@@ -40,6 +58,9 @@ func TestForkSession_RelativeStateDirRetriesOverUnfinishedChild(t *testing.T) {
 			}
 			if _, err := schema.LoadSessionMeta(absState, childID); err != nil {
 				t.Fatalf("the retried child was not published: %v", err)
+			}
+			if after, err := os.Stat(path); err != nil || !os.SameFile(before, after) || after.Size() <= before.Size() {
+				t.Fatalf("retry did not extend the original transcript: %v", err)
 			}
 		})
 	}
@@ -181,13 +202,10 @@ func TestRemoveSessionArtifactsRemovesLock(t *testing.T) {
 func TestRemoveSessionArtifactsRemovesEveryListedSuffix(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	id, err := identifier.NewSessionID()
-	if err != nil {
-		t.Fatal(err)
-	}
 	if err := os.MkdirAll(schema.SessionsDir(stateDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	id, before := transcripttest.NewIDWithForkLocks(t, stateDir)
 	for _, suffix := range schema.SessionArtifactSuffixes {
 		if err := os.WriteFile(filepath.Join(schema.SessionsDir(stateDir), id+suffix), []byte("x"), 0o644); err != nil {
 			t.Fatal(err)
@@ -200,8 +218,12 @@ func TestRemoveSessionArtifactsRemovesEveryListedSuffix(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 0 {
-		t.Fatalf("session files left behind: %v", entries)
+	if len(entries) != 1 || entries[0].Name() != before.Name() {
+		t.Fatalf("expected only the persistent name lock, got %v", entries)
+	}
+	after, err := entries[0].Info()
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatalf("rollback replaced the name lock: %v", err)
 	}
 }
 

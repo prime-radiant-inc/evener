@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -449,5 +451,55 @@ func TestStrictChildTranscriptRejectsOversizedBodyLine(t *testing.T) {
 	_, _, _, err = ReadTranscript(context.Background(), path, "")
 	if !isTranscriptLineError(err) {
 		t.Fatalf("ReadTranscript error = %v, want corruption error", err)
+	}
+}
+
+func TestIdleTranscriptReaders(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	const id = "idle"
+	last := schema.NewTurn(schema.TurnAssistant, llm.Assistant("last"))
+	last.Usage = llm.Usage{InputTokens: 2, OutputTokens: 3, TotalTokens: 5}
+	path, plain := transcripttest.SeedIdle(t, root, id, last)
+	offset := int64(bytes.LastIndexByte(plain[:len(plain)-1], '\n') + 1)
+	length := int64(len(plain)) - offset
+	if info, err := os.Stat(path); err != nil || offset <= info.Size() {
+		t.Fatalf("entry at %d must be beyond physical EOF: %v", offset, err)
+	}
+	for _, dir := range []string{root, ""} {
+		entry, err := ReadTranscriptEntryAt(t.Context(), path, dir, offset, length)
+		if err != nil || entry.Turn.Usage.TotalTokens != 5 {
+			t.Errorf("entry: %d tokens, %v", entry.Turn.Usage.TotalTokens, err)
+		}
+		if _, err := ReadTranscriptEntryAt(t.Context(), path, dir, offset, length+1); !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Errorf("short read: %v", err)
+		}
+	}
+	link := filepath.Join(root, "linked")
+	if err := os.Symlink(filepath.Dir(path), link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadTranscriptEntryAt(t.Context(), filepath.Join(link, filepath.Base(path)), root, offset, length); err == nil {
+		t.Error("followed intermediate symlink")
+	}
+	header, entries, skipped, err := ReadTranscript(t.Context(), path, root)
+	if err != nil || header.SessionID != id || skipped != 0 || len(entries) != 2 || entries[1].Turn.Usage.TotalTokens != 5 {
+		t.Errorf("full read: %d entries, %d skipped: %v", len(entries), skipped, err)
+	}
+	moved := path + ".moved"
+	data, err := readPublicTranscriptRange(t.Context(), path, root, func(total int) (int, int) {
+		if err := os.Rename(path, moved); err != nil {
+			t.Fatal(err)
+		}
+		return total - 1, total - 1
+	})
+	if err != nil || len(data.Entries) != 2 || data.Entries[1].Turn.Usage.TotalTokens != 5 {
+		t.Fatalf("range after rename: %d entries, %v", len(data.Entries), err)
+	}
+	if err := os.Truncate(moved, 16); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadStrictChildTranscript(moved, root, id, transcript.DefaultMaxLineBytes); !errors.Is(err, ErrStrictChildTranscriptCorrupt) || !errors.Is(err, transcript.ErrArchiveRead) {
+		t.Errorf("strict corrupt archive: %v", err)
 	}
 }

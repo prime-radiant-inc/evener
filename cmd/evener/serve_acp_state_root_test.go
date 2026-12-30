@@ -19,7 +19,7 @@ func tombstoneACPSession(t *testing.T, stateDir string) string {
 	if err := os.MkdirAll(schema.SessionsDir(stateDir), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := schema.TombstoneSessionMeta(stateDir, id); err != nil {
+	if err := schema.TombstoneSessionMeta(stateDir, id, nil); err != nil {
 		t.Fatalf("tombstone session: %v", err)
 	}
 	return id

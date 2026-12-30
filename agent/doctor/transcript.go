@@ -31,22 +31,16 @@ import (
 // Production never assigns it; a test shrinks it to prove the bound.
 var sessionRowTranscriptTailBytes int64 = 1 << 20
 
-var openDoctorTranscriptFile = func(path string) (io.ReadSeekCloser, error) {
-	return os.Open(path)
-}
-
-func openTranscriptFile(ctx context.Context, path string) (io.ReadSeekCloser, error) {
-	file, err := openDoctorTranscriptFile(path)
+var openDoctorTranscriptFile = func(ctx context.Context, path string) (transcript.History, error) {
+	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	if f, ok := file.(*os.File); ok {
-		if err := filecheck.Check(ctx, path, f); err != nil {
-			_ = f.Close()
-			return nil, err
-		}
+	if err := filecheck.Check(ctx, path, file); err != nil {
+		_ = file.Close()
+		return nil, err
 	}
-	return file, nil
+	return transcript.OpenHistoryFile(file, nil)
 }
 
 // decodeDoctorTranscriptEntry decodes one entry line a transcript window
@@ -76,7 +70,23 @@ func loadRecordedTranscriptContext(ctx context.Context, path string) (transcript
 	return scanTranscriptContext(ctx, path, true)
 }
 
-// loadSessionRowTranscript reads only what a sessions row consumes: the
+// loadSessionRowTranscript pins the row's logical size, modification time and
+// contents to one generation even if a writer replaces the path during a read.
+func loadSessionRowTranscript(ctx context.Context, path, resultTool string) (transcriptDoc, os.FileInfo, error) {
+	file, err := openDoctorTranscriptFile(ctx, path)
+	if err != nil {
+		return transcriptDoc{}, nil, fmt.Errorf("read transcript %s: %w", path, err)
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return transcriptDoc{}, nil, fmt.Errorf("stat transcript %s: %w", path, err)
+	}
+	doc, err := readSessionRowTranscript(ctx, file, info.Size(), path, resultTool)
+	return doc, info, err
+}
+
+// readSessionRowTranscript reads only what a sessions row consumes: the
 // header and enough entries to decide the outcome hint. A quiet yield or
 // rejected reply does not stop the search for the reply it followed. A transcript at
 // or under sessionRowTranscriptTailBytes goes through the full scan. A longer
@@ -85,21 +95,9 @@ func loadRecordedTranscriptContext(ctx context.Context, path string) (transcript
 // tolerates a torn final line, like the full scan. A
 // corrupt complete line inside the window still fails the read, so the
 // unreadable-session contract holds within the window.
-func loadSessionRowTranscript(ctx context.Context, path, resultTool string) (transcriptDoc, error) {
-	file, err := openTranscriptFile(ctx, path)
-	if err != nil {
-		return transcriptDoc{}, fmt.Errorf("read transcript %s: %w", path, err)
-	}
-	defer file.Close() //nolint:errcheck // read-only file
-	size, err := file.Seek(0, io.SeekEnd)
-	if err != nil {
-		return transcriptDoc{}, fmt.Errorf("read transcript %s: %w", path, err)
-	}
+func readSessionRowTranscript(ctx context.Context, file io.ReadSeeker, size int64, path, resultTool string) (transcriptDoc, error) {
 	if size <= sessionRowTranscriptTailBytes {
-		return loadRecordedTranscriptContext(ctx, path)
-	}
-	if _, err := file.Seek(0, io.SeekStart); err != nil {
-		return transcriptDoc{}, fmt.Errorf("read transcript %s: %w", path, err)
+		return scanTranscriptReader(ctx, file, true)
 	}
 	reader := bufio.NewReaderSize(file, 64*1024)
 	header, err := transcript.ReadHeader(ctx, reader, transcript.DefaultMaxLineBytes)
@@ -172,15 +170,22 @@ func loadSessionRowTranscript(ctx context.Context, path, resultTool string) (tra
 	// No window reached an outcome entry: read the whole transcript
 	// through the full scan so the outcome is the true one, never a guess
 	// from a window that ran out.
-	return loadRecordedTranscriptContext(ctx, path)
+	if _, err := file.Seek(0, io.SeekStart); err != nil {
+		return transcriptDoc{}, fmt.Errorf("read transcript %s: %w", path, err)
+	}
+	return scanTranscriptReader(ctx, file, true)
 }
 
 func scanTranscriptContext(ctx context.Context, path string, skipFoldCopies bool) (transcriptDoc, error) {
-	file, err := openTranscriptFile(ctx, path)
+	file, err := openDoctorTranscriptFile(ctx, path)
 	if err != nil {
 		return transcriptDoc{}, fmt.Errorf("read transcript %s: %w", path, err)
 	}
 	defer file.Close() //nolint:errcheck // read-only file
+	return scanTranscriptReader(ctx, file, skipFoldCopies)
+}
+
+func scanTranscriptReader(ctx context.Context, file io.Reader, skipFoldCopies bool) (transcriptDoc, error) {
 	var doc transcriptDoc
 	result, err := transcript.Scan(ctx, file, transcript.DefaultMaxLineBytes, func(_ []byte, entry transcript.Entry) error {
 		if skipFoldCopies && entry.Turn.OriginalOrdinal != nil {

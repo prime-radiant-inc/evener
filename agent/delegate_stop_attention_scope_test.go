@@ -21,8 +21,8 @@ func TestDelegateStopDrainScopesAttentionToMembers(t *testing.T) {
 	seedDelegateControllerIdle(t, c, "dlg_child", "dlg_target")
 	seedDelegateControllerIdle(t, c, "dlg_unrelated", "")
 	unrelatedPath := filepath.Join(c.stateDir, schema.SessionsSubdir, "child-dlg_unrelated.transcript.jsonl")
-	writeDelegateAttentionTranscriptState(t, c.stateDir, "child-dlg_target", "target-attention", false)
-	writeDelegateAttentionTranscriptState(t, c.stateDir, "child-dlg_child", "child-attention", false)
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_target", "target-attention")
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_child", "child-attention")
 	// A complete invalid record makes an unwanted read observable, without
 	// timing assertions or replacing transcript/reconciliation internals.
 	corrupt := []byte("not-json\n")
@@ -127,7 +127,7 @@ func TestDelegateStopReconcileRejectsScopedEvidence(t *testing.T) {
 			seedDelegateControllerIdle(t, c, "dlg_target", "")
 			seedDelegateControllerIdle(t, c, "dlg_child", "dlg_target")
 			seedDelegateControllerIdle(t, c, "dlg_unrelated", "")
-			writeDelegateAttentionTranscriptState(t, c.stateDir, "child-dlg_child", "child-attention", false)
+			writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_child", "child-attention")
 			result, _, _, err := c.StopSubtree(rootDelegateActor("root-session"), "dlg_target")
 			if err != nil {
 				t.Fatal(err)

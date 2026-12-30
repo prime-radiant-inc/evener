@@ -32,7 +32,7 @@ const (
 const (
 	// classifiedLockCountPin is the exact number of lock fields whose rule
 	// class is recorded.
-	classifiedLockCountPin = 34
+	classifiedLockCountPin = 35
 	// unclassifiedLockCountPin is the exact number of lock fields still waiting
 	// for a rule class. The count may go down in a change that lowers this pin;
 	// it never goes up.
@@ -102,11 +102,12 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{agentPackagePath + "/internal/supervision/children", "Drain", "Mutex"}: lockExclusion, // leaf: nothing is taken under it
 
 	// Mode rules.
-	{agentPackagePath, "eventStream", "mu"}:                  lockMode, // emit holds the read lock; Close takes the write lock
-	{agentPackagePath, "closeDeadline", "budgetMu"}:          lockMode, // hot path reads; the first emitter upgrades to write
-	{agentPackagePath, "Session", "clientMutationsInitMu"}:   lockMode, // one-time store initialization instance
-	{agentPackagePath, "Session", "outputReductionMu"}:       lockMode, // guards outputReductionWarned alone
-	{agentPackagePath, "Session", "delegateAttentionWarnMu"}: lockMode, // guards delegateAttentionWarned alone
+	{agentPackagePath, "eventStream", "mu"}:                   lockMode, // emit holds the read lock; Close takes the write lock
+	{agentPackagePath, "closeDeadline", "budgetMu"}:           lockMode, // hot path reads; the first emitter upgrades to write
+	{agentPackagePath, "Session", "clientMutationsInitMu"}:    lockMode, // one-time store initialization instance
+	{agentPackagePath, "Session", "outputReductionMu"}:        lockMode, // guards outputReductionWarned alone
+	{agentPackagePath, "Session", "delegateAttentionWarnMu"}:  lockMode, // guards delegateAttentionWarned alone
+	{agentPackagePath + "/transcript", "archiveReader", "mu"}: lockMode, // ReadAt and Close share one decoder and frame cache per reader
 
 	// Unclassified locks, grouped by package path and owner type.
 	// primeradiant.com/evener/agent

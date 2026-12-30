@@ -2,6 +2,7 @@ package acpbridge
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -11,10 +12,12 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/internal/transcriptindex"
 	"primeradiant.com/evener/llm"
 )
@@ -525,10 +528,87 @@ func TestCompletedTurnSurvivesIndexWriteFailure(t *testing.T) {
 	}
 }
 
-// A resumed worker mints the session livelock before anything else, so a
-// refusal there is the one error a launch against a still-live owner can
-// report. It must name the contended session and keep the underlying
-// contention inspectable.
+func TestOpenWaitsForPublicationBeforeTakingOwnership(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		dir, replacement := t.TempDir(), t.TempDir()
+		seed := openStore(t, replacement)
+		if err := seed.SetVendorID("current"); err != nil {
+			t.Fatal(err)
+		}
+		if err := seed.Close(); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(schema.SessionsDir(dir), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		publish, err := schema.TryPublishTranscript(dir, "thread")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer publish()
+		unlock, applied, err := schema.AcquireSessionLivelock(dir, "thread")
+		if err != nil || !applied {
+			t.Fatalf("publisher livelock: applied=%t err=%v", applied, err)
+		}
+		unlock = sync.OnceFunc(unlock)
+		defer unlock()
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var store *Store
+		done := make(chan error, 1)
+		go func() {
+			var err error
+			store, err = Open(dir, "thread", "pi", "/work", WithAdmissionContext(ctx))
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("Open returned during publication: %v", err)
+		default:
+		}
+		if err := os.Rename(schema.SessionsDir(dir), filepath.Join(dir, "old")); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(schema.SessionsDir(replacement), schema.SessionsDir(dir)); err != nil {
+			t.Fatal(err)
+		}
+		unlock()
+		publish()
+		if err := testwait.Receive(t, "ACP admission", done); err != nil {
+			t.Fatal(err)
+		}
+		defer store.Close()
+		cancel()
+		synctest.Wait()
+		if got := store.VendorID(); got != "current" {
+			t.Fatalf("resumed vendor ID: %q", got)
+		}
+		if held, _, err := schema.SessionLivelockHeld(dir, "thread"); err != nil || !held {
+			t.Fatalf("current livelock: held=%t err=%v", held, err)
+		}
+		if release, err := schema.TryPublishTranscript(dir, "thread"); err == nil {
+			release()
+			t.Fatal("publication entered while the store was open")
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		assertPublishable(t, dir, "thread")
+	})
+}
+
+func assertPublishable(t *testing.T, dir, id string) {
+	t.Helper()
+	release, err := schema.TryPublishTranscript(dir, id)
+	if err != nil {
+		t.Fatalf("publication after releasing %q: %v", id, err)
+	}
+	release()
+}
+
+// A resumed worker mints the session livelock before opening the archive.
+// A refusal must name the session and keep contention inspectable.
 func TestOpenNamesSessionWhoseLivelockIsHeld(t *testing.T) {
 	dir := t.TempDir()
 	release, applied, err := schema.AcquireSessionLivelock(dir, "contended-thread")
@@ -546,6 +626,7 @@ func TestOpenNamesSessionWhoseLivelockIsHeld(t *testing.T) {
 	if !errors.Is(err, syscall.EWOULDBLOCK) {
 		t.Fatalf("refusal hides the underlying lock contention: %v", err)
 	}
+	assertPublishable(t, dir, "contended-thread")
 }
 
 func TestOpenRefusesTombstonedSessionWithoutCreatingArtifacts(t *testing.T) {
@@ -554,7 +635,7 @@ func TestOpenRefusesTombstonedSessionWithoutCreatingArtifacts(t *testing.T) {
 	if err := os.MkdirAll(schema.SessionsDir(dir), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := schema.TombstoneSessionMeta(dir, id); err != nil {
+	if err := schema.TombstoneSessionMeta(dir, id, nil); err != nil {
 		t.Fatalf("tombstone session: %v", err)
 	}
 	if _, err := Open(dir, id, "pi", "/work"); !errors.Is(err, schema.ErrSessionDeleted) {
@@ -571,4 +652,5 @@ func TestOpenRefusesTombstonedSessionWithoutCreatingArtifacts(t *testing.T) {
 	if _, err := Open(dir, id, "pi", "/work"); !errors.Is(err, schema.ErrSessionDeleted) {
 		t.Fatalf("second Open of tombstoned session = %v, want ErrSessionDeleted", err)
 	}
+	assertPublishable(t, dir, id)
 }

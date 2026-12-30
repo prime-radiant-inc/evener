@@ -335,8 +335,8 @@ type delegateSteerBarrierFS struct {
 	once                  sync.Once
 }
 
-func (fs *delegateSteerBarrierFS) Create(name string) (afero.File, error) {
-	file, err := fs.Fs.Create(name)
+func (fs *delegateSteerBarrierFS) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	file, err := fs.Fs.OpenFile(name, flag, perm)
 	if err != nil {
 		return nil, err
 	}
@@ -616,14 +616,6 @@ func appendColdAttentionResolutionMarker(t *testing.T, path, sessionID, attentio
 	}
 	if err := writer.Close(); err != nil {
 		t.Fatalf("close cold attention transcript %q: %v", sessionID, err)
-	}
-}
-
-func writeDelegateAttentionTranscriptState(t *testing.T, stateDir, sessionID, attentionID string, resolved bool) {
-	t.Helper()
-	writeDelegateAttentionTranscript(t, stateDir, sessionID, attentionID)
-	if resolved {
-		appendColdAttentionResolutionMarker(t, transcriptPath(stateDir, sessionID), sessionID, attentionID, attentionfold.Discarded, 0)
 	}
 }
 

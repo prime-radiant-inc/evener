@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -297,11 +298,11 @@ func TestDelegateNeedsAttentionClearRecoversFromATransientFailure(t *testing.T) 
 	// Fail the first clear's fold read, whichever path makes it.
 	compute := attentionReader
 	var failedOnce atomic.Bool
-	attentionReader = func(path, sessionID string) (attentionfold.Fold, int64, error) {
+	attentionReader = func(history transcript.History, path, sessionID string) (attentionfold.Fold, int64, error) {
 		if failedOnce.CompareAndSwap(false, true) {
 			return attentionfold.Fold{}, 0, errors.New("transient fold read failure")
 		}
-		return compute(path, sessionID)
+		return compute(history, path, sessionID)
 	}
 	t.Cleanup(func() { attentionReader = compute })
 

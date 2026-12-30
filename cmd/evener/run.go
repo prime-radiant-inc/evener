@@ -252,6 +252,9 @@ func run(ctx context.Context, cfg runConfig) error {
 		// --resume-with forks a new aside session in the caller's bucket, so it
 		// never expands to a sibling project bucket.
 		if cfg.resumeWith != "" {
+			// Resolve symlink/.. before any path join so parent lookup,
+			// ownership and aside publication all use the same store.
+			stateDir = schema.CanonicalStateDir(stateDir)
 			m, err := resolveSessionMeta(cfg, stateDir)
 			if err != nil {
 				return err
@@ -346,7 +349,7 @@ func run(ctx context.Context, cfg runConfig) error {
 		return err
 	}
 
-	reserveSession, closeAPILog, err := runAttachAPILogger(client, stateDir, cfg.stderr, settings.apiLogEnabled)
+	reserveSession, closeAPILog, err := runAttachAPILogger(ctx, client, stateDir, cfg.stderr, settings.apiLogEnabled)
 	if err != nil {
 		return err
 	}
@@ -369,8 +372,9 @@ func run(ctx context.Context, cfg runConfig) error {
 		if err := requireFreshResumeWithChildID(stateDir, childID, true); err != nil {
 			return fmt.Errorf("create resume-with session: %w", err)
 		}
-		if _, err := agent.AsideSessionWithConfig(stateDir, meta.ID, childConfig, agent.WithForkChildID(childID)); err != nil {
-			if removeErr := os.Remove(schema.SessionAPILogPath(stateDir, childID)); removeErr != nil && !os.IsNotExist(removeErr) {
+		rollback, err := agent.PrepareAsideLaunch(stateDir, meta.ID, childID, childConfig)
+		if err != nil {
+			if removeErr := removeUnusedResumeWithReservation(stateDir, childID); removeErr != nil && !os.IsNotExist(removeErr) {
 				fmt.Fprintf(cfg.stderr, "warning: could not clean up resume-with reservation %s: %v\n", childID, removeErr) //nolint:errcheck
 			}
 			return fmt.Errorf("create resume-with session: %w", err)
@@ -380,7 +384,7 @@ func run(ctx context.Context, cfg runConfig) error {
 			if resumeWithCommitted {
 				return
 			}
-			if err := agent.RemoveSessionArtifacts(stateDir, resumeWithChildID); err != nil {
+			if err := rollback(); err != nil {
 				fmt.Fprintf(cfg.stderr, "warning: could not roll back resume-with session %s: %v\n", resumeWithChildID, err) //nolint:errcheck
 			}
 		}()
@@ -643,19 +647,35 @@ func run(ctx context.Context, cfg runConfig) error {
 	return nil
 }
 
-// requireFreshResumeWithChildID refuses an ID that already owns session
-// artifacts. reservedAPILog skips the API-log target only immediately after
-// this launch reserved it, when any other artifact still proves a prior child.
+func removeUnusedResumeWithReservation(stateDir, childID string) error {
+	// Preparation can fail after publishing the child. Unlinking its locked
+	// API log would let another opener lock a different inode for the same ID.
+	occupied, err := resumeWithChildOccupied(stateDir, childID, true)
+	if err != nil || occupied {
+		return err
+	}
+	return os.Remove(schema.SessionAPILogPath(stateDir, childID))
+}
+
 func requireFreshResumeWithChildID(stateDir, childID string, reservedAPILog bool) error {
+	occupied, err := resumeWithChildOccupied(stateDir, childID, reservedAPILog)
+	if occupied {
+		return fmt.Errorf("resume-with child session %s is already occupied", childID)
+	}
+	return err
+}
+
+// reservedAPILog excludes this launch's own reservation.
+func resumeWithChildOccupied(stateDir, childID string, reservedAPILog bool) (bool, error) {
 	sessionsDir := schema.SessionsDir(stateDir)
 	for _, suffix := range schema.SessionArtifactSuffixes {
 		if reservedAPILog && suffix == schema.SessionAPILogSuffix {
 			continue
 		}
 		if _, err := os.Lstat(filepath.Join(sessionsDir, childID+suffix)); err == nil {
-			return fmt.Errorf("resume-with child session %s is already occupied", childID)
+			return true, nil
 		} else if !os.IsNotExist(err) {
-			return fmt.Errorf("inspect resume-with child artifact %s%s: %w", childID, suffix, err)
+			return false, fmt.Errorf("inspect resume-with child artifact %s%s: %w", childID, suffix, err)
 		}
 	}
 	for _, path := range []string{
@@ -663,12 +683,12 @@ func requireFreshResumeWithChildID(stateDir, childID string, reservedAPILog bool
 		filepath.Join(sessionsDir, childID),
 	} {
 		if _, err := os.Lstat(path); err == nil {
-			return fmt.Errorf("resume-with child session %s is already occupied", childID)
+			return true, nil
 		} else if !os.IsNotExist(err) {
-			return fmt.Errorf("inspect resume-with child path %s: %w", path, err)
+			return false, fmt.Errorf("inspect resume-with child path %s: %w", path, err)
 		}
 	}
-	return nil
+	return false, nil
 }
 
 // resolveMCPOAuthStoreRoot resolves the host-local MCP OAuth credential store

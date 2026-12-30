@@ -174,6 +174,7 @@ func TestCreateDelegate_CreationResultNamesArtifactsDir(t *testing.T) {
 		t.Fatalf("read report = %q err=%v, want findings", got, err)
 	}
 
+	root.Close()
 	if err := RemoveSessionArtifacts(root.stateDir, result.ChildSessionID); err != nil {
 		t.Fatalf("RemoveSessionArtifacts: %v", err)
 	}

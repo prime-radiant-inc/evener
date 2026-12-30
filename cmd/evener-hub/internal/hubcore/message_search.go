@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appitempaging"
+	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/internal/transcriptindex"
 )
 
@@ -25,7 +26,7 @@ import (
 // version is dropped and rebuilt rather than migrated. Bump it when what the
 // index keeps changes too (searchableMessage), so every transcript is read
 // again.
-const messageSearchSchemaVersion = 2
+const messageSearchSchemaVersion = 3
 
 // messageSearchSchema is the index's layout. messages holds each message's
 // text once, under its session and the transcript key a thread read gives its
@@ -46,6 +47,7 @@ var messageSearchSchema = []string{
 	session_id TEXT PRIMARY KEY,
 	size INTEGER NOT NULL,
 	mod_time_ns INTEGER NOT NULL,
+	generation TEXT NOT NULL,
 	incarnation TEXT NOT NULL,
 	length INTEGER NOT NULL
 )`,
@@ -127,13 +129,8 @@ type MessageSearchSession struct {
 	TranscriptPath string
 }
 
-// MessageSearchFailure is a transcript the index could not read, for a reason
-// other than its format or a paging race (transcriptItemCursorStale), which
-// are not failures. A session never indexed before is recorded the way an
-// unreadable format is, so it is not tried again until the transcript
-// changes, and the failure is reported once. A session already indexed keeps
-// its existing rows instead: recording it would freeze that loss, so it is
-// retried and re-reported every refresh until it succeeds.
+// MessageSearchFailure is a transcript the index could not read. Unsupported
+// formats and paging races (transcriptItemCursorStale) are not failures.
 type MessageSearchFailure struct {
 	SessionID string
 	Err       error
@@ -153,13 +150,25 @@ type MessageHit struct {
 	Position      appwire.ThreadItemPosition
 }
 
-// TranscriptStamp is the transcript file's state when something last read or
-// failed it: a transcript only grows, so an append moves its size, and a
-// rewrite moves its modification time. The hub's transcript-index repair
-// registry keys its failure budget by it.
+// TranscriptStamp keys the search cache and the repair budget. Archiving or
+// restoring a transcript can preserve both logical size and mtime.
 type TranscriptStamp struct {
-	Size      int64
-	ModTimeNS int64
+	Size       int64
+	ModTimeNS  int64
+	Generation string
+}
+
+// StatTranscript captures logical length and physical identity from one open.
+func StatTranscript(path string) (TranscriptStamp, error) {
+	info, err := transcript.StatHistory(path)
+	if err != nil {
+		return TranscriptStamp{}, err
+	}
+	return TranscriptStamp{
+		Size:       info.Size(),
+		ModTimeNS:  info.ModTime().UnixNano(),
+		Generation: apptranscript.FileIdentity(info) + ":" + apptranscript.FileChangeIdentity(info),
+	}, nil
 }
 
 // indexedTranscript is what the index holds for one session: the file state it
@@ -227,15 +236,13 @@ func (x *MessageSearch) Close() error {
 	return x.db.Close()
 }
 
-// Refresh brings the index in step with sessions' transcripts. It reads only a
-// transcript whose size or modification time moved since the index last read
-// it, and then only what changed since the snapshot the index holds (all of it
-// when the transcript's index was rebuilt since). It forgets every indexed
-// session sessions no longer names. A transcript it cannot read is recorded
-// with no messages, so it is not read again until it changes; a failure other
-// than an unsupported format (a transcript older than format 2, which no
-// reader opens) is returned, once. The error is the index's own: its database
-// failed, or ctx ended.
+// Refresh reads only transcripts whose stamps changed, and then only what
+// changed since the last snapshot (everything after an index rebuild). It
+// forgets unlisted sessions. A first failed read of a plain transcript
+// records no messages until it changes. Archive read failures and failures on
+// known transcripts are retried without replacing the last good snapshot.
+// Unsupported formats are recorded as empty without reporting a failure.
+// The error is the index's own: its database failed, or ctx ended.
 func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSession) ([]MessageSearchFailure, error) {
 	indexed, err := x.indexedTranscripts(ctx)
 	if err != nil {
@@ -248,7 +255,7 @@ func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSes
 			return failures, err
 		}
 		listed[session.ID] = true
-		info, err := os.Stat(session.TranscriptPath)
+		stamp, err := StatTranscript(session.TranscriptPath)
 		if err != nil {
 			if !os.IsNotExist(err) {
 				// A transient failure (permissions, a flaky disk): report it
@@ -265,7 +272,6 @@ func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSes
 			}
 			continue
 		}
-		stamp := TranscriptStamp{Size: info.Size(), ModTimeNS: info.ModTime().UnixNano()}
 		held, known := indexed[session.ID]
 		if known && held.stamp == stamp {
 			continue
@@ -319,21 +325,14 @@ func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSes
 				continue
 			default:
 				failures = append(failures, MessageSearchFailure{SessionID: session.ID, Err: err})
-				if !known {
-					// Never indexed, so there is nothing to lose: record it
-					// the same way, rather than retrying every refresh.
-					read = transcriptItems{replace: true}
-				} else {
-					// Already indexed: a transient failure must not wipe what
-					// is there. Recording the current stamp here would freeze
-					// that loss, since the next refresh would then see the
-					// transcript as unchanged and skip it; leave both alone
-					// and retry next refresh.
+				if known || errors.Is(err, transcript.ErrArchiveRead) {
+					// Advancing the stamp would suppress retries until the file changes.
 					continue
 				}
+				read = transcriptItems{replace: true}
 			}
 		}
-		if err := x.apply(ctx, session.ID, stamp, read, sinceGen); err != nil {
+		if err := x.apply(ctx, session, stamp, read, sinceGen); err != nil {
 			return failures, err
 		}
 	}
@@ -349,7 +348,7 @@ func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSes
 
 // indexedTranscripts is what the index holds for every indexed session.
 func (x *MessageSearch) indexedTranscripts(ctx context.Context) (map[string]indexedTranscript, error) {
-	rows, err := x.db.QueryContext(ctx, `SELECT session_id, size, mod_time_ns, incarnation, length FROM transcripts`)
+	rows, err := x.db.QueryContext(ctx, `SELECT session_id, size, mod_time_ns, generation, incarnation, length FROM transcripts`)
 	if err != nil {
 		return nil, fmt.Errorf("read message search transcripts: %w", err)
 	}
@@ -358,7 +357,7 @@ func (x *MessageSearch) indexedTranscripts(ctx context.Context) (map[string]inde
 	for rows.Next() {
 		var sessionID string
 		var held indexedTranscript
-		if err := rows.Scan(&sessionID, &held.stamp.Size, &held.stamp.ModTimeNS, &held.snapshot.Incarnation, &held.snapshot.Length); err != nil {
+		if err := rows.Scan(&sessionID, &held.stamp.Size, &held.stamp.ModTimeNS, &held.stamp.Generation, &held.snapshot.Incarnation, &held.snapshot.Length); err != nil {
 			return nil, fmt.Errorf("read message search transcripts: %w", err)
 		}
 		indexed[sessionID] = held
@@ -479,7 +478,7 @@ func candidateItems(candidates []appitempaging.TranscriptItemCandidate) []appwir
 // answer a transcript that can never be indexed with the history-failed error
 // directly instead of a doomed repair.
 func CheckTranscriptHeader(transcriptPath string) error {
-	f, err := os.Open(transcriptPath)
+	f, err := transcript.OpenHistory(transcriptPath)
 	if err != nil {
 		return err
 	}
@@ -533,7 +532,8 @@ func messageWords(item appwire.ThreadItem) string {
 // read's snapshot. sinceGen is the session's forget generation captured before
 // the read; if a Forget landed since (the generation moved), the read is
 // stale and apply writes nothing, so a concurrent deletion is never undone.
-func (x *MessageSearch) apply(ctx context.Context, sessionID string, stamp TranscriptStamp, read transcriptItems, sinceGen int64) error {
+func (x *MessageSearch) apply(ctx context.Context, session MessageSearchSession, stamp TranscriptStamp, read transcriptItems, sinceGen int64) error {
+	sessionID := session.ID
 	x.writeMu.Lock()
 	defer x.writeMu.Unlock()
 	if x.forgetGen[sessionID] != sinceGen {
@@ -574,10 +574,15 @@ func (x *MessageSearch) apply(ctx context.Context, sessionID string, stamp Trans
 			return fmt.Errorf("index session %s: %w", sessionID, err)
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO transcripts(session_id, size, mod_time_ns, incarnation, length) VALUES (?, ?, ?, ?, ?)
-ON CONFLICT(session_id) DO UPDATE SET size = excluded.size, mod_time_ns = excluded.mod_time_ns, incarnation = excluded.incarnation, length = excluded.length`,
-		sessionID, stamp.Size, stamp.ModTimeNS, read.snapshot.Incarnation, read.snapshot.Length); err != nil {
+	if _, err := tx.ExecContext(ctx, `INSERT INTO transcripts(session_id, size, mod_time_ns, generation, incarnation, length) VALUES (?, ?, ?, ?, ?, ?)
+ON CONFLICT(session_id) DO UPDATE SET size = excluded.size, mod_time_ns = excluded.mod_time_ns, generation = excluded.generation, incarnation = excluded.incarnation, length = excluded.length`,
+		sessionID, stamp.Size, stamp.ModTimeNS, stamp.Generation, read.snapshot.Incarnation, read.snapshot.Length); err != nil {
 		return fmt.Errorf("index session %s: %w", sessionID, err)
+	}
+	// A rename can replace the file during the read or the SQLite write.
+	// Roll back and let the next refresh read the current generation.
+	if current, err := StatTranscript(session.TranscriptPath); err != nil || current != stamp {
+		return nil
 	}
 	return tx.Commit()
 }

@@ -135,7 +135,7 @@ func sessionImageBounds() (maxRecordBytes int, maxImageBytes int64) {
 // maxImageBytes == 0 the scan serves whatever the transcript holds and reports
 // every read failure, which is the local route's contract.
 func scanTranscriptForImage(path, wantSha string, maxRecordBytes int, maxImageBytes int64) ([]byte, string, bool, error) {
-	f, err := os.Open(path)
+	f, err := transcript.OpenHistory(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, "", false, nil

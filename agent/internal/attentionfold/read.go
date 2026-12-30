@@ -32,7 +32,7 @@ func Read(path, expectedSessionID string) (Fold, error) {
 // fold at offset 0, the same missing-as-empty semantics as
 // Read.
 func readConsuming(path, expectedSessionID string) (Fold, int64, error) {
-	f, err := os.Open(path)
+	f, err := transcript.OpenHistory(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return New(), 0, nil

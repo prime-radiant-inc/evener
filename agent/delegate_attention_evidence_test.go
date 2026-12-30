@@ -35,9 +35,9 @@ func TestReconcileEvidenceDecodesAnUnchangedChildTranscriptOnce(t *testing.T) {
 	owe("attention_1")
 
 	compute, reads := attentionReader, 0
-	attentionReader = func(path, sessionID string) (attentionfold.Fold, int64, error) {
+	attentionReader = func(history transcript.History, path, sessionID string) (attentionfold.Fold, int64, error) {
 		reads++
-		return compute(path, sessionID)
+		return compute(history, path, sessionID)
 	}
 	t.Cleanup(func() { attentionReader = compute })
 	collect := func() map[string][]string {

@@ -15,8 +15,154 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
+
+func TestForkRetryWorkspace(t *testing.T) {
+	// Recovery yields to any concurrent writer on the same metadata stripe.
+	for _, cut := range []string{"copied", "pruned", "before blob", "before manifest", "before promotion", "other head", "other head without body", "missing blob", "wrong blob", "wrong body", "wrong manifest"} {
+		t.Run(cut, func(t *testing.T) {
+			state := t.TempDir()
+			parent := newSession(t, withConfig(SessionConfig{StateDir: state, CodeMode: true, ToolMode: ToolModeCodeModeOnly, ForceRealIO: true}))
+			payload := []byte("blob-g1-content")
+			gen, hash := appendCodeCell(t, parent, "c1", "turn-1", `{"turn":1}`, payload)
+			if err := parent.saveMeta(); err != nil {
+				t.Fatal(err)
+			}
+			id := parent.ID()
+			parent.Close()
+			generation := filepath.Join(schema.SessionWorkDir(state, id), codemode.WorkspaceDirName, "generations", gen+".json")
+			if cut == "pruned" {
+				if err := os.Remove(generation); err != nil {
+					t.Fatal(err)
+				}
+			}
+			child, err := AsideSession(state, id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(schema.SessionMetaPath(state, child)); err != nil {
+				t.Fatal(err)
+			}
+			path := schema.SessionTranscriptPath(state, child)
+			body, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			dst := schema.SessionWorkDir(state, child)
+			if cut == "other head" || cut == "other head without body" {
+				store := codemode.NewWorkspaceStore(dst)
+				other, err := store.StageGeneration([]byte(`{"other":1}`), nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := store.PromoteHead(other); err != nil {
+					t.Fatal(err)
+				}
+				if cut == "other head without body" {
+					err = os.Remove(path)
+				} else {
+					err = os.Truncate(path, int64(bytes.IndexByte(body, '\n')+1))
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, err := AsideSession(state, id, WithForkChildID(child)); err == nil {
+					t.Error("claimed a workspace with another head")
+				}
+				if _, err := os.Lstat(schema.SessionMetaPath(state, child)); !os.IsNotExist(err) {
+					t.Errorf("published metadata despite conflicting workspace: %v", err)
+				}
+				if got, _, err := store.LoadHead(); err != nil || got != other {
+					t.Fatalf("workspace = %s, %v; want retained %s", got, err, other)
+				}
+				return
+			}
+			workspace := filepath.Join(dst, codemode.WorkspaceDirName)
+			head := filepath.Join(workspace, "head.json")
+			blob := filepath.Join(workspace, "blobs", hash)
+			manifest := filepath.Join(workspace, "generations", gen+".json")
+			partial := cut == "before blob" || cut == "before manifest" || cut == "wrong blob"
+			if partial || cut == "before promotion" || cut == "wrong body" || cut == "wrong manifest" {
+				if err := os.Remove(head); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if partial {
+				if err := os.Remove(manifest); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var existing os.FileInfo
+			var changed []byte
+			switch cut {
+			case "before manifest":
+				existing, err = os.Stat(blob)
+			case "before blob", "missing blob":
+				err = os.Remove(blob)
+			case "wrong blob":
+				err = os.WriteFile(blob, []byte("unrelated"), 0o600)
+			case "wrong body":
+				err = os.WriteFile(path, append(body, 'x'), 0o600)
+			case "wrong manifest":
+				raw, readErr := os.ReadFile(manifest)
+				if readErr != nil || !bytes.Contains(raw, []byte(`{"turn":1}`)) {
+					t.Fatalf("original manifest: %s, %v", raw, readErr)
+				}
+				changed = bytes.Replace(raw, []byte(`{"turn":1}`), []byte(`{"turn":2}`), 1)
+				err = os.WriteFile(manifest, changed, 0o600)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cut == "missing blob" || cut == "wrong blob" || cut == "wrong body" || cut == "wrong manifest" {
+				if _, err := AsideSession(state, id, WithForkChildID(child)); err == nil {
+					t.Error("accepted inconsistent child")
+				}
+				if _, err := os.Lstat(schema.SessionMetaPath(state, child)); !os.IsNotExist(err) {
+					t.Errorf("published inconsistent child: %v", err)
+				}
+				if cut == "wrong blob" {
+					if got, err := os.ReadFile(blob); err != nil || string(got) != "unrelated" {
+						t.Fatalf("overwrote conflicting blob: %q, %v", got, err)
+					}
+				}
+				if cut == "wrong manifest" {
+					if got, err := os.ReadFile(manifest); err != nil || !bytes.Equal(got, changed) {
+						t.Fatalf("overwrote conflicting generation: %v", err)
+					}
+				}
+				if _, err := os.Lstat(head); cut != "missing blob" && !os.IsNotExist(err) {
+					t.Fatalf("published head despite mismatched child: %v", err)
+				}
+				return
+			}
+			if cut == "copied" || cut == "before promotion" {
+				// A copied workspace may be the last copy by the time the hub retries.
+				if err := os.Remove(generation); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if got, err := AsideSession(state, id, WithForkChildID(child)); err != nil || got != child {
+				t.Fatalf("retry = %s, %v; want %s", got, err, child)
+			}
+			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, body) {
+				t.Fatalf("transcript changed: %v", err)
+			}
+			if existing != nil {
+				if got, err := os.Stat(blob); err != nil || !os.SameFile(existing, got) {
+					t.Fatalf("replaced the copied blob: %v", err)
+				}
+			}
+			if cut != "pruned" {
+				assertWorkspaceGen(t, state, child, gen, `{"turn":1}`, hash, payload)
+			} else if got := steeringTurnCount(t, state, child); got != 1 {
+				t.Fatalf("got %d workspace notices", got)
+			}
+		})
+	}
+}
 
 func TestWorkspacePrefixCopy(t *testing.T) {
 	t.Parallel()
@@ -363,10 +509,11 @@ func TestWorkspacePrefixCopy(t *testing.T) {
 			t.Fatalf("corrupt parent blob: %v", err)
 		}
 
+		childID, _ := transcripttest.NewIDWithForkLocks(t, stateDir)
 		filesBefore := sessionFlatFiles(t, stateDir)
 		workspacesBefore := codeWorkspaceDirs(t, stateDir)
 
-		if _, _, err := ForkSessionAtUserTurn(stateDir, parentID, turn2Pos, "corrupt"); !errors.Is(err, codemode.ErrBlobDigestMismatch) {
+		if _, _, err := ForkSessionAtUserTurn(stateDir, parentID, turn2Pos, "corrupt", WithForkChildID(childID)); !errors.Is(err, codemode.ErrBlobDigestMismatch) {
 			t.Fatalf("fork with corrupt parent blob err = %v, want ErrBlobDigestMismatch", err)
 		}
 

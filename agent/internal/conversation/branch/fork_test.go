@@ -1,6 +1,7 @@
 package branch
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -73,9 +74,10 @@ func TestForkSession_ChildWriteFailureLeavesNoChild(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			stateDir, parentID := transcripttest.BuildParentSession(t)
+			requested, _ := transcripttest.NewIDWithForkLocks(t, stateDir)
 			before := transcripttest.SessionArtifactNames(t, stateDir)
 
-			childID, err := forkWithDeps(afero.NewOsFs(), stateDir, parentID, divergenceTurn, "edited", "", tc.deps(parentID), Options{})
+			childID, err := forkWithDeps(afero.NewOsFs(), stateDir, parentID, divergenceTurn, "edited", "", tc.deps(parentID), Options{ChildID: requested})
 			if !errors.Is(err, errInjectedForkFault) {
 				t.Fatalf("fork error = %v, want the injected fault", err)
 			}
@@ -102,7 +104,7 @@ func faultingForkDeps(fault *faultForkWriter, failSave func(schema.SessionMeta) 
 		return fault, nil
 	}
 	if failSave != nil {
-		d.saveMeta = func(fs afero.Fs, stateDir string, meta schema.SessionMeta) error {
+		d.saveChild = func(fs afero.Fs, stateDir string, meta schema.SessionMeta, _ bool) error {
 			if err := failSave(meta); err != nil {
 				return err
 			}
@@ -133,22 +135,22 @@ func TestW3Init_ForkSession_OpenError(t *testing.T) {
 
 // childTranscriptCreateFailFS only faults creation of a newly minted
 // transcript. Parent transcript/meta reads and the writer's MkdirAll proceed
-// through the base filesystem so the fault reaches the intended Create call.
+// through the base filesystem so the fault reaches the child creation.
 type childTranscriptCreateFailFS struct {
 	afero.Fs
 	parentTranscriptPath string
 }
 
-func (fs childTranscriptCreateFailFS) Create(name string) (afero.File, error) {
-	if filepath.Dir(name) == filepath.Dir(fs.parentTranscriptPath) &&
+func (fs childTranscriptCreateFailFS) OpenFile(name string, flag int, perm os.FileMode) (afero.File, error) {
+	if flag&os.O_CREATE != 0 && filepath.Dir(name) == filepath.Dir(fs.parentTranscriptPath) &&
 		strings.HasSuffix(name, schema.SessionTranscriptSuffix) && name != fs.parentTranscriptPath {
 		return nil, &os.PathError{Op: "create", Path: name, Err: fault.ErrInjected}
 	}
-	return fs.Fs.Create(name)
+	return fs.Fs.OpenFile(name, flag, perm)
 }
 
 // TestW3Init_ForkSession_NewWriterError covers the child-transcript creation
-// failure arm with a filesystem boundary that fails only the child Create call.
+// failure arm with a filesystem boundary that fails only child creation.
 func TestW3Init_ForkSession_NewWriterError(t *testing.T) {
 	t.Parallel()
 	const stateDir = "/state"
@@ -245,10 +247,15 @@ func checkOversizeForkRecord(t *testing.T, id, headerLine string) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
+	body := transcripttest.TranscriptHeaderLine(t, id)
 	if headerLine != "" {
-		headerLine += "\n"
+		entry, err := json.Marshal(transcripttest.Entries([]schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("task"))})[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		body = headerLine + "\n" + string(entry)
 	}
-	body := headerLine + strings.Repeat("A", 2*deps.maxScanToken) + "\n"
+	body += strings.Repeat(" ", 2*deps.maxScanToken) + "\n"
 	if err := os.WriteFile(schema.SessionTranscriptPath(stateDir, id), []byte(body), 0o644); err != nil {
 		t.Fatalf("write transcript: %v", err)
 	}

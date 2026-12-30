@@ -35,13 +35,16 @@ func TestFailedNewSessionReleasesPinnedAppsDescriptor(t *testing.T) {
 	state := t.TempDir()
 	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
 	want := errors.New("ownership refused")
+	var sessionID string
 	_, err := NewSession(llm.NewClient(), NewOpenAIProfile("gpt-5.2"), env, SessionConfig{
-		StateDir:                state,
-		SessionID:               "02wMz5Txv1C3Hut0M8GCeB",
-		Project:                 identifier.Project{ID: "project"},
-		AcquireSessionOwnership: func(string) error { return want },
+		StateDir: state,
+		Project:  identifier.Project{ID: "project"},
+		AcquireSessionOwnership: func(id string) error {
+			sessionID = id
+			return want
+		},
 	})
-	assertFailedInitReleasedApps(t, env, state, "02wMz5Txv1C3Hut0M8GCeB", err, want)
+	assertFailedInitReleasedApps(t, env, state, sessionID, err, want)
 }
 func TestFailedRestoreReleasesPinnedAppsDescriptor(t *testing.T) {
 	t.Parallel()

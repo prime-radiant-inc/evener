@@ -14,8 +14,8 @@ type forkOptions branch.Options
 
 // WithForkChildID creates the child under an ID the caller chose, so that a
 // caller interrupted here can tell afterwards whether this child was finished:
-// it is once its session meta exists. Files an unfinished earlier attempt left
-// under the ID are replaced; a finished child is never overwritten.
+// it is once its session meta exists. A retry can finish a verified partial
+// copy. It never overwrites a finished child or another owner's output.
 func WithForkChildID(id string) ForkOption {
 	return func(o *forkOptions) {
 		o.ChildID = id

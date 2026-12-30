@@ -406,6 +406,14 @@ func TestFTSPublishBaselineSharesTheInstalledSlice(t *testing.T) {
 	if after, ok := idx.Find(id); !ok || after.Row().Name != "after" {
 		t.Fatalf("UpdateMeta did not apply the rename: %+v", after.row)
 	}
+	if before.Row().Name != "before" {
+		t.Fatal("rename mutated an earlier snapshot")
+	}
+	rows := pastRows([]PastEntry{before, {}})
+	rows[0].Name = "edited"
+	if before.Row().Name != "before" || !reflect.DeepEqual(rows[1], PastRow{}) {
+		t.Fatal("row projection changed the snapshot or filled a missing row")
+	}
 
 	idx.mu.RLock()
 	installed := idx.all

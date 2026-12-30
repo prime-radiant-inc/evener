@@ -863,7 +863,7 @@ func TestServeClient_APILogWritesJSONL(t *testing.T) {
 			t.Errorf("closeClient: %v", closeErr)
 		}
 	}()
-	_, closeAPILog, err := deps.attachAPILogger(client, stateDir, nil, true)
+	_, closeAPILog, err := deps.attachAPILogger(t.Context(), client, stateDir, nil, true)
 	if err != nil {
 		t.Fatalf("deps.attachAPILogger: %v", err)
 	}

@@ -468,7 +468,7 @@ func (s *Session) RestoreExternalPendingAskFromTranscript(path string) {
 	if s == nil || !s.cfg.ToolsOnly || s.cfg.ToolsOnlyChild || strings.TrimSpace(path) == "" {
 		return
 	}
-	f, err := os.Open(path)
+	f, err := transcript.OpenHistory(path)
 	if err != nil {
 		return
 	}

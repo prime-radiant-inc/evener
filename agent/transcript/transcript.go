@@ -221,7 +221,7 @@ func DecodeHeader(line []byte) (Header, error) {
 		return Header{}, err
 	}
 	var header Header
-	if err := decodeStrictJSON(line, &header); err != nil {
+	if err := decodeStrictJSON(line, &header, strictDecoderOptions); err != nil {
 		return Header{}, fmt.Errorf("decode transcript header: %w", err)
 	}
 	return header, nil
@@ -256,6 +256,10 @@ func ReadHeader(ctx context.Context, reader *bufio.Reader, maxLineBytes int) (He
 // DecodeEntry strictly decodes one semantic v2 entry. Raw entry bytes are safe
 // to pass to a projector only after this function succeeds.
 func DecodeEntry(line []byte) (Entry, error) {
+	return decodeEntry(line, strictDecoderOptions)
+}
+
+func decodeEntry(line []byte, opts jsonv2.Options) (Entry, error) {
 	resumeDecodedEntryBytes.Add(int64(len(line)))
 	var boundary struct {
 		Kind string `json:"kind"`
@@ -267,7 +271,7 @@ func DecodeEntry(line []byte) (Entry, error) {
 		return Entry{}, err
 	}
 	var entry Entry
-	if err := decodeStrictJSON(line, &entry); err != nil {
+	if err := decodeStrictJSON(line, &entry, opts); err != nil {
 		return Entry{}, fmt.Errorf("decode transcript entry: %w", err)
 	}
 	return finalizeEntry(entry)
@@ -313,7 +317,7 @@ func finalizeEntry(entry Entry) (Entry, error) {
 // so the error value and its taxonomy stay single-sourced.
 func decodeEntryOnePass(line []byte) (Entry, error) {
 	var entry Entry
-	if err := decodeStrictJSON(line, &entry); err != nil {
+	if err := decodeStrictJSON(line, &entry, strictDecoderOptions); err != nil {
 		return DecodeEntry(line)
 	}
 	return finalizeEntry(entry)
@@ -346,7 +350,7 @@ var strictDecoderOptions = jsonv2.JoinOptions(json.DefaultOptionsV1(), jsonv2.Re
 
 // decodeStrictJSON decodes one line as exactly one JSON value, rejecting
 // unknown members and any trailing value.
-func decodeStrictJSON(line []byte, target any) error {
+func decodeStrictJSON(line []byte, target any, opts jsonv2.Options) error {
 	resumeDecodedEntryBytes.Add(int64(len(line)))
 	// RejectUnknownMembers is deliberate and applies to the nested turn, not
 	// just this record's own envelope: a typo'd or renamed field in schema.Turn
@@ -381,7 +385,7 @@ func decodeStrictJSON(line []byte, target any) error {
 	// buffer and doubles it as it consumes a line, so every entry paid several
 	// times its own size in transient growth. Unmarshal rejects a trailing
 	// value itself, which the second Decode here existed to catch.
-	return jsonv2.Unmarshal(line, target, strictDecoderOptions)
+	return jsonv2.Unmarshal(line, target, opts)
 }
 
 // ReadLine reads one newline-framed transcript record. maxLineBytes applies to
@@ -581,7 +585,7 @@ func (w *Writer) FailedToolCalls() (int, bool) {
 	return w.failures.Count(), true
 }
 
-// NewWriter creates a transcript file at path, writes the header as the first line,
+// NewWriter exclusively creates a transcript at path, writes the header as the first line,
 // and returns a writer that keeps the file handle open for subsequent Record calls.
 func NewWriter(path string, header Header) (*Writer, error) {
 	return newWriterFS(afero.NewOsFs(), path, header, true)
@@ -623,17 +627,13 @@ func newWriterFS(fs afero.Fs, path string, header Header, sync bool) (*Writer, e
 		return nil, fmt.Errorf("create transcript dir: %w", err)
 	}
 
-	f, tail, err := createAppendTail(path, func() (afero.File, error) { return fs.Create(path) })
+	f, tail, err := createTranscript(fs, path)
 	if err != nil {
 		return nil, err
 	}
 	w, err := writeTranscriptHeader(fs, f, tail, header, sync)
 	if err != nil {
-		// Cleanup on the error path; the header error is what matters. Readers
-		// refuse a file without its header, and take none for not created yet.
-		_ = f.Close()
-		tail.release()
-		_ = fs.Remove(path)
+		abortHeader(fs, f, tail, path)
 		return nil, err
 	}
 	return w, nil
@@ -688,6 +688,20 @@ func (w *Writer) Header() Header {
 		return Header{}
 	}
 	return w.header
+}
+
+// Stat reports the identity of the writer's open file, even if its path now
+// names a different transcript.
+func (w *Writer) Stat() (os.FileInfo, error) {
+	if w == nil || w.file == nil {
+		return nil, ErrWriterClosed
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.closed.Load() {
+		return nil, ErrWriterClosed
+	}
+	return w.file.Stat()
 }
 
 // appendBatch is the locked entry to the sole write primitive. A single append
@@ -1246,10 +1260,10 @@ func OpenWriterForRestore(path, expectedSessionID string, supersede func(*Entry)
 //
 // Writers on one file share its append tail (see appendTail) only when fs
 // names files as they are on the real disk, as afero.NewOsFs does: the tail
-// pins the file by that name. Through any other filesystem each writer gets a
-// tail of its own, so two writers on one file through it are not coordinated.
+// pins the file by that name. In-memory writers have private tails. A disk
+// wrapper must let the writer establish the identity of its native file.
 func OpenWriterForSessionWithFS(fs afero.Fs, path, expectedSessionID string) (*Writer, []Entry, error) {
-	writer, entries, _, err := resumeWriterScan(fs, func() (afero.File, error) { return fs.OpenFile(path, os.O_RDWR, 0o644) }, expectedSessionID, false, nil)
+	writer, entries, _, err := resumeWriterScan(fs, func() (afero.File, error) { return fs.OpenFile(path, os.O_RDWR|noFollowTranscript, 0) }, expectedSessionID, false, nil)
 	return writer, entries.Retained(), err
 }
 
@@ -1266,7 +1280,7 @@ func openWriterFS(fs afero.Fs, path string) (*Writer, error) {
 }
 
 func resumeWriterScan(fs afero.Fs, open func() (afero.File, error), expectedSessionID string, wantRanges bool, supersede func(*Entry)) (*Writer, *Entries, []schema.TurnStored, error) {
-	f, tail, err := openAppendTail(open)
+	f, tail, err := attachForResume(open, expectedSessionID)
 	if err != nil {
 		return nil, nil, nil, err
 	}

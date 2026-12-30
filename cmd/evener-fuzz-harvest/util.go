@@ -2,6 +2,7 @@ package fuzzharvest
 
 import (
 	"bufio"
+	"io"
 	"os"
 )
 
@@ -20,7 +21,10 @@ func forEachJSONLine(path string, fn func(line []byte)) error {
 		return err
 	}
 	defer f.Close() //nolint:errcheck
+	return scanJSONLines(f, fn)
+}
 
+func scanJSONLines(f io.Reader, fn func(line []byte)) error {
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 0, 64*1024), jsonlMaxLineBytes)
 	for sc.Scan() {

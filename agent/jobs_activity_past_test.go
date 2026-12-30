@@ -2580,24 +2580,11 @@ func TestLoadHistoricalStableActivityWithAttention_JournalResolutionWinsOverTran
 		presentedID = "delegate:presented"
 		legacyID    = "delegate:legacy-pending"
 	)
-	run := func(t *testing.T, attentionIDs []string, journal []delegatestore.Event) map[string]delegateSnapshot {
+	run := func(t *testing.T, attentionID string, journal []delegatestore.Event) map[string]delegateSnapshot {
 		t.Helper()
 		stateDir := t.TempDir()
 		writePastDelegates(t, stateDir, rootID, pastStableDescriptor(rootID, childID, "task"))
-		writer, err := transcript.NewWriter(transcriptPath(stateDir, childID), transcript.Header{SessionID: childID, ParentSessionID: rootID})
-		if err != nil {
-			t.Fatalf("create child transcript: %v", err)
-		}
-		for _, attentionID := range attentionIDs {
-			turn := schema.NewTurn(schema.TurnSteering, llm.User(attentionID))
-			turn.AttentionID = attentionID
-			if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
-				t.Fatalf("append attention %s: %v", attentionID, err)
-			}
-		}
-		if err := writer.Close(); err != nil {
-			t.Fatalf("close child transcript: %v", err)
-		}
+		appendDelegateAttentionTurn(t, transcriptPath(stateDir, childID), childID, attentionID)
 		appendPastDelegateEvents(t, stateDir, rootID, journal...)
 		rows, _, err := loadHistoricalStableActivityWithAttention(context.Background(), stateDir, rootID, rootID)
 		if err != nil {
@@ -2618,7 +2605,7 @@ func TestLoadHistoricalStableActivityWithAttention_JournalResolutionWinsOverTran
 
 	t.Run("journal resolved", func(t *testing.T) {
 		t.Parallel()
-		rows := run(t, []string{presentedID}, []delegatestore.Event{
+		rows := run(t, presentedID, []delegatestore.Event{
 			attentionEvent(delegatestore.EventDelegateAttentionQueued),
 			attentionEvent(delegatestore.EventDelegateAttentionResolved),
 		})
@@ -2633,7 +2620,7 @@ func TestLoadHistoricalStableActivityWithAttention_JournalResolutionWinsOverTran
 
 	t.Run("legacy unjournaled", func(t *testing.T) {
 		t.Parallel()
-		rows := run(t, []string{legacyID}, nil)
+		rows := run(t, legacyID, nil)
 		row, ok := rows[delegateID]
 		if !ok {
 			t.Fatalf("delegate row missing from %v", rows)

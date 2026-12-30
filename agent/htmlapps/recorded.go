@@ -17,7 +17,7 @@ func ReadRecorded(ctx context.Context, root, session, id string) (Display, []byt
 	if err != nil {
 		return Display{}, nil, err
 	}
-	f, err := os.Open(schema.SessionTranscriptPath(root, session))
+	f, err := transcript.OpenHistory(schema.SessionTranscriptPath(root, session))
 	if err != nil {
 		return Display{}, nil, err
 	}

@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"io"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -572,7 +571,7 @@ func (s *Server) appProjectionThreadID() string {
 // transcriptHeader strictly reads the header of the transcript at path. A
 // missing file is an error wrapping fs.ErrNotExist.
 func transcriptHeader(path string, maxLineBytes int) (transcript.Header, error) {
-	file, err := os.Open(path)
+	file, err := transcript.OpenHistory(path)
 	if err != nil {
 		return transcript.Header{}, err
 	}

@@ -252,7 +252,8 @@ func assertSessionAPILogAttributed(t *testing.T, stateDir, sessionID string) {
 // when no id genuinely exists yet, as for a brand-new root session.
 func TestPreSessionLiveModelListingAttribution(t *testing.T) {
 	t.Parallel()
-	t.Run("restore attributes to the restored session id", func(t *testing.T) {
+	listingClient := func(t *testing.T) (string, *llm.Client, *llm.APILogger) {
+		t.Helper()
 		stateDir := t.TempDir()
 		client := llm.NewClient()
 		client.Register(&fakeAdapter{name: "openai", liveModels: attemptRecordingLiveModels("openai")})
@@ -261,6 +262,40 @@ func TestPreSessionLiveModelListingAttribution(t *testing.T) {
 			t.Fatalf("NewSessionAPILogger: %v", err)
 		}
 		client.Use(logger)
+		return stateDir, client, logger
+	}
+	for _, kind := range []string{"root", "delegate"} {
+		t.Run("ownership refusal before listing/"+kind, func(t *testing.T) {
+			stateDir, client, logger := listingClient(t)
+			t.Cleanup(func() { _ = logger.Close() })
+			id := identifier.MustNewSessionID()
+			refused := errors.New("ownership refused")
+			cfg := SessionConfig{StateDir: stateDir, AcquireSessionOwnership: func(got string) error {
+				if got != id {
+					t.Fatalf("requested ownership for %q, want %q", got, id)
+				}
+				return refused
+			}}
+			if kind == "root" {
+				cfg.SessionID = id
+			} else {
+				cfg.spawn.sessionID = id
+			}
+			sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), cfg)
+			if sess != nil {
+				sess.Close()
+				t.Fatal("started session without ownership")
+			}
+			if !errors.Is(err, refused) {
+				t.Fatalf("NewSession: %v", err)
+			}
+			if _, err := os.Stat(schema.SessionAPILogPath(stateDir, id)); !os.IsNotExist(err) {
+				t.Fatalf("unowned listing created a session log: %v", err)
+			}
+		})
+	}
+	t.Run("restore attributes to the restored session id", func(t *testing.T) {
+		stateDir, client, logger := listingClient(t)
 
 		meta := schema.SessionMeta{
 			ID:        "restored-attribution-session",
@@ -284,14 +319,7 @@ func TestPreSessionLiveModelListingAttribution(t *testing.T) {
 	})
 
 	t.Run("NewSession attributes to a pre-reserved delegate session id", func(t *testing.T) {
-		stateDir := t.TempDir()
-		client := llm.NewClient()
-		client.Register(&fakeAdapter{name: "openai", liveModels: attemptRecordingLiveModels("openai")})
-		logger, err := llm.NewSessionAPILogger(stateDir)
-		if err != nil {
-			t.Fatalf("NewSessionAPILogger: %v", err)
-		}
-		client.Use(logger)
+		stateDir, client, logger := listingClient(t)
 
 		// A durable delegate's child session id is minted and reserved by the
 		// delegate controller before NewSession is ever called
@@ -322,14 +350,7 @@ func TestPreSessionLiveModelListingAttribution(t *testing.T) {
 	})
 
 	t.Run("a genuinely fresh root session still lands in unattributed", func(t *testing.T) {
-		stateDir := t.TempDir()
-		client := llm.NewClient()
-		client.Register(&fakeAdapter{name: "openai", liveModels: attemptRecordingLiveModels("openai")})
-		logger, err := llm.NewSessionAPILogger(stateDir)
-		if err != nil {
-			t.Fatalf("NewSessionAPILogger: %v", err)
-		}
-		client.Use(logger)
+		stateDir, client, logger := listingClient(t)
 
 		sess, err := NewSession(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), SessionConfig{
 			MaxSubagentDepth: 1,

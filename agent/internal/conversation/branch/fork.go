@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/spf13/afero"
+	"github.com/spf13/afero/mem"
 
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/conversation"
@@ -37,12 +38,11 @@ type ModelOverride struct {
 // Aside supplies. Blank fields mean "inherit the parent" and are dropped.
 type Options struct {
 	ModelOverride *ModelOverride
-	// ChildID creates the child under an ID the caller chose, so that a
-	// caller interrupted here can tell afterwards whether this child was
-	// finished: it is once its session meta exists. Files an unfinished
-	// earlier attempt left under the ID are replaced; a finished child is
-	// never overwritten.
-	ChildID string
+	// ChildID permits retrying a verified unfinished copy under a reserved ID.
+	// A completed child or another owner's output is never overwritten.
+	ChildID     string
+	freshLaunch bool
+	output      *forkOutput
 }
 
 func (o Options) resolve() (Options, error) {
@@ -145,7 +145,7 @@ func ForkAtUserTurn(fs afero.Fs, stateDir, parentID string, divergenceTurn int, 
 	// Update the parent meta with the fork label if provided.
 	if parentForkLabel != "" {
 		parentMeta.ForkLabel = parentForkLabel
-		if err := deps.saveMeta(fs, stateDir, parentMeta); err != nil {
+		if err := schema.SaveSessionMetaWithFS(fs, stateDir, parentMeta); err != nil {
 			return "", "", fmt.Errorf("update parent session meta with fork label: %w", err)
 		}
 	}
@@ -173,13 +173,14 @@ func originalInput(entry transcript.Entry) string {
 
 type transcriptWriter interface {
 	Record(schema.Turn, transcript.RecordOptions) (transcript.Record, error)
+	Stat() (os.FileInfo, error)
 	Close() error
 }
 
 // forkDeps names the child transcript writer and meta save a branch uses.
 type forkDeps struct {
 	newWriter    func(afero.Fs, string, transcript.Header) (transcriptWriter, error)
-	saveMeta     func(afero.Fs, string, schema.SessionMeta) error
+	saveChild    func(afero.Fs, string, schema.SessionMeta, bool) error
 	maxScanToken int
 }
 
@@ -188,7 +189,12 @@ func defaultForkDeps() forkDeps {
 		newWriter: func(fs afero.Fs, path string, header transcript.Header) (transcriptWriter, error) {
 			return transcript.NewWriterWithFS(fs, path, header)
 		},
-		saveMeta:     schema.SaveSessionMetaWithFS,
+		saveChild: func(fs afero.Fs, dir string, meta schema.SessionMeta, reserved bool) error {
+			if reserved {
+				return schema.RecoverForkMeta(dir, meta.ID, func() (schema.SessionMeta, error) { return meta, nil })
+			}
+			return schema.SaveSessionMetaWithFS(fs, dir, meta)
+		},
 		maxScanToken: transcript.DefaultMaxLineBytes,
 	}
 }
@@ -229,7 +235,7 @@ func forkWithDeps(fs afero.Fs, stateDir, parentID string, divergenceTurn int, ed
 	// Update the parent meta with the fork label if provided.
 	if parentForkLabel != "" {
 		parentMeta.ForkLabel = parentForkLabel
-		if err := deps.saveMeta(fs, stateDir, parentMeta); err != nil {
+		if err := schema.SaveSessionMetaWithFS(fs, stateDir, parentMeta); err != nil {
 			return "", fmt.Errorf("update parent session meta with fork label: %w", err)
 		}
 	}
@@ -262,6 +268,35 @@ func Aside(fs afero.Fs, stateDir, parentID string, config *schema.ConfigSnapshot
 	return writeChildWithConfig(fs, stateDir, parentID, parentHeader, parentMeta, allEntries, len(allEntries)+1, nil, config, resolvedOpts, deps)
 }
 
+func openForkParent(fs afero.Fs, path string) (transcript.History, error) {
+	f, err := fs.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if native, ok := f.(*os.File); ok {
+		return transcript.OpenHistoryFile(native, nil)
+	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if _, memory := info.(*mem.FileInfo); memory {
+		return f, nil
+	}
+	// A wrapper can hide the descriptor. Decode only the generation it opened.
+	defer func() { _ = f.Close() }()
+	native, err := identifier.OpenRegularNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	if opened, err := native.Stat(); err != nil || !os.SameFile(opened, info) {
+		_ = native.Close()
+		return nil, errors.New("cannot identify wrapped parent transcript")
+	}
+	return transcript.OpenHistoryFile(native, nil)
+}
+
 // readParent loads the parent transcript's header and full entry list.
 // divergenceTurn indexing is 1-based into this entry list (all turns, not
 // just USER_INPUT).
@@ -274,8 +309,7 @@ func readParent(fs afero.Fs, stateDir, parentID string, maxScanToken int) (trans
 	}
 	transcriptPath := schema.SessionTranscriptPath(stateDir, parentID)
 
-	// Read the raw transcript lines so we can replay entry lines into the child.
-	f, err := fs.Open(transcriptPath)
+	f, err := openForkParent(fs, transcriptPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return transcript.Header{}, nil, fmt.Errorf("parent transcript not found for session %s", parentID)
@@ -350,21 +384,7 @@ func ResolveEffectiveSavedSystemPrompt(loadMeta func(id string) (schema.SessionM
 	return header, false
 }
 
-// isOSFilesystem reports whether fs is backed by the host filesystem, which is
-// the only case where a session's code_workspace/ lives in a real directory
-// that CopyGeneration can copy.
-func isOSFilesystem(fs afero.Fs) bool {
-	switch fs.(type) {
-	case *afero.OsFs, afero.OsFs:
-		return true
-	default:
-		return false
-	}
-}
-
-// claimChildID returns the child's session ID: a new one, or the requested
-// one cleared of what an unfinished attempt under it left. The meta is the last
-// file a fork writes, so an ID that has one names a finished session.
+// A requested ID may name an interrupted copy, never a published child.
 func claimChildID(fs afero.Fs, stateDir, requested string) (string, error) {
 	if requested == "" {
 		childID, err := identifier.NewSessionID()
@@ -380,11 +400,6 @@ func claimChildID(fs afero.Fs, stateDir, requested string) (string, error) {
 		return "", fmt.Errorf("session %s already exists", requested)
 	} else if !os.IsNotExist(err) {
 		return "", fmt.Errorf("inspect child session meta: %w", err)
-	}
-	if _, err := fs.Stat(schema.SessionTranscriptPath(stateDir, requested)); err == nil && isOSFilesystem(fs) {
-		if err := RemoveArtifacts(stateDir, requested); err != nil {
-			return "", fmt.Errorf("clear unfinished child session: %w", err)
-		}
 	}
 	return requested, nil
 }
@@ -453,97 +468,10 @@ func writeChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHeader t
 		ParentToolCallID: parentHeader.ParentToolCallID,
 	}
 
-	childTranscriptPath := schema.SessionTranscriptPath(stateDir, childID)
-	tw, err := deps.newWriter(fs, childTranscriptPath, childHeader)
-	if err != nil {
-		return "", fmt.Errorf("create child transcript: %w", err)
-	}
-	// Safety net for early error returns; the success path closes tw explicitly
-	// below and checks that error, after which this defer is a no-op.
-	published := false
-	var copiedWorkspaceDir string
-	defer func() {
-		_ = tw.Close()
-		if !published {
-			if _, local := fs.(*afero.OsFs); local {
-				_ = RemoveArtifacts(stateDir, childID)
-			}
-			_ = fs.Remove(childTranscriptPath)
-			if copiedWorkspaceDir != "" {
-				_ = os.RemoveAll(copiedWorkspaceDir)
-			}
-		}
-	}()
-
-	modelResponses := 0
-	acceptedInputTurns := 0
-	// Replay prefix entries into the child transcript.
-	for _, entry := range prefixEntries {
-		// A copy keeps the identity it was recorded with.
-		entry.Turn.Authorship = conversation.InheritedTranscriptAuthorship(entry.Turn.Authorship)
-		if _, err := tw.Record(entry.Turn, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: transcript.PlaceVerbatim}); err != nil {
-			return "", fmt.Errorf("append prefix turn to child transcript: %w", err)
-		}
-		if entry.Turn.Kind == schema.TurnAssistant {
-			modelResponses++
-		}
-		if entry.Turn.Kind == schema.TurnUserInput {
-			acceptedInputTurns++
-		}
-	}
-
-	// Copy the code_workspace generation named by the copied prefix under
-	// .gc.lock so forks, forks-of-forks, and asides remain self-contained even
-	// after the parent session is deleted. A generation the parent already
-	// reclaimed turns into an empty workspace with a steering boundary notice:
-	// the copied history must not claim variables the fork cannot resolve.
-	if latestGen, _ := conversation.LatestCommittedWorkspace(slices.All(prefixEntries)); latestGen != "" && strings.TrimSpace(stateDir) != "" && isOSFilesystem(fs) {
-		srcSessionDir := schema.SessionWorkDir(stateDir, parentID)
-		dstSessionDir := schema.SessionWorkDir(stateDir, childID)
-		// Record the destination before copying so the rollback defer removes a
-		// partial copy on any later failure.
-		copiedWorkspaceDir = filepath.Join(dstSessionDir, codemode.WorkspaceDirName)
-		err := codemode.CopyGeneration(srcSessionDir, dstSessionDir, latestGen)
-		switch {
-		case errors.Is(err, codemode.ErrPrunedGeneration):
-			_ = os.RemoveAll(copiedWorkspaceDir)
-			copiedWorkspaceDir = ""
-			notice := schema.NewTurn(schema.TurnSteering, llm.User("The parent's code workspace generation for this fork's inherited history was already pruned, so variables from those earlier code cells are unavailable in this session."))
-			// Written with no session to run it: a delivery turn of its own.
-			if _, err := tw.Record(notice, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: transcript.PlaceDelivery}); err != nil {
-				return "", fmt.Errorf("append pruned workspace notice to child transcript: %w", err)
-			}
-		case err != nil:
-			return "", fmt.Errorf("copy prefix code workspace: %w", err)
-		default:
-			if err := codemode.NewWorkspaceStore(dstSessionDir).PromoteHead(latestGen); err != nil {
-				return "", fmt.Errorf("promote forked code workspace head: %w", err)
-			}
-		}
-	}
-
-	// Append the edited turn as a new USER_INPUT turn when this is a
-	// divergence fork (aside forks pass nil and copy the tip verbatim).
-	if editedMessage != nil {
-		editedTurn := schema.NewTurn(schema.TurnUserInput, llm.User(*editedMessage))
-		editedTurn.Authorship = conversation.HumanTranscriptAuthorship()
-		// Written with no session to run it: a delivery turn of its own.
-		if _, err := tw.Record(editedTurn, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: transcript.PlaceDelivery}); err != nil {
-			return "", fmt.Errorf("append edited turn to child transcript: %w", err)
-		}
-		acceptedInputTurns++
-	}
-
-	if err := tw.Close(); err != nil {
-		return "", fmt.Errorf("close child transcript: %w", err)
-	}
-
-	// Build and save the child meta.
 	// A fork child is written as a root, so it keeps a restricted root parent's
 	// memory-save verdict but never inherits a delegate parent's save-tool
 	// removal: the child registers the save tools when it launches. An aside
 	// config that disables memory keeps the skill hidden immediately.
-	memorySaveUnavailable := childConfig.DisableMemory || (parentMeta.MemorySaveUnavailable && !parentMeta.IsSubagent)
 	childMeta := schema.SessionMeta{
 		ID:                    childID,
 		ProfileID:             childMetaProfileID,
@@ -553,27 +481,238 @@ func writeChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHeader t
 		EnvInfo:               parentMeta.EnvInfo,
 		CreatedAt:             now,
 		UpdatedAt:             now,
-		TurnCount:             modelResponses,
-		AcceptedInputTurns:    acceptedInputTurns,
 		OriginalPrompt:        parentMeta.OriginalPrompt,
 		ParentSessionID:       parentID,
 		DivergenceTurn:        divergenceTurn,
 		ForkLabel:             "", // child carries no fork label; parent gets it
-		MemorySaveUnavailable: memorySaveUnavailable,
+		MemorySaveUnavailable: childConfig.DisableMemory || (parentMeta.MemorySaveUnavailable && !parentMeta.IsSubagent),
 		// --resume-with publishes an explicit config before applying its one-shot flags.
 		DisplayHTMLAvailable: config == nil && inheritsPrompt && parentMeta.DisplayHTMLAvailable,
 	}
 	if childHeader.SystemPrompt != "" { // an inheriting child replays onto the parent's baseline
 		childMeta.LaunchEnvBaseline = parentMeta.LaunchEnvBaseline
 	}
-
-	if err := InheritHTMLDisplays(stateDir, parentID, childID, prefixEntries, config == nil); err != nil {
-		return "", fmt.Errorf("inherit HTML displays: %w", err)
+	for i := range prefixEntries {
+		turn := &prefixEntries[i].Turn
+		turn.Authorship = conversation.InheritedTranscriptAuthorship(turn.Authorship)
+		switch turn.Kind {
+		case schema.TurnAssistant:
+			childMeta.TurnCount++
+		case schema.TurnUserInput:
+			childMeta.AcceptedInputTurns++
+		}
 	}
-	if err := deps.saveMeta(fs, stateDir, childMeta); err != nil {
+	if editedMessage != nil {
+		childMeta.AcceptedInputTurns++
+	}
+	gen, _ := conversation.LatestCommittedWorkspace(slices.All(prefixEntries))
+	childTranscriptPath := schema.SessionTranscriptPath(stateDir, childID)
+	// A fresh launch already holds shared admission and the API-log lock.
+	// It must create a new body exclusively, never recover an existing one.
+	reserved := options.freshLaunch
+	if options.ChildID != "" && !options.freshLaunch {
+		dir, err := fs.Stat(filepath.Dir(childTranscriptPath))
+		if err != nil {
+			return "", fmt.Errorf("inspect child sessions directory: %w", err)
+		}
+		if _, memory := dir.(*mem.FileInfo); !memory {
+			leave, err := schema.TryPublishTranscript(stateDir, childID)
+			if err != nil {
+				return "", err
+			}
+			defer leave()
+			reserved = true
+			if held, _, err := schema.SessionLivelockHeld(stateDir, childID); err != nil {
+				return "", err
+			} else if held {
+				return "", schema.ErrTranscriptBusy
+			}
+			info, err := os.Lstat(childTranscriptPath)
+			if err == nil {
+				err = recoverForkChild(stateDir, info, childHeader, childMeta, prefixEntries, gen, editedMessage, config == nil)
+				if err != nil {
+					return "", fmt.Errorf("finish interrupted fork: %w", err)
+				}
+				return childID, nil
+			}
+			if !os.IsNotExist(err) {
+				return "", fmt.Errorf("inspect child transcript: %w", err)
+			}
+		}
+	}
+	if reserved {
+		// Without a body there is no evidence that any prior work belongs
+		// to this fork. Neither copy nor rollback may touch it.
+		if _, err := os.Lstat(schema.SessionWorkDir(stateDir, childID)); !os.IsNotExist(err) {
+			return "", errors.Join(os.ErrExist, err)
+		}
+	}
+	tw, err := deps.newWriter(fs, childTranscriptPath, childHeader)
+	if err != nil {
+		return "", fmt.Errorf("create child transcript: %w", err)
+	}
+	created, err := tw.Stat()
+	if err != nil {
+		_ = tw.Close()
+		return "", fmt.Errorf("inspect child transcript: %w", err)
+	}
+	output := forkOutput{created: created}
+	_, memory := created.(*mem.FileInfo)
+	var release func()
+	if !memory {
+		// The writer's own claim ends at checked Close, before metadata is
+		// published. Overlap it with a claim spanning that whole interval.
+		pinned, unpin, err := transcript.HoldForPublication(childTranscriptPath)
+		if err != nil {
+			_ = tw.Close()
+			return "", fmt.Errorf("pin child transcript: %w", err)
+		}
+		if !os.SameFile(created, pinned) {
+			unpin()
+			_ = tw.Close()
+			return "", fmt.Errorf("child transcript %s was replaced", childID)
+		}
+		release = unpin
+	}
+	keepChild := false
+	defer func() {
+		_ = tw.Close()
+		if release != nil {
+			release()
+		}
+		if !keepChild {
+			if memory {
+				_ = fs.Remove(childTranscriptPath)
+			} else {
+				_ = removeSessionArtifacts(stateDir, childID, &output)
+			}
+		}
+	}()
+
+	if memory || strings.TrimSpace(stateDir) == "" {
+		gen = ""
+	}
+	deliveries := forkDeliveries(gen, editedMessage)
+	if err := writeForkContents(tw, &output, stateDir, childMeta, prefixEntries, 0, gen, deliveries, config == nil); err != nil {
+		return "", err
+	}
+	if err := deps.saveChild(fs, stateDir, childMeta, reserved); err != nil {
+		if errors.Is(err, schema.ErrTranscriptBusy) {
+			// The metadata lock may still be in use. Let the next retry
+			// finish this body rather than unlink that lock on rollback.
+			keepChild = true
+		}
 		return "", fmt.Errorf("save child session meta: %w", err)
 	}
-	published = true
+	keepChild = true
+	if options.output != nil {
+		output.publishedMeta, err = os.Lstat(schema.SessionMetaPath(stateDir, childID))
+		if err != nil {
+			return "", fmt.Errorf("inspect published child metadata: %w", err)
+		}
+		*options.output = output
+	}
 
 	return childID, nil
+}
+
+// No rollback receipt covers an earlier writer's bytes. Keep the name and
+// body reserved from verification through publication.
+func recoverForkChild(stateDir string, info os.FileInfo, header transcript.Header, meta schema.SessionMeta, prefix []transcript.Entry, gen string, editedMessage *string, seedDrafts bool) error {
+	path := schema.SessionTranscriptPath(stateDir, meta.ID)
+	release, err := transcript.GuardRemoval(path)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return schema.RecoverForkMeta(stateDir, meta.ID, func() (schema.SessionMeta, error) {
+		dst := schema.SessionWorkDir(stateDir, meta.ID)
+		var recoverWorkspace func() error
+		if _, err := os.Lstat(filepath.Join(dst, codemode.WorkspaceDirName)); err == nil {
+			src := schema.SessionWorkDir(stateDir, meta.ParentSessionID)
+			copiedGen := gen
+			recoverWorkspace = func() error { return codemode.RecoverForkHead(src, dst, copiedGen) }
+			gen = "" // A copied generation needs neither a second copy nor a pruning notice.
+		} else if !os.IsNotExist(err) {
+			return meta, err
+		}
+		deliveries := forkDeliveries(gen, editedMessage)
+		w, copied, err := transcript.ResumeFork(path, info, header, prefix, deliveries, recoverWorkspace)
+		if err != nil {
+			return meta, err
+		}
+		defer func() { _ = w.Close() }()
+		meta.CreatedAt = w.Header().CreatedAt
+		meta.UpdatedAt = meta.CreatedAt
+		return meta, writeForkContents(w, nil, stateDir, meta, prefix, copied, gen, deliveries, seedDrafts)
+	})
+}
+
+// The workspace notice precedes the edited input when a generation cannot
+// travel with the copy. Both are standalone deliveries, never inherited turns.
+func forkDeliveries(gen string, editedMessage *string) []schema.Turn {
+	var turns []schema.Turn
+	if gen != "" {
+		notice := schema.NewTurn(schema.TurnSteering, llm.User("The parent's code workspace generation for this fork's inherited history was already pruned, so variables from those earlier code cells are unavailable in this session."))
+		turns = append(turns, notice)
+	}
+	if editedMessage != nil {
+		edited := schema.NewTurn(schema.TurnUserInput, llm.User(*editedMessage))
+		edited.Authorship = conversation.HumanTranscriptAuthorship()
+		turns = append(turns, edited)
+	}
+	return turns
+}
+
+func writeForkContents(tw transcriptWriter, output *forkOutput, stateDir string, meta schema.SessionMeta, prefix []transcript.Entry, copied int, gen string, deliveries []schema.Turn, seedDrafts bool) error {
+	// Count our own receipts, never a file size that may include a joined
+	// writer's synced turn, even before the first replayed record.
+	record := func(turn schema.Turn, place transcript.Placement) error {
+		r, err := tw.Record(turn, transcript.RecordOptions{Door: transcript.DoorBuffered, Place: place})
+		if r.Recorded && output != nil {
+			output.entryBytes += r.Length
+		}
+		return err
+	}
+	for _, entry := range prefix[min(copied, len(prefix)):] {
+		if err := record(entry.Turn, transcript.PlaceVerbatim); err != nil {
+			return fmt.Errorf("append prefix turn to child transcript: %w", err)
+		}
+	}
+
+	// Copy the code_workspace generation named by the copied prefix under
+	// .gc.lock so forks, forks-of-forks, and asides remain self-contained even
+	// after the parent session is deleted. A generation the parent already
+	// reclaimed turns into an empty workspace with a steering boundary notice:
+	// the copied history must not claim variables the fork cannot resolve.
+	if copied > len(prefix) {
+		deliveries = deliveries[copied-len(prefix):]
+	} else if gen != "" {
+		srcSessionDir := schema.SessionWorkDir(stateDir, meta.ParentSessionID)
+		dstSessionDir := schema.SessionWorkDir(stateDir, meta.ID)
+		err := codemode.CopyGeneration(srcSessionDir, dstSessionDir, gen)
+		switch {
+		case errors.Is(err, codemode.ErrPrunedGeneration):
+			_ = os.RemoveAll(filepath.Join(dstSessionDir, codemode.WorkspaceDirName))
+		case err != nil:
+			return fmt.Errorf("copy prefix code workspace: %w", err)
+		default:
+			if err := codemode.NewWorkspaceStore(dstSessionDir).PromoteHead(gen); err != nil {
+				return fmt.Errorf("promote forked code workspace head: %w", err)
+			}
+			deliveries = deliveries[1:] // The inherited generation needs no notice.
+		}
+	}
+	for _, turn := range deliveries {
+		if err := record(turn, transcript.PlaceDelivery); err != nil {
+			return fmt.Errorf("append fork delivery: %w", err)
+		}
+	}
+	if err := tw.Close(); err != nil {
+		return fmt.Errorf("close child transcript: %w", err)
+	}
+	if err := InheritHTMLDisplays(stateDir, meta.ParentSessionID, meta.ID, prefix, seedDrafts); err != nil {
+		return fmt.Errorf("inherit HTML displays: %w", err)
+	}
+	return nil
 }

@@ -196,11 +196,10 @@ func TestRebuildPastTheBufferLimitMatchesTheReference(t *testing.T) {
 	assertAllWindows(t, x, path)
 }
 
-// copyRealTranscript copies one transcript into a temp dir, like the opt-in
-// real-transcript tests do.
+// copyRealTranscript materializes the logical JSONL in a private, appendable file.
 func copyRealTranscript(tb testing.TB, source string) string {
 	tb.Helper()
-	in, err := os.Open(source)
+	in, err := transcript.OpenHistory(source)
 	if err != nil {
 		tb.Fatal(err)
 	}

@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"primeradiant.com/evener/appwire"
@@ -38,6 +39,7 @@ func (s *WebServer) sessionDelete(ctx context.Context, params appwire.SessionDel
 	if s.cfg.Past == nil {
 		return appwire.SessionDeleteResponse{}, appwire.InternalError("past index not configured")
 	}
+resolve:
 	// A committed session-tree generation outlives its root's metadata: the
 	// retry must resume the remaining targets before the index decides whether
 	// the root still exists.
@@ -92,6 +94,9 @@ func (s *WebServer) sessionDelete(ctx context.Context, params appwire.SessionDel
 	record := hubcore.DeletionRecord{Targets: targets}
 	release, ownerErr := s.acquireProjectDeletionOwnership(ctx, record, stateDirs)
 	if ownerErr != nil {
+		if errors.Is(ownerErr, errRefreshDeletion) {
+			goto resolve
+		}
 		// A canceled or expired request must fail, as the fresh project-delete
 		// path does, rather than answer success-with-skip for a request that was
 		// abandoned before it could decide.

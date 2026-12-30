@@ -3,12 +3,14 @@ package transcripttest
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
 
@@ -90,4 +92,27 @@ func TranscriptHeaderLine(t *testing.T, id string) string {
 		t.Fatalf("marshal header: %v", err)
 	}
 	return string(b)
+}
+
+// NewIDWithForkLocks seeds both locks that survive unpublished rollback so
+// the baseline still checks every directory entry.
+func NewIDWithForkLocks(t *testing.T, stateDir string) (string, os.FileInfo) {
+	t.Helper()
+	id, err := identifier.NewSessionID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := schema.WithSessionMetaWriteLock(stateDir, id, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	release, err := schema.TryTranscriptName(schema.SessionTranscriptPath(stateDir, id))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	before, err := os.Stat(filepath.Join(schema.SessionsDir(stateDir), "."+id+".history-lock"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return id, before
 }

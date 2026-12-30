@@ -410,7 +410,7 @@ func TestDelegateControllerRestartPreservesSubtreeStopAdmissionClassification(t 
 func TestDelegateControllerRestartCleansAttentionWithoutRuntime(t *testing.T) {
 	c, path := newControllerWithIdleDelegate(t, "dlg_target")
 	requestSeq := appendDelegateControllerStopRequest(t, c, "dlg_target")
-	writeDelegateAttentionTranscriptState(t, c.stateDir, "child-dlg_target", "attention-1", false)
+	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_target", "attention-1")
 	restarted := reopenDelegateController(t, c, path)
 	requirements := restarted.ReconcileRequirements()
 	evidence, err := collectDelegateReconcileEvidence(restarted.stateDir, requirements)
@@ -424,7 +424,7 @@ func TestDelegateControllerRestartCleansAttentionWithoutRuntime(t *testing.T) {
 	if err != nil || len(plans.attention) != 1 || plans.attention[0].runtime != nil {
 		t.Fatalf("cold attention plans = %#v err=%v", plans.attention, err)
 	}
-	writeDelegateAttentionTranscriptState(t, c.stateDir, "child-dlg_target", "attention-1", true)
+	appendColdAttentionResolutionMarker(t, transcriptPath(restarted.stateDir, "child-dlg_target"), "child-dlg_target", "attention-1", attentionfold.Discarded, 0)
 	if _, err := restarted.ReportAttentionResolved(requestSeq, evidence.evidenceVersion, "dlg_target", "attention-1", attentionfold.Discarded, nil); err != nil {
 		t.Fatalf("ReportAttentionResolved: %v", err)
 	}
