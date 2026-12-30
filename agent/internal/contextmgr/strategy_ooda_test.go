@@ -446,3 +446,17 @@ func TestOODAStrategy_ManageContext_RepeatedCallsKeepOneFreshOrientation(t *test
 		t.Error("the stale orientation was kept")
 	}
 }
+
+// NewOODAStrategy builds the log path from the host's StateDir/ID; a fake host
+// with a real temp StateDir exercises the constructor end-to-end.
+func TestNewOODAStrategyBuildsLogPath(t *testing.T) {
+	profile := testOpenAIProfileWithContextWindow(1000)
+	host := &fakeStrategyHost{stateDir: t.TempDir(), id: "OODA-1", profile: profile}
+	ooda, err := NewOODAStrategy(NewManager(profile, llm.NewClient(), newAuxCaller(llm.NewClient())), host)
+	if err != nil {
+		t.Fatalf("NewOODAStrategy: %v", err)
+	}
+	if ooda.Name() != "ooda" {
+		t.Errorf("name = %q, want ooda", ooda.Name())
+	}
+}

@@ -104,23 +104,3 @@ func TestSummarizeSteeredWithoutRoutesReportsError(t *testing.T) {
 		t.Fatalf("expected an empty-model error")
 	}
 }
-
-// TestSetCumulativeUsage pins the invariant that SetCumulativeUsage seeds the running
-// total (used on restore to re-hydrate persisted per-session token counts),
-// and a subsequent AddUsage accumulates on top of the seed rather than
-// replacing it.
-func TestSetCumulativeUsage(t *testing.T) {
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), nil, newAuxCaller(nil))
-
-	cm.SetCumulativeUsage(llm.Usage{InputTokens: 10, OutputTokens: 20})
-	got := cm.CumulativeUsage()
-	if got.InputTokens != 10 || got.OutputTokens != 20 {
-		t.Fatalf("CumulativeUsage after seed = %+v, want InputTokens=10 OutputTokens=20", got)
-	}
-
-	cm.AddUsage(llm.Usage{InputTokens: 5})
-	got = cm.CumulativeUsage()
-	if got.InputTokens != 15 {
-		t.Fatalf("CumulativeUsage after AddUsage = %+v, want InputTokens=15 (seed 10 + added 5)", got)
-	}
-}

@@ -61,3 +61,26 @@ func TestLoadSessionMetaFS_MemMapWrappersRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+// SaveSessionMetaWithFS round-trips through an in-memory fs and surfaces a mkdir
+// failure on a read-only fs.
+func TestCov_SaveSessionMetaFS(t *testing.T) {
+	mem := afero.NewMemMapFs()
+	meta := SessionMeta{ID: "01SESSIONXXXXXXXXXXXXXXXXXX"}
+	if err := SaveSessionMetaWithFS(mem, "/state", meta); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+	got, err := loadSessionMetaFS(mem, "/state", meta.ID)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if got.ID != meta.ID {
+		t.Errorf("round-trip ID = %q, want %q", got.ID, meta.ID)
+	}
+
+	// Read-only fs → MkdirAll fails → save surfaces an error.
+	ro := afero.NewReadOnlyFs(afero.NewMemMapFs())
+	if err := SaveSessionMetaWithFS(ro, "/state", meta); err == nil {
+		t.Fatal("save on a read-only fs should error")
+	}
+}

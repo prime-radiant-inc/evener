@@ -1,11 +1,55 @@
 package transcriptview
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
+	"primeradiant.com/evener/identifier"
+	"primeradiant.com/evener/llm"
 )
+
+func TestLargestTranscriptExpansionPrefixHandlesUTF8EncodingTransitions(t *testing.T) {
+	t.Parallel()
+	raw := []byte("€€€")
+	envelope := MarkdownEnvelope{
+		TranscriptRef: "local:test",
+		Format:        FormatMarkdown,
+		ContentType:   "text/markdown",
+		Meta:          MarkdownMeta{TurnsTotal: 1, TurnsRendered: 1},
+		Expansion: &TurnExpansion{
+			ExpandTurn: 0,
+			TotalBytes: 100,
+			Encoding:   "utf8",
+			Data:       string(raw),
+		},
+		Continuation: &TurnContinuation{ExpandTurn: 0, OffsetBytes: len(raw)},
+	}
+	three := transcriptEnvelopeWithExpansionBytes(envelope, raw[:3])
+	encodedThree, err := json.MarshalIndent(three, "", "  ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	padding := HardCapChars - len(encodedThree)
+	if padding <= 0 {
+		t.Fatalf("test envelope metadata unexpectedly exceeds cap: %d", len(encodedThree))
+	}
+	envelope.Content = strings.Repeat("x", padding)
+
+	best, err := largestTranscriptExpansionPrefix(envelope, raw, HardCapChars)
+	if err != nil {
+		t.Fatalf("size UTF-8 expansion: %v", err)
+	}
+	if best != 3 {
+		t.Fatalf("largest fitting expansion prefix = %d, want 3-byte UTF-8 boundary", best)
+	}
+}
 
 // TestBoundReadMarkdownEnvelopeWithHint_EscapeHeavyExpansion covers the
 // escape-heavy expansion fallback path (lines 1163-1187) where the expansion
@@ -203,5 +247,51 @@ func TestTranscriptEnvelopeWithExpansionBytes_NonUTF8(t *testing.T) {
 	result := transcriptEnvelopeWithExpansionBytes(env, data)
 	if result.Expansion.Encoding != "base64" {
 		t.Fatalf("expected base64 encoding, got %q", result.Expansion.Encoding)
+	}
+}
+
+// TestReadSessionTranscriptPagedExpansionRendersTheTranscriptOnce proves the
+// oversized expand_turn read renders the transcript one time. The reader used
+// to render the full range first and then render it again with head/tail
+// evidence once the expansion's size was known, discarding the first render;
+// the bounded decision is made before rendering, so both shapes share one
+// render.
+func TestReadSessionTranscriptPagedExpansionRendersTheTranscriptOnce(t *testing.T) {
+	dir := newBucket(t)
+	sessionID := identifier.MustNewSessionID()
+	fixed := time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)
+	var turns []schema.Turn
+	for _, text := range []string{"first turn", "second turn", "third turn"} {
+		turn := schema.NewTurn(schema.TurnUserInput, llm.User(text))
+		turn.Timestamp = fixed
+		turns = append(turns, turn)
+	}
+	transcripttest.SeedTranscript(t, dir, schema.SessionMeta{ID: sessionID, Model: "test-model"}, turns...)
+
+	// The paged path (offset_bytes > 0 with an expansion larger than
+	// max_bytes) is the shape that used to render twice.
+	var renders int
+	orig := renderTranscriptForRead
+	renderTranscriptForRead = func(header transcript.Header, entries []transcript.Entry, rangeSpec string, opt renderOpts) (string, readMeta) {
+		renders++
+		return orig(header, entries, rangeSpec, opt)
+	}
+	defer func() { renderTranscriptForRead = orig }()
+
+	expand := 1
+	path := schema.SessionTranscriptPath(dir, sessionID)
+	envelope, err := ReadMarkdownPage(context.Background(), path, dir, "local:"+sessionID, schema.SessionMeta{ID: sessionID, Model: "test-model"}, MarkdownOptions{
+		ExpandTurn:  &expand,
+		OffsetBytes: 1,
+		MaxBytes:    16,
+	})
+	if err != nil {
+		t.Fatalf("paged expansion read: %v", err)
+	}
+	if renders != 1 {
+		t.Fatalf("paged expansion read rendered the transcript %d times, want 1", renders)
+	}
+	if envelope.Expansion == nil {
+		t.Fatal("paged expansion read omitted the expansion")
 	}
 }
