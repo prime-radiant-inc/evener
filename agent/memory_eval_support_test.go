@@ -41,8 +41,8 @@ var memoryCorrectionStages = []memoryEvalStage{{"A", 8}, {"B", 12}, {"C", 10}}
 // TestMain pins the caller's caches and isolates Go telemetry before resolving
 // the compiling toolchain. No test may change the environment before this probe.
 var (
-	memoryEvalToolchainRoot  string
-	memoryEvalToolchainError error
+	memoryEvalToolchainRoot string
+	errMemoryEvalToolchain  error
 )
 
 func memoryEvalCaptureToolchain() (string, error) {
@@ -453,8 +453,8 @@ func memoryEvalLocal(t *testing.T, home, workspace, scratch string) *execenv.Loc
 	memoryEvalRequireHost(t, false, facts)
 	facts.Home = home
 	net := false
-	if memoryEvalToolchainError != nil {
-		t.Fatal(memoryEvalToolchainError)
+	if errMemoryEvalToolchain != nil {
+		t.Fatal(errMemoryEvalToolchain)
 	}
 	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, Network: &net, ExtraReadRoots: []string{memoryEvalToolchainRoot}}, facts, workspace)
 	if err != nil {

@@ -85,7 +85,7 @@ func TestMain(m *testing.M) {
 	// the fork (session_capabilities.go).
 	pinTestSnapshotConfigHome()
 	process.IsolateTools()
-	memoryEvalToolchainRoot, memoryEvalToolchainError = memoryEvalCaptureToolchain()
+	memoryEvalToolchainRoot, errMemoryEvalToolchain = memoryEvalCaptureToolchain()
 	sharedWorkspace, err := os.MkdirTemp("", "evener-agent-workspace-*")
 	if err == nil {
 		_ = os.Chmod(sharedWorkspace, 0o555)
