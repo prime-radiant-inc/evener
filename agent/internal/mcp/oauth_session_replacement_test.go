@@ -988,6 +988,8 @@ func TestManager_ConcurrentPrepareCallSessionReplacementRaces(t *testing.T) {
 					n := dialCount.Add(1)
 					if n == 2 {
 						dial2Hold.hold()
+						// The flight marks itself abandoned before canceling the dial.
+						<-dialCtx.Done()
 						return nil, dialCtx.Err()
 					}
 					if n == 3 {
