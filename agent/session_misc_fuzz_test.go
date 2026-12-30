@@ -7,7 +7,6 @@ import (
 	"errors"
 	"strings"
 	"testing"
-	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/goal"
@@ -33,30 +32,6 @@ func FuzzSessionMetadataHelpers(f *testing.F) {
 		if len(alternate) > 256 {
 			alternate = alternate[:256]
 		}
-		gotName := sanitizeSessionName(text)
-		if gotName != sanitizeSessionName(gotName) {
-			t.Fatalf("session-name sanitizer is not idempotent: %q", gotName)
-		}
-		if utf8.RuneCountInString(gotName) > sessionNameMaxRunes || gotName != strings.TrimSpace(gotName) {
-			t.Fatalf("invalid sanitized session name %q", gotName)
-		}
-		trimmed := trimForSessionNamer(text)
-		if !utf8.ValidString(text) && utf8.ValidString(trimmed) {
-			// Invalid input may become valid when truncation drops the bad suffix; no
-			// stronger UTF-8 relation is valid here.
-		} else if utf8.ValidString(text) && !utf8.ValidString(trimmed) {
-			t.Fatal("session-namer trimming corrupted valid UTF-8")
-		}
-		if !strings.Contains(sessionNamerUserPrompt(string(mode), text, ""), trimForSessionNamer(text)) {
-			t.Fatal("namer prompt omitted the bounded source text")
-		}
-		if sessionNameSourceLabel(string(mode)) != normalizeSessionNameSource(string(mode)) {
-			t.Fatal("session-name source helpers disagree")
-		}
-		if _, err := nameSession(context.Background(), nil, nil, string(mode), text, "", nil); err == nil {
-			t.Fatal("session namer accepted a nil client")
-		}
-
 		rows := []registry.Resolved{{ModelID: alternate, WireID: "alternate"}, {ModelID: model, WireID: "exact"}}
 		row, ok := liveModelFor(rows, model)
 		if strings.TrimSpace(model) == "" {

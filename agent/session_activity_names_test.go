@@ -307,9 +307,7 @@ func TestSessionActivityContextRootAncestorTitleUsesSessionLabel(t *testing.T) {
 			stateDir := t.TempDir()
 			s := newSession(t, withConfig(SessionConfig{StateDir: stateDir, MaxSubagentDepth: 2, AgentsDocPath: filepath.Join(t.TempDir(), "absent-AGENTS.md")}))
 			rootID := s.ID()
-			s.mu.Lock()
-			s.naming.value = tc.want
-			s.mu.Unlock()
+			seedNamingState(s, tc.want, "")
 			at := time.Unix(100, 0).UTC()
 			parent := stableToolDescriptor(s, "dlg_rootcrumb", "")
 			leaf := stableToolDescriptor(s, "dlg_rootleaf", "dlg_rootcrumb")

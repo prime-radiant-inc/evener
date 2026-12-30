@@ -35,6 +35,7 @@ import (
 	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/singlecall"
@@ -1138,7 +1139,7 @@ type Session struct {
 	// Guarded by mu; read and written only in session_end.go.
 	sessionEndEmitted bool
 
-	naming sessionName
+	naming naming.State
 
 	nameSessionFromTextFunc func(context.Context, string, string) error
 
@@ -2077,9 +2078,9 @@ func (s *Session) Rename(name string) error {
 		s.mu.Unlock()
 		return nil
 	}
-	s.naming.applyUser(name, s.sclock().Now().UTC())
+	s.naming.ApplyUser(name, s.sclock().Now().UTC())
 	s.mu.Unlock()
-	s.emit(events.SessionNameChangedData{Name: name, Source: sessionNameSourceUser})
+	s.emit(events.SessionNameChangedData{Name: name, Source: naming.SourceUser})
 	// maybeAutoSave re-acquires s.mu via s.Meta(); must not hold the lock here.
 	s.maybeAutoSave()
 	return nil

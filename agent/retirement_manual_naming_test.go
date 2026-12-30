@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -122,7 +123,7 @@ func TestManualRetireStopsWaitingForTheNamerAtItsTimeout(t *testing.T) {
 	_, c, clk, _ := blockedNamerSession(t)
 	done := startManualClaim(c)
 	awaitManualClaimWaiting(t, clk, done)
-	clk.Advance(sessionNameTimeout)
+	clk.Advance(naming.Timeout)
 	got := <-done
 	if got.err != nil || got.claim != nil {
 		t.Fatalf("manual retire past the namer's timeout = claim %v, %v; want a refusal", got.claim, got.err)
@@ -230,7 +231,7 @@ func TestManualRetireWaitsForEveryNamer(t *testing.T) {
 	testwait.Until(t, "the first namer to settle", func() bool {
 		root.mu.Lock()
 		defer root.mu.Unlock()
-		return root.naming.pending == 1
+		return root.naming.Status().Pending == 1
 	})
 	select {
 	case got := <-done:

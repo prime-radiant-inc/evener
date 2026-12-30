@@ -259,6 +259,7 @@ native:agent:.:FuzzJobtoolsFormat
 native:agent:./internal/transcriptview:FuzzRawLinesForRange
 native:agent:./internal/transcriptsearch:FuzzResolveTranscript
 native:agent:./internal/transcriptview:FuzzToolInputSummary
+native:agent:./internal/naming:FuzzSessionNamerInputs
 native:agent:.:FuzzSessionNamerProgram
 native:agent:.:FuzzDelegateSandboxPolicyProgram
 native:agent:.:FuzzWatchdelWatchOps

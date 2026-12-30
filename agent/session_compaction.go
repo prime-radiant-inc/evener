@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/skillstate"
 
 	"primeradiant.com/evener/agent/events"
@@ -769,7 +770,7 @@ type preCompactMessage struct {
 // steerCompactionTranscriptReminder queues the post-compaction transcript
 // recipe unconditionally, for callers outside a fold publication.
 func (s *Session) steerCompactionTranscriptReminder() {
-	s.steerCompactionTranscriptReminderForFold(ungatedFoldRevision)
+	s.steerCompactionTranscriptReminderForFold(naming.UngatedFoldRevision)
 }
 
 // steerCompactionTranscriptReminderForFold queues the recipe for the fold

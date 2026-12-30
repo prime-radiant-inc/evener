@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/llm"
@@ -66,7 +67,7 @@ func TestProviderIdleAuxiliarySessionRequests(t *testing.T) {
 					sess.hookRunner.Add(plugin.HookUserPromptSubmit, plugin.RegisteredHook{Type: "prompt", Prompt: "check request"})
 					sess.hookRunner.RunUserPromptSubmit(ctx, hooks.Input{})
 				case "naming":
-					err = sess.nameSessionFromText(ctx, sessionNameSourcePrompt, "test the session")
+					err = sess.nameSessionFromText(ctx, naming.SourcePrompt, "test the session")
 				}
 				if err != nil {
 					t.Fatal(err)

@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -535,7 +536,7 @@ func TestTrySteerMessageUnlessSupersededAcceptsFileOnlySteering(t *testing.T) {
 
 	ok, err := s.trySteerMessageUnlessSuperseded(steeringMessage{
 		Files: []schema.AttachedFile{{Name: "steer.csv", MediaType: "text/csv", Size: 1, Path: "/tmp/steer.csv", Marker: 1}},
-	}, ungatedFoldRevision)
+	}, naming.UngatedFoldRevision)
 	if err != nil {
 		t.Fatalf("trySteerMessageUnlessSuperseded: %v", err)
 	}

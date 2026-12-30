@@ -1239,7 +1239,7 @@ func TestFoldPublication_NamerCompletingAfterNewerFoldFlushDoesNotOverride(t *te
 	s.sendersWG.Wait()
 
 	s.mu.Lock()
-	finalName := s.naming.value
+	finalName := s.naming.Status().Name
 	s.mu.Unlock()
 	if finalName != "name-B" {
 		t.Fatalf("final session name = %q after fold A's namer completed post-B; fold B published later, so its name must survive", finalName)

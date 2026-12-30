@@ -4024,7 +4024,7 @@ func stableSupervisionRefusal(sub *subagent) string {
 		if !sess.mu.TryLock() {
 			return "session lock busy"
 		}
-		naming := sess.naming.pending
+		naming := sess.naming.Status().Pending
 		sess.mu.Unlock()
 		if naming != 0 {
 			return fmt.Sprintf("%d session namer runs pending", naming)
@@ -4724,10 +4724,10 @@ func TestStableSupervisionQuiescenceWaitsForTheChildNamer(t *testing.T) {
 	releaseNamer()
 	waitForStableSupervisionRun(t, root, fixture.childID)
 	sub.sess.mu.Lock()
-	pending, name := sub.sess.naming.pending, sub.sess.naming.value
+	title := sub.sess.naming.Status()
 	sub.sess.mu.Unlock()
-	if pending != 0 || name != "Slow Name" {
-		t.Fatalf("quiescence returned with %d child namer runs pending and name %q, want none pending and the slow namer's name", pending, name)
+	if title.Pending != 0 || title.Name != "Slow Name" {
+		t.Fatalf("quiescence returned with %d child namer runs pending and name %q, want none pending and the slow namer's name", title.Pending, title.Name)
 	}
 }
 

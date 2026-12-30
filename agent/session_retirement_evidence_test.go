@@ -26,6 +26,7 @@ import (
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
@@ -2653,7 +2654,7 @@ func TestRetirementAutonomousNamingOverlap(t *testing.T) {
 	testwait.Until(t, "second naming attempt settlement", func() bool {
 		root.mu.Lock()
 		defer root.mu.Unlock()
-		return root.naming.pending == 1
+		return root.naming.Status().Pending == 1
 	})
 	before := root.Meta()
 	claim, state, err := c.TryClaim(true)
@@ -2667,11 +2668,11 @@ func TestRetirementAutonomousNamingOverlap(t *testing.T) {
 	if err != nil || claim != nil {
 		t.Fatalf("overlapping naming escaped after partial settlement: %+v %v", state, err)
 	}
-	if before.Name != "Second Compaction Result" || root.Meta().Name != before.Name || root.Meta().NameSource != sessionNameSourceCompaction {
+	if before.Name != "Second Compaction Result" || root.Meta().Name != before.Name || root.Meta().NameSource != naming.SourceCompaction {
 		t.Fatal("late prompt clobbered original settled compaction result")
 	}
 	root.mu.Lock()
-	sticky := root.naming.promptPending
+	sticky := root.naming.Status().PromptPending
 	root.mu.Unlock()
 	if !sticky {
 		t.Fatal("successful prompt attempt lost original sticky promptPending semantics")

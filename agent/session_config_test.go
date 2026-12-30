@@ -632,8 +632,7 @@ func setCompactionTestHistory(sess *Session) {
 	}
 	// A user-set name is not eligible for compaction refresh. This keeps the
 	// scripted provider dedicated to summarization rather than asynchronous naming.
-	sess.naming.value = "compaction test"
-	sess.naming.source = sessionNameSourceUser
+	sess.naming.ApplyUser("compaction test", sess.sclock().Now().UTC())
 }
 
 func TestSession_CompactQueuesOneExactTranscriptReminder(t *testing.T) {

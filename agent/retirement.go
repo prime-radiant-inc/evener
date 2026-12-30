@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/naming"
 )
 
 // RetirementClock exposes the existing injectable clock boundary to daemon
@@ -86,7 +87,7 @@ type RetirementController struct {
 	// is used concurrently, so it needs no lock of its own.
 	evidenceGate func()
 	// namingHeld counts the active leases that are a session namer naming its
-	// session: work that settles on its own within sessionNameTimeout, which
+	// session: work that settles on its own within naming.Timeout, which
 	// a manual retire waits for (TryManualClaim). namingWake is closed, and
 	// replaced, whenever the leases change while one of them is held, so a
 	// waiting retire re-checks.
@@ -231,7 +232,7 @@ func (c *RetirementController) beginMutation(sessionID, category string, naming 
 // waiting contributes no evidence, so a retire beside only that work keeps
 // today's wait.
 func (c *RetirementController) TryManualClaim(ctx context.Context) (*RetirementClaim, RetirementSnapshot, error) {
-	c.awaitNaming(ctx, sessionNameTimeout)
+	c.awaitNaming(ctx, naming.Timeout)
 	if err := ctx.Err(); err != nil {
 		// The caller gave up while the retire waited: it must not claim.
 		return nil, RetirementSnapshot{}, err

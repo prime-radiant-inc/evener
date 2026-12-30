@@ -776,7 +776,7 @@ func liveActivitySessionLabel(s *Session) string {
 	}
 	s.mu.Lock()
 	id := s.id
-	name := s.naming.value
+	name := s.naming.Status().Name
 	prompt := s.cfg.spawn.subagentTask
 	s.mu.Unlock()
 	// The projection the label must match: an attachment adds a machinery

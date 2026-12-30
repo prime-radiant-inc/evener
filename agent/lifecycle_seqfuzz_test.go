@@ -727,8 +727,7 @@ func checkLifecycleOracles(sess *Session, m *lifecycleModel, op opRecord, art li
 	modelResp := sess.modelResponses
 	histLen := len(sess.history)
 	histCopy := append([]schema.Turn(nil), sess.history...)
-	namingSet := sess.naming.set
-	namingValue := sess.naming.value
+	title := sess.naming.Status()
 	sess.mu.Unlock()
 
 	// Oracle 4: the turns and modelResponses counters never decrease.
@@ -793,16 +792,16 @@ func checkLifecycleOracles(sess *Session, m *lifecycleModel, op opRecord, art li
 	// primary win is -race coverage of the namer's concurrent session-state
 	// access; this invariant additionally pins the state it mutates.)
 	if m.namerSeen {
-		if !namingSet {
+		if !title.Assigned {
 			return lifecycleFailure(promoter.Invariant, art, step, "session-name-unset-after-set")
 		}
-		if namingValue != m.namerValue {
+		if title.Name != m.namerValue {
 			return lifecycleFailure(promoter.Invariant, art, step,
-				fmt.Sprintf("session-name-changed:%q->%q", m.namerValue, namingValue))
+				fmt.Sprintf("session-name-changed:%q->%q", m.namerValue, title.Name))
 		}
-	} else if namingSet {
+	} else if title.Assigned {
 		m.namerSeen = true
-		m.namerValue = namingValue
+		m.namerValue = title.Name
 	}
 
 	m.prevTurns = turns
