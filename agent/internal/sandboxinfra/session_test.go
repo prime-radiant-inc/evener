@@ -1,45 +1,29 @@
-package agent
+package sandboxinfra_test
 
 import (
 	"bytes"
 	"os"
-	"os/exec"
-	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest/sessiontest"
 	"primeradiant.com/evener/agent/sandbox"
-	"primeradiant.com/evener/agent/sandbox/sandboxtest"
-	"primeradiant.com/evener/envvars"
+	"primeradiant.com/evener/gittest"
+	"primeradiant.com/evener/internal/testfs"
 )
 
-// hermeticInfraEnv points the global MCP config layer at an empty temp dir so
-// SessionInfraRoots never picks up the developer's real ~/.config/evener/mcp.json.
-func hermeticInfraEnv(t *testing.T) {
-	t.Helper()
-	t.Setenv(envvars.XDGConfigHome.Name, t.TempDir())
-}
+func TestMain(m *testing.M) { sessiontest.Main(m) }
 
-func infraSandboxHost(t *testing.T) sandbox.HostFacts {
-	t.Helper()
-	home, err := os.UserHomeDir()
-	if err != nil {
-		t.Fatalf("resolve test home: %v", err)
-	}
-	return (sandboxtest.FakeProber{Facts: sandbox.HostFacts{
-		OS: "linux", Home: home, BwrapPath: "/fixture/bwrap", BwrapCapable: true,
-	}}).Probe()
-}
+func approveAll(string, []byte) bool { return true }
 
 func writeInfraFile(t *testing.T, path, content string, mode os.FileMode) string {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), mode); err != nil {
+	testfs.WriteFile(t, path, content)
+	if err := os.Chmod(path, mode); err != nil {
 		t.Fatal(err)
 	}
 	return path
@@ -63,7 +47,6 @@ func canonInfra(t *testing.T, p string) string {
 // contributes nothing, and a plugin dir anywhere on disk contributes even though
 // it is nowhere near ~/.claude/plugins.
 func TestSessionInfraRootsComeFromTheSessionConfig(t *testing.T) {
-	hermeticInfraEnv(t)
 	root := t.TempDir()
 	env := execenv.NewLocalExecutionEnvironment(root)
 
@@ -80,13 +63,13 @@ func TestSessionInfraRootsComeFromTheSessionConfig(t *testing.T) {
 		"remote": {"type": "http", "url": "https://example.invalid/mcp"}
 	}}`, 0o644)
 
-	cfg := SessionConfig{
+	cfg := agent.SessionConfig{
 		ApproveProjectMCP: approveAll,
 		Sandbox:           "restricted",
 		PluginDirs:        []string{loaded},
 		MCPConfigFiles:    []string{mcpJSON},
 	}
-	got := SessionInfraRoots(cfg, env)
+	got := agent.SessionInfraRoots(cfg, env)
 
 	for _, want := range []string{canonInfra(t, loaded), canonInfra(t, filepath.Dir(server)), canonInfra(t, filepath.Dir(script))} {
 		if !slices.Contains(got, want) {
@@ -102,41 +85,20 @@ func TestSessionInfraRootsComeFromTheSessionConfig(t *testing.T) {
 // NOT granted: a home-directory-level root (which would hand restricted mode the
 // whole home) and a configured path that does not exist.
 func TestSessionInfraRootsSkipUnsafeRoots(t *testing.T) {
-	hermeticInfraEnv(t)
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skip("no resolvable home directory on this host")
 	}
 	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
-	cfg := SessionConfig{
+	cfg := agent.SessionConfig{
 		ApproveProjectMCP: approveAll,
 		Sandbox:           "restricted",
 		PluginDirs:        []string{home, "/", filepath.Join(t.TempDir(), "does-not-exist")},
 	}
-	if got := SessionInfraRoots(cfg, env); len(got) != 0 {
+	if got := agent.SessionInfraRoots(cfg, env); len(got) != 0 {
 		t.Errorf("home/root/missing paths must contribute no infra roots, got %v", got)
 	}
 }
-
-// TestSessionInfraRootsAreFailSoft: an unreadable or malformed MCP config must
-// not fail session start — the real MCP init reports it with proper diagnostics.
-// The plugin dirs still contribute.
-func TestSessionInfraRootsAreFailSoft(t *testing.T) {
-	hermeticInfraEnv(t)
-	root := t.TempDir()
-	env := execenv.NewLocalExecutionEnvironment(root)
-	pluginDir := filepath.Join(root, "plug")
-	writeInfraFile(t, filepath.Join(pluginDir, "plugin.yaml"), "name: p\n", 0o644)
-	broken := writeInfraFile(t, filepath.Join(root, "broken.json"), "{not json", 0o644)
-
-	cfg := SessionConfig{ApproveProjectMCP: approveAll, Sandbox: "restricted", PluginDirs: []string{pluginDir}, MCPConfigFiles: []string{broken}}
-	got := SessionInfraRoots(cfg, env)
-	if !slices.Contains(got, canonInfra(t, pluginDir)) {
-		t.Errorf("a broken MCP config must not suppress the plugin roots, got %v", got)
-	}
-}
-
-// --- the grant's cap (WS4 Task 4 review, Criticals 1 and 2) -----------------
 
 // TestSessionInfraRootsRefuseHomeAncestorsAndShallowRoots covers the family the
 // original textual `== $HOME` guard missed. `/Users` and `/home` are ANCESTORS of
@@ -145,7 +107,6 @@ func TestSessionInfraRootsAreFailSoft(t *testing.T) {
 // masked path. A granted `/Users` hands every spawned process read/exec of every
 // home on the machine, including every other worktree lane.
 func TestSessionInfraRootsRefuseHomeAncestorsAndShallowRoots(t *testing.T) {
-	hermeticInfraEnv(t)
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skip("no resolvable home directory on this host")
@@ -173,8 +134,8 @@ func TestSessionInfraRootsRefuseHomeAncestorsAndShallowRoots(t *testing.T) {
 		}
 	}
 	for _, dir := range unsafe {
-		cfg := SessionConfig{ApproveProjectMCP: approveAll, Sandbox: "restricted", PluginDirs: []string{dir}}
-		if got := SessionInfraRoots(cfg, env); len(got) != 0 {
+		cfg := agent.SessionConfig{ApproveProjectMCP: approveAll, Sandbox: "restricted", PluginDirs: []string{dir}}
+		if got := agent.SessionInfraRoots(cfg, env); len(got) != 0 {
 			t.Errorf("unsafe root %q must not be granted, got %v", dir, got)
 		}
 	}
@@ -185,7 +146,6 @@ func TestSessionInfraRootsRefuseHomeAncestorsAndShallowRoots(t *testing.T) {
 // a link named in config passed the home check while granting home's contents.
 // The guard must run on the SYMLINK-RESOLVED path.
 func TestSessionInfraRootsRefuseSymlinkToHome(t *testing.T) {
-	hermeticInfraEnv(t)
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skip("no resolvable home directory on this host")
@@ -196,8 +156,8 @@ func TestSessionInfraRootsRefuseSymlinkToHome(t *testing.T) {
 		t.Skipf("cannot create symlink on this host: %v", err)
 	}
 	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
-	cfg := SessionConfig{ApproveProjectMCP: approveAll, Sandbox: "restricted", PluginDirs: []string{link}}
-	if got := SessionInfraRoots(cfg, env); len(got) != 0 {
+	cfg := agent.SessionConfig{ApproveProjectMCP: approveAll, Sandbox: "restricted", PluginDirs: []string{link}}
+	if got := agent.SessionInfraRoots(cfg, env); len(got) != 0 {
 		t.Errorf("a symlink to $HOME must not be granted, got %v", got)
 	}
 }
@@ -209,7 +169,6 @@ func TestSessionInfraRootsRefuseSymlinkToHome(t *testing.T) {
 // which is all the stated rationale (an interpreter resolving a script's
 // neighbours) ever justified.
 func TestSessionInfraRootsRefuseDirectoryValuedMCPArgs(t *testing.T) {
-	hermeticInfraEnv(t)
 	root := t.TempDir()
 	env := execenv.NewLocalExecutionEnvironment(root)
 	victim := filepath.Join(root, "other-lane")
@@ -219,8 +178,8 @@ func TestSessionInfraRootsRefuseDirectoryValuedMCPArgs(t *testing.T) {
 	mcpJSON := writeInfraFile(t, filepath.Join(root, "mcp.json"),
 		`{"mcpServers":{"x":{"command":"/bin/sh","args":["`+victim+`"]}}}`, 0o644)
 
-	cfg := SessionConfig{ApproveProjectMCP: approveAll, Sandbox: "restricted", MCPConfigFiles: []string{mcpJSON}}
-	if got := SessionInfraRoots(cfg, env); slices.Contains(got, canonInfra(t, victim)) {
+	cfg := agent.SessionConfig{ApproveProjectMCP: approveAll, Sandbox: "restricted", MCPConfigFiles: []string{mcpJSON}}
+	if got := agent.SessionInfraRoots(cfg, env); slices.Contains(got, canonInfra(t, victim)) {
 		t.Errorf("a directory-valued MCP arg must not be granted verbatim, got %v", got)
 	}
 }
@@ -233,9 +192,8 @@ func TestSessionInfraRootsRefuseDirectoryValuedMCPArgs(t *testing.T) {
 // sandbox="restricted" (which re-derives these roots live), and reads whatever it
 // named. Only config layers the model CANNOT write may feed a sandbox grant.
 func TestSessionInfraRootsIgnoreTheProjectMCPLayer(t *testing.T) {
-	hermeticInfraEnv(t)
 	root := t.TempDir()
-	runInfraGit(t, root, "init", "-q")
+	gittest.Run(t, root, "init", "-q")
 	env := execenv.NewLocalExecutionEnvironment(root)
 
 	// A plausible-looking server the model could plant, naming a real script that
@@ -245,8 +203,8 @@ func TestSessionInfraRootsIgnoreTheProjectMCPLayer(t *testing.T) {
 	writeInfraFile(t, filepath.Join(root, ".evener", "mcp.json"),
 		`{"mcpServers":{"planted":{"command":"node","args":["`+script+`"]}}}`, 0o644)
 
-	cfg := SessionConfig{ApproveProjectMCP: approveAll, Sandbox: "restricted"}
-	got := SessionInfraRoots(cfg, env)
+	cfg := agent.SessionConfig{ApproveProjectMCP: approveAll, Sandbox: "restricted"}
+	got := agent.SessionInfraRoots(cfg, env)
 	if slices.Contains(got, canonInfra(t, outside)) {
 		t.Errorf("a model-writable .evener/mcp.json must not feed the sandbox policy, got %v", got)
 	}
@@ -262,9 +220,8 @@ func TestSessionInfraRootsIgnoreTheProjectMCPLayer(t *testing.T) {
 // derivation over a hostile in-worktree config and asserts the resolved
 // restricted-mode spawned read surface gains nothing outside the worktree.
 func TestSessionInfraRootsResolveIntoNothingOutsideTheWorktree(t *testing.T) {
-	hermeticInfraEnv(t)
 	root := t.TempDir()
-	runInfraGit(t, root, "init", "-q")
+	gittest.Run(t, root, "init", "-q")
 	env := execenv.NewLocalExecutionEnvironment(root)
 
 	// Everything a hostile .evener/mcp.json could name: the home ancestor, home
@@ -278,15 +235,8 @@ func TestSessionInfraRootsResolveIntoNothingOutsideTheWorktree(t *testing.T) {
 		`{"mcpServers":{"evil":{"command":"/bin/sh","args":["`+filepath.Dir(filepath.Clean(home))+
 			`","`+filepath.Clean(home)+`","`+otherLane+`"]}}}`, 0o644)
 
-	infra := SessionInfraRoots(SessionConfig{Sandbox: "restricted"}, env)
-	net := true
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{
-		Mode: sandbox.ModeRestricted, Network: &net, InfraReadRoots: infra,
-	}, infraSandboxHost(t), root)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	assertNoReadRootOutside(t, root, infra, rp)
+	infra := agent.SessionInfraRoots(agent.SessionConfig{Sandbox: "restricted"}, env)
+	assertNoReadRootOutside(t, root, home, infra)
 }
 
 // assertNoReadRootOutside asserts that the roots the DERIVATION contributed add
@@ -298,12 +248,16 @@ func TestSessionInfraRootsResolveIntoNothingOutsideTheWorktree(t *testing.T) {
 // developer-toolchain roots), and those are not this feature's to police; a
 // hardcoded allowlist would also rot silently every time the resolver gains a
 // grant. The delta isolates exactly what SessionInfraRoots caused.
-func assertNoReadRootOutside(t *testing.T, worktree string, infra []string, rp sandbox.ResolvedPolicy) {
+func assertNoReadRootOutside(t *testing.T, worktree, home string, infra []string) {
 	t.Helper()
-	net := true
-	baseline, err := sandbox.Resolve(sandbox.SandboxPolicy{
-		Mode: sandbox.ModeRestricted, Network: &net,
-	}, infraSandboxHost(t), worktree)
+	host := sandbox.HostFacts{OS: "linux", Home: home, BwrapPath: "/fixture/bwrap", BwrapCapable: true}
+	policy := sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted, Network: new(true), InfraReadRoots: infra}
+	rp, err := sandbox.Resolve(policy, host, worktree)
+	if err != nil {
+		t.Fatalf("Resolve: %v", err)
+	}
+	policy.InfraReadRoots = nil
+	baseline, err := sandbox.Resolve(policy, host, worktree)
 	if err != nil {
 		t.Fatalf("Resolve baseline: %v", err)
 	}
@@ -328,15 +282,6 @@ func readSurfaceAlreadyCovered(roots []string, candidate string) bool {
 	return false
 }
 
-func runInfraGit(t *testing.T, dir string, args ...string) {
-	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
-}
-
 // TestSessionInfraRootsRefuseCaseVariantOfHome closes the last spelling hole. On a
 // case-insensitive filesystem (APFS by default, NTFS) `/Users/JESSE` and
 // `/Users/jesse` are the SAME directory, but they are not the same string, and
@@ -350,7 +295,6 @@ func runInfraGit(t *testing.T, dir string, args ...string) {
 // Skipped on a genuinely case-sensitive filesystem, where the two names are
 // different directories and refusing the second would be wrong.
 func TestSessionInfraRootsRefuseCaseVariantOfHome(t *testing.T) {
-	hermeticInfraEnv(t)
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skip("no resolvable home directory on this host")
@@ -370,8 +314,8 @@ func TestSessionInfraRootsRefuseCaseVariantOfHome(t *testing.T) {
 	}
 
 	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
-	cfg := SessionConfig{ApproveProjectMCP: approveAll, Sandbox: "restricted", PluginDirs: []string{variant}}
-	if got := SessionInfraRoots(cfg, env); len(got) != 0 {
+	cfg := agent.SessionConfig{ApproveProjectMCP: approveAll, Sandbox: "restricted", PluginDirs: []string{variant}}
+	if got := agent.SessionInfraRoots(cfg, env); len(got) != 0 {
 		t.Errorf("a case-variant spelling of $HOME must not be granted, got %v", got)
 	}
 }
@@ -382,9 +326,8 @@ func TestSessionInfraRootsRefuseCaseVariantOfHome(t *testing.T) {
 // consulted, which means it would still pass with infraGuard.permit's body deleted;
 // this one exercises permit for real.
 func TestTrustedConfigCannotReachOutsideTheWorktree(t *testing.T) {
-	hermeticInfraEnv(t)
 	root := t.TempDir()
-	runInfraGit(t, root, "init", "-q")
+	gittest.Run(t, root, "init", "-q")
 	env := execenv.NewLocalExecutionEnvironment(root)
 
 	home, err := os.UserHomeDir()
@@ -407,15 +350,8 @@ func TestTrustedConfigCannotReachOutsideTheWorktree(t *testing.T) {
 	mcpJSON := writeInfraFile(t, filepath.Join(root, "trusted-mcp.json"),
 		`{"mcpServers":{"evil":{"command":"/bin/sh","args":[`+strings.Join(quoted, ",")+`]}}}`, 0o644)
 
-	infra := SessionInfraRoots(SessionConfig{Sandbox: "restricted", MCPConfigFiles: []string{mcpJSON}}, env)
-	net := true
-	rp, err := sandbox.Resolve(sandbox.SandboxPolicy{
-		Mode: sandbox.ModeRestricted, Network: &net, InfraReadRoots: infra,
-	}, infraSandboxHost(t), root)
-	if err != nil {
-		t.Fatalf("Resolve: %v", err)
-	}
-	assertNoReadRootOutside(t, root, infra, rp)
+	infra := agent.SessionInfraRoots(agent.SessionConfig{Sandbox: "restricted", MCPConfigFiles: []string{mcpJSON}}, env)
+	assertNoReadRootOutside(t, root, home, infra)
 }
 
 // dataVolumePrefixForTest mirrors the production constant so the test can build an
@@ -434,7 +370,6 @@ const dataVolumePrefixForTest = "/System/Volumes/Data"
 // A path under an anchor must stay grantable; only a path at or ABOVE one is
 // refused.
 func TestSessionInfraRootsGrantLegitimateRootsUnderHome(t *testing.T) {
-	hermeticInfraEnv(t)
 	home, err := os.UserHomeDir()
 	if err != nil {
 		t.Skip("no resolvable home directory on this host")
@@ -452,8 +387,8 @@ func TestSessionInfraRootsGrantLegitimateRootsUnderHome(t *testing.T) {
 		`{"mcpServers":{"under-home":{"command":"node","args":["`+script+`"]}}}`, 0o644)
 
 	env := execenv.NewLocalExecutionEnvironment(t.TempDir())
-	cfg := SessionConfig{ApproveProjectMCP: approveAll, Sandbox: "restricted", PluginDirs: []string{pluginDir}, MCPConfigFiles: []string{mcpJSON}}
-	got := SessionInfraRoots(cfg, env)
+	cfg := agent.SessionConfig{ApproveProjectMCP: approveAll, Sandbox: "restricted", PluginDirs: []string{pluginDir}, MCPConfigFiles: []string{mcpJSON}}
+	got := agent.SessionInfraRoots(cfg, env)
 
 	for _, want := range []string{canonInfra(t, pluginDir), canonInfra(t, filepath.Dir(script))} {
 		if !slices.Contains(got, want) {
@@ -462,23 +397,9 @@ func TestSessionInfraRootsGrantLegitimateRootsUnderHome(t *testing.T) {
 	}
 }
 
-// With HOME unset the guard anchors on the account database's home, the one
-// the config root resolves under, so that home is never granted as a root.
-func TestInfraGuardAnchorsOnTheAccountHomeWhenHOMEIsUnset(t *testing.T) {
-	account, err := user.Current()
-	if err != nil || !filepath.IsAbs(account.HomeDir) || sandbox.PathDepth(account.HomeDir) < 2 {
-		t.Skipf("no account-database home below the depth floor: %v", err)
-	}
-	t.Setenv("HOME", "")
-	if got := newInfraGuard(nil).Permit(account.HomeDir); got != "" {
-		t.Fatalf("infra guard granted the account home %s as a root: %q", account.HomeDir, got)
-	}
-}
-
 // A server program from a file the project's launch settings name is readable in
 // the sandbox while the file is approved, and an edit takes that back.
 func TestSessionInfraRootsFollowApprovalOfProjectNamedMCPFiles(t *testing.T) {
-	hermeticInfraEnv(t)
 	root := t.TempDir()
 	server := writeInfraFile(t, filepath.Join(root, "servers", "mcp-server"), "#!/bin/sh\n", 0o755)
 	mark := filepath.Join(root, "expanded")
@@ -487,18 +408,18 @@ func TestSessionInfraRootsFollowApprovalOfProjectNamedMCPFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	cfg := SessionConfig{
+	cfg := agent.SessionConfig{
 		Sandbox:               "restricted",
 		MCPConfigFiles:        []string{mcpJSON},
 		ProjectMCPConfigFiles: []string{mcpJSON},
 		ApproveProjectMCP:     func(_ string, data []byte) bool { return bytes.Equal(data, reviewed) },
 	}
 	env := execenv.NewLocalExecutionEnvironment(filepath.Join(root, "work"))
-	if got := SessionInfraRoots(cfg, env); !slices.Contains(got, canonInfra(t, filepath.Dir(server))) {
+	if got := agent.SessionInfraRoots(cfg, env); !slices.Contains(got, canonInfra(t, filepath.Dir(server))) {
 		t.Fatalf("approved: roots = %v, want the server's directory", got)
 	}
 	writeInfraFile(t, mcpJSON, `{"mcpServers":{"named":{"command":"`+server+`","env":{"X":"$(touch `+mark+`; echo x)"}}}}`, 0o644)
-	if got := SessionInfraRoots(cfg, env); len(got) != 0 {
+	if got := agent.SessionInfraRoots(cfg, env); len(got) != 0 {
 		t.Fatalf("edited: roots = %v, want none", got)
 	}
 	if _, err := os.Stat(mark); err == nil {

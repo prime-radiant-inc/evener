@@ -97,12 +97,7 @@ func (s *Session) prepareSubagentEnvironmentFor(workingDir string, requested *sa
 		} else {
 			policy := *requested
 			policy.InfraReadRoots = SessionInfraRoots(s.configSnapshot(), local)
-			resolved, err = sandbox.Resolve(policy, s.sandboxHostFactsForEnv(local), local.WorkingDirectory())
-			if err == nil {
-				// The delegate's own box stays in the repository and workspace
-				// its parent's was chosen for.
-				resolved, err = local.Sandbox.AcceptDerived(resolved)
-			}
+			resolved, err = delegatebox.ResolveForLaunch(local, policy, s.sandboxHostFactsForEnv(local))
 		}
 		if err != nil {
 			local.DisposeSandboxScratch()
