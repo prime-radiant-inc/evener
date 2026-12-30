@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"fmt"
-	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -127,102 +125,6 @@ func TestNewSubagentManagerCapPinsDefault2048(t *testing.T) {
 	if cfg.MaxRetainedTerminal != 7 {
 		t.Fatalf("explicit cap = %d, want 7", cfg.MaxRetainedTerminal)
 	}
-}
-
-// countsTowardCap reports whether a record occupies a retention slot: a terminal
-// record (completed|failed|cancelled) whose close has not timed out. running
-// children and close-timed-out records never count, so they cannot deadlock
-// spawns. A closed record DOES count (it is terminal history) but is reclaimed
-// first by the GC.
-func countsTowardCap(status SubagentStatus, closeTimedOut bool) bool {
-	return terminalStatus(status) && !closeTimedOut
-}
-
-// retentionState is a per-sub snapshot taken under that sub's mutex, used by the
-// cap GC so it never holds a sub.mu across the manager-level bookkeeping loop.
-type retentionState struct {
-	id          string
-	status      SubagentStatus
-	consumed    bool
-	endedAt     time.Time
-	closed      bool
-	reclaimable bool // closed, or a consumed terminal run — safe to evict
-}
-
-// reserveSlot enforces the retained-terminal cap before a new child is tracked.
-// Counting only terminal records (countsTowardCap), it GCs reclaimable records —
-// closed first, then consumed completed|failed|cancelled — oldest by endedAt, until
-// the terminal count drops below the cap. If the count is still at the cap with no
-// reclaimable record left (every counted record holds an unconsumed result), it
-// returns an error naming the remedy and reclaims nothing.
-//
-// It returns the evicted records so the CALLER can close their child Sessions
-// OUTSIDE the manager mutex (a consumed terminal child's Session is still live; an
-// already-closed one closes idempotently) — the manager mutex must never be held
-// while a child Session closes. The mutex is the outer lock; each sub.mu is taken
-// only briefly to snapshot, never held across the loop.
-func (m *subagentManager) reserveSlot(limit int) (evicted []*subagent, err error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	states := make([]retentionState, 0, m.children.Len())
-	counted := 0
-	for id, sub := range m.children.All() {
-		sub.mu.Lock()
-		status := sub.status
-		consumed := sub.resultConsumed
-		closed := sub.closed
-		closeTimedOut := sub.closeTimedOut
-		var endedAt time.Time
-		if sub.endedAt != nil {
-			endedAt = *sub.endedAt
-		}
-		sub.mu.Unlock()
-		if !countsTowardCap(status, closeTimedOut) {
-			continue
-		}
-		counted++
-		states = append(states, retentionState{
-			id:          id,
-			status:      status,
-			consumed:    consumed,
-			endedAt:     endedAt,
-			closed:      closed,
-			reclaimable: closed || consumed,
-		})
-	}
-
-	if counted < limit {
-		return nil, nil
-	}
-
-	// Reclaim oldest-first, closed before consumed-terminal, until below the cap.
-	reclaimable := make([]retentionState, 0, len(states))
-	for _, st := range states {
-		if st.reclaimable {
-			reclaimable = append(reclaimable, st)
-		}
-	}
-	slices.SortFunc(reclaimable, func(a, b retentionState) int {
-		if a.closed != b.closed {
-			if a.closed {
-				return -1 // closed records evicted before consumed terminal ones
-			}
-			return 1
-		}
-		return a.endedAt.Compare(b.endedAt)
-	})
-
-	need := counted - limit + 1 // free enough to leave room for the new child
-	if len(reclaimable) < need {
-		return nil, fmt.Errorf("retained delegate limit reached (%d): finished delegate sessions are still finalizing; retry after job records finish before spawning another delegate", limit)
-	}
-	for i := range need {
-		id := reclaimable[i].id
-		evicted = append(evicted, m.children.Get(id))
-		m.children.Remove(id)
-	}
-	return evicted, nil
 }
 
 // terminalStatus reports whether a status is a finished run outcome

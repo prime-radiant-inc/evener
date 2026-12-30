@@ -1372,26 +1372,55 @@ func TestRetentionDoesNotReclaimSubagentDrainingOwnedWork(t *testing.T) {
 	t.Parallel()
 	fixture := newOwnedJobDrainFixture(t)
 
-	terminalSession := newSession(t, withConfig(SessionConfig{}))
-	endedAt := time.Unix(1, 0).UTC()
-	terminalDone := make(chan struct{})
-	close(terminalDone)
-	terminal := &subagent{
-		id:             terminalSession.ID(),
-		sess:           terminalSession,
-		status:         SubagentCompleted,
-		done:           terminalDone,
-		resultConsumed: true,
-		endedAt:        &endedAt,
+	parent := fixture.parent
+	c := parent.delegateController
+	terminal := func(id string, endedAt time.Time, acknowledged bool) *subagent {
+		t.Helper()
+		runtime := newSession(t, withConfig(SessionConfig{}))
+		created := delegateControllerCreatedEvent(id, "")
+		created.Created.Descriptor.OwnerSessionID = parent.ID()
+		created.Created.Descriptor.ChildSessionID = runtime.ID()
+		created.Created.Descriptor.TranscriptRef = "local:" + runtime.ID()
+		c.mu.Lock()
+		_, err := c.appendLocked(created)
+		c.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		lease := startHarnessDelegateGeneration(t, c, rootDelegateActor(parent.ID()), id, runtime)
+		packet := delegateControllerReportedPacket(id)
+		finishDelegateReclaimRuntime(t, c, lease, delegateFinish{
+			outcome: delegatestore.OutcomeCompleted, packet: &packet, endedAt: endedAt,
+		}, acknowledged, false)
+		sub := &subagent{
+			id:             runtime.ID(),
+			sess:           runtime,
+			status:         SubagentCompleted,
+			done:           make(chan struct{}),
+			resultConsumed: acknowledged,
+			endedAt:        &endedAt,
+		}
+		close(sub.done)
+		parent.subagents.track(sub)
+		return sub
 	}
-	fixture.parent.subagents.track(terminal)
+	ack := terminal("dlg_ack", time.Unix(2, 0).UTC(), true)
+	pending := terminal("dlg_pending", time.Unix(1, 0).UTC(), false)
+	c.mu.Lock()
+	c.maxRetainedTerminal = 2
+	c.mu.Unlock()
 
-	evicted, err := fixture.parent.subagents.reserveSlot(1)
-	if err != nil {
-		t.Fatalf("reserveSlot: %v", err)
+	if err := parent.reclaimDelegateRuntimeCapacity(1); err != nil {
+		t.Fatal(err)
 	}
-	if len(evicted) != 1 || evicted[0] != terminal {
-		t.Fatalf("evicted = %+v, want only consumed terminal child %s", evicted, terminal.id)
+	if c.residentDelegateRuntime("dlg_ack") != nil || parent.subagents.get(ack.id) != nil {
+		t.Fatal("acknowledged sibling still resident under retention pressure")
+	}
+	if c.residentDelegateRuntime("dlg_pending") != pending.sess || parent.subagents.get(pending.id) != pending {
+		t.Fatal("older pending sibling reclaimed before acknowledged sibling")
+	}
+	if c.residentDelegateRuntime(fixture.result.DelegateID) != fixture.child.sess {
+		t.Fatal("draining child's runtime was detached")
 	}
 	if got := fixture.parent.subagents.get(fixture.child.id); got != fixture.child {
 		t.Fatalf("draining child %s was reclaimed under retention pressure", fixture.child.id)
@@ -1405,8 +1434,19 @@ func TestRetentionDoesNotReclaimSubagentDrainingOwnedWork(t *testing.T) {
 		t.Fatalf("draining child = running %v, status %s, closed %v; want true/running/false", childRunning, childStatus, childClosed)
 	}
 
-	for _, sub := range evicted {
-		sub.sess.Close()
+	// The shell's attention turn replays pending deliveries for the whole
+	// tree. Settle the competing sibling first so only the shell's two
+	// generations reach the parent's transcript.
+	plans := c.ReplayDeliveries()
+	if len(plans) != 1 || plans[0].delegateID != "dlg_pending" {
+		t.Fatalf("pending sibling delivery = %+v", plans)
+	}
+	token, admitted, err := c.BeginDelivery(plans[0])
+	if err != nil || !admitted {
+		t.Fatalf("pending sibling delivery: admitted=%v err=%v", admitted, err)
+	}
+	if _, err := c.CompleteDelivery(token, true); err != nil {
+		t.Fatal(err)
 	}
 	fixture.releaseAndWait(t)
 	fixture.requireHandledResult(t, 3, "owned shell handled")

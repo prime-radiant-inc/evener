@@ -406,11 +406,17 @@ func seedDelegateReclaimRuntimeSession(t testing.TB, c *delegateTreeController, 
 	live.runtime = runtime
 	live.binding.runtime = runtime
 	c.mu.Unlock()
-	plans, err := c.FinishGeneration(delegateLease{delegateID: id, generation: 1}, delegateFinish{
+	finishDelegateReclaimRuntime(t, c, delegateLease{delegateID: id, generation: 1}, delegateFinish{
 		outcome: delegatestore.OutcomeCompleted,
 		reason:  "completed",
 		endedAt: endedAt,
-	})
+	}, acknowledged, closed)
+}
+
+func finishDelegateReclaimRuntime(t testing.TB, c *delegateTreeController, lease delegateLease, finish delegateFinish, acknowledged, closed bool) {
+	t.Helper()
+	id := lease.delegateID
+	plans, err := c.FinishGeneration(lease, finish)
 	if err != nil {
 		t.Fatalf("FinishGeneration(%s): %v", id, err)
 	}
@@ -1908,6 +1914,14 @@ func TestDelegateAttentionRestoreHold_ExcludedFromReclamationCapacity(t *testing
 // durable terminal-idle with a published live runtime.
 func finishHarnessDelegateGeneration(t *testing.T, c *delegateTreeController, actor delegateActor, id string) {
 	t.Helper()
+	lease := startHarnessDelegateGeneration(t, c, actor, id, &Session{})
+	if _, err := c.FinishGeneration(lease, delegateFinish{outcome: delegatestore.OutcomeCompleted, reason: "fixture"}); err != nil {
+		t.Fatalf("finish %s generation: %v", id, err)
+	}
+}
+
+func startHarnessDelegateGeneration(t *testing.T, c *delegateTreeController, actor delegateActor, id string, runtime *Session) delegateLease {
+	t.Helper()
 	reservation, err := c.ReserveStart(actor, id)
 	if err != nil {
 		t.Fatalf("reserve %s start: %v", id, err)
@@ -1916,15 +1930,13 @@ func finishHarnessDelegateGeneration(t *testing.T, c *delegateTreeController, ac
 	if err != nil {
 		t.Fatalf("commit %s start: %v", id, err)
 	}
-	if err := c.AttachRuntime(started.lease, &Session{}); err != nil {
+	if err := c.AttachRuntime(started.lease, runtime); err != nil {
 		t.Fatalf("attach %s runtime: %v", id, err)
 	}
 	if _, err := c.AdmitStartInput(started.lease, func() error { return nil }); err != nil {
 		t.Fatalf("admit %s input: %v", id, err)
 	}
-	if _, err := c.FinishGeneration(started.lease, delegateFinish{outcome: delegatestore.OutcomeCompleted, reason: "fixture"}); err != nil {
-		t.Fatalf("finish %s generation: %v", id, err)
-	}
+	return started.lease
 }
 
 // TestDelegateRuntimeReclaim_CarriedSteerDoesNotPinASettledSubtree pins the

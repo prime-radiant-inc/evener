@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/appwire"
 )
@@ -28,9 +29,8 @@ import (
 //     candidate teardown twin of Close (closeOnce-guarded, recursive over live
 //     children). Fuzzed with an interleaving of discard/Close teardown calls on a
 //     parent that may own spawned children.
-//   - subagentManager.reserveSlot (subagent_manager_test.go): a test-only
-//     retained-terminal cap and eviction model. Fuzzed with an
-//     adversarial population of child records + cap + repeat count.
+//   - delegateTreeController.ClaimRuntimeReclamation (delegate_tree_reclaim.go):
+//     admission under retention pressure with busy and quiescent siblings.
 //   - Session.initPlugins (session_plugins.go): the plugin-load + merge step. Fuzzed
 //     against real plugin dirs materialized under t.TempDir with fuzz-selected
 //     manifests, skills, agents, hooks, and mcp configs.
@@ -42,13 +42,12 @@ import (
 //     all-empty drain injects none), the input queue is left empty, and image
 //     attachments carry through in order. An empty drain is refused as a
 //     conflict and leaves the queue unmutated.
-//   - slot accounting: every reserveSlot eviction removes a distinct, still-present,
-//     reclaimable terminal record; a successful reserve leaves the counted-terminal
-//     population below the cap; an error evicts nothing.
+//   - slot accounting: exclusive claims release only the preferred quiescent
+//     runtimes needed to admit one more; a refusal leaves residency intact.
 //   - teardown post-state: after any teardown interleaving the session is Closed and
 //     re-teardown is a no-op.
-//   - determinism: the same program replayed on a fresh session/manager yields a
-//     byte-identical projection (drain trace, reserveSlot eviction sequence, plugin
+//   - determinism: the same program replayed on a fresh session/controller yields a
+//     byte-identical projection (drain trace, reclamation sequence, plugin
 //     merge result).
 //
 // Anti-collision: every top-level identifier is prefixed lcyc. The byte->spec
@@ -341,176 +340,145 @@ func FuzzLcyc_DiscardRestoredCandidate(f *testing.F) {
 }
 
 // ============================================================================
-// reserveSlot
+// Retained delegate capacity
 // ============================================================================
 
-var lcycStatuses = []SubagentStatus{SubagentRunning, SubagentCompleted, SubagentFailed, SubagentCancelled, ""}
-
-// lcycSubSpec is one decoded child record shape.
-type lcycSubSpec struct {
-	status        SubagentStatus
-	consumed      bool
-	closed        bool
-	closeTimedOut bool
-}
-
-// lcycReserveSpec is the decoded reserveSlot program.
-type lcycReserveSpec struct {
-	cap    int
-	subs   []lcycSubSpec
-	rounds int
-}
-
-func lcycDecodeReserve(data []byte) lcycReserveSpec {
-	r := &seqReader{data: data}
-	spec := lcycReserveSpec{cap: r.intn(4) + 1}
-	n := r.intn(10)
-	for i := 0; i < n; i++ {
-		spec.subs = append(spec.subs, lcycSubSpec{
-			status:        lcycStatuses[r.intn(len(lcycStatuses))],
-			consumed:      r.intn(2) == 1,
-			closed:        r.intn(2) == 1,
-			closeTimedOut: r.intn(2) == 1,
-		})
-	}
-	spec.rounds = r.intn(3) + 1
-	return spec
-}
-
-// lcycBuildManager materializes an identical manager from a spec (distinct
-// endedAt per record so the eviction sort is a total order and thus
-// deterministic).
-func lcycBuildManager(spec lcycReserveSpec) *subagentManager {
-	m := newSubagentManager(nil)
-	base := time.Unix(1000, 0)
-	for i, ss := range spec.subs {
-		id := fmt.Sprintf("lcyc_%d", i)
-		ended := base.Add(time.Duration(i) * time.Second)
-		m.track(&subagent{
-			id:             id,
-			status:         ss.status,
-			resultConsumed: ss.consumed,
-			closed:         ss.closed,
-			closeTimedOut:  ss.closeTimedOut,
-			endedAt:        &ended,
-		})
-	}
-	return m
-}
-
-// FuzzLcyc_ReserveSlot builds an adversarial child population + cap and runs
-// reserveSlot repeatedly, asserting the slot-accounting oracle after each call
-// and the determinism oracle across a fresh rebuild.
+// FuzzLcyc_ReserveSlot replays the same admission pressure on two fresh trees.
 func FuzzLcyc_ReserveSlot(f *testing.F) {
 	// Byte layout: data[0]->cap (%4+1); next->sub count (%10); then 4 bytes per
-	// sub (status%5, consumed%2, closed%2, closeTimedOut%2); then rounds (%3+1).
+	// sub (status%5, acknowledged%2, closed%2, busy%2); then rounds (%3+1).
 	seeds := [][]byte{
 		{},
-		{0, 2, 1, 1, 0, 0, 1, 1, 0, 0, 1}, // cap1, two completed-consumed -> eviction, then below-cap
-		{0, 2, 1, 0, 0, 0, 1, 0, 0, 0, 0}, // cap1, two completed-unconsumed -> reclaim-nothing error
-		{0, 2, 1, 0, 1, 0, 1, 1, 0, 0, 1}, // cap1, a closed record evicted before a consumed one
-		{2, 3, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1, 0, 2}, // running + closeTimedOut non-counting
-		{3, 1, 1, 1, 0, 0, 1},                         // cap4, one terminal -> below-cap early return
+		{0, 2, 1, 1, 0, 0, 1, 1, 0, 0, 1}, // tied outcomes, then below cap
+		{0, 2, 1, 0, 0, 0, 1, 0, 0, 0, 0}, // pending results can give up residency
+		{0, 2, 1, 0, 1, 0, 1, 1, 0, 0, 1}, // closed before acknowledged
+		{2, 3, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1, 0, 2}, // running siblings don't count
+		{3, 1, 1, 1, 0, 0, 1},                         // below cap
+		{1, 2, 1, 0, 0, 0, 2, 1, 0, 0, 1},             // acknowledged before pending
+		{0, 2, 1, 1, 0, 1, 3, 0, 0, 0, 1},             // busy sibling prevents partial release
+		{1, 3, 2, 0, 0, 0, 0, 0, 0, 0, 3, 0, 0, 0, 2}, // oldest first, running protected
 	}
 	for _, s := range seeds {
 		f.Add(s)
 	}
 
 	f.Fuzz(func(t *testing.T, data []byte) {
-		spec := lcycDecodeReserve(data)
-		trace1 := lcycRunReserve(t, lcycBuildManager(spec), spec.rounds, spec.cap)
-		trace2 := lcycRunReserve(t, lcycBuildManager(spec), spec.rounds, spec.cap)
+		trace1 := lcycRunReserve(t, data)
+		trace2 := lcycRunReserve(t, data)
 		if trace1 != trace2 {
-			t.Fatalf("determinism: reserveSlot trace differs:\n first: %s\nsecond: %s", trace1, trace2)
+			t.Fatalf("reclamation trace differs:\n first: %s\nsecond: %s", trace1, trace2)
 		}
 	})
 }
 
-// lcycRunReserve calls reserveSlot `rounds` times, asserting accounting after each.
-func lcycRunReserve(t *testing.T, m *subagentManager, rounds, limit int) string {
+func lcycRunReserve(t *testing.T, data []byte) string {
 	t.Helper()
-	var sb strings.Builder
-	for round := 0; round < rounds; round++ {
-		// Snapshot the pre-call population so we can verify evictions.
-		pre := lcycSnapshotSubs(m)
-
-		evicted, err := m.reserveSlot(limit)
-
-		post := lcycSnapshotSubs(m)
-		seen := map[string]bool{}
-		for _, sub := range evicted {
-			if sub == nil {
-				t.Fatalf("round %d: reserveSlot returned a nil evicted record", round)
-			}
-			id := sub.id
-			if seen[id] {
-				t.Fatalf("round %d: double-free — id %q evicted twice", round, id)
-			}
-			seen[id] = true
-			ps, ok := pre[id]
-			if !ok {
-				t.Fatalf("round %d: evicted id %q was not present before the call", round, id)
-			}
-			if !terminalStatus(ps.status) || ps.closeTimedOut {
-				t.Fatalf("round %d: evicted non-counting record %q (status=%q timedOut=%v)", round, id, ps.status, ps.closeTimedOut)
-			}
-			if !ps.closed && !ps.consumed {
-				t.Fatalf("round %d: evicted unreclaimable record %q (closed=%v consumed=%v)", round, id, ps.closed, ps.consumed)
-			}
-			if _, still := post[id]; still {
-				t.Fatalf("round %d: evicted id %q still present in the manager", round, id)
-			}
+	r := &seqReader{data: data}
+	c, _ := newDelegateControllerTestHarness(t, 16, 12)
+	limit := r.intn(4) + 1
+	c.maxRetainedTerminal = limit
+	runtimes := make(map[string]*Session)
+	var closedAck, closedPending, ack, pending []string
+	resident := 0
+	for i := range r.intn(10) {
+		status, acknowledged, closed, busy := r.intn(5), r.intn(2) == 1, r.intn(2) == 1, r.intn(2) == 1
+		// Generate siblings oldest first, lexically ordered within ties but
+		// reverse-ordered between ages so ID cannot substitute for age.
+		id := fmt.Sprintf("dlg_%d_%d", 9-i/2, i)
+		seedDelegateControllerIdle(t, c, id, "")
+		if status == 4 { // never started
+			continue
 		}
-
-		countedAfter := 0
-		for _, st := range post {
-			if countsTowardCap(st.status, st.closeTimedOut) {
-				countedAfter++
-			}
+		runtime := &Session{id: "child-" + id}
+		runtimes[id] = runtime
+		lease := startHarnessDelegateGeneration(t, c, rootDelegateActor(c.rootSessionID), id, runtime)
+		if status == 0 { // running
+			continue
 		}
-		if err != nil {
-			if len(evicted) != 0 {
-				t.Fatalf("round %d: reserveSlot errored but evicted %d records", round, len(evicted))
-			}
-			if len(post) != len(pre) {
-				t.Fatalf("round %d: reserveSlot errored but mutated the population %d -> %d", round, len(pre), len(post))
-			}
-		} else if countedAfter >= limit {
-			t.Fatalf("round %d: reserveSlot succeeded but counted-terminal %d still >= cap %d", round, countedAfter, limit)
+		finish := delegateFinish{endedAt: time.Unix(int64(1000+i/2), 0).UTC()}
+		switch status {
+		case 1:
+			packet := delegateControllerReportedPacket(id)
+			finish.outcome, finish.packet = delegatestore.OutcomeCompleted, &packet
+		case 2:
+			finish.outcome = delegatestore.OutcomeFailed
+		case 3:
+			finish.outcome = delegatestore.OutcomeCancelled
 		}
-
-		ids := make([]string, 0, len(seen))
-		for id := range seen {
-			ids = append(ids, id)
+		finishDelegateReclaimRuntime(t, c, lease, finish, acknowledged, closed)
+		if outcome := c.durable[id].LatestOutcome; outcome == nil || outcome.Status != finish.outcome || !outcome.EndedAt.Equal(finish.endedAt) {
+			t.Fatalf("%s outcome=%+v, want %s at %s", id, outcome, finish.outcome, finish.endedAt)
 		}
-		slices.Sort(ids)
-		fmt.Fprintf(&sb, "r%d:err=%v,ev=%v,counted=%d;", round, err != nil, ids, countedAfter)
+		resident++
+		switch {
+		case busy:
+			runtime.inputsInFlight.Store(1)
+		case closed && acknowledged:
+			closedAck = append(closedAck, id)
+		case closed:
+			closedPending = append(closedPending, id)
+		case acknowledged:
+			ack = append(ack, id)
+		default:
+			pending = append(pending, id)
+		}
 	}
-	return sb.String()
+	eligible := slices.Concat(closedAck, closedPending, ack, pending)
+	var trace strings.Builder
+	rounds := r.intn(3) + 1
+	for round := range rounds {
+		need := max(0, resident+1-limit)
+		claim, err := c.ClaimRuntimeReclamation(1)
+		wantRefusal := need > len(eligible)
+		wantClaim := !wantRefusal && need > 0
+		if (err != nil) != wantRefusal || (claim != nil) != wantClaim {
+			t.Fatalf("round %d: need %d of %v, claim=%v err=%v", round, need, eligible, claim, err)
+		}
+		fmt.Fprintf(&trace, "round %d refused=%t;", round, err != nil)
+		if claim != nil {
+			ids := reclamationDelegateIDs(claim)
+			want := eligible[:need]
+			if !slices.Equal(ids, want) || !slices.Equal(reclamationRootIDs(claim), want) {
+				t.Fatalf("round %d: entries=%v roots=%v, want %v", round, ids, reclamationRootIDs(claim), want)
+			}
+			fmt.Fprint(&trace, ids)
+			if other, err := c.ClaimRuntimeReclamation(1); err != nil || other != nil {
+				t.Fatalf("settling capacity claimed twice: claim=%v err=%v", other, err)
+			}
+			if rounds == 3 && round == 0 {
+				if err := c.AbortRuntimeReclamation(claim); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				closed := make(map[string]*Session, len(ids))
+				for _, id := range ids {
+					closed[id] = runtimes[id]
+					runtimes[id] = nil
+				}
+				if err := c.CompleteRuntimeReclamation(claim, closed); err != nil {
+					t.Fatal(err)
+				}
+				resident -= len(ids)
+				eligible = eligible[need:]
+			}
+		}
+		lcycCheckResidency(t, c, runtimes, round)
+	}
+	return trace.String()
 }
 
-type lcycSubSnap struct {
-	status        SubagentStatus
-	consumed      bool
-	closed        bool
-	closeTimedOut bool
-}
-
-func lcycSnapshotSubs(m *subagentManager) map[string]lcycSubSnap {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	out := make(map[string]lcycSubSnap, m.children.Len())
-	for id, sub := range m.children.All() {
-		sub.mu.Lock()
-		out[id] = lcycSubSnap{
-			status:        sub.status,
-			consumed:      sub.resultConsumed,
-			closed:        sub.closed,
-			closeTimedOut: sub.closeTimedOut,
+func lcycCheckResidency(t *testing.T, c *delegateTreeController, runtimes map[string]*Session, round int) {
+	t.Helper()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for id, want := range runtimes {
+		if got := c.liveRuntimeLocked(id); got != want || c.durable[id] == nil {
+			t.Fatalf("round %d: %s runtime=%p, want %p with durable delegate", round, id, got, want)
 		}
-		sub.mu.Unlock()
 	}
-	return out
+	if len(c.reclaiming) != 0 || len(c.reclamations) != 0 {
+		t.Fatalf("round %d left a reclamation in flight", round)
+	}
 }
 
 // ============================================================================
