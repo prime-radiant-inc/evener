@@ -234,6 +234,7 @@ native:agent:.:FuzzMsfzCallModelWithFallback
 native:agent:.:FuzzMsfzConsumeModelStream
 native:agent:.:FuzzMsfzContinuationAnchorPlanning
 native:agent:.:FuzzRfzForkSession
+native:agent:./internal/conversation/branch:FuzzInheritHTMLDisplays
 native:agent:.:FuzzRfzRestoreSessionFromMeta
 native:agent:.:FuzzShfz_RunShellForeground
 native:agent:.:FuzzShfz_RunShellModes
