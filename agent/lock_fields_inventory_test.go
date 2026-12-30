@@ -180,7 +180,7 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	// primeradiant.com/evener/agent/internal/singlecall
 	{"primeradiant.com/evener/agent/internal/singlecall", "auxState", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/supervision/job
-	{"primeradiant.com/evener/agent/internal/supervision/job", "startOnlyContext", "mu"}: lockUnclassified,
+	{"primeradiant.com/evener/agent/internal/supervision/job", "StartOnlyContext", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/tool
 	{"primeradiant.com/evener/agent/internal/tool", "Registry", "mu"}:      lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/tool", "failureLedger", "mu"}: lockUnclassified,
