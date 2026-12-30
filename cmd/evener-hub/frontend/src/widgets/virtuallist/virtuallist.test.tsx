@@ -1,4 +1,4 @@
-import { _resetIOSDetectionForTests, observeElementRect, type Virtualizer } from "@tanstack/react-virtual";
+import { observeElementRect, type Virtualizer } from "@tanstack/react-virtual";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { type ComponentProps, createRef, type ReactNode, useState } from "react";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -6,6 +6,7 @@ import {
   holdReaderFrames,
   installTranscriptGeometry,
 } from "../../panes/session/transcript/transcriptReadingGeometryTestUtils";
+import { installIosUserAgent } from "../../testing/iosUserAgent";
 import { requireClass } from "../internal/requireClass";
 import { type CommittedVirtualListLayout, VirtualList, type VirtualListHandle } from "./index";
 import rawStyles from "./virtuallist.module.css";
@@ -1830,21 +1831,6 @@ describe("anchorToEnd", () => {
       scene.restore();
     }
   });
-
-  const IPHONE_USER_AGENT =
-    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
-
-  function installIosUserAgent() {
-    const original = navigator.userAgent;
-    const install = (userAgent: string) =>
-      Object.defineProperty(navigator, "userAgent", { configurable: true, get: () => userAgent });
-    install(IPHONE_USER_AGENT);
-    _resetIOSDetectionForTests();
-    return () => {
-      install(original);
-      _resetIOSDetectionForTests();
-    };
-  }
 
   test("a partial-only growth during iOS touch defers until the gesture settles", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });

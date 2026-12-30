@@ -3,7 +3,7 @@ import { makeTranscriptDisplayConfig, scopedDisclosureId } from "@evener/appwire
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef } from "react";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useStore } from "zustand";
 import { ClientProvider } from "../../../shell/clientContext";
 import { conversationPaneLifetime } from "../../../shell/paneLifetime";
@@ -12,6 +12,7 @@ import { connectionStore, resetConnectionStoreForTests } from "../../../stores/c
 import { activityThread, answerActivityRead } from "../../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests } from "../../../stores/threads";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../../stores/transcriptDisplay";
+import { installIosUserAgent } from "../../../testing/iosUserAgent";
 import { makeTranscriptPreviewModel } from "../../../transcriptDisplay/previewFixture";
 import type { VirtualListHandle } from "../../../widgets";
 import { resetDisclosureStoreForTests, setDisclosureOpen } from "../../../widgets/disclosure/disclosureStore";
@@ -1016,6 +1017,99 @@ test("an expanded system notice group keeps the first notice when an older page 
   const readingNotice = () => port.querySelector<HTMLElement>('[data-view-anchor-id="system-group-member:s2"]');
   expect(readingNotice()).not.toBeNull();
   expect(readingNotice()?.getBoundingClientRect().top).toBe(-20);
+});
+
+test("an iOS momentum fling defers a notice group's regroup restore until it settles", async () => {
+  const restoreUserAgent = installIosUserAgent();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const geometry: TranscriptTestGeometry = {
+      width: 500,
+      viewportHeight: 400,
+      rowHeights: [200, 640],
+      entryBoxes: {
+        '[data-view-anchor-id="s2"]': { top: -100, height: 40 },
+        '[data-view-anchor-id="system-group-member:s2"]': { top: -100, height: 40 },
+        '[data-view-anchor-id="system-group-member:s3"]': { top: 40, height: 40 },
+        '[data-view-anchor-id="system-group-member:s4"]': { top: 140, height: 40 },
+      },
+    };
+    const mounted = await mountReadingBodyTracked({
+      geometry,
+      turns: [headTurn(), turnWithItems(["s2", "s3", "s4"], noticeItem)],
+      config: makeTranscriptDisplayConfig({ kind: "preset", level: "full" }, { systemEvents: true }),
+      disclosureScope: "notice-momentum",
+      viewId: "notice-momentum",
+    });
+    await act(async () => mounted.notify());
+    const group = screen.getByTestId("system-notice-group") as HTMLDetailsElement;
+    if (!group.open) {
+      const summary = group.querySelector(":scope > summary");
+      if (summary === null) throw new Error("the notice group rendered no summary");
+      fireEvent.click(summary);
+      await act(async () => mounted.notify());
+    }
+    const port = mounted.port();
+    await act(async () => {
+      port.scrollTop = 260;
+      fireEvent.scroll(port);
+    });
+    fireEvent.touchStart(port);
+    fireEvent.touchEnd(port);
+    await act(async () => {
+      port.scrollTop = 300;
+      fireEvent.scroll(port);
+    });
+
+    // The older page inserts a notice ahead of the group's leader while the
+    // finger's momentum is still carrying the reader forward.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="system-group-member:s2"]': { top: 40, height: 40 },
+      '[data-view-anchor-id="system-group-member:s3"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="system-group-member:s4"]': { top: 240, height: 40 },
+    };
+    geometry.rowHeights = [200, 740];
+    mounted.rerender({ turns: [headTurn(), turnWithItems(["s1", "s2", "s3", "s4"], noticeItem)] });
+    await act(async () => mounted.notify());
+    await act(async () => mounted.notify());
+    expect(port.scrollTop).toBe(300);
+
+    await act(async () => vi.advanceTimersByTime(200));
+    expect(port.scrollTop).toBe(400);
+    expect(
+      port.querySelector<HTMLElement>('[data-view-anchor-id="system-group-member:s3"]')?.getBoundingClientRect().top,
+    ).toBe(-60);
+  } finally {
+    vi.useRealTimers();
+    restoreUserAgent();
+  }
+});
+
+test("an explicit index navigation supersedes a buffered iOS placement", async () => {
+  const restoreUserAgent = installIosUserAgent();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const scene = mountReaderScene("ios-index-navigation", [1600, 1000], { estimate: 96, viewportHeight: 400 });
+  try {
+    await scene.start(500);
+    const port = scene.port();
+    fireEvent.touchStart(port);
+    fireEvent.touchEnd(port);
+    await act(async () => {
+      port.scrollTop = 520;
+      fireEvent.scroll(port);
+    });
+    await act(async () => scene.layout().scrollToOffset(1400));
+    expect(port.scrollTop).toBe(520);
+
+    await act(async () => scene.flow().jumpToRow(0));
+    expect(port.scrollTop).toBe(0);
+    await act(async () => vi.advanceTimersByTime(200));
+    expect(port.scrollTop).toBe(0);
+  } finally {
+    scene.dispose();
+    vi.useRealTimers();
+    restoreUserAgent();
+  }
 });
 
 test("a separate older system notice group keeps the reading group mounted and its notice in place", async () => {

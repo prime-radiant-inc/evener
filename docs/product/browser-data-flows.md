@@ -369,6 +369,9 @@ for the background queue.
    live tail takes the tail's recorded rows before they roll off, including rows
    another tab saved first. On remount, a live pane
    can show the current tail immediately; a detached pane restores its anchor.
+   On iOS WebKit, an absolute restore waits for touch and momentum to settle;
+   that placement supersedes a deferred crossing correction, and new navigation
+   or reader intent cancels the pending restore.
    Each pane can page into the prefix at the oldest cached row. If a write fails or
    storage evicts the copy, readers keep the rows they show. Until the cache
    recovers, requests for the older rows go to the hub by position, as they do
