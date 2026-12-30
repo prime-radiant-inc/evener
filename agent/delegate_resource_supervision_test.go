@@ -5160,7 +5160,7 @@ func TestDelegateResourceSupervision_FilteredFoldKeepsTheInFlightBoundary(t *tes
 			const markedText = "in-flight turn keep me"
 			if !tc.watchBeforeBoundary {
 				sub.sess.mu.Lock()
-				sub.sess.turnBoundaries.inFlight = len(sub.sess.history)
+				sub.sess.turnBoundaries.InFlight = len(sub.sess.history)
 				sub.sess.mu.Unlock()
 			}
 			if _, err := sub.sess.appendDelegateNotificationDurably(watchID, "withheld watch row"); err != nil {
@@ -5168,7 +5168,7 @@ func TestDelegateResourceSupervision_FilteredFoldKeepsTheInFlightBoundary(t *tes
 			}
 			if tc.watchBeforeBoundary {
 				sub.sess.mu.Lock()
-				sub.sess.turnBoundaries.inFlight = len(sub.sess.history)
+				sub.sess.turnBoundaries.InFlight = len(sub.sess.history)
 				sub.sess.mu.Unlock()
 			}
 			// The marked turn is the first in-flight turn; two more keep it far
@@ -5210,10 +5210,10 @@ func TestDelegateResourceSupervision_FilteredFoldKeepsTheInFlightBoundary(t *tes
 				t.Fatalf("the in-flight turn did not survive the fold: test setup invalid (post-fold history of %d turns)", len(postHistory))
 			}
 			sub.sess.mu.Lock()
-			got := sub.sess.turnBoundaries.inFlight
+			got := sub.sess.turnBoundaries.InFlight
 			sub.sess.mu.Unlock()
 			if got != want {
-				t.Fatalf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d: the boundary does not account for the withheld watch row",
+				t.Fatalf("replay.Boundaries.InFlight = %d after a %d-turn fold (history %d -> %d), want %d: the boundary does not account for the withheld watch row",
 					got, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), want)
 			}
 		})

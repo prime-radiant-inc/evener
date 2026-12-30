@@ -7,6 +7,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
@@ -123,7 +125,7 @@ func TestAgentNotesAndURLToolsKeepTranscriptRowWhileSuppressingModelSelfEcho(t *
 			for _, p := range m.Content {
 				if p.Kind == llm.ContentToolResult && p.ToolResult != nil && p.ToolResult.Name == "urls_add" {
 					text, _ := p.ToolResult.Content.(string)
-					addedID = extractNotesLinkID(strings.TrimSpace(text))
+					addedID = notesLinkIDFromOutput(text)
 				}
 			}
 		}
@@ -240,6 +242,17 @@ func TestAgentNotesAndURLToolsKeepTranscriptRowWhileSuppressingModelSelfEcho(t *
 	}
 }
 
+// notesLinkIDFromOutput reads the entry id back out of a urls_add tool output
+// line the way the model does before it calls urls_remove.
+func notesLinkIDFromOutput(text string) string {
+	line := strings.TrimSpace(text)
+	idx := strings.LastIndex(line, " [id: ")
+	if idx < 0 || !strings.HasSuffix(line, "]") {
+		return ""
+	}
+	return line[idx+len(" [id: ") : len(line)-1]
+}
+
 func TestAgentNotesSelfEchoSuppressedInResponsesDeltaWithPriorHumanNote(t *testing.T) {
 	t.Parallel()
 	s := newNotesToolSession(t)
@@ -327,11 +340,11 @@ func TestConcurrentHumanNoteOrURLRemovalDuringAgentNotesRoundReachesModel(t *tes
 		s.maybeAppendNotesContext()
 
 		s.mu.Lock()
-		msgs := expandHistory(append([]schema.Turn(nil), s.history...), replayScope{})
+		msgs := replay.Expand(append([]schema.Turn(nil), s.history...), replay.Scope{})
 		s.mu.Unlock()
 		joined := strings.Join(userRoleTextMessages(msgs), "\n")
 		if !strings.Contains(joined, "opaque-human-705") || !strings.Contains(joined, "opaque-agent-705") {
-			t.Fatalf("mixed human+agent TurnNotesContext was suppressed from expandHistory:\n%s", joined)
+			t.Fatalf("mixed human+agent TurnNotesContext was suppressed from replay.Expand:\n%s", joined)
 		}
 	})
 
@@ -376,10 +389,10 @@ func TestConcurrentHumanNoteOrURLRemovalDuringAgentNotesRoundReachesModel(t *tes
 		s.mu.Lock()
 		hist := append([]schema.Turn(nil), s.history...)
 		s.mu.Unlock()
-		msgs := expandHistory(hist, replayScope{})
+		msgs := replay.Expand(hist, replay.Scope{})
 		userMsgs := userRoleTextMessages(msgs)
 		if len(userMsgs) != 2 {
-			t.Fatalf("user messages in expandHistory = %d, want 2 (initial projection + human URL removal projection): %+v", len(userMsgs), userMsgs)
+			t.Fatalf("user messages in replay.Expand = %d, want 2 (initial projection + human URL removal projection): %+v", len(userMsgs), userMsgs)
 		}
 		if !strings.Contains(userMsgs[1], u1.ID) || strings.Contains(userMsgs[1], u2.ID) {
 			t.Fatalf("second projection = %q, want %s retained and %s removed", userMsgs[1], u1.ID, u2.ID)
@@ -476,10 +489,10 @@ func TestNotesSelfEchoReprojectsAfterCompactionIncludingPreservedTail(t *testing
 
 		// Before compaction, the self-echo is suppressed.
 		s.mu.Lock()
-		preMsgs := expandHistory(append([]schema.Turn(nil), s.history...), replayScope{})
+		preMsgs := replay.Expand(append([]schema.Turn(nil), s.history...), replay.Scope{})
 		s.mu.Unlock()
 		if joined := strings.Join(userRoleTextMessages(preMsgs), "\n"); strings.Contains(joined, "opaque-agent-707") {
-			t.Fatalf("pre-compaction expandHistory echoed agent note:\n%s", joined)
+			t.Fatalf("pre-compaction replay.Expand echoed agent note:\n%s", joined)
 		}
 
 		// Compaction folds history into TurnSummary and resets notes projection.
@@ -539,7 +552,7 @@ func TestNotesSelfEchoReprojectsAfterCompactionIncludingPreservedTail(t *testing
 		s.maybeAppendNotesContext()
 
 		s.mu.Lock()
-		msgs := expandHistory(append([]schema.Turn(nil), s.history...), replayScope{})
+		msgs := replay.Expand(append([]schema.Turn(nil), s.history...), replay.Scope{})
 		s.mu.Unlock()
 		joined := strings.Join(userRoleTextMessages(msgs), "\n")
 		if !strings.Contains(joined, "opaque-agent-708") {
@@ -560,7 +573,7 @@ func TestNotesSelfEchoReprojectsAfterCompactionIncludingPreservedTail(t *testing
 		notesOrd := s.history[len(s.history)-1]
 		notesOrd.Timestamp = sameTime
 		notesOrd.OriginalOrdinal = nil
-		ordMsgs := expandHistory([]schema.Turn{chkOrd, asstOrd, trOrd, notesOrd}, replayScope{})
+		ordMsgs := replay.Expand([]schema.Turn{chkOrd, asstOrd, trOrd, notesOrd}, replay.Scope{})
 		if joinedOrd := strings.Join(userRoleTextMessages(ordMsgs), "\n"); !strings.Contains(joinedOrd, "opaque-agent-708") {
 			t.Fatalf("OriginalOrdinal guard failed to keep post-compaction re-projection:\n%s", joinedOrd)
 		}
@@ -620,22 +633,22 @@ func TestNotesSelfEchoSurvivesRestoreAndForkWithoutReprojectingDuplicate(t *test
 		t.Fatalf("restored history length after maybeAppendNotesContext = %d, want %d", afterLen, beforeLen)
 	}
 
-	restoredMsgs := expandHistory(restoredHist, replayScope{})
+	restoredMsgs := replay.Expand(restoredHist, replay.Scope{})
 	if !hasToolCallNamed(restoredMsgs, "notes_agent_set") || !hasToolResultNamed(restoredMsgs, "notes_agent_set") {
-		t.Fatalf("restored expandHistory lost notes_agent_set tool call or result")
+		t.Fatalf("restored replay.Expand lost notes_agent_set tool call or result")
 	}
 	if joined := strings.Join(userRoleTextMessages(restoredMsgs), "\n"); strings.Contains(joined, "opaque-agent-709") {
-		t.Fatalf("restored expandHistory echoed self-authored agent note in user message:\n%s", joined)
+		t.Fatalf("restored replay.Expand echoed self-authored agent note in user message:\n%s", joined)
 	}
 
 	// Verify fork_context path (escapeInheritedHistory) suppresses the self-echo too.
 	entries := readPersistedTranscriptEntries(t, stateDir, meta.ID)
 	forkHist := escapeInheritedHistory(entries)
-	forkMsgs := expandHistory(forkHist, replayScope{})
+	forkMsgs := replay.Expand(forkHist, replay.Scope{})
 	if !hasToolCallNamed(forkMsgs, "notes_agent_set") || !hasToolResultNamed(forkMsgs, "notes_agent_set") {
-		t.Fatalf("forked expandHistory lost notes_agent_set tool call or result")
+		t.Fatalf("forked replay.Expand lost notes_agent_set tool call or result")
 	}
 	if joined := strings.Join(userRoleTextMessages(forkMsgs), "\n"); strings.Contains(joined, "opaque-agent-709") {
-		t.Fatalf("forked expandHistory echoed self-authored agent note in user message:\n%s", joined)
+		t.Fatalf("forked replay.Expand echoed self-authored agent note in user message:\n%s", joined)
 	}
 }

@@ -458,7 +458,7 @@ func (s *Session) claimSteeringCarrierInput() (queuedInput, error) {
 				return refusal
 			}
 			origin := steeringOriginFromJournal(snapshot.Journal, id)
-			if steeringAnswersAsk(origin.source(), origin, "") {
+			if steeringAnswersAsk(origin.Source(), origin, "") {
 				record := snapshot.Journal[id]
 				if resolution := record.Preconditions.AskResolution(); resolution != nil {
 					record.AnswerToTurnIDs = askResolutionTurnIDs(resolution, turnID)
@@ -1449,7 +1449,7 @@ func clientSteeringFromSnapshot(snapshot mutationstore.Snapshot) []steeringMessa
 			Images:       queued.Images,
 			SkillNames:   queued.SkillNames,
 			CommandNames: queued.CommandNames,
-			Source:       origin.source(),
+			Source:       origin.Source(),
 			Provenance:   peerMessageProvenance(snapshot.Journal[id]),
 			// The kind survives the restart because it rode the durable
 			// journal record (see SteeringKind on mutationstore.Record),
@@ -1457,7 +1457,7 @@ func clientSteeringFromSnapshot(snapshot mutationstore.Snapshot) []steeringMessa
 			// carries no stamp and keeps its empty kind, while a record
 			// whose method proves the note write rebuilds with the note
 			// kind even though no kind was recorded.
-			Kind:             origin.steeringKind(),
+			Kind:             origin.SteeringKind(),
 			ClientMutationID: id,
 			StableTurnID:     pending.TurnID,
 			Files:            cloneAttachedFiles(snapshot.Journal[id].Files),

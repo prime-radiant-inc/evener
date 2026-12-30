@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
@@ -123,7 +125,7 @@ func TestAnthropicTargetRequestKeepsSeenToolResultImages(t *testing.T) {
 func TestExpandHistory_LegacyTurnToolDropsUnseenImage(t *testing.T) {
 	t.Parallel()
 	turns := []schema.Turn{{Kind: schema.TurnTool, Message: imageToolResultMessage()}}
-	out := expandHistory(turns, replayScope{dropsToolResultMedia: func(string) bool { return true }})
+	out := replay.Expand(turns, replay.Scope{DropsToolResultMedia: func(string) bool { return true }})
 	for _, m := range out {
 		for _, p := range m.Content {
 			if p.Kind == llm.ContentToolResult && p.ToolResult != nil && len(p.ToolResult.ImageData) > 0 {
@@ -817,7 +819,7 @@ func TestImageBlindTargetKeepsSteeringImageAdmittedAfterTurnStart(t *testing.T) 
 
 	sess.mu.Lock()
 	history := append([]schema.Turn(nil), sess.history...)
-	baseline := sess.turnBoundaries.inFlight
+	baseline := sess.turnBoundaries.InFlight
 	sess.mu.Unlock()
 	if got := userImagesInHistory(history); len(got) != 2 {
 		t.Fatalf("live history carries %d user image(s), want the original plus the steering one: the request projection must not mutate stored turns", len(got))
@@ -1111,8 +1113,8 @@ func TestImageBlindSkillRebuildKeepsSteeringImageAdmittedMidTurn(t *testing.T) {
 		t.Fatalf("consumeSteeringMessage = %v, want steeringDelivered", got)
 	}
 	sess.mu.Lock()
-	sess.turnBoundaries.inFlight = len(sess.history) - 1
-	sess.turnBoundaries.image = len(sess.history) - 1
+	sess.turnBoundaries.InFlight = len(sess.history) - 1
+	sess.turnBoundaries.Image = len(sess.history) - 1
 	// One pending delivery obligation whose skill this session cannot follow
 	// appends a typed failure notification, so the round rebuilds through
 	// rebuildForAppendedSkillTurns.
@@ -1246,7 +1248,7 @@ func runQuotaWaitImageSwitch(t *testing.T, withOODA bool) quotaWaitImageSwitchRe
 	if withOODA {
 		sess.mu.Lock()
 		history := append([]schema.Turn(nil), sess.history...)
-		imageBaseline := sess.turnBoundaries.image
+		imageBaseline := sess.turnBoundaries.Image
 		sess.mu.Unlock()
 		markerIdx := indexOfSteeringMarker(history, "[SESSION ORIENTATION]")
 		if markerIdx < 0 {

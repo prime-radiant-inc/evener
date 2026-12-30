@@ -10,9 +10,12 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -749,7 +752,7 @@ func interruptDrainConfig(ctx context.Context, err error) (queuedInputDrainConfi
 	if !ok || cfg.rootCtx == nil {
 		return queuedInputDrainConfig{}, false
 	}
-	isAbort := isAbortError(err)
+	isAbort := model.IsAbortError(err)
 	// A bare context.Canceled is this turn's own cancellation and always drains.
 	// An *AbortError wraps a cancellation that may have come from a sub-operation,
 	// so it drains only when THIS turn's context was the one canceled. Post
@@ -1093,7 +1096,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 	}
 	t.Actor = turnActor(msg.Actor)
 	t.StableTurnID = msg.StableTurnID
-	if steeringAnswersAsk(msg.Source, steeringOrigin{kind: msg.Kind}, "") {
+	if steeringAnswersAsk(msg.Source, replay.SteeringOrigin{Kind: msg.Kind}, "") {
 		t.AskResolution = s.clientMutationAskResolution(msg.ClientMutationID)
 		// PlaceSession joins this steering entry to the current execution when
 		// one is active. That execution cannot be its own predecessor.

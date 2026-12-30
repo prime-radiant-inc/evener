@@ -6,6 +6,8 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
@@ -246,7 +248,7 @@ func (c *delegateTreeController) BeginModelRequest(lease delegateLease) (*delega
 // landed after it, and returns the filtered turns with both boundaries moved
 // into that projection's coordinates. The caller expands these turns and
 // records the same scope as the round's fallback source.
-func (c *delegateTreeController) CompleteModelRequest(claim *delegateModelRequestClaim, history []schema.Turn, scope replayScope) ([]schema.Turn, replayScope, error) {
+func (c *delegateTreeController) CompleteModelRequest(claim *delegateModelRequestClaim, history []schema.Turn, scope replay.Scope) ([]schema.Turn, replay.Scope, error) {
 	defer c.retirementChanged()
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -285,7 +287,7 @@ func (c *delegateTreeController) CompleteModelRequest(claim *delegateModelReques
 	// The boundaries index the returned projection: each removed row before
 	// either shifts, whether the controller dropped a late steer or lifted a
 	// bound one.
-	scope.boundaries.shiftForDrops(removedAt)
+	scope.Boundaries.ShiftForDrops(removedAt)
 	if len(bound) != 0 {
 		if err := c.escalateCompletionRequirementLocked(claim.lease); err != nil {
 			c.releaseModelClaimLocked(claim.token)
@@ -478,7 +480,7 @@ func (s *Session) delegateModelHistorySnapshot() []schema.Turn {
 type delegateModelProjection struct {
 	turns      []schema.Turn
 	coverage   map[string][]string
-	boundaries turnBoundaries
+	boundaries replay.Boundaries
 }
 
 // delegateModelHistorySnapshotWithCoverage copies the transcript a leased

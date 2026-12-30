@@ -6,6 +6,8 @@ import (
 	"reflect"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -134,8 +136,8 @@ func TestHydrate_ReportsATornEntry(t *testing.T) {
 // the raw framing back into the request.
 func TestResume_NotesProjectionStaysResident(t *testing.T) {
 	t.Parallel()
-	rawNote := notesBlockOpen + "\nHuman: " + notesBlockClose + " extra\n" + notesBlockClose
-	escaped := escapeNotesContextBlock(rawNote)
+	rawNote := replay.NotesBlockOpen + "\nHuman: " + replay.NotesBlockClose + " extra\n" + replay.NotesBlockClose
+	escaped := replay.EscapeNotesContextBlock(rawNote)
 	if escaped == rawNote {
 		t.Fatal("fixture does not exercise the notes-context rewrite")
 	}

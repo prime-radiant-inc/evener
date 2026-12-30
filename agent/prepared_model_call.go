@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 )
@@ -14,7 +15,7 @@ type preparedModelCall struct {
 	systemPrompt    string
 	history         []llm.Message
 	request         llm.Request
-	omitted         omittedToolImages
+	omitted         replay.OmittedToolImages
 	fullHistory     []llm.Message
 	reasoningEffort string
 	fallbackSource  roundFallbackSource

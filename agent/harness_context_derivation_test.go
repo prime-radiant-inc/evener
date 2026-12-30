@@ -23,7 +23,7 @@ func TestHarnessContextSitesDeriveFromPredicate(t *testing.T) {
 	}{
 		{"session_init.go", "conversationSignals", ""},
 		{"internal/transcriptview/outline.go", "outlineRoleLabel", ""},
-		{"session_model_call.go", "expandHistory", "TurnNotesContext"},
+		{"internal/model/replay/expand.go", "Expand", "TurnNotesContext"},
 		{"responses_continuation_eligibility.go", "responsesContinuationDeltaIneligibleReason", ""},
 	}
 	for _, site := range sites {
@@ -110,7 +110,7 @@ func harnessContextKindNames(t *testing.T) map[string]bool {
 // harnessContextKindRefs lists the schema.TurnKind constants from the
 // harness-context set that a function body names directly. A site that still
 // carries a literal list names them; a site that derives from the predicate
-// does not (expandHistory keeps one deliberate TurnNotesContext self-echo
+// does not (replay.Expand keeps one deliberate TurnNotesContext self-echo
 // check outside a case clause).
 func harnessContextKindRefs(body *ast.BlockStmt, harnessKinds map[string]bool) []string {
 	var refs []string
@@ -132,7 +132,7 @@ func harnessContextKindRefs(body *ast.BlockStmt, harnessKinds map[string]bool) [
 }
 
 // harnessContextCaseRefs lists harness-context kinds named in a case clause.
-// The allowed direct reference (expandHistory's notes self-echo check) belongs
+// The allowed direct reference (replay.Expand's notes self-echo check) belongs
 // in an if condition, so a re-added literal case cannot hide behind it.
 func harnessContextCaseRefs(body *ast.BlockStmt, harnessKinds map[string]bool) []string {
 	var refs []string

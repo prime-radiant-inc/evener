@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -54,7 +56,7 @@ func registerNotesTools(reg *tool.Registry, deps *toolDeps) error {
 				// The model never sees the State side-channel (only Output
 				// reaches it), yet urls_remove requires the entry id — so the
 				// id rides the human-readable output beside the URL/label.
-				Output: notesURLAddedPrefix + formatNotesLinkLine(entry),
+				Output: replay.NotesURLAddedPrefix + formatNotesLinkLine(entry),
 				State:  entry,
 			}, nil
 		},

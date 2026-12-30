@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -749,7 +751,7 @@ func requirePairedToolCalls(t *testing.T, messages []llm.Message) {
 			t.Errorf("message %d follows calls with no result: %v", i, open)
 		}
 		open = map[string]bool{}
-		for _, call := range assistantToolCalls(message) {
+		for _, call := range replay.AssistantToolCalls(message) {
 			open[call.ID] = true
 		}
 	}

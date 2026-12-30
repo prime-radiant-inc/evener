@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
@@ -441,7 +443,7 @@ func TestRequestMeasurementFollowsTheDelegateSnapshot(t *testing.T) {
 		t.Fatalf("prepare delegate model request: %v", err)
 	}
 	source := prepared.fallbackSource
-	if got := countMessageText(runtime.requestMessages(prepared.systemPrompt, expandHistory(source.turns, source.scope)), marker); got != 1 {
+	if got := countMessageText(runtime.requestMessages(prepared.systemPrompt, replay.Expand(source.turns, source.scope)), marker); got != 1 {
 		t.Fatalf("the projected request presents the between-snapshots turn %d times, want 1: the fixture never exercised the delegate snapshot", got)
 	}
 	if got, want := capturedMeasurementLen(t, runtime), len(source.turns); got != want {

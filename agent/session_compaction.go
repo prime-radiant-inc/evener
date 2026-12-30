@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -716,7 +718,7 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 		injected, _ := foldInjected()
 
 		ok, refused := s.publishFoldTransaction(snapLen, snapRevision, snapAppends, histCopy, commit, func(_ []schema.Turn, restoredAt []int) {
-			s.turnBoundaries.rebaseAfterFilteredFold(droppedAt, filteredPreLen, postLen, injected, restoredAt)
+			s.turnBoundaries.RebaseAfterFilteredFold(droppedAt, filteredPreLen, postLen, injected, restoredAt)
 		})
 		if ok {
 			return true, nil
@@ -940,9 +942,9 @@ func registerNoteClaim(ctx context.Context, claim pinnedNoteClaim) bool {
 }
 
 // foldInjection is the per-boundary injected-turn correction reported after a
-// fold; it uses the same paired shape as turnBoundaries so a quota-wait
+// fold; it uses the same paired shape as replay.Boundaries so a quota-wait
 // divergence is carried through compaction (#7719).
-type foldInjection = turnBoundaries
+type foldInjection = replay.Boundaries
 
 func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.Turn, trigger compactionTrigger, instructions string) (context.Context, func(events.EventKind, events.EventData), *foldCommit, func() (foldInjection, bool)) {
 	preCompactRan := false
@@ -1004,8 +1006,8 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	// boundaries can diverge after a quota-wait model switch (#7719). See
 	// contextmgr.WithPostFoldInjectionCallback.
 	ctx = contextmgr.WithPostFoldInjectionCallback(ctx, func(injected contextmgr.TurnBoundaries) {
-		strategyInjected.inFlight += injected.InFlight
-		strategyInjected.image += injected.Image
+		strategyInjected.InFlight += injected.InFlight
+		strategyInjected.Image += injected.Image
 		strategyReported = true
 	})
 	// liveBoundaries lets a self-injecting Strategy tell whether the marker
@@ -1015,7 +1017,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	// boundary's CURRENT position, translated for every fold layer this
 	// compaction has already run. See contextmgr.WithBaselineQuery.
 	ctx = contextmgr.WithBaselineQuery(ctx, func() (contextmgr.TurnBoundaries, bool) {
-		return contextmgr.TurnBoundaries{InFlight: liveBoundaries.inFlight, Image: liveBoundaries.image}, true
+		return contextmgr.TurnBoundaries{InFlight: liveBoundaries.InFlight, Image: liveBoundaries.Image}, true
 	})
 	// noteCommit performs runPreCompactHook's deferred side effects (plugin
 	// hook user-message delivery; the note claim itself is registered above
@@ -1037,7 +1039,7 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	emitFn := func(kind events.EventKind, data events.EventData) {
 		if kind == events.EventContextCompaction {
 			if ccd, ok := data.(events.ContextCompactionData); ok {
-				liveBoundaries.shrink(ccd.TurnsBefore, ccd.TurnsAfter, turnBoundaries{})
+				liveBoundaries.Shrink(ccd.TurnsBefore, ccd.TurnsAfter, replay.Boundaries{})
 				pendingCompactionEvents = append(pendingCompactionEvents, ccd)
 			}
 			if !preCompactRan {
@@ -1254,8 +1256,8 @@ func (s *Session) stageCompactionEffects(ctx context.Context, history *[]schema.
 	foldInjected := func() (foldInjection, bool) {
 		hookInjected := len(pendingSteering)
 		return foldInjection{
-			inFlight: hookInjected + strategyInjected.inFlight,
-			image:    hookInjected + strategyInjected.image,
+			InFlight: hookInjected + strategyInjected.InFlight,
+			Image:    hookInjected + strategyInjected.Image,
 		}, strategyReported
 	}
 	commit.stagedCompactionCount = func() int { return len(pendingCompactionEvents) }

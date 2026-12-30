@@ -398,11 +398,3 @@ func (s *Session) SessionURLsForTest() []schema.SessionURL {
 	defer s.mu.Unlock()
 	return append([]schema.SessionURL(nil), s.notes.urls...)
 }
-
-// The literal framing shared-notes blocks are rendered with. Kept as constants
-// so the escaping helper can re-frame a raw block exactly as the renderer wrote
-// it, without parsing attacker-influenced text.
-const (
-	notesBlockOpen  = "<shared-notes>\n"
-	notesBlockClose = "</shared-notes>"
-)

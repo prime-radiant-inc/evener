@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/sysmsg"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
@@ -153,10 +155,10 @@ func peerMessageProvenance(record mutationstore.Record) *provenance.Causal {
 }
 
 func peerMessageFrame(m PeerMessage) string {
-	attrs := []string{notificationAttr("from", m.FromRef), notificationAttr("name", m.FromName)}
+	attrs := []string{sysmsg.NotificationAttr("from", m.FromRef), sysmsg.NotificationAttr("name", m.FromName)}
 	if m.FromProject != "" {
-		attrs = append(attrs, notificationAttr("project", m.FromProject))
+		attrs = append(attrs, sysmsg.NotificationAttr("project", m.FromProject))
 	}
-	attrs = append(attrs, notificationAttr("message_id", m.ID), notificationAttr("authority", peerMessageAuthority))
-	return "<agent-peer-message " + strings.Join(attrs, " ") + ">\n" + escapeNotificationBody(m.Text) + "\n</agent-peer-message>"
+	attrs = append(attrs, sysmsg.NotificationAttr("message_id", m.ID), sysmsg.NotificationAttr("authority", peerMessageAuthority))
+	return "<agent-peer-message " + strings.Join(attrs, " ") + ">\n" + sysmsg.EscapeNotificationBody(m.Text) + "\n</agent-peer-message>"
 }

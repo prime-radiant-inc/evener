@@ -2120,10 +2120,10 @@ decode exactly `&lt;` and `&amp;` once, preserving literal sender text such as
 `&lt;`; job output excerpts use the same body contract. Accepted breakage:
 pre-`6adc500868` frames render `&quot;`/`&gt;` literally and their entity-escaped
 JSON-envelope extraction fails. No migration or legacy fallback is applied.
-Attribute values are a separate codec — `escapeNotificationText` paired with
-the client's `decodeNotificationAttributeEntities` — and keep the full entity
-set; only bodies use the two-entity pair. A notification producer escapes body
-text with `escapeNotificationBody`, never the attribute encoder.
+The [notification codecs](../../agent/internal/sysmsg/notification.go) keep
+the full entity set for attributes. `sysmsg.NotificationAttr` pairs with
+the client's `decodeNotificationAttributeEntities`. Only bodies use the
+two-entity pair, encoded by `sysmsg.EscapeNotificationBody`.
 The `name` attribute appears
 only for a named delegate. The quiet watchdog's frame carries neither `name` nor `kind`. A
 delegate frame never carries `job_id` or `job_type="delegate"`. The full

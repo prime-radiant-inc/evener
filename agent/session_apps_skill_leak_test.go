@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
@@ -193,7 +195,7 @@ func requireProjectedAppsRound(t *testing.T, r *Session, req llm.Request, siblin
 	}
 	paired := slices.ContainsFunc(req.Messages, func(msg llm.Message) bool {
 		calls := map[string]string{}
-		for _, call := range assistantToolCalls(msg) {
+		for _, call := range replay.AssistantToolCalls(msg) {
 			calls[call.ID] = call.Name
 		}
 		return msg.Role == llm.RoleAssistant && calls["skill-1"] == "use_skill" && calls["sib-1"] == "read_file"

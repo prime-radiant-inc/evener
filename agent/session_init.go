@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/diagnostic"
@@ -201,7 +203,7 @@ func resolveStatePathComponents(abs string) string {
 // provenance its journal persists. divergenceTurn is expressed in the units of
 // the history being escaped, not the transcript's (see the caller's shift), so a
 // compacted fork keeps its own turns' provenance.
-func escapeHistoryWithSessionProvenance(history []schema.Turn, divergenceTurn int, origins map[string]steeringOrigin) []schema.Turn {
+func escapeHistoryWithSessionProvenance(history []schema.Turn, divergenceTurn int, origins map[string]replay.SteeringOrigin) []schema.Turn {
 	inherited := steeringOriginBoundary(divergenceTurn, len(history))
 	out := escapeNotesHistoryTurns(history[:inherited], nil)
 	return append(out, escapeNotesHistoryTurns(history[inherited:], origins)...)
@@ -1347,52 +1349,6 @@ func (s *Session) partitionModelFallbacks(profile *provider.Profile) (kept, drop
 		kept = append(kept, fbModel)
 	}
 	return kept, dropped
-}
-
-func modelFallbackEligible(err error, policy llm.RetryPolicy) bool {
-	// An unhealthy verdict settles the round: it indicts the provider's endpoint
-	// and transport, which every same-provider fallback entry shares. Decided
-	// here rather than left to llm.Classify, which would walk into the wrapped
-	// attempt error and land wherever that happens to classify.
-	if _, ok := errors.AsType[*llm.ProviderUnhealthyError](err); ok {
-		return false
-	}
-	// A response discarded by the per-response tool-call cap indicts the shape
-	// of that one response. Replaying the same request against a fallback model
-	// would let the runaway loose again.
-	if _, ok := errors.AsType[*responseToolCallLimitError](err); ok {
-		return false
-	}
-	switch llm.Classify(err) {
-	case llm.ErrorClassPermanent:
-		return true
-	case llm.ErrorClassRetryable:
-		return retryLoopDeclined(err, policy)
-	default:
-		return false
-	}
-}
-
-// retryLoopDeclined reports whether the retry chain refused to retry err at all
-// because the server asked for a longer wait than the backoff cap allows.
-//
-// Attempt-counted policies retain the unified-llm-spec refusal for a long
-// Retry-After. Wall-budgeted rate limits deliberately honor the provider's
-// longer wait in llm.retry_util, so they must not be redirected to a fallback
-// immediately by this helper.
-func retryLoopDeclined(err error, policy llm.RetryPolicy) bool {
-	if policy.WallBudgetedRateLimit(err) {
-		return false
-	}
-	if policy.MaxDelay <= 0 {
-		return false
-	}
-	var le llm.Error
-	if !errors.As(err, &le) {
-		return false
-	}
-	retryAfter := le.RetryAfter()
-	return retryAfter != nil && *retryAfter > policy.MaxDelay
 }
 
 // sandboxWrapper returns the session's kernel sandbox wrapper when its execution

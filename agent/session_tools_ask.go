@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -214,7 +216,7 @@ func (s *Session) PendingAskArguments() [][]byte {
 // interrupt branch calls clearAskPending directly before this turn is ever
 // appended — so this checks steeringAnswersAsk alone.
 func (s *Session) clearAskPendingForResolvingSteer(t schema.Turn) {
-	if steeringAnswersAsk(t.SteeringSource, steeringOrigin{kind: t.SteeringKind}, "") {
+	if steeringAnswersAsk(t.SteeringSource, replay.SteeringOrigin{Kind: t.SteeringKind}, "") {
 		s.clearAskPendingResolution(t.AskResolution)
 	}
 }
@@ -243,7 +245,7 @@ func (s *Session) steeringCarrierClaimAnswersAsk(identity queuedClientMutationId
 		return false
 	}
 	origin := steeringOriginFromJournal(journal, identity.ClientMutationID)
-	return steeringAnswersAsk(origin.source(), origin, "")
+	return steeringAnswersAsk(origin.Source(), origin, "")
 }
 
 // steeringAnswersAsk reports whether steering carrying this source and
@@ -251,18 +253,18 @@ func (s *Session) steeringCarrierClaimAnswersAsk(identity queuedClientMutationId
 // would. SteeringSourceUser marks steering as user-sourced in general, but a
 // human-note update is also user-sourced without addressing the question —
 // saving a note while a question is pending must not clear it (RoboRev
-// #1806 member-0 Medium) — so origin.isHumanNoteSteer excludes it.
+// #1806 member-0 Medium) — so origin.IsHumanNoteSteer excludes it.
 // textEvidence is the turn's text where the caller has it (turnResolvesAskBoundary's
 // restore scan) and "" where it does not (a journal-only lookup): exactly
-// where isHumanNoteSteer's last-resort write-path-shape check has nothing to
+// where IsHumanNoteSteer's last-resort write-path-shape check has nothing to
 // read anyway, since a journal record that reached this far already decided
 // by kind or method. One predicate for the live mid-round clear
 // (clearAskPendingForResolvingSteer), the carrier-claim check
 // (steeringCarrierClaimAnswersAsk), and the restore boundary scan
 // (turnResolvesAskBoundary) so the three cannot independently drift on which
 // kinds count as an answer.
-func steeringAnswersAsk(source string, origin steeringOrigin, textEvidence string) bool {
-	return source == events.SteeringSourceUser && !origin.isHumanNoteSteer(textEvidence)
+func steeringAnswersAsk(source string, origin replay.SteeringOrigin, textEvidence string) bool {
+	return source == events.SteeringSourceUser && !origin.IsHumanNoteSteer(textEvidence)
 }
 
 // steeringOriginBoundary clamps divergenceTurn (expressed exactly as
@@ -496,7 +498,7 @@ func registerAskTool(reg *tool.Registry, s *Session, deps *toolDeps) error {
 //     resolves. A human-note update (events.SteeringKindHumanNote, by its
 //     own kind or by its journal record's provenance, or — for a kindless,
 //     provenance-less inherited fork prefix — by the write-path text shape
-//     isHumanNoteSteer falls back to) is user-sourced but does not answer
+//     IsHumanNoteSteer falls back to) is user-sourced but does not answer
 //     the question, so steeringAnswersAsk excludes it: does not resolve.
 //     The interrupted salvage explanation (SteeringKindInterruptedSalvage) is
 //     a daemon-authored explanation rather than an admitted boundary, like
@@ -518,7 +520,7 @@ func registerAskTool(reg *tool.Registry, s *Session, deps *toolDeps) error {
 // switch handles TurnAssistant/TurnToolResults, where the two functions
 // genuinely differ on what a resolved boundary settles TO (SessionAwaiting
 // vs a typed ask_user pending set) — that part is not shared.
-func turnResolvesAskBoundary(turn schema.Turn, origins map[string]steeringOrigin) bool {
+func turnResolvesAskBoundary(turn schema.Turn, origins map[string]replay.SteeringOrigin) bool {
 	switch turn.Kind {
 	case schema.TurnUserInput:
 		// Only the person answering resolves the boundary. An agent-authored
@@ -572,7 +574,7 @@ func turnResolvesAskBoundary(turn schema.Turn, origins map[string]steeringOrigin
 // Stopping at the first non-Assistant/ToolResults turn, as this used to,
 // misreads a bookkeeping turn interleaved before the real entry as the entry
 // itself.
-func roundEntryResolvesAskBoundary(history []schema.Turn, idx, boundaryStart int, origins map[string]steeringOrigin) bool {
+func roundEntryResolvesAskBoundary(history []schema.Turn, idx, boundaryStart int, origins map[string]replay.SteeringOrigin) bool {
 	for j := idx - 1; j >= 0; j-- {
 		switch history[j].Kind {
 		case schema.TurnUserInput, schema.TurnSteering:
@@ -596,7 +598,7 @@ func roundEntryResolvesAskBoundary(history []schema.Turn, idx, boundaryStart int
 // deriveRestoredState rebuilds the pending questions and their resting state.
 // An acknowledged historical ask whose arguments fail to parse still owns the
 // awaiting projection; callers warn and leave the pending-ask holds inactive.
-func deriveRestoredState(history []schema.Turn, divergenceTurn int, origins map[string]steeringOrigin) (SessionState, []askQuestion, bool) {
+func deriveRestoredState(history []schema.Turn, divergenceTurn int, origins map[string]replay.SteeringOrigin) (SessionState, []askQuestion, bool) {
 	pending, isAskRound := deriveRestoredAskPending(history, divergenceTurn, origins)
 	if isAskRound {
 		return SessionAwaiting, pending, true
@@ -660,7 +662,7 @@ func (s acceptedCommunicateCallSet) confirmed(turnID, callID string) bool {
 //   - Everything else — including compaction markers (TurnSummary /
 //     TurnCheckpoint), quiet yields, and recorded turn failures — is
 //     bookkeeping, so the scan keeps going to the pause it rested on.
-func deriveRestoredAwaitingAnswer(entries *transcript.Entries, resultToolName string, divergenceTurn int, origins map[string]steeringOrigin) (bool, string) {
+func deriveRestoredAwaitingAnswer(entries *transcript.Entries, resultToolName string, divergenceTurn int, origins map[string]replay.SteeringOrigin) (bool, string) {
 	if entries.Len() == 0 {
 		return false, ""
 	}
@@ -694,7 +696,7 @@ func deriveRestoredAwaitingAnswer(entries *transcript.Entries, resultToolName st
 	return false, ""
 }
 
-func classifyRestoredAwaitingTurn(turn schema.Turn, resultToolName string, turnOrigins map[string]steeringOrigin, isConfirmed func(turnID, callID string) bool) (decided, awaiting bool) {
+func classifyRestoredAwaitingTurn(turn schema.Turn, resultToolName string, turnOrigins map[string]replay.SteeringOrigin, isConfirmed func(turnID, callID string) bool) (decided, awaiting bool) {
 	if turnResolvesAskBoundary(turn, turnOrigins) {
 		return true, false
 	}
@@ -797,7 +799,7 @@ func restoredAwaitingTurnIDFromEntries(entries *transcript.Entries, i int, turnI
 // over either. origins is turnResolvesAskBoundary's same steering-provenance
 // lookup (nil when there is nothing to look up). divergenceTurn scopes it
 // as determined by steeringOriginBoundary.
-func deriveRestoredAskPending(history []schema.Turn, divergenceTurn int, origins map[string]steeringOrigin) (pending []askQuestion, isAskRound bool) {
+func deriveRestoredAskPending(history []schema.Turn, divergenceTurn int, origins map[string]replay.SteeringOrigin) (pending []askQuestion, isAskRound bool) {
 	inherited := steeringOriginBoundary(divergenceTurn, len(history))
 	resolvedCalls := make(map[appwire.PendingAskCall]bool)
 	legacyRemaining := 0
@@ -842,7 +844,7 @@ func deriveRestoredAskPending(history []schema.Turn, divergenceTurn int, origins
 		}
 		switch turn.Kind {
 		case schema.TurnAssistant:
-			if len(assistantToolCalls(turn.Message)) == 0 {
+			if len(replay.AssistantToolCalls(turn.Message)) == 0 {
 				if len(resolvedCalls) != 0 || legacyRemaining != 0 || !roundEntryResolvesAskBoundary(history, i, inherited, origins) {
 					continue // this round's entry never cleared askPending live either; not decisive
 				}
@@ -929,7 +931,7 @@ func questionsFromAskCalls(history []schema.Turn, toolResultsIdx int, wantCallID
 			continue
 		}
 		var out []askQuestion
-		for _, call := range assistantToolCalls(history[j].Message) {
+		for _, call := range replay.AssistantToolCalls(history[j].Message) {
 			if call.Name != "ask_user" || !wantCallIDs[call.ID] {
 				continue
 			}

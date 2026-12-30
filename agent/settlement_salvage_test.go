@@ -7,9 +7,12 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -19,6 +22,44 @@ import (
 // "Component 3: partial-preserving settlement": which turns a terminally failed
 // round persists, in what order, and which live events watching clients get so
 // their screen matches the transcript a reloading client would read.
+
+// The fixtures below seed a session's round recorder with a group a finished
+// chain leaves behind, so settlement can be driven without replaying one.
+
+// midStreamErr is the shape a stream that opened and then died reports.
+func midStreamErr() error {
+	return llm.NewStreamError("lunarouter", "openai-compatible stream ended without completion", nil)
+}
+
+// filterBlockedErr builds a genuine KindContentFilter error, failing the test
+// if the construction does not actually classify as one — the gate keys on the
+// kind, so a miscategorised fixture would silently test nothing.
+func filterBlockedErr(t *testing.T) error {
+	t.Helper()
+	err := llm.ErrorFromHTTPStatus("lunarouter", 400,
+		"the response was blocked by the content filter", nil, nil)
+	if llm.Kind(err) != llm.KindContentFilter {
+		t.Fatalf("fixture kind = %v, want KindContentFilter", llm.Kind(err))
+	}
+	return err
+}
+
+// capGroup is the cap shape: n attempts each streaming ~295s before the
+// transport cut them.
+func capGroup(n int) model.Group {
+	g := model.Group{Model: "kimi-k3", Provider: "lunarouter"}
+	for range n {
+		g.Attempts = append(g.Attempts, model.Attempt{Phase: llm.PhaseConsume, Err: midStreamErr(), Duration: 300 * time.Second, ContentWindow: 295 * time.Second, SalvagedBytes: 40000})
+	}
+	return g
+}
+
+// withSalvage gives a group the draft its partial streamed.
+func withSalvage(g model.Group, text string) model.Group {
+	g.BestPartial = responseWith(textPart(text))
+	g.BestBytes = len(text)
+	return g
+}
 
 // settlementSession builds a transcript-backed session against a scripted
 // adapter, with a retry budget large enough that the early-stop rules — not the
@@ -256,7 +297,7 @@ func TestSettlement_SalvagedDraftPersistsBeforeSteering(t *testing.T) {
 	}
 
 	// The whole point of the salvaged turn: the model sees its own draft next round.
-	msgs := expandHistory(hist, replayScope{})
+	msgs := replay.Expand(hist, replay.Scope{})
 	seen := false
 	for _, m := range msgs {
 		if m.Role == llm.RoleAssistant && m.Text() == draft {
@@ -446,7 +487,7 @@ func TestSettlement_InterruptMidRetryGroupSalvagesPartial(t *testing.T) {
 
 	// The whole point of the salvaged turn: the model sees its own draft next turn.
 	seen := false
-	for _, m := range expandHistory(hist, replayScope{}) {
+	for _, m := range replay.Expand(hist, replay.Scope{}) {
 		if m.Role == llm.RoleAssistant && m.Text() == draft {
 			seen = true
 		}
@@ -588,11 +629,12 @@ func TestSettlement_CapRoundPersistsDraftAndCapAdvice(t *testing.T) {
 	}))
 	drainSessionEvents(sess)
 	rec := sess.roundSalvageRecorder()
-	rec.Groups = append(rec.Groups, withSalvage(capGroup(2), draft))
+	rec.Append(withSalvage(capGroup(2), draft))
 
-	sess.settleFailedRound(&llm.ProviderUnhealthyError{
+	verdict := &llm.ProviderUnhealthyError{
 		Shape: "cap", Attempts: 2, Elapsed: 600 * time.Second, LastErr: midStreamErr(),
-	})
+	}
+	sess.settleFailedRound(verdict)
 	hist := sessionHistory(sess)
 
 	assertKinds(t, "history", settledKinds(hist), []schema.TurnKind{schema.TurnAssistant, schema.TurnSteering})
@@ -600,8 +642,15 @@ func TestSettlement_CapRoundPersistsDraftAndCapAdvice(t *testing.T) {
 		t.Errorf("salvaged turn carried %d bytes, want the %d-byte draft", len(got), len(draft))
 	}
 	steering := hist[len(hist)-1].Message.Text()
-	if !strings.Contains(steering, wantCapAdvice) {
-		t.Errorf("cap-round steering = %q, want the cap advice", steering)
+	// The seeded 295s windows make the cutoffs cap-shaped: the persisted
+	// steering is the composition of that evidence and the draft's bytes, and
+	// differs from the stall wording the same attempts would compose with
+	// short windows.
+	if got := model.ComposeFailureSteering(rec, verdict, len(draft), sess.resultToolName()); got != steering {
+		t.Errorf("cap-round steering = %q, want the composition of the cap evidence and the draft's bytes: %q", steering, got)
+	}
+	if steering == steeringAsOtherShape(rec, verdict, len(draft), llm.PhaseConsume, 0) {
+		t.Errorf("cap-round steering = %q, equals the stall wording for the same salvage", steering)
 	}
 	if !strings.Contains(steering, "Do not start over.") {
 		t.Errorf("cap-round steering = %q, want the draft-reuse wording", steering)
@@ -622,7 +671,7 @@ func TestSettlement_SteeringNamesTheConfiguredResultTool(t *testing.T) {
 	}))
 	drainSessionEvents(sess)
 	rec := sess.roundSalvageRecorder()
-	rec.Groups = append(rec.Groups, withSalvage(capGroup(2), strings.Repeat("plan step. ", 1000)))
+	rec.Append(withSalvage(capGroup(2), strings.Repeat("plan step. ", 1000)))
 
 	sess.settleFailedRound(&llm.ProviderUnhealthyError{
 		Shape: "cap", Attempts: 2, Elapsed: 600 * time.Second, LastErr: midStreamErr(),

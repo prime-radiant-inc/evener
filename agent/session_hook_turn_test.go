@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
@@ -200,7 +202,7 @@ func TestHookCompletedTurnIsNeverSentToModel(t *testing.T) {
 		schema.NewTurn(schema.TurnHookCompleted, llm.System("SessionStart hook exit 0")),
 		schema.NewTurn(schema.TurnAssistant, llm.Assistant("hello")),
 	}
-	msgs := expandHistory(history, replayScope{})
+	msgs := replay.Expand(history, replay.Scope{})
 	for _, m := range msgs {
 		if m.Text() == "SessionStart hook exit 0" {
 			t.Fatalf("hook announcement reached the model: %+v", msgs)
@@ -254,9 +256,9 @@ func TestCompactedHookToolExchangeProjectsValidProviderMessages(t *testing.T) {
 			cm.PreserveRecentTurns = tc.preserveRecent
 			cm.ForceCompact(context.Background(), &history, "", func(events.EventKind, events.EventData) {})
 
-			// expandHistory is the production projection that creates the
+			// replay.Expand is the production projection that creates the
 			// per-message slice sent to the provider.
-			messages := expandHistory(history, replayScope{})
+			messages := replay.Expand(history, replay.Scope{})
 			callIndex, resultIndex := -1, -1
 			for i, message := range messages {
 				for _, part := range message.Content {
@@ -346,7 +348,7 @@ func TestPreToolUseHookDoesNotDuplicateResultInNextModelRequest(t *testing.T) {
 	for i, entry := range data.Entries {
 		switch entry.Turn.Kind {
 		case schema.TurnAssistant:
-			for _, call := range assistantToolCalls(entry.Turn.Message) {
+			for _, call := range replay.AssistantToolCalls(entry.Turn.Message) {
 				if call.ID == callID {
 					assistantIdx = i
 				}

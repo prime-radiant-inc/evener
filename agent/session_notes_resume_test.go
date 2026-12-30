@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -187,7 +189,7 @@ func TestForkedDelegateNeverInheritsRawNotesText(t *testing.T) {
 	}
 }
 
-// modelBoundText joins the messages expandHistory would send to a provider for
+// modelBoundText joins the messages replay.Expand would send to a provider for
 // the session's current history, so a test can assert on exactly what the model
 // would receive.
 func modelBoundText(s *Session) string {
@@ -195,7 +197,7 @@ func modelBoundText(s *Session) string {
 	turns := append([]schema.Turn(nil), s.history...)
 	s.mu.Unlock()
 	var b strings.Builder
-	for _, m := range expandHistory(turns, replayScope{}) {
+	for _, m := range replay.Expand(turns, replay.Scope{}) {
 		b.WriteString(m.Text())
 		b.WriteString("\n")
 	}

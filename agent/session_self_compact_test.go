@@ -371,7 +371,7 @@ func TestApplyPendingForceCompact_NoRequest_NoOp(t *testing.T) {
 // compact_context tool, run at every round tail (session_lifecycle.go) — runs
 // the identical ForceCompact fold as the content-filter retry path
 // (handleModelError's modelErrorContentFilterRetry, already fixed) but was
-// never wired to the paired boundary shrink, so turnBoundaries.inFlight silently
+// never wired to the paired boundary shrink, so replay.Boundaries.InFlight silently
 // drifted right every time an agent self-compacted mid-turn via
 // compact_context — the exact symptom issue #634 was filed to eliminate,
 // reachable through a third path. Ground-truthed the same way as the
@@ -396,7 +396,7 @@ func testApplyPendingForceCompactAdjustsBaseline(t *testing.T, withGoalSteering 
 	baselineIdx := len(preHistory) - 3 // last 3 turns simulate the in-flight turn
 	baselineText := preHistory[baselineIdx].Message.Text()
 	s.mu.Lock()
-	s.turnBoundaries.inFlight = baselineIdx
+	s.turnBoundaries.InFlight = baselineIdx
 	s.mu.Unlock()
 
 	if err := s.requestForceCompact("drop the file dumps"); err != nil {
@@ -414,11 +414,11 @@ func testApplyPendingForceCompactAdjustsBaseline(t *testing.T, withGoalSteering 
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnBoundaries.inFlight
+	gotBaseline := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("replay.Boundaries.InFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }
@@ -508,7 +508,7 @@ func TestSessionCompact_AdjustsTurnHistoryBaselineOnFold(t *testing.T) {
 	baselineIdx := len(preHistory) - 3 // last 3 turns simulate the in-flight turn (mid-turn Compact())
 	baselineText := preHistory[baselineIdx].Message.Text()
 	s.mu.Lock()
-	s.turnBoundaries.inFlight = baselineIdx
+	s.turnBoundaries.InFlight = baselineIdx
 	s.mu.Unlock()
 
 	if err := s.Compact(context.Background()); err != nil {
@@ -525,11 +525,11 @@ func TestSessionCompact_AdjustsTurnHistoryBaselineOnFold(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	gotBaseline := s.turnBoundaries.inFlight
+	gotBaseline := s.turnBoundaries.InFlight
 	s.mu.Unlock()
 
 	if gotBaseline != wantBaseline {
-		t.Errorf("turnBoundaries.inFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
+		t.Errorf("replay.Boundaries.InFlight = %d after a %d-turn fold (history %d -> %d), want %d (the in-flight turn's actual post-fold index)",
 			gotBaseline, len(preHistory)-len(postHistory), len(preHistory), len(postHistory), wantBaseline)
 	}
 }

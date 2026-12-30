@@ -9,6 +9,8 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/sessionlog"
 	"primeradiant.com/evener/agent/provider"
@@ -238,7 +240,7 @@ func nameSession(ctx context.Context, client *llm.Client, profile *provider.Prof
 	var prompt string
 	if config.taskActor != nil && config.taskActor.Kind == "agent" {
 		// Budget the task before framing so truncation cannot cut the boundary.
-		prompt = agentSessionTaskFrame(config.taskActor, trimForSessionNamer(text))
+		prompt = replay.AgentSessionTaskFrame(config.taskActor, trimForSessionNamer(text))
 	} else {
 		prompt = sessionNamerUserPrompt(source, text, currentTitle)
 	}

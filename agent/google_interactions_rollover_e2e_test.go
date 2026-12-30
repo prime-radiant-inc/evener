@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -566,19 +568,19 @@ func TestSessionGoogleInteractions_PreCutoverSignedToolCallRestoreAndFallback(t 
 
 	// Phase B and C drive the restored history through the protocol directly so
 	// the 400 fallback is the only thing under test.
-	scope := replayScope{
+	scope := replay.Scope{
 		Instance:       profile.ID(),
 		Model:          profile.Model(),
 		WireID:         profile.Resolved().WireID,
 		Protocol:       profile.Protocol(),
-		boundaries:     turnBoundaries{inFlight: len(restoredTurns)},
+		Boundaries:     replay.Boundaries{InFlight: len(restoredTurns)},
 		ResultToolName: restored.resultToolName(),
-		protocolOf:     restored.instanceProtocol,
-		canonicalModel: func(m string) string {
+		ProtocolOf:     restored.instanceProtocol,
+		CanonicalModel: func(m string) string {
 			return restored.canonicalModelID(profile.ID(), m)
 		},
 	}
-	baseMessages := append(expandHistory(restoredTurns, scope), llm.User("next prompt"))
+	baseMessages := append(replay.Expand(restoredTurns, scope), llm.User("next prompt"))
 
 	script.enqueueJSON(http.StatusBadRequest, googleSignature400)
 	script.enqueueJSON(http.StatusOK, googleInteractionsJSON)

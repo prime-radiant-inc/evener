@@ -1226,7 +1226,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	// before the retry that would commit or roll it back (#4465).
 	defer func() {
 		s.mu.Lock()
-		s.mediaReplay.rollbackSpeculatedDocuments()
+		s.mediaReplay.RollbackSpeculatedDocuments()
 		s.mu.Unlock()
 	}()
 	defer func() {
@@ -1802,7 +1802,7 @@ func (s *Session) appendUserInputTurnRefusingPoison(turn schema.Turn) error {
 // A steered attachment belongs to this turn and must survive image filtering.
 func (s *Session) captureTurnBaseline() {
 	s.mu.Lock()
-	s.turnBoundaries.capture(len(s.history))
+	s.turnBoundaries.Capture(len(s.history))
 	s.turnBaselineCaptured = true
 	s.mu.Unlock()
 }
@@ -2148,7 +2148,7 @@ const goalContinuationMarker = "Continuing toward the goal."
 // acceptContinuationInput records a goal-engine continuation at the start of an
 // input turn. It mirrors acceptUserInput's history-repair and steering-drain
 // behavior, but frames the input as a system/steering turn rather than the user
-// speaking: it appends schema.TurnSteering (so expandHistory delivers it to the
+// speaking: it appends schema.TurnSteering (so replay.Expand delivers it to the
 // model as a user-role message without rendering a user bubble), emits
 // EventGoalContinuation rather than EventUserInput, and skips the namer, the
 // MaxTurns check, and the s.turns++ accounting (goal turns are bounded by the

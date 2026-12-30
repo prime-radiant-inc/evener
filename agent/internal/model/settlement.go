@@ -1,4 +1,4 @@
-package agent
+package model
 
 import (
 	"context"
@@ -9,22 +9,23 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/llm"
 )
 
-// settlementKind is what a failed round persists, per the spec's
+// SettlementKind is what a failed round persists, per the spec's
 // "Component 3: partial-preserving settlement".
-type settlementKind int
+type SettlementKind int
 
 const (
-	// settleNone is the excluded class: no turns persisted.
-	settleNone settlementKind = iota
-	// settleSteeringOnly persists the steering turn alone — the round broke
+	// SettleNone is the excluded class: no turns persisted.
+	SettleNone SettlementKind = iota
+	// SettleSteeringOnly persists the steering turn alone — the round broke
 	// mid-stream but left nothing salvageable.
-	settleSteeringOnly
-	// settleSalvageAndSteering persists the salvaged assistant turn followed by
+	SettleSteeringOnly
+	// SettleSalvageAndSteering persists the salvaged assistant turn followed by
 	// the steering turn.
-	settleSalvageAndSteering
+	SettleSalvageAndSteering
 )
 
 // substantialSalvageBytes is where the steering switches from fragment wording
@@ -71,7 +72,7 @@ const (
 	shapeInBand
 )
 
-// classifySettlement decides what a failed round persists. Settlement fires
+// ClassifySettlement decides what a failed round persists. Settlement fires
 // when the terminal error is a ProviderUnhealthyError or the recorder holds a
 // consume-phase failure; it keys on the class of the salvage-producing (or
 // consume-phase) group, never on whichever group failed last, so a chain walk
@@ -85,40 +86,44 @@ const (
 // was itself killed by a content filter settles steering-only, and never with
 // salvage: a compaction-atomic turn carrying the filtered content would pin it
 // in history and defeat the ForceCompact recovery that exists to remove it.
-func classifySettlement(rec *roundRecorder, terminalErr error) settlementKind {
-	if roundWasCancelled(terminalErr) {
-		return settleNone
+//
+// salvagedBytes is the size of the text the round's best salvage renders to,
+// which the caller measures (the partial's text is rendered where it is
+// persisted); zero when the round salvaged nothing.
+func ClassifySettlement(rec *Round, terminalErr error, salvagedBytes int) SettlementKind {
+	if RoundWasCancelled(terminalErr) {
+		return SettleNone
 	}
 	// A capped response is our own bound, not a provider failure. Its partial
 	// is the runaway itself, so persisting it as a draft and steering the model
 	// to reuse it would invite the same calls again.
-	if _, ok := errors.AsType[*responseToolCallLimitError](terminalErr); ok {
-		return settleNone
+	if _, ok := errors.AsType[*ResponseToolCallLimitError](terminalErr); ok {
+		return SettleNone
 	}
-	if contentFilterKilledGroup(rec.SteeringGroup()) {
-		return settleSteeringOnly
+	if rec.SteeringGroup().ContentFilterKilled() {
+		return SettleSteeringOnly
 	}
 	var unhealthy *llm.ProviderUnhealthyError
 	if !rec.HasConsumePhaseFailure() && !errors.As(terminalErr, &unhealthy) {
-		return settleNone
+		return SettleNone
 	}
-	if partial, _ := rec.BestSalvage(); salvageText(partial) != "" {
-		return settleSalvageAndSteering
+	if salvagedBytes > 0 {
+		return SettleSalvageAndSteering
 	}
-	return settleSteeringOnly
+	return SettleSteeringOnly
 }
 
-// contentFilterKilledGroup reports whether the group the round's steering
-// describes was itself blocked by the provider's content filter.
+// ContentFilterKilled reports whether the group the round's steering describes
+// was itself blocked by the provider's content filter.
 //
-// Keyed on that group, never on the round's terminal error, per the spec's
+// Keyed on the group, never on the round's terminal error, per the spec's
 // mixed-round precedence ("the exclusions key on the class of the
 // salvage-producing (or consume-phase) group's failure"). A chain walk can end
 // on a fallback's filter rejection while the primary group's partial — content
 // no filter ever touched — is exactly the work settlement exists to preserve,
 // and the carve-out's own rationale (never pin the content that TRIPPED the
 // filter) does not reach a partial from a different group.
-func contentFilterKilledGroup(g *groupRecord) bool {
+func (g *Group) ContentFilterKilled() bool {
 	if g == nil {
 		return false
 	}
@@ -130,27 +135,27 @@ func contentFilterKilledGroup(g *groupRecord) bool {
 	return false
 }
 
-// roundWasCancelled reports whether the round ended because its context went away
-// rather than because the provider failed.
-func roundWasCancelled(err error) bool {
-	return errors.Is(err, context.Canceled) || isAbortError(err)
+// RoundWasCancelled reports whether a failed round ended because its context went
+// away, or a user aborted it, rather than because the provider failed.
+func RoundWasCancelled(err error) bool {
+	return errors.Is(err, context.Canceled) || IsAbortError(err)
 }
 
-// composeFailureSteering renders the model-visible steering turn for a settled
+// ComposeFailureSteering renders the model-visible steering turn for a settled
 // round: what happened (one template, chosen by the steering group's shape and
 // parameterized by attempt count so singular and plural both read truthfully),
 // whether a configured fallback also failed, what became of any salvage, and —
 // for the cap shape only — how to avoid the cap next round.
 //
-// resultToolName is the session's effective result tool (Session.resultToolName),
-// which the draft wording points the model at; a session that renamed it must
-// not be steered toward a tool it does not expose.
+// resultToolName is the session's effective result tool, which the caller
+// supplies and the draft wording points the model at; a session that renamed
+// it must not be steered toward a tool it does not expose.
 //
 // Interrupt wording is deliberately absent: an interrupted round makes no
 // provider-failure claim and is steered elsewhere.
-func composeFailureSteering(rec *roundRecorder, terminalErr error, salvagedBytes int, resultToolName string) string {
+func ComposeFailureSteering(rec *Round, terminalErr error, salvagedBytes int, resultToolName string) string {
 	steeringGroup := rec.SteeringGroup()
-	if contentFilterKilledGroup(steeringGroup) {
+	if steeringGroup.ContentFilterKilled() {
 		return contentFilterSteering
 	}
 	what, shape, ok := describeGroupFailure(steeringGroup, terminalErr)
@@ -165,9 +170,7 @@ func composeFailureSteering(rec *roundRecorder, terminalErr error, salvagedBytes
 	case salvagedBytes >= substantialSalvageBytes:
 		parts = append(parts, fmt.Sprintf(draftSteering, resultToolName))
 	case salvagedBytes > 0:
-		// pluralizedUnit, not a bare %d bytes: the fragment sentence is
-		// model-visible product text and must agree with its unit at n=1.
-		parts = append(parts, fmt.Sprintf(fragmentSteering, pluralizedUnit(salvagedBytes, "byte")))
+		parts = append(parts, fmt.Sprintf(fragmentSteering, sysmsg.PluralizedUnit(salvagedBytes, "byte")))
 	}
 	if shape == shapeCap {
 		parts = append(parts, capAdviceSteering)
@@ -178,7 +181,7 @@ func composeFailureSteering(rec *roundRecorder, terminalErr error, salvagedBytes
 // describeGroupFailure renders the "what happened" sentence for the group the
 // steering describes. ok is false when the round holds nothing a consume-phase
 // template can honestly describe.
-func describeGroupFailure(g *groupRecord, terminalErr error) (what string, shape failureShape, ok bool) {
+func describeGroupFailure(g *Group, terminalErr error) (what string, shape failureShape, ok bool) {
 	counted := consumePhaseAttempts(g)
 	if len(counted) == 0 {
 		return describeUnhealthyVerdict(terminalErr)
@@ -233,12 +236,13 @@ func stallSentence(attempts int, elapsed time.Duration) string {
 // fallbackAlsoFailedClause notes that the round walked on to a configured
 // fallback which failed too, and how. It fires only when the group that failed
 // last is not the group the steering describes.
-func fallbackAlsoFailedClause(rec *roundRecorder, terminalErr error) string {
-	if rec == nil || len(rec.Groups) == 0 {
+func fallbackAlsoFailedClause(rec *Round, terminalErr error) string {
+	last := rec.GroupCount() - 1
+	if last < 0 {
 		return ""
 	}
 	steering := rec.SteeringGroup()
-	if steering == nil || steering == &rec.Groups[len(rec.Groups)-1] {
+	if steering == nil || steering == &rec.groups[last] {
 		return ""
 	}
 	kind := llm.Kind(terminalErr)
@@ -248,25 +252,10 @@ func fallbackAlsoFailedClause(rec *roundRecorder, terminalErr error) string {
 	return fmt.Sprintf("%s (%s error).", fallbackAlsoFailedSteering, strings.ReplaceAll(kind.String(), "_", " "))
 }
 
-// consumePhaseAttempts returns the group's failures that happened after the
-// stream opened — the only ones a consume-phase template may describe.
-func consumePhaseAttempts(g *groupRecord) []attemptRecord {
-	if g == nil {
-		return nil
-	}
-	var counted []attemptRecord
-	for _, a := range g.Attempts {
-		if a.Err != nil && (a.Phase == llm.PhaseConsume || a.Phase == llm.PhaseSilentStall) {
-			counted = append(counted, a)
-		}
-	}
-	return counted
-}
-
 // firstDecodedInBandError returns the typed error a provider reported in-band
 // on an otherwise-healthy stream, or nil when every failure was a plain
 // transport death.
-func firstDecodedInBandError(attempts []attemptRecord) llm.Error {
+func firstDecodedInBandError(attempts []Attempt) llm.Error {
 	for _, a := range attempts {
 		if a.Phase != llm.PhaseConsume {
 			continue
@@ -296,8 +285,8 @@ func decodedInBandError(err error) llm.Error {
 
 // capShapedAttempts returns the attempts that streamed long enough to indict a
 // transport cap rather than a stall.
-func capShapedAttempts(attempts []attemptRecord) []attemptRecord {
-	var capped []attemptRecord
+func capShapedAttempts(attempts []Attempt) []Attempt {
+	var capped []Attempt
 	for _, a := range attempts {
 		if a.Phase == llm.PhaseConsume && a.ContentWindow >= capContentWindow {
 			capped = append(capped, a)
@@ -306,7 +295,7 @@ func capShapedAttempts(attempts []attemptRecord) []attemptRecord {
 	return capped
 }
 
-func allSilentStalls(attempts []attemptRecord) bool {
+func allSilentStalls(attempts []Attempt) bool {
 	for _, a := range attempts {
 		if a.Phase != llm.PhaseSilentStall {
 			return false
@@ -315,7 +304,7 @@ func allSilentStalls(attempts []attemptRecord) bool {
 	return len(attempts) > 0
 }
 
-func longestContentWindow(attempts []attemptRecord) time.Duration {
+func longestContentWindow(attempts []Attempt) time.Duration {
 	var longest time.Duration
 	for _, a := range attempts {
 		longest = max(longest, a.ContentWindow)
@@ -323,7 +312,7 @@ func longestContentWindow(attempts []attemptRecord) time.Duration {
 	return longest
 }
 
-func totalAttemptDuration(attempts []attemptRecord) time.Duration {
+func totalAttemptDuration(attempts []Attempt) time.Duration {
 	var total time.Duration
 	for _, a := range attempts {
 		total += a.Duration
@@ -348,16 +337,9 @@ func repetitionClause(n int) string {
 // once the round has been grinding for one, seconds below that.
 func humanElapsed(d time.Duration) string {
 	if d >= time.Minute {
-		return pluralizedUnit(int(math.Round(d.Minutes())), "minute")
+		return sysmsg.PluralizedUnit(int(math.Round(d.Minutes())), "minute")
 	}
-	return pluralizedUnit(wholeSeconds(d), "second")
-}
-
-func pluralizedUnit(n int, unit string) string {
-	if n == 1 {
-		return "1 " + unit
-	}
-	return fmt.Sprintf("%d %ss", n, unit)
+	return sysmsg.PluralizedUnit(wholeSeconds(d), "second")
 }
 
 func wholeSeconds(d time.Duration) int { return int(math.Round(d.Seconds())) }

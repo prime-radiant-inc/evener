@@ -288,36 +288,6 @@ func TestWebSearch_ExpandHistoryOmitsGoogleGroundingAndLegacyToolPairs(t *testin
 		}
 	})
 
-	t.Run("google web_search ineligible even on same-protocol replay", func(t *testing.T) {
-		t.Parallel()
-		turns := []schema.Turn{{
-			Kind: schema.TurnAssistant,
-			Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-				{Kind: llm.ContentWebSearch, WebSearch: &llm.WebSearchData{Query: "q"}},
-				{Kind: llm.ContentText, Text: "grounded text"},
-			}},
-			ResponseProvider: "google",
-			ResponseProtocol: registry.ProtocolGoogle,
-		}}
-		scope := replayScope{
-			Instance:   "google",
-			Model:      "gemini-3-pro",
-			Protocol:   registry.ProtocolGoogle,
-			boundaries: turnBoundaries{inFlight: len(turns)},
-			protocolOf: func(string) string { return registry.ProtocolGoogle },
-		}
-		if scope.webSearchReplayEligible(turns[0]) {
-			t.Fatal("webSearchReplayEligible returned true for ProtocolGoogle producer")
-		}
-		out := expandHistory(turns, scope)
-		if hasContentKind(out, llm.ContentWebSearch) {
-			t.Fatal("ContentWebSearch replayed on same-protocol ProtocolGoogle expandHistory")
-		}
-		if len(out) != 1 || strings.TrimSpace(out[0].Text()) == "" || strings.Contains(out[0].Text(), "grounded text") {
-			t.Fatalf("expanded text = %q, want non-empty omitted replacement without original grounded text", out[0].Text())
-		}
-	})
-
 	t.Run("ResultToolName web_search preserved on Google session and replay", func(t *testing.T) {
 		t.Parallel()
 		stateDir := t.TempDir()

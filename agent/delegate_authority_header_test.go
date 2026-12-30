@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/sysmsg"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/turn"
@@ -104,7 +107,7 @@ func TestDelegateUpdateFrameCarriesAuthorityAttribute(t *testing.T) {
 	if attrs["kind"] != "update" {
 		t.Fatalf("frame attributes lost the update kind: %v", attrs)
 	}
-	if body != escapeNotificationBody(message) {
+	if body != sysmsg.EscapeNotificationBody(message) {
 		t.Fatalf("update body = %q, want the delegate's words escaped", body)
 	}
 }
@@ -129,7 +132,7 @@ func TestEmptyResponseContinuationNudgeIsHarnessReminder(t *testing.T) {
 	if turn.Kind != schema.TurnSteering || turn.SteeringKind != events.SteeringKindNoToolCalls {
 		t.Fatalf("nudge turn = %s/%q, want a no-tool-calls steering turn", turn.Kind, turn.SteeringKind)
 	}
-	projected := expandHistory([]schema.Turn{turn}, replayScope{})
+	projected := replay.Expand([]schema.Turn{turn}, replay.Scope{})
 	if len(projected) != 1 {
 		t.Fatalf("projected %d messages, want 1", len(projected))
 	}
@@ -158,7 +161,7 @@ func TestAssistantAuthoredPermissionClaimStaysAssistantAcrossContinuationNudge(t
 	assistant := schema.NewTurn(schema.TurnAssistant, llm.Assistant(claim))
 	nudge := kindedSteeringTurn((&turn.Rounds{}).DecideNoToolCalls(true, "communicate").SteeringText, events.SteeringKindNoToolCalls, "")
 
-	projected := expandHistory([]schema.Turn{assistant, nudge}, replayScope{})
+	projected := replay.Expand([]schema.Turn{assistant, nudge}, replay.Scope{})
 	if len(projected) != 2 {
 		t.Fatalf("projected %d messages, want 2", len(projected))
 	}

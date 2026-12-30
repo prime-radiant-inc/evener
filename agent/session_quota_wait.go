@@ -267,7 +267,7 @@ func (s *Session) applyModelSwitchPickedDuringWait() {
 		// Explicit in-flight-only divergence from the paired boundaries:
 		// replay provenance moves to the present, while image ownership stays
 		// at the opening user turn (#7719).
-		s.turnBoundaries.inFlight = len(s.history)
+		s.turnBoundaries.InFlight = len(s.history)
 	}
 	s.mu.Unlock()
 }

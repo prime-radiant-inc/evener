@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -43,7 +44,7 @@ func TestConsumeModelStream_ToolCallCap_AbortsRunawayResponse(t *testing.T) {
 	go func() {
 		defer close(producerDone)
 		defer st.CloseSend()
-		sendToolCalls(st, maxToolCallsPerResponse+1, "capped_probe")
+		sendToolCalls(st, model.MaxToolCallsPerResponse+1, "capped_probe")
 		// Never reached by the consumer: if the cap did not fire, this text and
 		// the finish would make the runaway a successful response.
 		st.Send(llm.StreamEvent{Type: llm.StreamEventTextDelta, TextID: "t0", Delta: "after-the-cap"})
@@ -53,19 +54,19 @@ func TestConsumeModelStream_ToolCallCap_AbortsRunawayResponse(t *testing.T) {
 	_, _, err := sess.consumeModelStream(context.Background(), req, st)
 	<-producerDone
 
-	if _, ok := errors.AsType[*responseToolCallLimitError](err); !ok {
-		t.Fatalf("err = %v (%T), want *responseToolCallLimitError", err, err)
+	if _, ok := errors.AsType[*model.ResponseToolCallLimitError](err); !ok {
+		t.Fatalf("err = %v (%T), want *model.ResponseToolCallLimitError", err, err)
 	}
 	if got := llm.Classify(err); got != llm.ErrorClassPermanent {
 		t.Fatalf("llm.Classify(err) = %v, want %v (the retry chain must not replay the runaway)", got, llm.ErrorClassPermanent)
 	}
-	if modelFallbackEligible(err, llm.DefaultRetryPolicy()) {
+	if model.FallbackEligible(err, llm.DefaultRetryPolicy()) {
 		t.Fatal("modelFallbackEligible = true, want false: a fallback would replay the runaway request")
 	}
 }
 
 // TestConsumeModelStream_ToolCallCap_AtLimitSucceeds keeps the boundary honest:
-// exactly maxToolCallsPerResponse tool calls is a legitimate response.
+// exactly model.MaxToolCallsPerResponse tool calls is a legitimate response.
 func TestConsumeModelStream_ToolCallCap_AtLimitSucceeds(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t)
@@ -76,7 +77,7 @@ func TestConsumeModelStream_ToolCallCap_AtLimitSucceeds(t *testing.T) {
 	go func() {
 		defer close(producerDone)
 		defer st.CloseSend()
-		sendToolCalls(st, maxToolCallsPerResponse, "ok_tool")
+		sendToolCalls(st, model.MaxToolCallsPerResponse, "ok_tool")
 		finishToolCallStream(st)
 	}()
 
@@ -86,8 +87,8 @@ func TestConsumeModelStream_ToolCallCap_AtLimitSucceeds(t *testing.T) {
 	if err != nil {
 		t.Fatalf("err = %v, want nil for a response at the tool-call limit", err)
 	}
-	if got := len(resp.Response.ToolCalls()); got != maxToolCallsPerResponse {
-		t.Fatalf("response tool calls = %d, want %d", got, maxToolCallsPerResponse)
+	if got := len(resp.Response.ToolCalls()); got != model.MaxToolCallsPerResponse {
+		t.Fatalf("response tool calls = %d, want %d", got, model.MaxToolCallsPerResponse)
 	}
 }
 
@@ -101,7 +102,7 @@ func TestProcessInput_ToolCallCap_DispatchesNothingAndDoesNotFallBack(t *testing
 		provider: "openai",
 		script: map[string]func(*llm.ChanStream){
 			"primary": func(st *llm.ChanStream) {
-				sendToolCalls(st, maxToolCallsPerResponse+1, "capped_probe")
+				sendToolCalls(st, model.MaxToolCallsPerResponse+1, "capped_probe")
 				finishToolCallStream(st)
 			},
 			"fallback-b": func(st *llm.ChanStream) {
@@ -133,8 +134,8 @@ func TestProcessInput_ToolCallCap_DispatchesNothingAndDoesNotFallBack(t *testing
 	defer cancel()
 	_, err := sess.ProcessInput(ctx, "go", nil)
 
-	if _, ok := errors.AsType[*responseToolCallLimitError](err); !ok {
-		t.Fatalf("ProcessInput err = %v (%T), want *responseToolCallLimitError", err, err)
+	if _, ok := errors.AsType[*model.ResponseToolCallLimitError](err); !ok {
+		t.Fatalf("ProcessInput err = %v (%T), want *model.ResponseToolCallLimitError", err, err)
 	}
 	if dispatched != 0 {
 		t.Errorf("dispatched %d tool calls, want 0: a capped response's calls must never execute", dispatched)

@@ -21,6 +21,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/sandbox"
@@ -540,7 +542,7 @@ func TestFileOnlySteerIsUserInitiatedForCopilot(t *testing.T) {
 	copilot := &tokenauth.Copilot{}
 	checkInitiator := func(turns []schema.Turn, want string) {
 		t.Helper()
-		msgs := expandHistory(turns, replayScope{})
+		msgs := replay.Expand(turns, replay.Scope{})
 		httpReq, err := http.NewRequestWithContext(context.Background(), http.MethodPost, "https://api.githubcopilot.com/chat/completions", nil)
 		if err != nil {
 			t.Fatalf("NewRequest: %v", err)
@@ -563,7 +565,7 @@ func TestFileOnlySteerIsUserInitiatedForCopilot(t *testing.T) {
 
 	// The projected provider message must keep the manifest flagged as machinery
 	// while adding a user-authored non-machinery part.
-	projected := expandHistory(append(slices.Clone(baseTurns), fileSteer), replayScope{})
+	projected := replay.Expand(append(slices.Clone(baseTurns), fileSteer), replay.Scope{})
 	last := projected[len(projected)-1]
 	var hasUserPart, hasMachineryManifest bool
 	for _, part := range last.Content {

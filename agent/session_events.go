@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/hooks"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolname"
 	"primeradiant.com/evener/agent/plugin"
@@ -1158,27 +1159,26 @@ func (s *Session) toolHookInput(event plugin.HookEvent, call llm.ToolCallData, r
 // recorder's groups, so reading them here needs no further synchronization.
 func (s *Session) settleFailedRound(terminalErr error) {
 	rec := s.roundSalvageRecorder()
-	kind := classifySettlement(rec, terminalErr)
-	if kind == settleNone {
-		return
-	}
 	// The group's model/provider are read out here, while BestSalvage's interior
 	// pointer is known live, so nothing downstream holds a pointer into the
-	// recorder's groups.
-	var salvaged, model, provider string
-	if kind == settleSalvageAndSteering {
-		if partial, from := rec.BestSalvage(); from != nil {
-			salvaged, model, provider = salvageText(partial), from.Model, from.Provider
-		}
+	// recorder's groups. The salvage text is rendered for the gate and the
+	// composer alike; only a salvage-and-steering settlement persists it.
+	var salvaged, salvageModel, provider string
+	if partial, from := rec.BestSalvage(); from != nil {
+		salvaged, salvageModel, provider = salvageText(partial), from.Model, from.Provider
+	}
+	kind := model.ClassifySettlement(rec, terminalErr, len(salvaged))
+	if kind == model.SettleNone {
+		return
 	}
 	// Composed before anything is persisted: a round with nothing a template can
 	// honestly describe settles nothing at all, rather than leaving a salvaged
 	// draft standing with no explanation of where it came from.
-	steering := composeFailureSteering(rec, terminalErr, len(salvaged), s.resultToolName())
+	steering := model.ComposeFailureSteering(rec, terminalErr, len(salvaged), s.resultToolName())
 	if steering == "" {
 		return
 	}
-	if salvaged != "" && !s.persistAndEmitSalvage(salvaged, model, provider) {
+	if kind == model.SettleSalvageAndSteering && salvaged != "" && !s.persistAndEmitSalvage(salvaged, salvageModel, provider) {
 		return
 	}
 	s.appendSteeringTurn(steering, events.SteeringKindProviderFailure)
@@ -1240,7 +1240,7 @@ func (s *Session) settleInterruptedRound() {
 	// it — which the next turn re-arms, so an ended turn defers that recovery
 	// rather than retiring it. Keyed on the salvage-producing group, exactly as
 	// classifySettlement keys it.
-	if contentFilterKilledGroup(from) {
+	if from.ContentFilterKilled() {
 		return
 	}
 	salvaged, model, provider := salvageText(partial), from.Model, from.Provider

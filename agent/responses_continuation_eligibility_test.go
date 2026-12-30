@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
@@ -848,7 +849,7 @@ func TestResponsesContinuationStateRetriesRejectedAnchorAsFullHistory(t *testing
 	}
 	fullHistory := phase8FullHistory()
 	retry := responsesContinuationFullHistoryFallbackRequest(
-		routeForRow(registry.Resolved{Instance: "openai", ModelID: "primary"}, delta, false),
+		model.PriceRoute(registry.Resolved{Instance: "openai", ModelID: "primary"}, delta, false),
 		delta,
 		fullHistory,
 	)

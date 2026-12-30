@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -385,7 +387,7 @@ func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testin
 	}
 
 	previews := map[string]string{"tc1": "FULL_PREVIEW_BODY"}
-	beforeMsgs, uncachedBefore := overlayPendingToolPreviewsMessages(expandHistory(turns, replayScope{}), turns, previews)
+	beforeMsgs, uncachedBefore := overlayPendingToolPreviewsMessages(replay.Expand(turns, replay.Scope{}), turns, previews)
 	if uncachedBefore != 1 {
 		t.Fatalf("unconsumed uncachedBefore = %d, want 1", uncachedBefore)
 	}
@@ -398,7 +400,7 @@ func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testin
 		AcceptedReply: true,
 		Message:       llm.Assistant("inspected"),
 	})
-	afterMsgs, uncachedAfter := overlayPendingToolPreviewsMessages(expandHistory(consumedTurns, replayScope{}), consumedTurns, previews)
+	afterMsgs, uncachedAfter := overlayPendingToolPreviewsMessages(replay.Expand(consumedTurns, replay.Scope{}), consumedTurns, previews)
 	if uncachedAfter != 0 {
 		t.Fatalf("consumed uncachedAfter = %d, want 0", uncachedAfter)
 	}
@@ -412,7 +414,7 @@ func TestToolOutputFold_ExpandHistoryReplayRespectsConsumptionBoundary(t *testin
 		AcceptedReply: false,
 		Message:       llm.Assistant("partial pause_turn prose"),
 	})
-	pausedMsgs, uncachedPaused := overlayPendingToolPreviewsMessages(expandHistory(pausedTurns, replayScope{}), pausedTurns, previews)
+	pausedMsgs, uncachedPaused := overlayPendingToolPreviewsMessages(replay.Expand(pausedTurns, replay.Scope{}), pausedTurns, previews)
 	if uncachedPaused != 2 {
 		t.Fatalf("paused uncachedPaused = %d, want 2 (tool + partial assistant)", uncachedPaused)
 	}
@@ -830,7 +832,7 @@ func TestToolOutputFold_CompactionPreservesSurvivingPendingPreview(t *testing.T)
 			},
 		},
 	)
-	sess.turnBoundaries.inFlight = inFlightBase
+	sess.turnBoundaries.InFlight = inFlightBase
 	sess.pendingToolPreviews = map[string]string{
 		"evicted_old_call": "OLD_PREVIEW_DROPPED",
 		"surviving_call":   "SURVIVING_FULL_PREVIEW_BODY",

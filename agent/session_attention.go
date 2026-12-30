@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/foldcache"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -1459,8 +1460,8 @@ func (s *Session) finishRootDelegateAttentionTurn(ids []string, turnErr error) e
 	// wake — a user message, a fresh delegate event, re-engagement after a
 	// Stop.
 	//
-	// A cancelled or user-aborted turn keeps the retry (roundWasCancelled,
-	// the package's "the context went away, not the provider" predicate).
+	// A cancelled or user-aborted turn keeps the retry (model.RoundWasCancelled,
+	// the model package's "the context went away, not the provider" predicate).
 	// The rail's wake is not a re-request of the same call, it is the
 	// delivery-liveness chain the retirement machinery pins: a cancelled
 	// attention turn still owes its delivery. A user's Stop needs no help
@@ -1472,7 +1473,7 @@ func (s *Session) finishRootDelegateAttentionTurn(ids []string, turnErr error) e
 	// Transient failures keep the retry, which is their delivery
 	// guarantee, and a resolution failure with no turn error is a storage
 	// flap, retryable by nature.
-	permanent := turnErr != nil && !roundWasCancelled(turnErr) && llm.Classify(turnErr) == llm.ErrorClassPermanent
+	permanent := turnErr != nil && !model.RoundWasCancelled(turnErr) && llm.Classify(turnErr) == llm.ErrorClassPermanent
 	s.attentionMu.Lock()
 	// Clear the flag even while a wake is pending. This turn may have honored
 	// that wake and then declined — its resolution failed — and the drain
@@ -2126,7 +2127,7 @@ func (s *Session) retainDelegateAttentionTurn(turn schema.Turn, later ...schema.
 	}
 	var at int
 	s.history, at = delivery.InsertAttentionTurn(s.history, turn, later)
-	s.turnBoundaries.grow([]int{at}, false)
+	s.turnBoundaries.Grow([]int{at}, false)
 	if at < len(s.history)-1 {
 		s.bumpHistoryRevisionLocked()
 	}
@@ -2148,7 +2149,7 @@ func (s *Session) removeUnverifiedDelegateAttentionTurn(turn schema.Turn) {
 			// follows the same rule.
 			// Deleting AT the boundary leaves it correct: the next in-flight
 			// turn slides into the boundary index.
-			s.turnBoundaries.shiftForDrops([]int{index})
+			s.turnBoundaries.ShiftForDrops([]int{index})
 			s.bumpHistoryRevisionLocked()
 			return
 		}

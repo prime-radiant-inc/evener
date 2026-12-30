@@ -16,6 +16,8 @@ package agent
 import (
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
+
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -31,7 +33,7 @@ func newRequestBuildBenchSession(tb testing.TB) (*Session, []llm.Message) {
 	s.mu.Lock()
 	turns := append([]schema.Turn{}, s.history...)
 	s.mu.Unlock()
-	return s, expandHistory(turns, replayScope{})
+	return s, replay.Expand(turns, replay.Scope{})
 }
 
 // BenchmarkBuildModelRequest measures one build against a 1,024-message

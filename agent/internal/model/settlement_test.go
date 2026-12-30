@@ -1,4 +1,4 @@
-package agent
+package model
 
 import (
 	"context"
@@ -28,16 +28,32 @@ const (
 	wantSilentStall = "The provider accepted requests but streamed nothing."
 )
 
+// draftText is a salvage well past the draft-reuse wording threshold; the
+// settlement gate bills it by its byte count, the way the caller renders it.
+var draftText = strings.Repeat("plan ", 2000)
+
+func textPart(text string) llm.ContentPart {
+	return llm.ContentPart{Kind: llm.ContentText, Text: text}
+}
+
+func thinkingPart(text string) llm.ContentPart {
+	return llm.ContentPart{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: text}}
+}
+
+func responseWith(parts ...llm.ContentPart) *llm.Response {
+	return &llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: parts}}
+}
+
 // midStreamErr is the shape a stream that opened and then died reports.
 func midStreamErr() error {
 	return llm.NewStreamError("lunarouter", "openai-compatible stream ended without completion", nil)
 }
 
 // toolCallCapErr is the terminal error a runaway response produces when it
-// exceeds maxToolCallsPerResponse.
+// exceeds MaxToolCallsPerResponse.
 func toolCallCapErr() error {
-	return &responseToolCallLimitError{
-		cause: llm.NewPermanentStreamError("lunarouter", "assistant response exceeded 100 tool calls", nil),
+	return &ResponseToolCallLimitError{
+		Cause: llm.NewPermanentStreamError("lunarouter", "assistant response exceeded 100 tool calls", nil),
 	}
 }
 
@@ -52,25 +68,25 @@ func authErr() error {
 	return llm.ErrorFromHTTPStatus("lunarouter", 401, "invalid api key", nil, nil)
 }
 
-func consumeAttempt(err error, d, window time.Duration, bytes int) attemptRecord {
-	return attemptRecord{Phase: llm.PhaseConsume, Err: err, Duration: d, ContentWindow: window, SalvagedBytes: bytes}
+func consumeAttempt(err error, d, window time.Duration, bytes int) Attempt {
+	return Attempt{Phase: llm.PhaseConsume, Err: err, Duration: d, ContentWindow: window, SalvagedBytes: bytes}
 }
 
-func silentStallAttempt(d time.Duration) attemptRecord {
-	return attemptRecord{Phase: llm.PhaseSilentStall, Err: llm.ErrSSEReadTimeout, Duration: d}
+func silentStallAttempt(d time.Duration) Attempt {
+	return Attempt{Phase: llm.PhaseSilentStall, Err: llm.ErrSSEReadTimeout, Duration: d}
 }
 
-func openAttempt(err error) attemptRecord {
-	return attemptRecord{Phase: llm.PhaseOpen, Err: err, Duration: time.Second}
+func openAttempt(err error) Attempt {
+	return Attempt{Phase: llm.PhaseOpen, Err: err, Duration: time.Second}
 }
 
-func fastRejectAttempt(err error) attemptRecord {
-	return attemptRecord{Phase: llm.PhaseFastReject, Err: err, Duration: 200 * time.Millisecond}
+func fastRejectAttempt(err error) Attempt {
+	return Attempt{Phase: llm.PhaseFastReject, Err: err, Duration: 200 * time.Millisecond}
 }
 
 // stallGroup is the incident's stall shape: n mid-stream deaths at ~32s each.
-func stallGroup(n int) groupRecord {
-	g := groupRecord{Model: "kimi-k3", Provider: "lunarouter"}
+func stallGroup(n int) Group {
+	g := Group{Model: "kimi-k3", Provider: "lunarouter"}
 	for range n {
 		g.Attempts = append(g.Attempts, consumeAttempt(midStreamErr(), 32*time.Second, 20*time.Second, 40))
 	}
@@ -79,8 +95,8 @@ func stallGroup(n int) groupRecord {
 
 // capGroup is the incident's cap shape: n attempts each streaming ~295s
 // before the transport cut them.
-func capGroup(n int) groupRecord {
-	g := groupRecord{Model: "kimi-k3", Provider: "lunarouter"}
+func capGroup(n int) Group {
+	g := Group{Model: "kimi-k3", Provider: "lunarouter"}
 	for range n {
 		g.Attempts = append(g.Attempts, consumeAttempt(midStreamErr(), 300*time.Second, 295*time.Second, 40000))
 	}
@@ -91,16 +107,16 @@ func capGroup(n int) groupRecord {
 // killed. That is the shape the filter carve-out exists for: this group's
 // partial is the content that tripped the filter, so persisting it would pin it
 // in history and defeat the ForceCompact recovery.
-func contentFilterGroup(t *testing.T, n int) groupRecord {
+func contentFilterGroup(t *testing.T, n int) Group {
 	t.Helper()
-	g := groupRecord{Model: "kimi-k3", Provider: "lunarouter"}
+	g := Group{Model: "kimi-k3", Provider: "lunarouter"}
 	for range n {
 		g.Attempts = append(g.Attempts, consumeAttempt(filterBlockedErr(t), 20*time.Second, 10*time.Second, 40))
 	}
 	return g
 }
 
-func withSalvage(g groupRecord, text string) groupRecord {
+func withSalvage(g Group, text string) Group {
 	g.BestPartial = responseWith(textPart(text))
 	g.BestBytes = len(text)
 	return g
@@ -111,126 +127,134 @@ func TestClassifySettlement(t *testing.T) {
 	unhealthy := &llm.ProviderUnhealthyError{Shape: "stall", Attempts: 4, Elapsed: 130 * time.Second, LastErr: midStreamErr()}
 
 	tests := []struct {
-		name     string
-		rec      *roundRecorder
-		terminal error
-		want     settlementKind
+		name          string
+		rec           *Round
+		terminal      error
+		salvagedBytes int
+		want          SettlementKind
 	}{
 		{
-			name:     "consume-phase failure with salvage settles both turns",
-			rec:      &roundRecorder{Groups: []groupRecord{withSalvage(capGroup(2), strings.Repeat("plan ", 2000))}},
-			terminal: unhealthy,
-			want:     settleSalvageAndSteering,
+			name:          "consume-phase failure with salvage settles both turns",
+			rec:           roundOf(withSalvage(capGroup(2), draftText)),
+			terminal:      unhealthy,
+			salvagedBytes: len(draftText),
+			want:          SettleSalvageAndSteering,
 		},
 		{
 			name:     "consume-phase failure with nothing salvageable is steering only",
-			rec:      &roundRecorder{Groups: []groupRecord{stallGroup(4)}},
+			rec:      roundOf(stallGroup(4)),
 			terminal: unhealthy,
-			want:     settleSteeringOnly,
+			want:     SettleSteeringOnly,
 		},
 		{
 			name:     "silent stalls settle",
-			rec:      &roundRecorder{Groups: []groupRecord{{Attempts: []attemptRecord{silentStallAttempt(30 * time.Second)}}}},
+			rec:      roundOf(Group{Attempts: []Attempt{silentStallAttempt(30 * time.Second)}}),
 			terminal: midStreamErr(),
-			want:     settleSteeringOnly,
+			want:     SettleSteeringOnly,
 		},
 		{
 			name:     "permanent mid-stream error after one attempt settles",
-			rec:      &roundRecorder{Groups: []groupRecord{stallGroup(1)}},
+			rec:      roundOf(stallGroup(1)),
 			terminal: midStreamErr(),
-			want:     settleSteeringOnly,
+			want:     SettleSteeringOnly,
 		},
 		{
-			name:     "cancellation never settles even with salvage",
-			rec:      &roundRecorder{Groups: []groupRecord{withSalvage(capGroup(2), strings.Repeat("plan ", 2000))}},
-			terminal: context.Canceled,
-			want:     settleNone,
+			name:          "cancellation never settles even with salvage",
+			rec:           roundOf(withSalvage(capGroup(2), draftText)),
+			terminal:      context.Canceled,
+			salvagedBytes: len(draftText),
+			want:          SettleNone,
 		},
 		{
-			name:     "abort error never settles",
-			rec:      &roundRecorder{Groups: []groupRecord{withSalvage(capGroup(2), strings.Repeat("plan ", 2000))}},
-			terminal: llm.NewAbortError("cancelled", context.Canceled),
-			want:     settleNone,
+			name:          "abort error never settles",
+			rec:           roundOf(withSalvage(capGroup(2), draftText)),
+			terminal:      llm.NewAbortError("cancelled", context.Canceled),
+			salvagedBytes: len(draftText),
+			want:          SettleNone,
 		},
 		{
 			// The partial is the runaway itself, so persisting it as a draft
 			// would steer the model to re-issue the same calls.
-			name:     "tool-call cap never settles even with salvage",
-			rec:      &roundRecorder{Groups: []groupRecord{withSalvage(capGroup(2), strings.Repeat("[incomplete tool call: x] ", 100))}},
-			terminal: toolCallCapErr(),
-			want:     settleNone,
+			name:          "tool-call cap never settles even with salvage",
+			rec:           roundOf(withSalvage(capGroup(2), strings.Repeat("[incomplete tool call: x] ", 100))),
+			terminal:      toolCallCapErr(),
+			salvagedBytes: len(strings.Repeat("[incomplete tool call: x] ", 100)),
+			want:          SettleNone,
 		},
 		{
 			name:     "context-length round with no consume-phase failure never settles",
-			rec:      &roundRecorder{Groups: []groupRecord{{Attempts: []attemptRecord{openAttempt(llm.ErrorFromHTTPStatus("lunarouter", 413, "context length exceeded", nil, nil))}}}},
+			rec:      roundOf(Group{Attempts: []Attempt{openAttempt(llm.ErrorFromHTTPStatus("lunarouter", 413, "context length exceeded", nil, nil))}}),
 			terminal: llm.ErrorFromHTTPStatus("lunarouter", 413, "context length exceeded", nil, nil),
-			want:     settleNone,
+			want:     SettleNone,
 		},
 		{
 			name: "mixed round: primary consume-phase salvage survives a fallback context-length terminal",
-			rec: &roundRecorder{Groups: []groupRecord{
-				withSalvage(capGroup(2), strings.Repeat("plan ", 2000)),
-				{Model: "kimi-k3-mini", Attempts: []attemptRecord{openAttempt(llm.ErrorFromHTTPStatus("lunarouter", 413, "context length exceeded", nil, nil))}},
-			}},
-			terminal: llm.ErrorFromHTTPStatus("lunarouter", 413, "context length exceeded", nil, nil),
-			want:     settleSalvageAndSteering,
+			rec: roundOf(
+				withSalvage(capGroup(2), draftText),
+				Group{Model: "kimi-k3-mini", Attempts: []Attempt{openAttempt(llm.ErrorFromHTTPStatus("lunarouter", 413, "context length exceeded", nil, nil))}},
+			),
+			terminal:      llm.ErrorFromHTTPStatus("lunarouter", 413, "context length exceeded", nil, nil),
+			salvagedBytes: len(draftText),
+			want:          SettleSalvageAndSteering,
 		},
 		{
 			name:     "open-phase rejection round never settles",
-			rec:      &roundRecorder{Groups: []groupRecord{{Attempts: []attemptRecord{openAttempt(authErr()), openAttempt(authErr())}}}},
+			rec:      roundOf(Group{Attempts: []Attempt{openAttempt(authErr()), openAttempt(authErr())}}),
 			terminal: authErr(),
-			want:     settleNone,
+			want:     SettleNone,
 		},
 		{
 			name:     "fast zero-content rejections never settle",
-			rec:      &roundRecorder{Groups: []groupRecord{{Attempts: []attemptRecord{fastRejectAttempt(inBandErr()), fastRejectAttempt(inBandErr())}}}},
+			rec:      roundOf(Group{Attempts: []Attempt{fastRejectAttempt(inBandErr()), fastRejectAttempt(inBandErr())}}),
 			terminal: inBandErr(),
-			want:     settleNone,
+			want:     SettleNone,
 		},
 		{
 			name:     "content filter with a consume-phase failure is steering only",
-			rec:      &roundRecorder{Groups: []groupRecord{contentFilterGroup(t, 2)}},
+			rec:      roundOf(contentFilterGroup(t, 2)),
 			terminal: filterBlockedErr(t),
-			want:     settleSteeringOnly,
+			want:     SettleSteeringOnly,
 		},
 		{
-			name:     "content filter never persists the salvage it filtered",
-			rec:      &roundRecorder{Groups: []groupRecord{withSalvage(contentFilterGroup(t, 2), strings.Repeat("plan ", 2000))}},
-			terminal: filterBlockedErr(t),
-			want:     settleSteeringOnly,
+			name:          "content filter never persists the salvage it filtered",
+			rec:           roundOf(withSalvage(contentFilterGroup(t, 2), draftText)),
+			terminal:      filterBlockedErr(t),
+			salvagedBytes: len(draftText),
+			want:          SettleSteeringOnly,
 		},
 		{
 			name: "mixed round: primary consume-phase salvage survives a fallback content-filter terminal",
-			rec: &roundRecorder{Groups: []groupRecord{
-				withSalvage(stallGroup(4), strings.Repeat("plan ", 2000)),
-				{Model: "kimi-k3-mini", Attempts: []attemptRecord{consumeAttempt(filterBlockedErr(t), 20*time.Second, 10*time.Second, 40)}},
-			}},
-			terminal: filterBlockedErr(t),
-			want:     settleSalvageAndSteering,
+			rec: roundOf(
+				withSalvage(stallGroup(4), draftText),
+				Group{Model: "kimi-k3-mini", Attempts: []Attempt{consumeAttempt(filterBlockedErr(t), 20*time.Second, 10*time.Second, 40)}},
+			),
+			terminal:      filterBlockedErr(t),
+			salvagedBytes: len(draftText),
+			want:          SettleSalvageAndSteering,
 		},
 		{
 			name:     "content filter without a consume-phase failure never settles",
-			rec:      &roundRecorder{Groups: []groupRecord{{Attempts: []attemptRecord{openAttempt(filterBlockedErr(t))}}}},
+			rec:      roundOf(Group{Attempts: []Attempt{openAttempt(filterBlockedErr(t))}}),
 			terminal: filterBlockedErr(t),
-			want:     settleNone,
+			want:     SettleNone,
 		},
 		{
 			name:     "reasoning-only partial is not salvage",
-			rec:      &roundRecorder{Groups: []groupRecord{{Attempts: []attemptRecord{consumeAttempt(midStreamErr(), 30*time.Second, 20*time.Second, 0)}, BestPartial: responseWith(thinkingPart("thinking hard")), BestBytes: 0}}},
+			rec:      roundOf(Group{Attempts: []Attempt{consumeAttempt(midStreamErr(), 30*time.Second, 20*time.Second, 0)}, BestPartial: responseWith(thinkingPart("thinking hard")), BestBytes: 0}),
 			terminal: midStreamErr(),
-			want:     settleSteeringOnly,
+			want:     SettleSteeringOnly,
 		},
 		{
 			name:     "nil recorder with an unrelated error never settles",
 			rec:      nil,
 			terminal: authErr(),
-			want:     settleNone,
+			want:     SettleNone,
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := classifySettlement(tc.rec, tc.terminal); got != tc.want {
+			if got := ClassifySettlement(tc.rec, tc.terminal, tc.salvagedBytes); got != tc.want {
 				t.Fatalf("classifySettlement = %v, want %v", got, tc.want)
 			}
 		})
@@ -252,36 +276,36 @@ func filterBlockedErr(t *testing.T) error {
 
 func TestComposeFailureSteering(t *testing.T) {
 	t.Parallel()
-	fallbackAuthGroup := groupRecord{Model: "kimi-k3-mini", Provider: "lunarouter", Attempts: []attemptRecord{openAttempt(authErr())}}
+	fallbackAuthGroup := Group{Model: "kimi-k3-mini", Provider: "lunarouter", Attempts: []Attempt{openAttempt(authErr())}}
 
 	tests := []struct {
 		name          string
-		rec           *roundRecorder
+		rec           *Round
 		terminal      error
 		salvagedBytes int
 		want          string
 	}{
 		{
 			name:     "stall shape, four attempts",
-			rec:      &roundRecorder{Groups: []groupRecord{stallGroup(4)}},
+			rec:      roundOf(stallGroup(4)),
 			terminal: &llm.ProviderUnhealthyError{Shape: "stall", Attempts: 4, Elapsed: 130 * time.Second, LastErr: midStreamErr()},
 			want:     "The provider stopped responding mid-stream, 4 times over 2 minutes.",
 		},
 		{
 			name:     "stall shape, one attempt reads truthfully in the singular",
-			rec:      &roundRecorder{Groups: []groupRecord{stallGroup(1)}},
+			rec:      roundOf(stallGroup(1)),
 			terminal: midStreamErr(),
 			want:     "The provider stopped responding mid-stream.",
 		},
 		{
 			name:     "silent stall shape",
-			rec:      &roundRecorder{Groups: []groupRecord{{Attempts: []attemptRecord{silentStallAttempt(30 * time.Second), silentStallAttempt(30 * time.Second)}}}},
+			rec:      roundOf(Group{Attempts: []Attempt{silentStallAttempt(30 * time.Second), silentStallAttempt(30 * time.Second)}}),
 			terminal: &llm.ProviderUnhealthyError{Shape: "stall", Attempts: 2, Elapsed: 65 * time.Second, LastErr: llm.ErrSSEReadTimeout},
 			want:     wantSilentStall,
 		},
 		{
 			name:          "cap shape, twice, with a substantial draft",
-			rec:           &roundRecorder{Groups: []groupRecord{capGroup(2)}},
+			rec:           roundOf(capGroup(2)),
 			terminal:      &llm.ProviderUnhealthyError{Shape: "cap", Attempts: 2, Elapsed: 600 * time.Second, LastErr: midStreamErr()},
 			salvagedBytes: 40000,
 			want: "The transport cut off your response after ~295s of streaming, twice. " +
@@ -289,29 +313,29 @@ func TestComposeFailureSteering(t *testing.T) {
 		},
 		{
 			name:     "cap shape, single attempt, no count clause",
-			rec:      &roundRecorder{Groups: []groupRecord{capGroup(1)}},
+			rec:      roundOf(capGroup(1)),
 			terminal: midStreamErr(),
 			want:     "The transport cut off your response after ~295s of streaming. " + wantCapAdvice,
 		},
 		{
 			name:     "decoded in-band error reports what the provider said",
-			rec:      &roundRecorder{Groups: []groupRecord{{Attempts: []attemptRecord{consumeAttempt(inBandErr(), 40*time.Second, 30*time.Second, 120)}}}},
+			rec:      roundOf(Group{Attempts: []Attempt{consumeAttempt(inBandErr(), 40*time.Second, 30*time.Second, 120)}}),
 			terminal: inBandErr(),
 			want:     "The provider reported: lunarouter error (status=429): chat.completions(stream): upstream quota exhausted.",
 		},
 		{
 			name: "mixed round describes the stall group and notes the fallback",
-			rec: &roundRecorder{Groups: []groupRecord{
+			rec: roundOf(
 				stallGroup(4),
 				fallbackAuthGroup,
-			}},
+			),
 			terminal: authErr(),
 			want: "The provider stopped responding mid-stream, 4 times over 2 minutes. " +
 				"The configured fallback model also failed (authentication error).",
 		},
 		{
 			name:          "small fragment gets fragment wording and no draft instruction",
-			rec:           &roundRecorder{Groups: []groupRecord{stallGroup(4)}},
+			rec:           roundOf(stallGroup(4)),
 			terminal:      &llm.ProviderUnhealthyError{Shape: "stall", Attempts: 4, Elapsed: 130 * time.Second, LastErr: midStreamErr()},
 			salvagedBytes: 128,
 			want: "The provider stopped responding mid-stream, 4 times over 2 minutes. " +
@@ -319,16 +343,16 @@ func TestComposeFailureSteering(t *testing.T) {
 		},
 		{
 			name:     "content filter gets filter wording with no draft reference",
-			rec:      &roundRecorder{Groups: []groupRecord{contentFilterGroup(t, 2)}},
+			rec:      roundOf(contentFilterGroup(t, 2)),
 			terminal: filterBlockedErr(t),
 			want:     "The provider blocked this response under its content policy. Nothing was delivered or saved.",
 		},
 		{
 			name: "mixed round describes the salvage-producing stall group, not the fallback's content filter",
-			rec: &roundRecorder{Groups: []groupRecord{
+			rec: roundOf(
 				withSalvage(stallGroup(4), strings.Repeat("plan ", 2000)),
-				{Model: "kimi-k3-mini", Attempts: []attemptRecord{consumeAttempt(filterBlockedErr(t), 20*time.Second, 10*time.Second, 40)}},
-			}},
+				Group{Model: "kimi-k3-mini", Attempts: []Attempt{consumeAttempt(filterBlockedErr(t), 20*time.Second, 10*time.Second, 40)}},
+			),
 			terminal:      filterBlockedErr(t),
 			salvagedBytes: 40000,
 			want: "The provider stopped responding mid-stream, 4 times over 2 minutes. " +
@@ -337,19 +361,19 @@ func TestComposeFailureSteering(t *testing.T) {
 		},
 		{
 			name:     "unhealthy verdict without recorded attempts still renders its shape",
-			rec:      &roundRecorder{},
+			rec:      &Round{},
 			terminal: &llm.ProviderUnhealthyError{Shape: "stall", Attempts: 4, Elapsed: 130 * time.Second, LastErr: midStreamErr()},
 			want:     "The provider stopped responding mid-stream, 4 times over 2 minutes.",
 		},
 		{
 			name:     "unhealthy cap verdict without recorded attempts still renders the cap template",
-			rec:      &roundRecorder{},
+			rec:      &Round{},
 			terminal: &llm.ProviderUnhealthyError{Shape: "cap", Attempts: 2, Elapsed: 590 * time.Second, LastErr: midStreamErr()},
 			want:     "The transport cut off your response after ~295s of streaming, twice. " + wantCapAdvice,
 		},
 		{
 			name:     "nothing to describe yields no steering",
-			rec:      &roundRecorder{Groups: []groupRecord{{Attempts: []attemptRecord{openAttempt(authErr())}}}},
+			rec:      roundOf(Group{Attempts: []Attempt{openAttempt(authErr())}}),
 			terminal: authErr(),
 			want:     "",
 		},
@@ -357,7 +381,7 @@ func TestComposeFailureSteering(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := composeFailureSteering(tc.rec, tc.terminal, tc.salvagedBytes, "communicate")
+			got := ComposeFailureSteering(tc.rec, tc.terminal, tc.salvagedBytes, "communicate")
 			if got != tc.want {
 				t.Fatalf("composeFailureSteering =\n%q\nwant\n%q", got, tc.want)
 			}
@@ -371,9 +395,9 @@ func TestComposeFailureSteering(t *testing.T) {
 // not expose.
 func TestComposeFailureSteering_NamesTheGivenResultTool(t *testing.T) {
 	t.Parallel()
-	rec := &roundRecorder{Groups: []groupRecord{capGroup(2)}}
+	rec := roundOf(capGroup(2))
 
-	got := composeFailureSteering(rec, midStreamErr(), 40000, "report_result")
+	got := ComposeFailureSteering(rec, midStreamErr(), 40000, "report_result")
 
 	if !strings.Contains(got, "through report_result and re-issue") {
 		t.Fatalf("steering %q, want the draft wording to name report_result", got)
@@ -388,9 +412,9 @@ func TestComposeFailureSteering_NamesTheGivenResultTool(t *testing.T) {
 // attempt, and plural wording there would be a lie.
 func TestComposeFailureSteering_OneAttemptIsNeverRepeatedly(t *testing.T) {
 	t.Parallel()
-	rec := &roundRecorder{Groups: []groupRecord{stallGroup(1)}}
+	rec := roundOf(stallGroup(1))
 
-	got := composeFailureSteering(rec, midStreamErr(), 0, "communicate")
+	got := ComposeFailureSteering(rec, midStreamErr(), 0, "communicate")
 
 	for _, banned := range []string{"repeatedly", "1 times", "twice"} {
 		if strings.Contains(got, banned) {
@@ -414,31 +438,31 @@ func TestComposeFailureSteering_OneTemplatePerTerminalClass(t *testing.T) {
 
 	tests := []struct {
 		name     string
-		rec      *roundRecorder
+		rec      *Round
 		terminal error
 	}{
-		{"stall", &roundRecorder{Groups: []groupRecord{stallGroup(4)}}, &llm.ProviderUnhealthyError{Shape: "stall", Attempts: 4, Elapsed: 130 * time.Second, LastErr: midStreamErr()}},
-		{"silent stall", &roundRecorder{Groups: []groupRecord{{Attempts: []attemptRecord{silentStallAttempt(30 * time.Second)}}}}, midStreamErr()},
-		{"cap", &roundRecorder{Groups: []groupRecord{capGroup(2)}}, &llm.ProviderUnhealthyError{Shape: "cap", Attempts: 2, Elapsed: 600 * time.Second, LastErr: midStreamErr()}},
-		{"decoded in-band", &roundRecorder{Groups: []groupRecord{{Attempts: []attemptRecord{consumeAttempt(inBandErr(), 40*time.Second, 30*time.Second, 120)}}}}, inBandErr()},
-		{"content filter", &roundRecorder{Groups: []groupRecord{contentFilterGroup(t, 2)}}, filterBlockedErr(t)},
-		{"mixed round ending on an open-phase fallback", &roundRecorder{Groups: []groupRecord{stallGroup(4), {Attempts: []attemptRecord{openAttempt(authErr())}}}}, authErr()},
+		{"stall", roundOf(stallGroup(4)), &llm.ProviderUnhealthyError{Shape: "stall", Attempts: 4, Elapsed: 130 * time.Second, LastErr: midStreamErr()}},
+		{"silent stall", roundOf(Group{Attempts: []Attempt{silentStallAttempt(30 * time.Second)}}), midStreamErr()},
+		{"cap", roundOf(capGroup(2)), &llm.ProviderUnhealthyError{Shape: "cap", Attempts: 2, Elapsed: 600 * time.Second, LastErr: midStreamErr()}},
+		{"decoded in-band", roundOf(Group{Attempts: []Attempt{consumeAttempt(inBandErr(), 40*time.Second, 30*time.Second, 120)}}), inBandErr()},
+		{"content filter", roundOf(contentFilterGroup(t, 2)), filterBlockedErr(t)},
+		{"mixed round ending on an open-phase fallback", roundOf(stallGroup(4), Group{Attempts: []Attempt{openAttempt(authErr())}}), authErr()},
 		// Nothing salvageable, so the described group IS the one that filtered.
-		{"mixed round ending on a fallback content filter", &roundRecorder{Groups: []groupRecord{
+		{"mixed round ending on a fallback content filter", roundOf(
 			stallGroup(4),
-			{Attempts: []attemptRecord{consumeAttempt(filterBlockedErr(t), 20*time.Second, 10*time.Second, 40)}},
-		}}, filterBlockedErr(t)},
+			Group{Attempts: []Attempt{consumeAttempt(filterBlockedErr(t), 20*time.Second, 10*time.Second, 40)}},
+		), filterBlockedErr(t)},
 		// Salvage moves the described group back to the primary, whose failure
 		// no filter touched: the stall template wins over the terminal error's.
-		{"mixed round whose salvage-producing group stalled while the fallback filtered", &roundRecorder{Groups: []groupRecord{
+		{"mixed round whose salvage-producing group stalled while the fallback filtered", roundOf(
 			withSalvage(stallGroup(4), strings.Repeat("plan ", 2000)),
-			{Attempts: []attemptRecord{consumeAttempt(filterBlockedErr(t), 20*time.Second, 10*time.Second, 40)}},
-		}}, filterBlockedErr(t)},
+			Group{Attempts: []Attempt{consumeAttempt(filterBlockedErr(t), 20*time.Second, 10*time.Second, 40)}},
+		), filterBlockedErr(t)},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := composeFailureSteering(tc.rec, tc.terminal, 0, "communicate")
+			got := ComposeFailureSteering(tc.rec, tc.terminal, 0, "communicate")
 			matched := 0
 			for _, m := range shapeMarkers {
 				if strings.Contains(got, m) {
@@ -458,18 +482,18 @@ func TestComposeFailureSteering_CapAdviceOnlyForCapShape(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
 		name    string
-		rec     *roundRecorder
+		rec     *Round
 		wantCap bool
 	}{
-		{"stall", &roundRecorder{Groups: []groupRecord{stallGroup(4)}}, false},
-		{"silent stall", &roundRecorder{Groups: []groupRecord{{Attempts: []attemptRecord{silentStallAttempt(30 * time.Second)}}}}, false},
-		{"in-band", &roundRecorder{Groups: []groupRecord{{Attempts: []attemptRecord{consumeAttempt(inBandErr(), 40*time.Second, 30*time.Second, 120)}}}}, false},
-		{"cap", &roundRecorder{Groups: []groupRecord{capGroup(2)}}, true},
+		{"stall", roundOf(stallGroup(4)), false},
+		{"silent stall", roundOf(Group{Attempts: []Attempt{silentStallAttempt(30 * time.Second)}}), false},
+		{"in-band", roundOf(Group{Attempts: []Attempt{consumeAttempt(inBandErr(), 40*time.Second, 30*time.Second, 120)}}), false},
+		{"cap", roundOf(capGroup(2)), true},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := composeFailureSteering(tc.rec, midStreamErr(), 40000, "communicate")
+			got := ComposeFailureSteering(tc.rec, midStreamErr(), 40000, "communicate")
 			if strings.Contains(got, wantCapAdvice) != tc.wantCap {
 				t.Fatalf("steering %q: cap advice present = %v, want %v", got, !tc.wantCap, tc.wantCap)
 			}
@@ -482,14 +506,14 @@ func TestComposeFailureSteering_CapAdviceOnlyForCapShape(t *testing.T) {
 // makes no provider-failure claim, composed elsewhere.
 func TestComposeFailureSteering_NoInterruptWording(t *testing.T) {
 	t.Parallel()
-	recs := []*roundRecorder{
-		{Groups: []groupRecord{stallGroup(4)}},
-		{Groups: []groupRecord{capGroup(2)}},
-		{Groups: []groupRecord{{Attempts: []attemptRecord{silentStallAttempt(30 * time.Second)}}}},
+	recs := []*Round{
+		roundOf(stallGroup(4)),
+		roundOf(capGroup(2)),
+		roundOf(Group{Attempts: []Attempt{silentStallAttempt(30 * time.Second)}}),
 	}
 
 	for _, rec := range recs {
-		got := composeFailureSteering(rec, midStreamErr(), 4096, "communicate")
+		got := ComposeFailureSteering(rec, midStreamErr(), 4096, "communicate")
 		if strings.Contains(got, "interrupt") {
 			t.Fatalf("failure steering %q must not mention interruption", got)
 		}
@@ -500,9 +524,9 @@ func TestComposeFailureSteering_NoInterruptWording(t *testing.T) {
 // produces neither the draft instruction nor the fragment sentence.
 func TestComposeFailureSteering_NoSalvageOmitsSalvageWording(t *testing.T) {
 	t.Parallel()
-	rec := &roundRecorder{Groups: []groupRecord{stallGroup(4)}}
+	rec := roundOf(stallGroup(4))
 
-	got := composeFailureSteering(rec, midStreamErr(), 0, "communicate")
+	got := ComposeFailureSteering(rec, midStreamErr(), 0, "communicate")
 
 	if strings.Contains(got, "draft") {
 		t.Fatalf("steering with no salvage %q must not reference a draft", got)
@@ -517,13 +541,13 @@ func TestComposeFailureSteering_NoSalvageOmitsSalvageWording(t *testing.T) {
 // persistence — is what scales with size.
 func TestClassifySettlement_SalvageNeedsNoByteFloor(t *testing.T) {
 	t.Parallel()
-	rec := &roundRecorder{Groups: []groupRecord{withSalvage(stallGroup(4), "x")}}
+	rec := roundOf(withSalvage(stallGroup(4), "x"))
 
-	if got := classifySettlement(rec, midStreamErr()); got != settleSalvageAndSteering {
-		t.Fatalf("classifySettlement with a 1-byte partial = %v, want settleSalvageAndSteering", got)
+	if got := ClassifySettlement(rec, midStreamErr(), 1); got != SettleSalvageAndSteering {
+		t.Fatalf("classifySettlement with a 1-byte partial = %v, want SettleSalvageAndSteering", got)
 	}
 	// Model-visible product text: the count agrees with its unit at n=1.
-	got := composeFailureSteering(rec, midStreamErr(), 1, "communicate")
+	got := ComposeFailureSteering(rec, midStreamErr(), 1, "communicate")
 	if !strings.Contains(got, "A small fragment (1 byte) was produced and not delivered.") {
 		t.Fatalf("steering %q, want the fragment sentence", got)
 	}
@@ -533,10 +557,10 @@ func TestClassifySettlement_SalvageNeedsNoByteFloor(t *testing.T) {
 // round out of settlement even when the cancellation arrives wrapped.
 func TestClassifySettlement_WrappedCancellation(t *testing.T) {
 	t.Parallel()
-	rec := &roundRecorder{Groups: []groupRecord{withSalvage(capGroup(2), strings.Repeat("plan ", 2000))}}
+	rec := roundOf(withSalvage(capGroup(2), draftText))
 	wrapped := errors.Join(errors.New("round aborted"), context.Canceled)
 
-	if got := classifySettlement(rec, wrapped); got != settleNone {
-		t.Fatalf("classifySettlement on a wrapped cancellation = %v, want settleNone", got)
+	if got := ClassifySettlement(rec, wrapped, len(draftText)); got != SettleNone {
+		t.Fatalf("classifySettlement on a wrapped cancellation = %v, want SettleNone", got)
 	}
 }

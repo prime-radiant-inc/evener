@@ -27,7 +27,7 @@ type liveRolloverStrip struct {
 //
 // The parts before the boundary are the model's own output and are kept. Parts
 // a model or another agent wrote are what replay escapes for later requests
-// (escapeTurnFrames); this is the live twin of that rule, applied before the
+// (replay.EscapeTurnFrames); this is the live twin of that rule, applied before the
 // turn is stored or its tools run.
 func stripLiveRollover(resp *llm.Response) (liveRolloverStrip, bool) {
 	for i, part := range resp.Message.Content {

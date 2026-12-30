@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/llm"
 )
 
@@ -103,7 +104,7 @@ func TestCallModelRetryResetsReusedPreviewCallIDGeneration(t *testing.T) {
 		Model:    "gpt-test",
 		Messages: []llm.Message{llm.User("run")},
 	}
-	resp, callErr := sess.callModel(context.Background(), llm.RetryPolicy{MaxRetries: 1}, sess.priceRoundRoute(NewOpenAIProfile("gpt-test"), req), req, &groupRecord{})
+	resp, callErr := sess.callModel(context.Background(), llm.RetryPolicy{MaxRetries: 1}, sess.priceRoundRoute(NewOpenAIProfile("gpt-test"), req), req, &model.Group{})
 	evs := recorder.stop(sess)
 	if callErr != nil {
 		t.Fatalf("callModel: %v", callErr)
@@ -254,7 +255,7 @@ func TestCallModelPanicAfterConsumeResetsTransferredPreview(t *testing.T) {
 	func() {
 		defer func() { panicked = recover() != nil }()
 		req := llm.Request{Provider: "openai", Model: "gpt-test", Messages: []llm.Message{llm.User("run")}}
-		_, _ = sess.callModel(context.Background(), llm.RetryPolicy{}, sess.priceRoundRoute(NewOpenAIProfile("gpt-test"), req), req, &groupRecord{})
+		_, _ = sess.callModel(context.Background(), llm.RetryPolicy{}, sess.priceRoundRoute(NewOpenAIProfile("gpt-test"), req), req, &model.Group{})
 	}()
 	sess.Close()
 	<-done
