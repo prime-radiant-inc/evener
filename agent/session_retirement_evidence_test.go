@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/mutationstore"
@@ -3369,7 +3370,7 @@ func TestRetirementSafetyColdJobWatchContent(t *testing.T) {
 	tree2.mu.Lock()
 	desc := tree2.durable[d.DelegateID].Descriptor
 	tree2.mu.Unlock()
-	transcriptPath, transcriptSessionID, err := delegateTranscriptPathFromRef(dir, desc.TranscriptRef)
+	transcriptPath, transcriptSessionID, err := delivery.DelegateTranscriptPathFromRef(dir, desc.TranscriptRef)
 	if err != nil || transcriptSessionID != d.ChildSessionID {
 		t.Fatalf("original transcript ref: %q %v", transcriptSessionID, err)
 	}

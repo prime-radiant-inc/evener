@@ -41,7 +41,7 @@ func TestBackgroundShellJobPersistsProcessIdentity(t *testing.T) {
 	if rec.ProcessStartTime == nil {
 		t.Fatalf("background job recorded no process start time: %+v", rec)
 	}
-	live, ok := processStartedAt(rec.ProcessGroupID)
+	live, ok := procgroup.ProcessStartTime(rec.ProcessGroupID)
 	if !ok || !live.Equal(*rec.ProcessStartTime) {
 		t.Fatalf("recorded start time %v does not name the live group leader (%v, ok=%v)",
 			*rec.ProcessStartTime, live, ok)
@@ -305,7 +305,7 @@ func startShellWithTermIgnoringChild(t *testing.T) (*processGroup, int) {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start shell with term-ignoring child: %v", err)
 	}
-	started, ok := processStartedAt(cmd.Process.Pid)
+	started, ok := procgroup.ProcessStartTime(cmd.Process.Pid)
 	if !ok {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()
@@ -352,7 +352,7 @@ func startProcessGroup(t *testing.T) *processGroup {
 	if err := cmd.Start(); err != nil {
 		t.Fatalf("start process group: %v", err)
 	}
-	started, ok := processStartedAt(cmd.Process.Pid)
+	started, ok := procgroup.ProcessStartTime(cmd.Process.Pid)
 	if !ok {
 		_ = cmd.Process.Kill()
 		_ = cmd.Wait()

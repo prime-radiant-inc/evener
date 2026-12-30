@@ -582,6 +582,20 @@ A full queue can drop local events until a lossless consumer registers;
 descendant forwarding continues independently. The [close deadline](../../agent/session_close.go)
 is published outside the stream lock so a waiting sender can observe it.
 
+S12 binds a [shell start](../../agent/delegate_tree_work.go) to the delegate
+generation that admitted it. Rebinding the manager cannot transfer that start
+to a successor. S13 checks [worktree owner liveness](../../agent/internal/worktree/owner_liveness.go)
+separately: a free lock can mean an idle, resumable root and alone grants
+no authority to unlock or collect a lane.
+
+S12 builds [watch lists](../../agent/internal/supervision/watch/projection.go)
+and [trigger schedules](../../agent/internal/supervision/watch/status.go) from
+snapshots. On restart the controller snapshots receiver identities and source
+journals. [Watch recovery](../../agent/internal/supervision/watch/recovery.go)
+acknowledges a stable send only after its receiver's notice is durable.
+[Cold delivery](../../agent/internal/delivery/cold.go) reuses a recorded notice
+with the same attention ID, even if the regenerated text differs.
+
 S09 and S12 settle shell-completion replay from runtime notification steering,
 including older untyped runtime entries. Assistant, user and tool text, explicit
 human or parent steering, and other known steering kinds cannot acknowledge a

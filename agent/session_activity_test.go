@@ -240,8 +240,7 @@ func TestSessionActivity451JobsPreserveMembershipAndCurrentStatus(t *testing.T) 
 func TestSessionActivityWatchReceiverOwnership(t *testing.T) {
 	t.Parallel()
 	fixture := newStableWatchRuntimeBase(t, nil)
-	fixture.source.stream.queue = make(chan events.SessionEvent, 64)
-	fixture.sourceJM.retirementOwner = fixture.source
+	fixture.bindWatchActivity(64)
 	args := watch.Request{Source: "dlg_source", Target: watch.Caller, Events: []string{"communicate"}, ReceiverSessionID: fixture.root.ID(), ReceiverNotify: func(delivery.JobNotification) {}}
 	result, err := fixture.sourceJM.configureWatch(args)
 	if err != nil {
@@ -969,8 +968,7 @@ func TestSessionActivityDurableWatchClearInvalidatesReceiver(t *testing.T) {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Parallel()
 			fixture := newStableWatchRuntimeBase(t, nil)
-			fixture.source.stream.queue = make(chan events.SessionEvent, 64)
-			fixture.sourceJM.retirementOwner = fixture.source
+			fixture.bindWatchActivity(64)
 			target := fixture.root.ID()
 			args := watch.Request{Source: "dlg_source", Target: watch.Caller, Events: []string{"communicate"}, ReceiverSessionID: target, ReceiverNotify: func(delivery.JobNotification) {}}
 			if scenario.own {

@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -378,7 +379,7 @@ func TestStopDriverColdDeliveryClose(t *testing.T) {
 	if !ok {
 		t.Fatalf("recovered attention fold missing %q", attentionID)
 	}
-	appended, err := appendColdDelegateNotificationDurablyWithOpen(parentPath, parentSessionID, attentionID, content.Text(), time.Unix(200, 0).UTC(), transcript.OpenWriterForSession)
+	appended, err := delivery.AppendColdNotification(parentPath, parentSessionID, attentionID, content.Text(), time.Unix(200, 0).UTC(), transcript.OpenWriterForSession)
 	if err != nil || appended {
 		t.Fatalf("idempotent retry = appended:%t err:%v, want no-op", appended, err)
 	}

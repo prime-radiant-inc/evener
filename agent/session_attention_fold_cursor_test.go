@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -144,7 +145,7 @@ func newResolutionWriter(t *testing.T) (string, string, *transcript.Writer) {
 
 func recordAttention(t *testing.T, w *transcript.Writer, id, text string) {
 	t.Helper()
-	turn := delegateAttentionTurn(id, llm.User(text), time.Unix(1700000000, 0))
+	turn := delivery.AttentionTurn(id, llm.User(text), time.Unix(1700000000, 0))
 	if _, err := w.Record(turn, transcript.RecordOptions{Door: transcript.DoorDurable}); err != nil {
 		t.Fatal(err)
 	}

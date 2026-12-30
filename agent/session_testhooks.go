@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/delivery"
 
 	"github.com/spf13/afero"
 
@@ -174,7 +175,7 @@ type testConfig struct {
 	delegateAttentionFoldEntries func(*transcript.Entries) (attentionfold.Fold, error)
 	// delegateAttentionOpenWriter replaces only transcript resume for attention
 	// repair. Nil preserves the production transcript opener.
-	delegateAttentionOpenWriter delegateAttentionWriterOpener
+	delegateAttentionOpenWriter delivery.AttentionWriterOpener
 	// rootAttentionRetryCallback observes a root attention retry callback that
 	// has passed scheduleRootAttentionRetryLocked's early returns: it took
 	// ownership (beginAttentionCallback succeeded), its generation is still

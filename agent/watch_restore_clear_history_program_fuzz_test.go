@@ -689,7 +689,9 @@ func wrcExerciseHistoryAndProjections(t *testing.T, r *wrcReader) {
 	if !watchConfigMatchesReceiver(owned, "S1", "dlg_owned") || watchConfigMatchesReceiver(nil, "S1", "dlg_owned") || !watchConfigVisibleToSession(plainA, "S1") || watchConfigVisibleToSession(hidden, "S1") || watchConfigVisibleToSession(nil, "S1") {
 		t.Fatal("watch receiver visibility predicates diverged")
 	}
-	if !watchHistoryMatchesReceiver(watchHistoryEntry{receiverSessionID: "S1", receiverDelegateID: "dlg_owned"}, "S1", "dlg_owned") || !watchHistoryVisibleToSession(watchHistoryEntry{}, "S1") || watchHistoryVisibleToSession(watchHistoryEntry{receiverSessionID: "OTHER"}, "S1") {
+	ownedHistory := watchHistoryEntry{receiverSessionID: "S1", receiverDelegateID: "dlg_owned"}
+	visible := watch.VisibleTo("S1")
+	if !watch.NewReceiver("S1", "dlg_owned").Matches(ownedHistory.receiver()) || !visible(watch.Receiver{}) || visible(watch.Receiver{SessionID: "OTHER"}) {
 		t.Fatal("watch history visibility predicates diverged")
 	}
 }
@@ -703,7 +705,7 @@ func wrcHasWatch(watches []watch.InspectResult, id string) bool {
 	return false
 }
 
-func wrcHasLiveWatch(watches []watchListEntry, id string) bool {
+func wrcHasLiveWatch(watches []watch.Summary, id string) bool {
 	for _, watch := range watches {
 		if watch.ID == id {
 			return true
@@ -722,7 +724,7 @@ func wrcAssertInspectSorted(t *testing.T, watches []watch.InspectResult) {
 	}
 }
 
-func wrcAssertLiveSorted(t *testing.T, watches []watchListEntry) {
+func wrcAssertLiveSorted(t *testing.T, watches []watch.Summary) {
 	t.Helper()
 	for i := 1; i < len(watches); i++ {
 		left, right := watches[i-1], watches[i]

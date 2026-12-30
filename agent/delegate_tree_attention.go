@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -81,7 +82,7 @@ func (c *delegateTreeController) reconcileDelegateAttentionFromTranscriptsPreser
 
 	pending := make(map[string][]string, len(refs))
 	for _, ref := range refs {
-		path, sessionID, err := delegateTranscriptPathFromRef(stateDir, ref.transcriptRef)
+		path, sessionID, err := delivery.DelegateTranscriptPathFromRef(stateDir, ref.transcriptRef)
 		if err != nil {
 			return fmt.Errorf("delegate %s attention transcript: %w", ref.delegateID, err)
 		}
@@ -1224,7 +1225,7 @@ func (c *delegateTreeController) armColdDelegateAttentionOnce(delegateID, attent
 	if transcriptRef == "" {
 		return false, errDelegateNotControllable
 	}
-	path, sessionID, err := delegateTranscriptPathFromRef(stateDir, transcriptRef)
+	path, sessionID, err := delivery.DelegateTranscriptPathFromRef(stateDir, transcriptRef)
 	if err != nil {
 		return false, err
 	}

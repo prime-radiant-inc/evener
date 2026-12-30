@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -589,7 +590,7 @@ func TestRedeliveryDoesNotResurrectAResolvedCause(t *testing.T) {
 	jm := fixture.sourceJM
 	onSessionEventKD(jm, events.EventCommunicate, events.CommunicateData{Message: "first"})
 	first := fixture.requireOnePending(t).state
-	attentionID := stableWatchAttentionID(first)
+	attentionID := watch.StableAttentionID(first)
 	// The receiver takes the frame, then the settlement write fails, which is
 	// what leaves the frame pending with an outstanding acknowledgement.
 	settleFailure := errors.New("settlement write failed")

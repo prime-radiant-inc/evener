@@ -69,10 +69,15 @@ func sortWatchHistoryLatestFirst(rows []InspectResult) {
 
 // CompareRows orders inspect-shaped watch rows by (Source, WatchID).
 func CompareRows(a, b InspectResult) int {
-	if c := cmp.Compare(a.Source, b.Source); c != 0 {
+	return Compare(a.Source, a.WatchID, b.Source, b.WatchID)
+}
+
+// Compare gives every live watch projection the same (source, ID) order.
+func Compare(sourceA, idA, sourceB, idB string) int {
+	if c := cmp.Compare(sourceA, sourceB); c != 0 {
 		return c
 	}
-	return cmp.Compare(a.WatchID, b.WatchID)
+	return cmp.Compare(idA, idB)
 }
 
 type Condition struct {

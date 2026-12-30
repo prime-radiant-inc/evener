@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/model/replay"
 
 	"github.com/spf13/afero"
@@ -1745,10 +1746,10 @@ func restoreAttentionCompactionFixture(t *testing.T, withMarker bool) (restored 
 	meta := schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}
 	pending := schema.NewTurn(schema.TurnSteering, llm.User(pendingText))
 	pending.AttentionID = pendingID
-	pending.StableTurnID = newQueueEntryID()
+	pending.StableTurnID = delivery.NewQueueEntryID()
 	consumed := schema.NewTurn(schema.TurnSteering, llm.User(consumedText))
 	consumed.AttentionID = consumedID
-	consumed.StableTurnID = newQueueEntryID()
+	consumed.StableTurnID = delivery.NewQueueEntryID()
 	resolution := schema.NewTurn(schema.TurnAttentionResolution, llm.User(""))
 	resolution.AttentionResolution = &schema.AttentionResolutionInfo{
 		AttentionID: consumedID,

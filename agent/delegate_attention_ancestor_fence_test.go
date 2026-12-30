@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -679,7 +680,7 @@ func TestDelegateAttention_EscalationCrashWindowSurvivesCascadeAndGrowth(t *test
 	if err != nil {
 		t.Fatalf("read child attention before partial transfer: %v", err)
 	}
-	if _, err := appendColdDelegateAttentionMessageDurablyWithOpen(rootPath, "root-session", attentionA, childFold.Content[attentionA], time.Unix(200, 0).UTC(), transcript.OpenWriterForSession); err != nil {
+	if _, err := delivery.AppendColdAttentionMessage(rootPath, "root-session", attentionA, childFold.Content[attentionA], time.Unix(200, 0).UTC(), transcript.OpenWriterForSession); err != nil {
 		t.Fatalf("simulate partially completed transfer: %v", err)
 	}
 	// Before the restart, the cascade continues (the parent under the closed

@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/appwire"
 )
@@ -167,7 +168,7 @@ func lcycRunDrain(t *testing.T, sess *Session, ops []lcycDrainOp) string {
 				if !closing {
 					if _, err := sess.AcceptClientMutationQueue(appwire.TurnQueueParams{
 						Ref:              sess.ID(),
-						ClientMutationID: "lcyc_" + newQueueEntryID(),
+						ClientMutationID: "lcyc_" + delivery.NewQueueEntryID(),
 						Input:            clientMutationInput(op.text, lcycImages(op.images), nil),
 					}); err != nil {
 						t.Fatalf("enqueue op %d: %v", idx, err)

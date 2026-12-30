@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -88,7 +89,7 @@ func TestColdAttentionIsADeliveryTurn(t *testing.T) {
 	s := newIdentitySession(t)
 	path, id := s.TranscriptPath(), s.ID()
 	s.Close()
-	if _, err := appendColdDelegateNotificationDurablyWithOpen(path, id, "delegate:cold", "a cold report", time.Now(), transcript.OpenWriterForSession); err != nil {
+	if _, err := delivery.AppendColdNotification(path, id, "delegate:cold", "a cold report", time.Now(), transcript.OpenWriterForSession); err != nil {
 		t.Fatal(err)
 	}
 	_, entries, _, err := transcriptview.ReadTranscript(context.Background(), path, "")

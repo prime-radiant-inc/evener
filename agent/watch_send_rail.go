@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -272,7 +271,7 @@ func (jm *jobManager) dropWatchSendWithLineage(state jobstore.WatchSendState, cf
 		return nil
 	}
 	if state.StableReceiver && jm.delegateController != nil {
-		jm.delegateController.attentionCauses.forget(stableWatchAttentionID(state))
+		jm.delegateController.attentionCauses.forget(watch.StableAttentionID(state))
 	}
 	dropped := state
 	dropped.DiagnosticReason = delivery.LimitWatchText(reason, watchReadErrorMaxChars)
@@ -350,7 +349,7 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 	if err != nil {
 		return false, err
 	}
-	attentionID := stableWatchAttentionID(state)
+	attentionID := watch.StableAttentionID(state)
 	// A frame that carries the hourly backstop notice renders content its
 	// durable pending state does not hold. Persist the exact rendered frame
 	// before the receiver sees it, so a restart between the transcript append
@@ -387,7 +386,7 @@ func (jm *jobManager) deliverStableWatchSend(cfg *watchConfig, state jobstore.Wa
 	if !jm.hasUnsettledWatchSend(state.DeliveryID) {
 		controller.attentionCauses.remember(attentionID, state.Provenance)
 	}
-	_, appendErr := receiver.appendDelegateNotificationDurably(attentionID, stableWatchNotificationContent(rendered))
+	_, appendErr := receiver.appendDelegateNotificationDurably(attentionID, watch.NotificationContent(rendered))
 	if !jm.isCurrentPendingWatchSend(cfg, state) {
 		if appendErr != nil {
 			// A frame the receiver took on an earlier attempt keeps its
@@ -469,10 +468,6 @@ func armStableWatchAttention(controller *delegateTreeController, receiver delega
 	return nil
 }
 
-func stableWatchAttentionID(state jobstore.WatchSendState) string {
-	return watchSendAttentionPrefix + state.DeliveryID + ":" + strconv.FormatUint(state.UpdateSeq, 10)
-}
-
 // renderWatchSendFrame is the frame text cfg's pending state delivers to a
 // stable receiver: the frame, led by the hourly backstop notice when this frame
 // carries it.
@@ -507,20 +502,6 @@ func (jm *jobManager) rememberRenderedWatchSendFrame(cfg *watchConfig, rendered 
 	}
 	pending := rendered
 	cfg.pending[rendered.Key] = &pending
-}
-
-// stableWatchNotificationContent is the attention content a stable receiver
-// gets for frame: the frame without its delivery_id lines.
-func stableWatchNotificationContent(frame string) string {
-	lines := strings.Split(frame, "\n")
-	out := lines[:0]
-	for _, line := range lines {
-		if strings.HasPrefix(strings.TrimSpace(line), "delivery_id:") {
-			continue
-		}
-		out = append(out, line)
-	}
-	return strings.Join(out, "\n")
 }
 
 func (jm *jobManager) isCurrentPendingWatchSend(cfg *watchConfig, state jobstore.WatchSendState) bool {

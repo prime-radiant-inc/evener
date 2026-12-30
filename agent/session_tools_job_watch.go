@@ -353,7 +353,7 @@ func (s *Session) watchHolderSessions() []*Session {
 // watch held only in that member's cold manager is not reported. The receiver
 // key itself is durable, so watches held in any live manager (including the
 // stopper's) that deliver to a cold member ARE reported.
-func (s *Session) liveWatchesDeliveringToDelegate(delegateID string) []watchListEntry {
+func (s *Session) liveWatchesDeliveringToDelegate(delegateID string) []watch.Summary {
 	if s == nil || delegateID == "" || s.delegateController == nil {
 		return nil
 	}
@@ -361,13 +361,13 @@ func (s *Session) liveWatchesDeliveringToDelegate(delegateID string) []watchList
 	if len(receiverKeys) == 0 {
 		return nil
 	}
-	var entries []watchListEntry
+	var entries []watch.Summary
 	for _, holder := range s.watchHolderSessions() {
 		for _, key := range receiverKeys {
 			entries = append(entries, holder.jobManager.liveWatchSummariesForReceiver(key.sessionID, key.delegateID)...)
 		}
 	}
-	slices.SortStableFunc(entries, compareWatchListEntries)
+	slices.SortStableFunc(entries, watch.CompareSummaries)
 	return entries
 }
 

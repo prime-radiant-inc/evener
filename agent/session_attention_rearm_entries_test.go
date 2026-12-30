@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -32,10 +33,10 @@ func rearmFixtureSessionWithConfig(t *testing.T, restoreCfg RestoreSessionConfig
 	const consumedID = "delegate:dlg_rearm/delivery/2"
 	pending := schema.NewTurn(schema.TurnSteering, llm.User(`<delegate-notification delegate_id="dlg_rearm">stay pending</delegate-notification>`))
 	pending.AttentionID = pendingID
-	pending.StableTurnID = newQueueEntryID()
+	pending.StableTurnID = delivery.NewQueueEntryID()
 	consumed := schema.NewTurn(schema.TurnSteering, llm.User(`<delegate-notification delegate_id="dlg_rearm">already resolved</delegate-notification>`))
 	consumed.AttentionID = consumedID
-	consumed.StableTurnID = newQueueEntryID()
+	consumed.StableTurnID = delivery.NewQueueEntryID()
 	resolution := schema.NewTurn(schema.TurnAttentionResolution, llm.User(""))
 	resolution.AttentionResolution = &schema.AttentionResolutionInfo{
 		AttentionID:      consumedID,

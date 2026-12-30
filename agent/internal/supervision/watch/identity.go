@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"slices"
+	"strconv"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
@@ -127,4 +128,26 @@ func CloneSend(send *Send) *Send {
 		return nil
 	}
 	return &Send{To: send.To}
+}
+
+// SendAttentionPrefix marks the durable attention rows the send rail
+// writes for the receiver of a watch frame.
+const SendAttentionPrefix = "watch:"
+
+func StableAttentionID(state jobstore.WatchSendState) string {
+	return SendAttentionPrefix + state.DeliveryID + ":" + strconv.FormatUint(state.UpdateSeq, 10)
+}
+
+// NotificationContent is the attention content a stable receiver
+// gets for frame: the frame without its delivery_id lines.
+func NotificationContent(frame string) string {
+	lines := strings.Split(frame, "\n")
+	out := lines[:0]
+	for _, line := range lines {
+		if strings.HasPrefix(strings.TrimSpace(line), "delivery_id:") {
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
 }

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/delivery"
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/internal/delegatestore"
@@ -595,7 +596,7 @@ func appendColdAttentionRow(t *testing.T, path, sessionID, attentionID, content 
 			t.Fatalf("close created attention transcript: %v", err)
 		}
 	}
-	if _, err := appendColdDelegateNotificationDurablyWithOpen(path, sessionID, attentionID, content, time.Unix(100, 0).UTC(), transcript.OpenWriterForSession); err != nil {
+	if _, err := delivery.AppendColdNotification(path, sessionID, attentionID, content, time.Unix(100, 0).UTC(), transcript.OpenWriterForSession); err != nil {
 		t.Fatalf("append cold attention row %q: %v", attentionID, err)
 	}
 }

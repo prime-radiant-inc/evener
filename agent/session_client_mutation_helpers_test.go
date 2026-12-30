@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -48,7 +49,7 @@ func (s *Session) SteerFromUserWithImages(msg string, images []ImageAttachment) 
 	}
 	_, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
 		Ref:              s.ID(),
-		ClientMutationID: "legacy_" + newQueueEntryID(),
+		ClientMutationID: "legacy_" + delivery.NewQueueEntryID(),
 		Input:            clientMutationInput(msg, images, nil),
 	})
 	return err
@@ -68,7 +69,7 @@ func (s *Session) Enqueue(ctx context.Context, text string) error {
 func (s *Session) EnqueueWithImages(_ context.Context, text string, images []ImageAttachment) error {
 	_, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
 		Ref:              s.ID(),
-		ClientMutationID: "legacy_" + newQueueEntryID(),
+		ClientMutationID: "legacy_" + delivery.NewQueueEntryID(),
 		Input:            clientMutationInput(text, images, nil),
 	})
 	return err
@@ -88,7 +89,7 @@ func (s *Session) DrainAsSteerWithInput(_ context.Context, text string, images [
 	}
 	_, err := s.AcceptClientMutationDrainAsSteer(appwire.TurnDrainAsSteerParams{
 		Ref:                   s.ID(),
-		ClientMutationID:      "legacy_" + newQueueEntryID(),
+		ClientMutationID:      "legacy_" + delivery.NewQueueEntryID(),
 		ExpectedQueueRevision: s.clientMutations.Snapshot().QueueRevision,
 		Input:                 clientMutationInput(text, images, nil),
 	})
@@ -101,7 +102,7 @@ func (s *Session) PromoteQueuedAsSteer(_ context.Context, index int, expectedID 
 	_, err := s.AcceptClientMutationPromoteQueuedAsSteer(appwire.TurnPromoteQueuedAsSteerParams{
 		Ref:              s.ID(),
 		Index:            index,
-		ClientMutationID: "legacy_" + newQueueEntryID(),
+		ClientMutationID: "legacy_" + delivery.NewQueueEntryID(),
 		ExpectedEntryID:  expectedID,
 	})
 	return err
@@ -114,7 +115,7 @@ func (s *Session) CancelQueued(_ context.Context, index int, expectedID string) 
 	response, err := s.AcceptClientMutationCancelQueued(appwire.TurnCancelQueuedParams{
 		Ref:              s.ID(),
 		Index:            index,
-		ClientMutationID: "legacy_" + newQueueEntryID(),
+		ClientMutationID: "legacy_" + delivery.NewQueueEntryID(),
 		ExpectedEntryID:  expectedID,
 	})
 	if err != nil {

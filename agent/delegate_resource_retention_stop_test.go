@@ -595,7 +595,7 @@ func TestDelegateResourceStop_ForegroundShellTimeoutAbortsUncommittedReceipt(t *
 }
 
 func TestDelegateResourceStop_ForegroundShellTimeoutReportsCommittedShellOnce(t *testing.T) {
-	c, jm, _, clock := newStableShellReceiptHarness(t)
+	c, jm, lease, clock := newStableShellReceiptHarness(t)
 	// The decoy is a sentry: it is a parked waiter of the class that stole the
 	// old count-based advance (#6003). The duration wait below cannot consume
 	// it; a revert to BlockUntil(1) can. See shellReceiptClock.
@@ -627,8 +627,21 @@ func TestDelegateResourceStop_ForegroundShellTimeoutReportsCommittedShellOnce(t 
 	if token == (delegateWorkToken{}) {
 		t.Fatalf("promoted shell %q has no committed controller receipt", got.JobID)
 	}
+	// Rebinding the resident child affects new starts only. The promoted
+	// shell still belongs to the run that admitted it.
+	finishDelegateDeliveryGeneration(t, c, lease, "first")
+	next := startDelegateSuccessorGeneration(t, c, lease.delegateID, &Session{jobManager: jm})
+	defer finishDelegateDeliveryGeneration(t, c, next, "second")
+	jm.bindDelegateParent(c, next.delegateID, c.shellAdmission(next), nil, nil)
+	c.mu.Lock()
+	work := c.work[token.processID]
+	pinned := work != nil && work.owner == lease
+	c.mu.Unlock()
 	close(executor.release)
 	waitForShellDone(t, jm, got.JobID)
+	if !pinned {
+		t.Fatal("rebind lost the original generation's shell reservation")
+	}
 	c.mu.Lock()
 	workCount := len(c.work)
 	c.mu.Unlock()
@@ -647,7 +660,8 @@ func TestDelegateResourceStop_ForegroundShellTimeoutReportsCommittedShellOnce(t 
 func TestDelegateResourceStop_FinishedShellWaitOutlivesRunningMapRemoval(t *testing.T) {
 	c, jm, _, _ := newStableShellReceiptHarness(t)
 	const jobID = "job_finalizing"
-	receipt, err := jm.beginDelegateShellReceipt(jobID)
+	_, _, begin := jm.currentJobParent()
+	receipt, err := begin(jobID)
 	if err != nil {
 		t.Fatalf("begin stable shell receipt: %v", err)
 	}
@@ -672,6 +686,39 @@ func TestDelegateResourceStop_FinishedShellWaitOutlivesRunningMapRemoval(t *test
 	c.mu.Unlock()
 	if workCount != 0 {
 		t.Fatalf("wait settled with %d controller receipts still held", workCount)
+	}
+}
+
+func TestDelegateResourceStop_ShellAdmissionSurvivesWatchDetachAndClose(t *testing.T) {
+	c, jm, _, _ := newStableShellReceiptHarness(t)
+	// Shell admission belongs to the bound generation, independent of the
+	// controller used for watches.
+	jm.mu.Lock()
+	jm.delegateController = nil
+	jm.mu.Unlock()
+	run, err := jm.newDelayedShell(shellArgs{Command: "true"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.delegateShell == nil {
+		jm.discardDelayedShell(run)
+		t.Fatal("shell started without a reservation")
+	}
+	// A close can abandon the running entry as the start commits. Either
+	// ordering must settle the original reservation exactly once.
+	go jm.abandonRunningJobs()
+	if err := run.delegateShell.commit(run.signal); err != nil {
+		t.Error(err)
+	}
+	select {
+	case <-run.done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("close did not resolve the shell")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.work) != 0 {
+		t.Fatalf("close left %d shell reservations", len(c.work))
 	}
 }
 
@@ -794,11 +841,6 @@ func newStableShellReceiptHarness(t *testing.T) (*delegateTreeController, *jobMa
 	jm := newTestJM(t)
 	clock := newShellReceiptClock()
 	jm.clock = clock
-	jm.mu.Lock()
-	jm.parentJobID = ""
-	jm.parentDelegateID = lease.delegateID
-	jm.delegateController = c
-	jm.delegateLease = lease
-	jm.mu.Unlock()
+	jm.bindDelegateParent(c, lease.delegateID, c.shellAdmission(lease), nil, nil)
 	return c, jm, lease, clock
 }

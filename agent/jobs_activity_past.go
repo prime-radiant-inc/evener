@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/foldcache"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
@@ -468,7 +469,7 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 	for _, id := range ids {
 		// The delegate journal scan above is itself ctx-aware, but a root
 		// can have many stable delegates, and an eligible one costs a
-		// transcript file read (delegateTranscriptPathFromRef +
+		// transcript file read (delivery.DelegateTranscriptPathFromRef +
 		// attentionReader.Pending) — checking ctx only before the
 		// scan started would let this loop keep doing that work well after
 		// a caller has given up.
@@ -495,7 +496,7 @@ func loadHistoricalStableActivityWithAttention(ctx context.Context, stateDir, ro
 			// transcript is not an Evener session transcript, and a child
 			// that crashed before spawn has none at all.
 			if !row.needsAttention && aggregate.Descriptor.ACPHarness == "" {
-				transcriptPath, childSessionID, err := delegateTranscriptPathFromRef(stateDir, aggregate.Descriptor.TranscriptRef)
+				transcriptPath, childSessionID, err := delivery.DelegateTranscriptPathFromRef(stateDir, aggregate.Descriptor.TranscriptRef)
 				if err != nil {
 					return nil, nil, fmt.Errorf("delegate %s attention transcript: %w", id, err)
 				}

@@ -16,8 +16,8 @@ import (
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 )
 
 const (
@@ -138,7 +138,7 @@ func (c *delegateTreeController) owedAttentionStartsFromTranscripts() ([]delegat
 
 	owed := make([]delegateOwedAttentionStart, 0)
 	for _, ref := range refs {
-		path, sessionID, err := delegateTranscriptPathFromRef(stateDir, ref.transcriptRef)
+		path, sessionID, err := delivery.DelegateTranscriptPathFromRef(stateDir, ref.transcriptRef)
 		if err != nil {
 			return nil, err
 		}
@@ -855,7 +855,7 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 	c.mu.Lock()
 	stateDir := c.stateDir
 	rootSessionID := c.rootSessionID
-	open := c.attentionOpen
+	open := c.attentionOpen.OrDefault()
 	now := c.now
 	ids := make([]string, 0, len(c.durable))
 	for id, aggregate := range c.durable {
@@ -913,18 +913,15 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 		}
 	}
 	c.mu.Unlock()
-	if open == nil {
-		open = transcript.OpenWriterForSession
-	}
 	for _, plan := range plans {
-		sourcePath, sourceSessionID, err := delegateTranscriptPathFromRef(stateDir, plan.sourceRef)
+		sourcePath, sourceSessionID, err := delivery.DelegateTranscriptPathFromRef(stateDir, plan.sourceRef)
 		if err != nil {
 			return fmt.Errorf("delegate %s source transcript: %w", plan.sourceDelegateID, err)
 		}
 		targetPath := transcriptPath(stateDir, rootSessionID)
 		targetSessionID := rootSessionID
 		if plan.targetDelegateID != "" {
-			targetPath, targetSessionID, err = delegateTranscriptPathFromRef(stateDir, plan.targetRef)
+			targetPath, targetSessionID, err = delivery.DelegateTranscriptPathFromRef(stateDir, plan.targetRef)
 			if err != nil {
 				return fmt.Errorf("delegate %s ancestor %s transcript: %w", plan.sourceDelegateID, plan.targetDelegateID, err)
 			}
@@ -938,7 +935,7 @@ func repairPermanentlyUnreachableDelegateAttention(c *delegateTreeController) er
 				continue
 			}
 			message := fold.Content[attentionID]
-			if _, err := appendColdDelegateAttentionMessageDurablyWithOpen(targetPath, targetSessionID, attentionID, message, now(), open); err != nil {
+			if _, err := delivery.AppendColdAttentionMessage(targetPath, targetSessionID, attentionID, message, now(), open); err != nil {
 				return fmt.Errorf("delegate %s transfer attention %s: %w", plan.sourceDelegateID, attentionID, err)
 			}
 			// The source is resolved in the journal alone: its transcript keeps

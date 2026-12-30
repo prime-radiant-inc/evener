@@ -3142,7 +3142,7 @@ func TestFailedShellStartForwardReleasesEvidenceHold(t *testing.T) {
 	// settled lease cannot admit new shell work) and rig the start event's
 	// forward to fail while its local durable write still succeeds.
 	jm.mu.Lock()
-	jm.delegateController = nil
+	jm.beginShell = nil
 	jm.forward = func(jobstore.Event) error { return errors.New("forward unavailable") }
 	jm.mu.Unlock()
 	run, err := jm.newDelayedShell(shellArgs{Command: "true", Background: true})

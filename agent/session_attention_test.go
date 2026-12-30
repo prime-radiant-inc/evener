@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/attentionfold"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/model/replay"
 
 	"github.com/spf13/afero"
@@ -511,8 +512,9 @@ func TestDelegateAttention_ColdNotificationRetryReestablishesDurabilityBeforeSou
 		return transcript.OpenWriterForSessionWithFS(fs, path, expectedSessionID)
 	}
 
+	receiver := coldDelegateDeliveryReceiver{stateDir: stateDir, transcriptRef: "local:" + sessionID, open: open, now: func() time.Time { return time.Unix(100, 0) }}
 	fs.failNextAmbiguousDurability(2)
-	if _, err := appendColdDelegateNotificationDurablyWithOpen(path, sessionID, attentionID, "durable packet", time.Unix(100, 0), open); err == nil {
+	if _, err := receiver.appendDelegateNotificationDurably(attentionID, "durable packet"); err == nil {
 		t.Fatal("ambiguous cold notification append unexpectedly succeeded")
 	}
 	fold, err := attentionfold.Read(path, sessionID)
@@ -522,7 +524,7 @@ func TestDelegateAttention_ColdNotificationRetryReestablishesDurabilityBeforeSou
 	if _, visible := fold.Content[attentionID]; !visible {
 		t.Fatal("fault fixture did not leave the notification readable")
 	}
-	if _, err := appendColdDelegateNotificationDurablyWithOpen(path, sessionID, attentionID, "durable packet", time.Unix(100, 0), open); err != nil {
+	if _, err := receiver.appendDelegateNotificationDurably(attentionID, "durable packet"); err != nil {
 		t.Fatalf("retry existing cold notification: %v", err)
 	}
 	if got := fs.successfulSyncsAfterFailure(); got == 0 {
@@ -3182,7 +3184,7 @@ func TestRootDelegateAttention_RestoreRearmsPendingIDsWithoutProviderCall(t *tes
 	const attentionID = "delegate:dlg_restore/delivery/1"
 	attention := schema.NewTurn(schema.TurnSteering, llm.User(`<delegate-notification delegate_id="dlg_restore">restore me</delegate-notification>`))
 	attention.AttentionID = attentionID
-	attention.StableTurnID = newQueueEntryID()
+	attention.StableTurnID = delivery.NewQueueEntryID()
 	transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}, attention)
 	meta := schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}
 	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
@@ -3227,7 +3229,7 @@ func TestDelegateAttention_RestartRearmsColdChildAndDrainsExactAttention(t *test
 		{id: remainingID, content: remainingContent},
 		{id: historicalID, content: historicalContent},
 	} {
-		if appended, err := appendColdDelegateNotificationDurablyWithOpen(
+		if appended, err := delivery.AppendColdNotification(
 			childPath,
 			fixture.childID,
 			item.id,
@@ -3353,7 +3355,7 @@ func TestDelegateAttention_RestartRearmsColdChildAndDrainsExactAttention(t *test
 		fixture := newColdDelegateFixture(t, "")
 		const attentionID = "watch:restart-attention:trigger-conflict"
 		childPath := transcriptPath(fixture.stateDir, fixture.childID)
-		if appended, err := appendColdDelegateNotificationDurablyWithOpen(childPath, fixture.childID, attentionID, "trigger conflict", time.Unix(1_700_000_400, 0).UTC(), transcript.OpenWriterForSession); err != nil || !appended {
+		if appended, err := delivery.AppendColdNotification(childPath, fixture.childID, attentionID, "trigger conflict", time.Unix(1_700_000_400, 0).UTC(), transcript.OpenWriterForSession); err != nil || !appended {
 			t.Fatalf("append conflicting attention = appended:%t err:%v", appended, err)
 		}
 		writer, _, err := transcript.OpenWriterForSession(childPath, fixture.childID)
@@ -3415,32 +3417,6 @@ func TestDelegateAttention_RestartRearmsColdChildAndDrainsExactAttention(t *test
 			t.Fatalf("prepared delivery %q was not drained before owed-generation scan", deliveryAttentionID)
 		}
 	})
-}
-
-// A prior release saved a delegate notice durably and lost the delivery
-// event; after an upgrade, replay regenerates the notice with new wording
-// under the same stable attention ID. The durable notice wins: the append
-// reuses it instead of erroring, so restore fills the gap the lost event
-// left rather than refusing to boot.
-func TestAppendColdDelegateNotificationReusesDurableNoticeOnContentDrift(t *testing.T) {
-	t.Parallel()
-	fixture := newColdDelegateFixture(t, "")
-	const attentionID = "watch:content-drift:reuse"
-	childPath := transcriptPath(fixture.stateDir, fixture.childID)
-	now := time.Unix(1_700_000_400, 0).UTC()
-	if appended, err := appendColdDelegateNotificationDurablyWithOpen(childPath, fixture.childID, attentionID, "former release wording", now, transcript.OpenWriterForSession); err != nil || !appended {
-		t.Fatalf("first append = appended:%t err:%v", appended, err)
-	}
-	if appended, err := appendColdDelegateNotificationDurablyWithOpen(childPath, fixture.childID, attentionID, "upgraded release wording", now.Add(time.Minute), transcript.OpenWriterForSession); err != nil || appended {
-		t.Fatalf("drifted re-append = appended:%t err:%v, want the durable notice reused", appended, err)
-	}
-	fold, err := attentionfold.Read(childPath, fixture.childID)
-	if err != nil {
-		t.Fatalf("read drifted attention fold: %v", err)
-	}
-	if persisted, ok := fold.Content[attentionID]; !ok || !reflect.DeepEqual(persisted, llm.User("former release wording")) {
-		t.Fatalf("the durable notice's wording must win over the regenerated one: %+v", persisted)
-	}
 }
 
 // newStrandedStopFixture builds a running delegate generation that is

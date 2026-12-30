@@ -37,8 +37,7 @@ func summaryRefreshPending(t *testing.T, summary appwire.SessionActivitySummary)
 }
 
 func TestSessionActivityWarmCountsRecoverDeliveredDescendantWatch(t *testing.T) {
-	f := newStableWatchRuntimeFixture(t, nil)
-	f.sourceJM.retirementOwner = f.source
+	f := newWatchNoticeFixture(t)
 	at := time.Unix(100, 0).UTC()
 	if err := f.rootJM.store.Append(jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "root-shell", Type: jobstore.JobShell, Background: true, OwnerSessionID: f.root.ID(), TS: at, StartedAt: &at}); err != nil {
 		t.Fatal(err)
@@ -55,22 +54,37 @@ func TestSessionActivityWarmCountsRecoverDeliveredDescendantWatch(t *testing.T) 
 	if err != nil || !before.Jobs.Known || before.Jobs.Active != 1 || !before.Watches.Known || before.Watches.Total != 1 {
 		t.Fatalf("initial summary=%+v error=%v", before, err)
 	}
+	acquire := func() *sessionActivityIndex {
+		t.Helper()
+		index, err := acquireSessionActivityIndex(t.Context(), f.root.stateDir+"\x00"+f.root.ID(), f.controller)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return index
+	}
+	index := acquire()
+	bytes, scans := index.RawBytes, index.scanCalls
+	index.release()
 	onSessionEventKD(f.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "count recovery"})
 	cfg := f.onlyWatchConfig(t)
 	state := f.requireOnePending(t).state
 	if err := f.sourceJM.settleWatchSendDelivered(cfg, state); err != nil {
 		t.Fatal(err)
 	}
+	requireSessionActivityInvalidation(t, f.source.Events(), f.root.ID(), f.root.ID(), appwire.SessionActivityResourceWatches)
+	index = acquire()
+	scanned := index.RawBytes != bytes || index.scanCalls != scans
+	index.release()
+	if scanned {
+		t.Fatal("publishing watch activity scanned the warm journal")
+	}
 	after, err := f.root.ActivitySummary(t.Context(), params)
 	if err != nil || !after.Jobs.Known || after.Jobs != before.Jobs || !after.Watches.Known || after.Watches.Total != 1 || summaryRefreshPending(t, after) {
 		t.Fatalf("summary-only recovery=%+v error=%v", after, err)
 	}
-	index, err := acquireSessionActivityIndex(t.Context(), f.root.stateDir+"\x00"+f.root.ID(), f.controller)
-	if err != nil {
-		t.Fatal(err)
-	}
+	index = acquire()
 	defer index.release()
-	if index.Jobs[f.source.ID()].DeliveryCounts[cfg.watchID] != 1 {
+	if source := index.Jobs[f.source.ID()]; source == nil || source.DeliveryCounts[cfg.watchID] != 1 {
 		t.Fatal("summary did not fold accepted descendant delivery")
 	}
 }
