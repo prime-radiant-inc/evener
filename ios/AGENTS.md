@@ -153,23 +153,36 @@ Duo` closed, open, and rotated. The simulator tool can set the Duo's posture.
 - Read [the design system guide](design/README.md) before adding or
   changing UI. The boards in `design/boards/` say how the app looks (the
   product docs under `docs/product/` and the app say what it does), and
-  the guide maps them to `EvenerDesign`.
+  the guide maps them to `EvenerDesign`. Board 31,
+  `design/boards/Harbor.dc.html` (dark copy `HarborDark.dc.html`), is the
+  current visual contract for the phone Board and a conversation; where an
+  earlier board conflicts with it, board 31 wins.
 - A token a board names (a colour role, spacing step, radius or text style)
   lives in `EvenerDesign` from the change that lands the board, ahead of
   its first caller. This is the one exception to the
   root rule that every production symbol needs a production caller.
 - Colors come from `EvenerDesign`. No color literals in feature code.
-- Match the roles in `appwire-client/typescript/palette.ts`. Use indigo for
-  primary actions and links, with the fixed indigo fill for delivered
-  messages. A selected row is wash. Amber means attention, green means working,
-  and red marks failure or a destructive action. Pair status colors with a shape
-  or words.
-- New York (the system serif) for agent prose and large titles, SF for
-  controls, SF Mono for code and paths. Use text styles that inherit the
-  device's Evener text size. Code, file contents, and output use the code
-  size. Both respect the person's iOS accessibility size as a minimum, up to
-  the app's largest, `ReadingPreferences.largestSize`.
-  Keep fixed point sizes inside `EvenerDesign`.
+  Blue `#375FAD` in light and `#A6BDFF` in dark is the brand role: primary
+  actions (with a readable on-color), links, selection and focus, labeled
+  attention, and working activity. Attention always carries a word, count
+  or label and is separate from warnings, which stay amber (`#F59E0B` light,
+  `#F68F3C` dark). Red marks failure or a destructive action; green is only
+  successful or completed work and diff additions. A selected row is wash.
+  Pair every status color with a shape or words.
+- SF for prose, asides, titles, rows and controls; SF Mono for code,
+  commands, paths and literal values. New York serif in earlier boards is
+  superseded. Use text styles that inherit the device's Evener text size.
+  Code, file contents, and output use the code size. Both respect the
+  person's iOS accessibility size as a minimum, up to the app's largest,
+  `ReadingPreferences.largestSize`. Keep fixed point sizes inside
+  `EvenerDesign`.
+- Keep the current contract in view: sent messages sit on a wash at the
+  reading edge with normal ink and blue links; Steps is the one disclosure
+  for collapsed work and decisions stay inline outside it, with Skip for
+  now only when another waiting session is a destination; the native
+  composer uses the paper-plane Send, wheel Steer and red octagon Stop
+  without a tinted fill; the Board uses its filter strip, three-line rows
+  and chosen live order. Keep safe areas, Dynamic Type and system controls.
 - SF Symbols for icons. System controls, sheets, and menus before custom
   ones.
 - Only three things move continuously: the working ring, the pulse trace,

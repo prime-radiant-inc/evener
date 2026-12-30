@@ -13,6 +13,20 @@ since the app keeps Transcript verbosity. The boards in
 is the look in code. This guide says the boards' rules in words and maps
 each board name and value to the code that carries it.
 
+**Board 31, [Harbor.dc.html](boards/Harbor.dc.html) with its dark copy
+[HarborDark.dc.html](boards/HarborDark.dc.html), is the current visual
+contract for the phone Board and a conversation.** It carries Harbor's
+blue into the app: #375FAD light and #A6BDFF dark for actions, links,
+selection, labeled attention and working activity; amber for warnings
+separate from attention; SF for every word the app or an agent writes and
+SF Mono for code; neutral paper; sent messages on a wash sharing the
+reading edge; Steps and inline decisions; the native composer; three-line
+session rows; the filter strip; chosen-order Needs you and Skip for now.
+Boards 1–30 remain the record of rounds one and two and keep their
+screenshots and proposals; where an earlier board conflicts with board 31,
+board 31 wins. [What changed from earlier boards](#what-changed-from-earlier-boards)
+lists which of their rules still hold.
+
 When a board and the code disagree, the board is the intent and the
 difference is a gap to close. Every table below shows the board's value
 beside the code's, and [Where the code differs](#where-the-code-differs)
@@ -23,24 +37,28 @@ Read this before adding or changing UI. The rules in
 [ios/AGENTS.md](../AGENTS.md) ("Look") still apply. Where "Look" says red
 marks a destructive action, that red is the system's own, in menus, swipe
 actions and dialogs; the app draws no red button. Stopping a running turn
-is not one of those actions: Stop keeps its place in the composer's disc
-(see [Buttons](#buttons)).
+is not one of those actions: Stop keeps its place in the composer as the
+red octagon glyph without a tinted fill (see [Buttons](#buttons)).
 
 ## Terms
 
 - **The Board** (capitalised): the app's home screen, the list of a hub's
   sessions.
-- **Board** (lower case): one design file here, such as board 16, which
-  draws the Board.
+- **Board** (lower case): one design file here, such as board 31, which
+  draws the Board and a conversation.
 - **Hub:** the Evener server the app pairs with and reads its sessions from.
-- **Needs you:** the Board's first section, the sessions waiting on the
-  person; also the floating button that opens the next of them.
-- **Jump strip:** the row of section counts under the hub's name on the
-  Board; each count jumps to its section.
+- **Needs you:** the Board's first section and filter for the sessions
+  waiting on the person; also the floating button that opens the next of
+  them in the chosen order.
+- **Filter strip:** the row under the Board's masthead holding the status
+  filters All, Needs you, Working, Waiting and Idle, with counts in each
+  label. It replaces the jump strip that boards 16–27 drew.
 - **Turn:** the agent's work in answer to one message or wake, from its
   start to its end.
 - **Stretch:** a run of work with no other visible item in between.
-- **Count line:** the row that heads a stretch: "3 actions".
+- **Steps line:** the summary row that heads a stretch of collapsed work:
+  "3 steps", with "· 1 failed" when something failed. The disclosure is
+  **Steps**; earlier boards called this line a count line.
 - **Fold row:** a row that opens in place to show more, with a chevron
   after its words.
 - **Plain row:** a fold row with nothing behind it; not a button.
@@ -55,7 +73,10 @@ is not one of those actions: Stop keeps its place in the composer's disc
 - **Levels:** the Transcript verbosity setting in Settings: Chat, Intent,
   Tools, Activity, Full and Custom. See [How the levels
   work](#how-the-levels-work).
-- **`Signal`:** the code's three state colours: needs you, working, failed.
+- **`Signal`:** the code's state roles: needs you (attention), working
+  and failed. The current contract makes needs you and working the brand
+  blue (labeled and ring-shaped) and gives warnings their own amber role;
+  see [Status marks and glyphs](#status-marks-and-glyphs).
 - **Token:** a named constant in `EvenerDesign`: a colour role, a spacing
   step, a radius or a text style.
 - **Design canvas:** the design tool the boards were drawn in.
@@ -74,7 +95,8 @@ not needed to read or change them.
 board's number, title, size and place. Boards 3 and 4 have dark copies (5
 and 6), which sit to their right in the same row. Boards 16 to 21 have dark
 copies (22 to 27), which sit under them. Board 28 has a dark copy (29),
-which sits under it.
+which sits under it. Board 31 has a dark copy, HarborDark.dc.html, in the
+same board file pair; both are built from one source.
 
 A panel or phone marked "Today" or "Current build" is the before picture.
 It does not follow the app.
@@ -130,19 +152,67 @@ properties on the classes `.L` (light) and `.D` (dark).
 | 28 | The message box at the largest text size | [ComposerLargest.dc.html](boards/ComposerLargest.dc.html) | 29 | Typing at accessibility sizes: two lines of the message stay readable, the box stops at the header, and what gives way, in order. |
 | 29 | The message box at the largest text size, dark | [ComposerLargestDark.dc.html](boards/ComposerLargestDark.dc.html) | | Board 28's proposed phones in dark. |
 | 30 | Typing in landscape | [ComposerLandscape.dc.html](boards/ComposerLandscape.dc.html) | | The toolbar steps aside while typing, for a message and for an answer. |
+| 31 | Harbor: Board and conversation | [Harbor.dc.html](boards/Harbor.dc.html) | [HarborDark.dc.html](boards/HarborDark.dc.html) | The current visual contract for the phone Board and a conversation, light and dark: blue labeled attention separate from amber warnings, SF and SF Mono, neutral paper, wash sent messages sharing the reading edge, Steps and inline decisions, native composer, three-line rows, filter strip, chosen order and Skip for now. Supersedes older examples where they conflict. |
 
-Boards 9, 10 and 11 are a record of what was weighed. Build from the
-others. Each screen board (16 to 21) opens with three panels: what changes
+Boards 9, 10 and 11 are a record of what was weighed, and boards 1–30
+as a set are the record of rounds one and two. Build from board 31 and the
+rules below; where an older screen board differs from board 31, board 31
+wins. Each screen board (16 to 21) opens with three panels: what changes
 and why, what stays and what data the app may not have, and the decisions
 and notes for the implementer. Most scenes on those boards put a screenshot
 of the app beside the proposed phone. Seven show a box instead that says
 why there is no screenshot: none was taken, or the one taken showed a raw
 id, a path from the root of the disk, or a row mid-swipe.
 
+## What changed from earlier boards
+
+Board 31 settles the current look against the earlier boards. These parts
+of boards 1–30 still hold and are repeated below:
+
+- Neutral paper, raised cards, inset blocks, wash controls and hairlines
+  from the text edge; no tinted grounds (boards 2, 15).
+- The reading edge 16, work edge 36, mark column 20 (capped at 28) and
+  trailing edge 16; 44 pt targets; 12 above and below a row; the radius
+  scale (boards 2, 13, 15).
+- Status shapes: red diamond for failure, a ring for working, a dot for
+  attention or unread, task circles and tool glyphs; a status colour never
+  travels without its shape or words (boards 2, 4, 15).
+- Dynamic Type capped at accessibility size 3; safe areas, Duo and system
+  controls; the five surfaces; the row system and its folds; Levels; Find
+  and its marks; the glass capsule; queued messages only in the dock;
+  Jump to latest centred; only the working ring, pulse trace and streaming
+  caret move (boards 2–30, except as listed next).
+
+These parts of earlier boards are superseded by board 31:
+
+- New York serif in boards 1–30: SF sets prose, asides, titles, rows and
+  controls; SF Mono sets code, commands, paths and literal values.
+- Indigo `#4F5BF5` / `#8A96FF` links and accent, the fixed indigo message
+  bubble, and white words in it: the accent is `#375FAD` light and
+  `#A6BDFF` dark, with `#345CA5` light / `#A6BDFF` dark text blue; sent
+  messages sit on wash with ink and blue links.
+- Amber as Needs you / attention and green as the working ring: attention
+  and working share the brand blue, told apart by shape and words; warnings
+  keep amber as their own role; green is only successful or completed work
+  and diff additions.
+- Board 16's jump strip and two-line Board rows: the filter strip (All,
+  Needs you, Working, Waiting, Idle) replaces the jump strip; phone rows
+  are three lines with project, remote host and age on the last line;
+  status words on rows are neutral; the masthead carries the chosen order.
+- Board 16/17's "Question" or "Approval" in amber and project on the second
+  line, and "N actions" for a collapsed stretch: decisions are inline cards
+  with labeled blue attention and Skip for now when another waiting
+  destination exists; Steps is one disclosure ("N steps").
+- Board 17's composer disc with an up arrow and filled Stop square: Send
+  is the paper-plane blue disc, Steer a wheel to its left, Stop a red
+  octagon without a tinted fill.
+
 ## Foundations
 
-The values here come from board 2, from board 15, and from the stylesheet
-shared by boards 15 to 30 ([src/shared.css](src/shared.css)). Code symbols
+The values here come from board 2, from board 15, from the stylesheet
+shared by boards 15 to 31 ([src/shared.css](src/shared.css)), and from
+board 31's scoped overrides in [src/Harbor.body.html](src/Harbor.body.html),
+which keep boards 1–30 as drawn. Code symbols
 are in [Theme.swift](../Packages/EvenerUI/Sources/EvenerDesign/Theme.swift),
 [TextStyle.swift](../Packages/EvenerUI/Sources/EvenerDesign/TextStyle.swift),
 [Layout.swift](../Packages/EvenerUI/Sources/EvenerDesign/Layout.swift),
@@ -152,41 +222,50 @@ and [Buttons.swift](../Packages/EvenerUI/Sources/EvenerDesign/Buttons.swift).
 
 ### Colour roles
 
-Ink carries everything by default. Red is a failure: never a background,
-never a second line, and always with its shape (the diamond). A section
-label is never red. Amber is a concern or a decision. Green is only the
-working ring. Indigo is only action: the person's bubble, a primary button,
-and links. The one other place indigo appears is Find's current match,
-which sits on the accent fill on the page surface (board 15). There are no
-tinted row titles and no coloured glyphs.
+Neutral paper and ink carry the surfaces. Blue is the brand role: primary
+actions, links, selection and focus, labeled attention, and working
+activity. It is `#375FAD` in light and `#A6BDFF` in dark; text-blue is
+`#345CA5` in light and `#A6BDFF` in dark; words on a blue fill use `#FFFFFF`
+in light and `#111214` in dark. Attention always carries a word, count or
+label ("Needs you", "Question", "Approval", "Waiting") and is separate
+from warnings, which stay amber (`#F59E0B` light, `#F68F3C` dark; words
+`#9C4908` light, `#F68F3C` dark) with their own mark. Red is a failure:
+never a background, never a second line, and always with its shape (the
+diamond). Green is only successful or completed work and diff addition;
+it is no longer the working ring. There are no tinted row titles and no
+coloured glyphs. The old indigo, amber-needs-you and green-working-ring
+values in boards 1–30 are superseded by board 31.
 
 In code, `Theme` holds the page and ink colours, and each `Signal` has a
-`mark` colour for its shape and an `ink` colour for its words.
+`mark` colour for its shape and an `ink` colour for its words. The shared
+theme change moves `Theme.accent`, `Theme.accentInk` and `Signal` to these
+roles and adds the warning role.
 
 | Board property | Light | Dark | Role on the boards | `EvenerDesign` |
 |---|---|---|---|---|
-| `--paper` | `#F6F7F9` | `#111214` | The page. Rows sit straight on it. | `Theme.paper` (same) |
+| `--paper` | `#F6F7F9` | `#111214` | The neutral page. Rows sit straight on it. | `Theme.paper` (same) |
 | `--raised` | `#FFFFFF` | `#1D2025` | A card. | `Theme.raised` (same) |
 | `--inset` | `#F2F4F7` | `#191C21` | A block: what a machine wrote. | `Theme.inset` (same) |
-| `--wash` | `#E7EAEF` | `#252931` | The fill of a control you can press, and a selected row. | `Theme.wash` (same) |
+| `--wash` | `#E7EAEF` | `#252931` | A control you can press, a selected row, and the sent message tint. | `Theme.wash` (same) |
 | `--hair` | `#D5D9E0` | `#333842` | Hairlines, a card's edge. | `Theme.hairline` (same) |
 | `--edge` | `#A7AEBA` | `#4C535F` | A field's outline, the sheet grabber. | `Theme.edge` (same) |
-| `--ink` | `#1A1D23` | `#F1F3F6` | Replies, names, code. | `Theme.ink` (same) |
-| `--ink2` | `#555B66` | `#B2B7C0` | Quiet notes, asides, a row's words. | `Theme.inkSecondary` (same) |
-| `--ink3` | `#5C626D` | `#9AA1AC` | Labels, chevrons, glyphs, output lines under a link row. | `Theme.inkTertiary` (same) |
-| `--accent` | `#4F5BF5` | `#8A96FF` | A primary button, the current match in Find. | `Theme.accent` (same) |
-| `--onaccent` | `#FFFFFF` | `#111214` | Words on the accent fill. | `Theme.onAccent` (same) |
-| `--link` | `#3A44D6` | `#96A1FF` | Links. | `Theme.accentInk` (same) |
-| bubble fill | `#4F5BF5` | `#4F5BF5` | The person's message bubble, with white words. | `Theme.accentFill` (same), `Theme.onFill` |
-| `--amber` | `#F59E0B` | `#F68F3C` | The needs-you dot. | `Signal.needsYou.mark` (same) |
-| `--rim` | `#B36C00` | `#F68F3C` | The needs-you dot's rim. | `Signal.needsYouRim` (same, internal) |
-| `--amberink` | `#9C4908` | `#F68F3C` | Amber words: a warning, a card's state word. | `Signal.needsYou.ink` (same) |
-| `--green` | `#189A4D` | `#3DBB72` | The working ring and the pulse trace. | `Signal.working.mark` (same) |
-| `--red` | `#E3474C` | `#EE5C61` | The failed diamond. | `Signal.failed.mark` (same) |
-| `--redink` | `#BD1B21` | `#F17478` | Red words: "failed", "exit 1", "Job failed". | `Signal.failed.ink` (same) |
+| `--ink` | `#1A1D23` | `#F1F3F6` | Replies, names, code, sent message text. | `Theme.ink` (same) |
+| `--ink2` | `#555B66` | `#B2B7C0` | Quiet notes, asides, a row's activity or question. | `Theme.inkSecondary` (same) |
+| `--ink3` | `#5C626D` | `#9AA1AC` | Labels, chevrons, glyphs, metadata, output lines under a link row. | `Theme.inkTertiary` (same) |
+| `--accent` | `#375FAD` | `#A6BDFF` | Primary action fill, focus, selection, working ring and attention dot. | `Theme.accent` (gap: `#4F5BF5` / `#8A96FF`) |
+| `--onaccent` | `#FFFFFF` | `#111214` | Words and glyphs on the accent fill; at least 4.5:1. | `Theme.onAccent` (same light, dark `#111214`) |
+| `--accentink` / `--link` | `#345CA5` | `#A6BDFF` | Links, attention words, the selected filter label. | `Theme.accentInk` (gap: `#3A44D6` / `#96A1FF`) |
+| `accentFill` / `onFill` | `#375FAD` | `#375FAD` | Filled actions only, with white words. Messages no longer use it. | `Theme.accentFill`, `Theme.onFill` (gap: fill is `#4F5BF5`) |
+| `--attention` | `#375FAD` | `#A6BDFF` | The needs-you dot and the working ring; same blue as accent, different shapes. | `Signal.needsYou.mark`, `Signal.working.mark` (gap: amber / green) |
+| `--attentionink` | `#345CA5` | `#A6BDFF` | Attention words: "Needs you", "Question", "Approval", "Waiting". | `Signal.needsYou.ink` (gap: amber) |
+| `--warning` | `#F59E0B` | `#F68F3C` | Warning triangle and label. Separate from attention. | Not in code; proposed warning role |
+| `--warningink` | `#9C4908` | `#F68F3C` | Warning words. | Not in code; today `Signal.needsYou.ink` |
+| `--red` | `#E3474C` | `#EE5C61` | The failed diamond and the Stop octagon. | `Signal.failed.mark` (same) |
+| `--redink` | `#BD1B21` | `#F17478` | Red words: "failed", "exit 1", "Job failed"; Stop glyph. | `Signal.failed.ink` (same) |
+| `--green` | `#189A4D` | `#3DBB72` | Successful or completed work and diff addition only. Not the working ring. | `Signal.working.mark` is green today; no green success role yet |
 | `--add` | `#DCEFE4` | `#16261B` | Behind an added diff line. | `Theme.diffAdded` (same) |
 | `--del` | `#F3DFE8` | `#261722` | Behind a removed diff line. | `Theme.diffRemoved` (same) |
-| `--sel` | `#B1C2FF` | `#454C74` | Behind a matched word. | `Theme.selection` (same) |
+| `--sel` | `#B1C2FF` | `#454C74` | Behind a matched word, including on the wash sent tint. | `Theme.selection` (same) |
 | `--glass` | `rgba(255,255,255,.82)` | `rgba(37,41,49,.86)` | What floats over scrolling content. | Not a colour in code: the system's Liquid Glass (`glassEffect`) in `ComposerCapsule`, `AlertBanner` and `GlassIconButton` |
 | `--desk` | `#E9ECF1` | `#060607` | The board's own background behind the phones. | Not an app colour |
 
@@ -198,42 +277,42 @@ tinted grounds.
 
 ### Type
 
-The face says who wrote it: New York for an agent, SF for the app or the
-person, SF Mono for what a machine printed. The size says who it is for: 17
-is said to someone, 15 is the work, 13 is a label. Sizes are the iOS
-defaults at the Large text size, and every style sits on a Dynamic Type text
-style.
+SF (the system sans) sets what the app says and what an agent says: titles,
+prose, rows, labels and controls. SF Mono sets what a machine printed:
+code, commands, paths and literal values. New York serif in boards 1–30 is
+superseded. The size says who it is for: 17 is said to someone, 15 is the
+work, 13 is a label. Sizes are the iOS defaults at the Large text size, and
+every style sits on a Dynamic Type text style.
 
 | Role | Board token | Face | Text style | Size / leading | Weight | Used for | `EvenerDesign` |
 |---|---|---|---|---|---|---|---|
-| Voice | `prose` | New York | body | 17 / 25.5 | regular | Replies, quiet notes, question prompts. Ink for a reply, `inkSecondary` for a quiet note. | `TextStyle.prose` (same) |
-| Aside | `aside` | New York | subheadline | 15 / 21 | regular; italic on a one-line label | An agent's words not addressed to the person: thoughts, intents, reports between agents, notes. | `TextStyle.aside` (1.4 leading) and `TextStyle.rowAside` (New York on a row's 20 pt line) are regular; a one-line label adds `.italic()`. |
-| Person | `message` | SF | body | 17 / 23.5 | regular | What the person wrote: bubbles, the composer. | `TextStyle.message` (same) |
+| Voice | `prose` | SF | body | 17 / 25.5 | regular | Replies, quiet notes, question prompts. Ink for a reply, `inkSecondary` for a quiet note. | `TextStyle.prose` (gap: currently New York serif) |
+| Aside | `aside` | SF | subheadline | 15 / 21 | regular | An agent's words not addressed to the person: thoughts, intents, reports between agents, notes. Regular weight, neutral ink. | `TextStyle.aside` and `TextStyle.rowAside` (gap: currently New York; intent rows are italic in earlier boards) |
+| Person | `message` | SF | body | 17 / 23.5 | regular | What the person wrote: the wash sent block and the composer. | `TextStyle.message` (same) |
 | Row | `row` | SF | subheadline | 15 / 20 | regular | The app's words on a row. Event words in `inkSecondary`, names in `ink`. | `TextStyle.row` (same) |
 | Row, strong | `state` | SF | subheadline | 15 / 20 | semibold | The state word that heads a card. Nowhere else in the transcript. | `TextStyle.state` (same) |
 | Label | `caption` | SF, tabular digits | footnote | 13 / 18 | regular; semibold for a field name | Times, counts, field names. Never a sentence. | `TextStyle.caption` (same) |
 | Code | `code` | SF Mono | footnote | 13 / 19.5 | regular | Paths, commands, output, diffs. Follows the code size. | `TextStyle.code` (same) |
 | Chevron | `mark` | SF Symbols | footnote | 13 | semibold | Every chevron and row glyph, so it scales with the words beside it. | `TextStyle.mark` (same) |
 
-Titles and labels (board 15):
+Titles and labels (board 15, faces per board 31):
 
 | Where | Style | `EvenerDesign` |
 |---|---|---|
-| The hub's name on the Board | New York 34 bold | `TextStyle.largeTitle` |
+| The hub's name on the Board | SF 34 bold | `TextStyle.largeTitle` (gap: currently New York) |
 | A session's or agent's name over its conversation | SF 17 semibold, one line in the toolbar | `ConversationTitle` uses `.headline` |
-| A session's or agent's name on Session info | New York 22 bold | `TextStyle.heading1` |
-| A section of the Board; an empty state's title | New York 20 semibold | `TextStyle.sectionTitle` |
+| A session's or agent's name on Session info | SF 22 bold | `TextStyle.heading1` (gap: currently New York) |
+| A section of the Board; an empty state's title | SF 20 semibold | `TextStyle.sectionTitle` (gap: currently New York) |
 | A page reached by Back; a section of a sheet | The system's inline title, SF 17 semibold. Only conversations add a compact subtitle. | The system's |
 | A label over a group inside a page (Output, Activity, Workspace) | SF 13 semibold, secondary ink. Never coloured. | `TextStyle.groupLabel`, on an 18 pt line; in Session details `GroupLabel`, a VoiceOver heading unless `isHeading: false` (a goal's status beside its label) |
 
-New York is for a name someone gave something, at the top of the screen
-that is about it. SF is for the app naming its own pages. Headings inside a
-reply keep `heading1` to `heading4`.
+SF sets the app's words and an agent's words alike; SF Mono sets machine
+text. Headings inside a reply keep `heading1` to `heading4`, now in SF.
 
-`SectionHeader` takes an optional count. Board 16 shows no count on the
-Board's section headers, because the jump strip carries the counts; search
-results keep theirs, and so does a pinned section, which the strip does not
-count.
+`SectionHeader` takes an optional count. The Board's section headers show
+no count because the filter strip carries the counts for live states;
+search results keep theirs, and so does a pinned section, which the strip
+does not count.
 
 At the default text size the boards use only six sizes: 34, 22, 20, 17, 15
 and 13. Board 2 removes five older settings from the transcript: SF at 12
@@ -278,7 +357,7 @@ or a status mark, and a mark never pushes words sideways.
 | Trailing edge | 16. A link chevron's right side sits on it. | Not named (`MarkedRow` pads its trailing edge by `Metrics.pageMargin`) |
 | A row's slot | 44 at the default size: 12 + a 20 pt line + 12. Its height follows the lines as they grow or wrap (board 13). | `Metrics.rowLineInset` 12 above and below; `TextStyle.row` line 20 |
 | Smallest tap target | 44 | `Metrics.minimumTarget` 44 |
-| Room ahead of a bubble | 44 | `BubbleMetrics.leadingRoom` 44 (private to `EvenerUI`'s `MessageBubbles.swift`) |
+| Sent message tint | Starts 8 pt left of the reading edge and ends 8 pt right of the trailing edge, so its text starts on the reading edge (board 31) | Not named; `PersonBubble` still pads by `BubbleMetrics.leadingRoom` 44 and trails (gap) |
 
 Board 2 removes three older indents: `Metrics.listMemberIndent` (14),
 `StepColumn` (16 + 6), and a 21 pt mark shift. None of them is in
@@ -310,7 +389,7 @@ the card's own 22.
 |---|---|---|---|
 | chip | 8 | Attachment chips and thumbnails, small tags inside a line (board 15) | `Radius.chip` |
 | block | 12 | Code, diff and output blocks, images, option rows, a field, a selected row's wash (board 15); an opened row (board 2) | `Radius.block` |
-| bubble | 20 | Message bubbles | `Radius.bubble` |
+| bubble | 20 | Message bubbles and the sent message's wash tint (board 31) | `Radius.bubble` |
 | surface | 22 | Cards, banners, dock cards, the composer (boards 2, 15 and 17) | `Radius.surface` |
 | capsule | | "Every button, the liveness line, Jump to latest, Needs you: what floats and stays one line high" (board 15) | `Capsule()` in `InkButtonStyle` and `QuietButtonStyle`; `Circle()` in the round buttons |
 
@@ -330,7 +409,7 @@ Five surfaces, each with one job (board 15). No card sits inside a card.
 | Paper | The page. Rows sit straight on it, split by a hairline that starts at the text edge. Lists get no cards and no grouped ground. | `Theme.paper` |
 | Raised | A card: something you act on. Hairline edge, `surface` radius, 16 inside. | `Theme.raised`; `NeedsYouCard` |
 | Inset | A block: what a machine wrote. `block` radius. It can sit on paper or in a card. | `Theme.inset`; `BlockSurface` |
-| Wash | The fill of a control you can press: a quiet button, an option row, a chip, a selected row. | `Theme.wash` |
+| Wash | The fill of a control you can press: a quiet button, an option row, a chip, a selected row, and the sent message tint. | `Theme.wash` |
 | Glass | Only what floats over content that scrolls: toolbar buttons, the composer, the liveness capsule, Jump to latest, Needs you, the Find bar. Nothing that scrolls with the page is glass. | The system's `glassEffect` |
 
 The boards add no control the system does not have: sheets, menus, swipe
@@ -340,19 +419,25 @@ actions, pickers and search fields stay the system's.
 
 A status mark says what state a thing is in. Each has its own shape, so the
 marks read apart without colour. The mark column holds one mark. When a row
-could carry several, the first that applies wins: failed, needs you,
-working, unread, then the row's glyph.
+could carry several, the first that applies wins: failed, attention,
+working, unread, then the row's glyph. Attention and working share the
+brand blue (`#375FAD` light, `#A6BDFF` dark); their shapes and labels tell
+them apart. Warnings keep amber as their own role, separate from attention.
 
 | Mark | Means | Board drawing | `EvenerDesign` |
 |---|---|---|---|
 | Red diamond | Failed | A 9 pt square turned 45°, corner 1.5, `--red`; 16 pt at the largest size | `StatusMark(.failed)`: square of 9/11 of the mark's side (9 pt), corner 0.16 × its edge |
-| Amber dot | Needs you: a question, an approval, a warning, a report with concerns | 11 pt circle, `--amber`, 1 pt `--rim` inside; 20 pt at the largest size | `StatusMark(.needsYou)`: circle of the mark's side, rim 1/11 of it |
-| Green ring | Working | 11 pt ring, 1.8 pt stroke, track at 30% of `--green`, a green arc; 3 pt stroke and 20 pt at the largest size | `StatusMark(.working)`: 11 pt side, stroke 1.8/11 × side, track at 30%, arc of 0.3 turn, one turn in 2.4 s, still under Reduce Motion |
+| Blue attention dot | Needs you: a question, an approval, waiting | 11 pt circle, `--attention` (`#375FAD` light, `#A6BDFF` dark); 20 pt at the largest size. Always paired with a label ("Needs you", "Question", "Approval", "Waiting") or a count. | `StatusMark(.needsYou)` (gap: currently amber `#F59E0B` / `#F68F3C` with a rim) |
+| Blue working ring | Working | 11 pt ring, 1.8 pt stroke, track at 30% of `--attention` (brand blue), a blue arc; 3 pt stroke and 20 pt at the largest size | `StatusMark(.working)` (gap: currently green `#189A4D` / `#3DBB72`) |
+| Amber warning triangle | Warning: a warning notice or concern, not waiting for an answer | 11 pt warning triangle in `--warning` (`#F59E0B` light, `#F68F3C` dark), with "Warning" words in `--warningink` (`#9C4908` light, `#F68F3C` dark); 20 pt at the largest size | Not in code; proposed warning role (today warnings use amber `Signal.needsYou`) |
 | Ink dot | Unread | 8 pt circle, `--ink`; 20 pt at the largest size | `UnreadDot`: 8 pt, capped at 12 |
 | Empty, half and filled circles | A task's state (Session details) | 13 pt circles, 1.6 pt `--ink2` stroke | `TaskMark`, at most 20 pt; a cancelled task's circle is crossed out |
 | Tool glyph | The kind of tool call | 14 pt box in `inkTertiary`, masking the group rail behind it; 20 pt at the largest size | `MarkColumn.glyphFont`, sized to `MarkColumn.markSide` |
 
-`StatusMark` is 11 pt at the default text size and stops at 20.
+`StatusMark` is 11 pt at the default text size and stops at 20. Attention is
+a dot and working is a ring, both in the brand blue and both labeled;
+warnings keep amber with a triangle and the word "Warning"; green marks
+only successful or completed work and diff addition.
 
 A task's mark stops at 20 pt at accessibility sizes like every mark, so
 task titles keep the same text edge as every other section (board 20).
@@ -395,16 +480,20 @@ Loading earlier actions keeps a folded stretch closed. When the unread
 divider moves and two stretches join, an open stretch on either side keeps
 its actions visible. Find's temporary reveals don't change the saved fold.
 
-The count line reads "3 actions", with "· 1 failed"
-when something failed. Tool calls, hook results and notes handed over are
-counted; thoughts, nudges and reminders sit inside uncounted. The count
-covers only the rows the stretch opens to at the current level. Chat hides
-hook context and handed-over notes, so at Chat they are not counted. A
-failed hook is shown and counted at every level. Members stay on the work
-edge, joined by a one-hairline **rail** in the mark column. A fold never
-hides a failure: the diamond and the failure count come up to the count line. A
-running call is in the list from its start, with the working ring, in start
-order.
+The Steps line reads "3 steps", with "· 1 failed" when something failed.
+Tool calls, hook results and notes handed over are counted; thoughts,
+nudges and reminders sit inside uncounted. The count covers only the rows
+the stretch opens to at the current level. Chat hides hook context and
+handed-over notes, so at Chat they are not counted. A failed hook is shown
+and counted at every level. Members stay on the work edge, joined by a
+one-hairline **rail** in the mark column. A fold never hides a failure: the
+diamond and the failure count come up to the Steps line. A running call is
+in the list from its start, with the working ring, in start order.
+
+The disclosure is **Steps** (board 31): Chat starts collapsed; Intent and
+Tools open the same disclosure to intents and calls. A manual collapse
+survives incoming calls. Questions and approval cards stay outside Steps
+and are never counted as steps.
 
 The event words of a row ("Job finished", "Agent reported") never truncate.
 An intent is one line, cut at the tail (at accessibility sizes, three
@@ -415,29 +504,49 @@ A thought's token count never truncates; its words give way first.
 ### The list row
 
 The Board, search, and every list in Session details use one row (board
-15). It is board 2's row with a title line.
+15). On the phone Board, live session rows are always three lines
+(board 31):
 
-- The mark at 16, the words at 36, the trailing end at 16.
+- The mark at 16 (when present), the words at 36, the trailing end at 16.
+- Line 1: the title in SF 17 medium, ink; semibold when the row is unread.
+- Line 2: the activity or question in SF 15 regular, `inkSecondary`. It
+  stays neutral weight and neutral ink in every state, including selected
+  and unread rows; the section or filter names the state. Cut within the
+  line.
+- Line 3: project, remote host, age, in that order, SF 13 regular in
+  `inkTertiary` with a tabular age; host names are medium. Local sessions
+  omit the host. The age lives here, not on the title line.
+- Height: 12 above and below the words, 2 between lines (4 at the
+  accessibility sizes), never under 44. The selected row is `wash`. In
+  Needs you and Working the section or filter names the state, so a row
+  does not repeat its attention dot or working ring; elsewhere a distinct
+  signal (failure diamond, attention dot, unread dot) sits beside the
+  activity. No state is carried by color alone.
+- An unread Recent row keeps its semibold title and ink dot; a failure
+  keeps its red diamond beside the activity. Long titles, activities and
+  metadata truncate within their line.
+- On the Board, the density setting makes the space above and below a row
+  12 or 8 (board 16).
+
+The rest of the list row rules still hold for search results, Session
+details and the Board's other lists (board 15):
+
 - Lines: a title in `message`, or `rowTitle` when the thing is live, unread
   or needs the person. Then one line in `supporting` and one in `caption`.
-  A Recent row's preview of the last reply keeps two supporting lines,
-  also at the largest text size (boards 16 and 21).
 - A running agent that has gone quiet keeps its quiet line ("Quiet for
   3m") under the description, as the row's caption line (board 20).
 - The lines' leading, from `shared.css`: the title 17 on 22, the
   supporting line 15 on 20, the caption 13 on 18.
 - The trailing end of the title line holds one short fact in `caption`: an
   age, a count, a state.
-- Height: 12 above and below the words, 2 between lines (4 at the
-  accessibility sizes), never under 44.
 - No icon inside the words. A glyph goes in the mark column or nowhere.
-- On the Board, the density setting makes the space above and below a row
-  12 or 8 (board 16).
 
 In code `MarkedRow` places a mark and content this way. The lines are set in
 `TextStyle.rowTitle`, `TextStyle.supporting` and `TextStyle.caption`, on those
 leadings. Session details lays them out in `OverviewRowLines`
-(`EvenerUI`'s `Overview/OverviewParts.swift`).
+(`EvenerUI`'s `Overview/OverviewParts.swift`). Board 31's filter strip and
+three-line Board row still need `BoardView` and `BoardSessionRow` to
+change; see [Where the code differs](#where-the-code-differs).
 
 ### End-of-row marks
 
@@ -470,31 +579,56 @@ a mark is never underlined). Session details' lists are the system's list:
 `overviewRow(textInset:)` starts a row's separator at its text edge, and
 `overviewSection()` hides the lines above a section's first row and under
 its last. A card has a hairline edge. A stretch's rail is
-one hairline in the mark column. The Board's jump strip sits between two
-hairlines.
+one hairline in the mark column. A sent message's wash tint has no
+hairline. The Board's filter strip has no rule across it; the selected
+filter draws a 2px blue underline under its cell only.
 
 ### Cards and rows
 
 A card is for something you act on. In a conversation there are three: a
 question, an approval, and a failed turn that can be retried. On the Board,
 a failure with Retry and the notification offer are cards. Questions and
-approvals in Needs you are rows. Such a row leaves the question's words out
-by choice: the Board says which session needs you, and the question is
-read where it is answered. The data is there (`BoardRow.question`,
-`BoardRow.approval`), so quoting it is a design change (board 16).
-Everything else is a row.
+approvals in Needs you are rows; board 31 quotes the question or activity
+on a row's second line (the data is `BoardRow.question` and
+`BoardRow.approval`). Everything else is a row.
 
 A card is raised, with a hairline edge, `surface` radius, 16 inside and 8
 between its parts. It sits on the voice edge and opens with a state word in
-`state` style and signal ink, beside its status mark. Two cards in a row
-keep 8 between them; a card and a row keep the row's own 12. When a card
-resolves it leaves a row: an answered question leaves a fold row, an
-approval leaves a plain row ("Allowed once · …/billing/v2/invoice.proto"),
-and a failed turn leaves a fold row with the diamond.
+`state` style and signal ink, beside its status mark: blue attention dot
+and attention ink for "Question", "Approval" or "Needs you", red diamond
+and red ink for "Failed", amber warning triangle and amber ink for
+"Warning". Two cards in a row keep 8 between them; a card and a row keep
+the row's own 12. When a card resolves it leaves a row: an answered
+question leaves a fold row, an approval leaves a plain row ("Allowed once ·
+…/billing/v2/invoice.proto"), and a failed turn leaves a fold row with
+the diamond.
+
+**Inline decisions (board 31).** A question card or an approval card is the
+transcript's last item and scrolls with it; it is never inside Steps and
+never in the dock. Its prompt is SF prose; its option rows are full-width
+wash at `block` radius with the mark beside the first line, followed by
+"Something else…" and an optional note field. The primary action answers it
+("Send answer", "Allow once") in blue; "Deny" is quiet. "Skip for now" is a
+quiet button that appears only when another waiting session is a
+destination: it leaves the question or approval pending and moves to the
+next waiting session in the chosen order, without answering or sending,
+and with no destination it is absent. A partially answered question is
+scoped to its session and question; drafts and answers survive leaving and
+returning and are invalidated when the decision resolves or becomes stale,
+with no carryover into another session or question. Explicit skipping,
+sending and denying stay distinct.
+
+While a decision waits the composer is hidden and nothing takes its place;
+Needs you is hidden during the current decision, and Jump to latest steps
+aside while any of the card is on screen. The answer field and Send rise
+with the keyboard, and the composer stays hidden until the last question
+clears (board 17). A separate Stop stays in the cases board 17 lists, as in
+[The bottom of a conversation](#the-bottom-of-a-conversation).
 
 In code `NeedsYouCard` is the card: raised, a 1 pt hairline edge,
 `Radius.surface`, 16 inside, the mark and state word 8 apart, and 8
-between its parts.
+between its parts (gap: the needs-you signal is still amber and there is no
+Skip for now).
 
 ### Inset blocks
 
@@ -572,15 +706,15 @@ offer Select text…, Copy and Share, and neither the menu nor the sheet has
 Quote in reply: there is no draft to quote into. A tap still folds and opens
 the notice.
 
-The taps are: a stretch's count line opens to its intents; an intent opens
+The taps are: a stretch's Steps line opens to its intents; an intent opens
 its tool call and body together; the "Full details" row opens the evidence
 page. The intent row is the step's one fold control, and a file's name
 opens the working file. A thought folded shows the hub's preview, else its
-last line with words, in italic
-New York with its estimated token count ("· ~20 tokens"). Opened, or
-before its body has loaded, its line reads "Thought · ~20 tokens", so no
-words are shown twice. A thought still being written shows its opening words
-where recorded thinking is on, and otherwise that same line without words.
+last line with words, in SF in secondary ink with its estimated token count
+("· ~20 tokens"). Opened, or before its body has loaded, its line reads
+"Thought · ~20 tokens", so no words are shown twice. A thought still being
+written shows its opening words where recorded thinking is on, and
+otherwise that same line without words.
 
 A fold on another page ("Arguments", "Result details", "1 finished agent")
 takes the same chevron after the words, at the text edge.
@@ -591,14 +725,15 @@ The level sets how a stretch arrives (board 8):
 
 | Level | A stretch arrives as |
 |---|---|
-| Chat | Its count line, closed |
-| Intent | Its intents |
-| Tools | Each intent with its tool call |
+| Chat | Its Steps line, closed |
+| Intent | The Steps disclosure open to its intents |
+| Tools | The Steps disclosure open to each intent with its tool call |
 | Activity | Each step opened: its call and preview |
 | Full | The same, with thoughts opened |
 | Custom | What its five switches say |
 
-Custom's switches are rungs of the same ladder: Tool calls is on at Tools,
+Questions and approvals stay outside Steps at every level. Custom's
+switches are rungs of the same ladder: Tool calls is on at Tools,
 Activity and Full; Expand tool details at Activity and Full; Reasoning and
 Open thinking at Full (board 12). From where a stretch arrives, a tap takes
 one row one step deeper.
@@ -607,8 +742,8 @@ one row one step deeper.
 
 | Button | Look | When | `EvenerDesign` |
 |---|---|---|---|
-| Primary | Accent fill, `onAccent` words | It answers something that is waiting: Allow once, Send answer, Retry, New session on an empty Board. One per surface. | `.ink` (`InkButtonStyle`) |
-| Quiet | Wash fill, ink words | Everything else, offers included: Deny, Steer now, Turn on notifications | `.quiet` (`QuietButtonStyle`) |
+| Primary | Blue accent fill (`#375FAD` light, `#A6BDFF` dark) with `onAccent` words (`#FFFFFF` light, `#111214` dark) | It answers something that is waiting: Allow once, Send answer, Retry, New session on an empty Board, Send in the composer. One per surface. | `.ink` (`InkButtonStyle`; gap: accent colour) |
+| Quiet | Wash fill, ink words | Everything else, offers and skips included: Deny, Skip for now, Steer now, Turn on notifications | `.quiet` (`QuietButtonStyle`) |
 | Option | A full-width row on wash at `block` radius; its mark lines up with the first line of its words | Picking one answer | `.option` (`OptionButtonStyle`, `Radius.block`, 12 at the sides) |
 
 All three are 44 pt high (board 15), and 44 is their least height. Primary
@@ -618,20 +753,29 @@ button grows to hold its lines (board 21; `shared.css` sets its height to
 `auto` with a minimum). In code the button face sets
 `minHeight: Metrics.minimumTarget`. Two buttons side by side sit at the
 trailing end, the primary last; at the largest sizes they stack full
-width, the primary first. There is no red button. Destructive actions,
+width, the primary first. Skip for now is a quiet decision action, never a
+filled one. There is no red button. Destructive actions,
 "such as removing a hub or force-stopping a daemon, live in menus, swipe
 actions and dialogs, which are the system's and already red" (board 15).
 "Stopping a running turn is not one of those. Stop keeps its place in the
-composer's disc, one tap away, and in the separate cases board 17 lists"
-(board 15); those cases are in [The bottom of a
+composer, one tap away, as a red octagon glyph without a tinted fill, and
+in the separate cases board 17 lists" (board 15, restyled by board 31);
+those cases are in [The bottom of a
 conversation](#the-bottom-of-a-conversation). No button is drawn as
 accent-blue words on the page; words alone that go somewhere are a row with
 its mark.
 
 The round buttons are `GlassIconButton` (44 pt glass circle, for controls
-that float) and `InkIconButton` (a 34 pt accent disc in a 44 pt target, the
-composer's Send and Stop). Both keep their size at every text size and show
-the large content viewer on a long press.
+that float) and the composer's icon actions: Send is a 34 pt blue accent
+disc in a 44 pt target with the paper-plane icon, rightmost; Steer is a
+steering wheel on a transparent surface in a 44 pt target to Send's left;
+Stop is a red octagon outline without a tinted fill in a 44 pt target,
+taking Send's slot when the draft is empty and the session can stop.
+Queued sending has its own accessible icon. After a Send becomes Stop,
+guard the new Stop for 500 ms so an immediate second tap cannot stop the
+turn. All keep their size at every text size and show the large content
+viewer on a long press. (Code gap: `InkIconButton` still draws Send with an
+up arrow and Stop with a filled square in the accent disc.)
 
 ### The bottom of a conversation
 
@@ -641,7 +785,8 @@ From the bottom edge up (board 15):
 2. Queued messages, each a dock card, oldest at the top. "They stay here
    under a waiting card."
 3. What floats: Jump to latest, centred, and Needs you at the trailing edge.
-   On glass, 8 above whatever is under them.
+   On glass, 8 above whatever is under them. Needs you is hidden during a
+   current decision.
 
 A question card or an approval card is not in this stack: "each is the
 transcript's last item and scrolls with it" (board 15). "While one waits
@@ -655,7 +800,7 @@ transcript's own stack.
 Jump to latest steps aside while any of the card is on screen, for an
 approval and for the question being answered (boards 17 and 18).
 
-With the composer hidden, Send and the Stop in its disc are away while a
+With the composer hidden, Send and the Stop are away while a
 decision is up. At an approval card Deny is the way
 out, so no separate Stop takes room, and stopping the turn stays two taps
 (board 17). A separate Stop stays "wherever it shows today: reading with
@@ -666,7 +811,11 @@ control in the dock, as today, even with an approval waiting" (board 18).
 
 Bars are the system's: the top in `.toolbar` and `safeAreaBar`, the bottom
 in the bottom inset. The composer is `ComposerCapsule`: 44 pt at rest, its
-corner 22. Board 17 keeps "the six-line cap" on the draft. In code
+corner 22; board 31 puts the paper-plane Send rightmost as the blue disc,
+the steering-wheel Steer to its left, and the red octagon Stop without a
+tinted fill in Send's slot when the draft is empty and the turn can stop.
+After a Send becomes Stop, guard the new Stop for 500 ms. Board 17 keeps
+"the six-line cap" on the draft. In code
 `DraftField` (in `ComposerBar.swift`) lets the field grow to `mostLines` lines
 and then scroll. That is 6 at ordinary sizes and 3 in a short window; 4 and
 2 at accessibility sizes; 3 and 1 at the largest accessibility sizes.
@@ -680,11 +829,13 @@ accessibility sizes and in landscape.
 | A match (Find, Find's results, Board search) | The words on the selection ground, ink unchanged | `Theme.selection` |
 | The current match | "The words on the accent fill, in onAccent ink. On the page surface only." | `Theme.accent`, `Theme.onAccent` |
 | The current match's block | On wash at `block` radius, so the eye finds the paragraph first. "The block marks only the current match." | `Theme.wash` |
-| Any match inside a sent message | "Every mark is reversed, as today: the words on onFill in accentFill ink. Light and dark are the same." The current match gets no second colour there; its block marks it. | `Theme.onFill`, `Theme.accentFill` |
+| Any match inside a sent message | Board 31 supersedes the reversed marks boards 15 and 18 drew for the old filled bubble: the message is normal ink on wash, so a match uses the selection ground with ink unchanged and stays legible on the tint in both appearances. The current match gets no second colour there; its block marks it. | `Theme.selection` (gap: `SessionMarkdownText` still reverses marks on `Theme.onFill` in `Theme.accentFill`) |
 
-The rows quote board 15; board 18 says the same. In code
-`SessionMarkdownText` (`SessionMarkdownLinks.swift`) marks a match in the
-person's bubble on `Theme.onFill` in `Theme.accentFill`.
+The rows quote board 15; board 18 says the same. Board 31 keeps matches
+on the selection ground with ink unchanged everywhere now that a sent
+message is not a dark fill. In code `SessionMarkdownText`
+(`SessionMarkdownLinks.swift`) still marks a match in the person's bubble
+on `Theme.onFill` in `Theme.accentFill`.
 
 Bold is not a match mark: on the Board, bold means unread.
 
@@ -696,9 +847,15 @@ the same change.
 
 | Board | Code |
 |---|---|
+| Blue `#375FAD` light / `#A6BDFF` dark for accent, links, attention and working; amber warning separate; green success only (board 31) | `Theme.accent` is `#4F5BF5` / `#8A96FF`, `accentInk` `#3A44D6` / `#96A1FF`, `accentFill` `#4F5BF5`; `Signal.needsYou` is amber `#F59E0B` / `#F68F3C`; `Signal.working` is green `#189A4D` / `#3DBB72`; there is no warning role (`Theme.swift`, `StatusMark.swift`) |
+| SF for prose, asides, titles, rows and controls; SF Mono for code (board 31) | `TextStyle` uses New York `.serif` for `largeTitle`, `heading1`–`heading4`, `sectionTitle`, `prose`, `aside` and `rowAside`; a one-line aside adds `.italic()` (`TextStyle.swift`) |
+| Sent message on a wash tint sharing the reading edge, ink text, blue links, legible Find marks (board 31) | `PersonBubble` trails the message with `BubbleMetrics.leadingRoom` 44, draws `Theme.accentFill` with `Theme.onFill` text and links, and `SessionMarkdownText` marks Find matches reversed on `onFill` in `accentFill` (`MessageBubbles.swift`, `SessionMarkdownLinks.swift`) |
+| Board filter strip (All, Needs you, Working, Waiting, Idle), three-line rows with project, remote host and age last, neutral status typography, saved order for live rows and Needs you (board 31) | `BoardIndex` draws the jump strip; Needs-you rows show the state word in `Signal.needsYou.ink` and project and age on line 2 (`BoardWords.swift`, `BoardSessionRow.swift`); no `All` filter strip and no masthead live-order control yet (`BoardView.swift`, `BoardMasthead.swift`) |
+| Steps disclosure ("N steps") and inline decisions with blue attention, Skip for now only with a destination, scoped drafts (board 31) | The stretch summary reads "N actions" and counts failures on the count line (`MachineryLines.swift`); question and approval cards use amber `Signal.needsYou.ink` state words, New York prompts, and have no Skip for now (`QuestionDock.swift`, `TranscriptApproval.swift`) |
+| Composer paper-plane Send rightmost in the blue disc, steering-wheel Steer left of it, red octagon Stop without a tinted fill (board 31) | `InkIconButton` draws Send with an up arrow and Stop with `stop.fill` in the same accent disc (`ComposerBar.swift`, `Buttons.swift`); the 500 ms arming delay already exists |
 | Spacing scales with body text and the Compact multiplier (board 2) | `Space` holds fixed numbers |
 | Corners come from the radius scale | Every corner under `ios/Packages/EvenerUI/Sources` set by a number or a constant outside `Radius` (see the next table) |
-| The current match is marked where it stands, on the accent fill in its block on wash | A reply's code block marks it in the block (`CodeMatchRow`), with the match's line under the block where it is cut off or off its side. A reply's paragraph or heading, and a sent message with its marks reversed, are marked in place: at any length once Find closes, and up to 480 characters while Find is open, unless the block is taller than the room. Lists, quotes and tables are not marked in place. Anything not marked in place shows the match as a `FindPassage` on the accent fill in a wash block, beneath the block once Find closes. While Find is open a block of plain text (a paragraph without links or styling, a message without files) that is over 480 characters or taller than the room is split into plain-text fragments with the passage between them; a sent message split this way gets the passage on the accent fill, not reversed marks. A notification shows `NotificationFindRows`. Other matches inside a code block, a table, a call's text and a notification's text are not marked in place, though Find counts them: `MarkdownRow.marking(_:)` skips code blocks and tables, and `rowContent` (`TranscriptBlockView.swift`) and `NotificationRow`/`FoldedNotice` (`NoticeViews.swift`) never read the query, so each would have to take it |
+| The current match is marked where it stands, on the accent fill in its block on wash | A reply's code block marks it in the block (`CodeMatchRow`), with the match's line under the block where it is cut off or off its side. A reply's paragraph or heading, and a sent message, are marked in place: at any length once Find closes, and up to 480 characters while Find is open, unless the block is taller than the room. Lists, quotes and tables are not marked in place. Anything not marked in place shows the match as a `FindPassage` on the accent fill in a wash block, beneath the block once Find closes. While Find is open a block of plain text (a paragraph without links or styling, a message without files) that is over 480 characters or taller than the room is split into plain-text fragments with the passage between them; a sent message split this way gets the passage on the accent fill today (part of the sent-message gap above). A notification shows `NotificationFindRows`. Other matches inside a code block, a table, a call's text and a notification's text are not marked in place, though Find counts them: `MarkdownRow.marking(_:)` skips code blocks and tables, and `rowContent` (`TranscriptBlockView.swift`) and `NotificationRow`/`FoldedNotice` (`NoticeViews.swift`) never read the query, so each would have to take it |
 | No tint grounds (board 2) | Kept on purpose for one thing: where a command prints on red, green or yellow, or prints those colors in inverse video, `Signal.tint` is the ground (`TerminalOutput.swift`, `CommandOutputView.swift`), because the color is part of what the command printed |
 | Unread dot 20 at the largest size | `UnreadDot` capped at 12 |
 | At the accessibility sizes a Needs you row's state word has its own line, its project and age are the last one, and no line starts with a dot (board 21) | They share one line, which wraps, so the age can start a line with its dot (`BoardSessionRow.swift`) |
@@ -753,16 +910,22 @@ the type. What changes is layout.
   and `Metrics.rowLineInset` stays 12.
 - Previews keep their line counts: an agent's words three lines, an output
   line one. So under a notification row that goes somewhere, a job's output
-  is one line and a concern two. On the Board, the line of what a session is
-  doing stays one line and is cut, and a Recent preview keeps two (board 21).
+  is one line and a concern two. On the Board, the three-line row's activity
+  or question stays one line and is cut; the title and metadata keep their
+  places (board 31). A sent message's wash tint keeps the reading edge and
+  wraps within the column.
 - In a card, buttons stack full width with the primary first, and a path
   breaks at a slash or a dot, never inside a word.
-- On the Board, a row gives its width to its title. The age and the pulse
-  trace leave the title line and join the row's last line. A title stops at
-  three lines on a card and two on a row, then ends in an ellipsis.
+- On the Board, a row gives its width to its title; the age lives on the
+  metadata line with project and remote host, and any pulse trace joins that
+  last line. A title stops at three lines on a card and two on a row, then
+  ends in an ellipsis.
 - A card's state line holds only the mark and the state word; the project
   and age move to a line under the reason.
-- The Board's jump strip becomes one menu, labelled "Sections".
+- The Board's filter strip wraps (or scrolls without hiding any filter),
+  so All, Needs you, Working, Waiting and Idle all stay visible and
+  tappable at 44 pt and the final row stays reachable. The old jump strip's
+  Sections menu (boards 21 and 27) is superseded.
 - An empty state scrolls, so its button is always reachable. The
   notification offer has no icon beside its sentence, and its close control
   becomes a second quiet button with words.
@@ -780,7 +943,7 @@ the type. What changes is layout.
   tool the app has no page of its own for is titled "Used a tool". Its raw
   name is a machine's word: it goes in the subject line in SF Mono
   (`EvidenceHead`, `EvenerUI/Evidence/EvidenceHead.swift`, which sets the
-  subject, the intent in italic and the facts line), never in a title
+  subject, the intent and the facts line), never in a title
   (`EvidenceWords.swift`), and only on that page; it never stands in for a
   missing subject on a page whose title says what the call did. The job's
   page is titled "Job log".
@@ -796,7 +959,7 @@ the type. What changes is layout.
   tests".
 - A failure is one word on the row ("failed", "exit 1", "Job failed") in
   the failed ink, with the diamond. Never a second line.
-- A count line reads "N actions", with "· N failed" when something failed.
+- A Steps line reads "N steps", with "· N failed" when something failed.
 - A quiet note has no label. "Ended the turn quietly" is a plain row shown
   only when the agent ended its turn with nothing written.
 - "Now" and "Next" in a note are labels, with no accent colour.
@@ -816,7 +979,7 @@ the type. What changes is layout.
 - The taps are unchanged: actions open to their intents, an intent opens
   its tool call and body together, and the call opens its full details.
 - A tap opens the one row tapped.
-- At Tools and deeper a stretch keeps its count line, opened.
+- At Tools and deeper a stretch keeps its Steps line, opened.
 - A level change made on the phone applies at once and resets every row. It
   is the only thing that resets what was opened.
 - A level change from the hub (the Mobile default saved on another device,
@@ -830,7 +993,7 @@ the type. What changes is layout.
 - Tool glyphs stay on step rows, one per tool call. Starting an agent and
   sending a message carry one.
 - A hook that added context, a notes hand-over and a failed hook are counted
-  members of their stretch. A failed hook counts as a failure on the count
+  members of their stretch. A failed hook counts as a failure on the Steps
   line.
 - "Started agent" keeps its own row: it ends the stretch before it, is not
   counted, and is hidden at Chat unless it failed. "Message to" is a counted
@@ -846,6 +1009,34 @@ of "a quietish inline row": the link row. Boards 4 and 14 apply it to
 tap to the agent. How the levels behave is in [How the levels
 work](#how-the-levels-work).
 
+### Approved for the native Harbor change (board 31)
+
+Jesse approved bringing Harbor's reading hierarchy, session filters and
+decision handling to the iPhone app:
+
+- Blue (`#375FAD` light, `#A6BDFF` dark) for primary actions, links,
+  selection and focus, labeled attention and working activity, with
+  contrast-safe action fills and a distinct amber warning role.
+- SF for prose, titles, rows and controls; SF Mono for code. Neutral paper
+  stays.
+- Sent messages on a quiet wash sharing the reading edge, with normal ink,
+  blue links and legible Find marks in both appearances.
+- Steps as the one disclosure for collapsed work; inline question and
+  approval cards with Skip for now only when another waiting session is a
+  destination, leaving the decision pending and never submitting; drafts
+  scoped to their session and question.
+- Native composer with paper-plane Send rightmost in the blue disc,
+  steering-wheel Steer, red octagon Stop without a tinted fill, and the
+  500 ms Send-to-Stop guard.
+- A Board filter strip (All, Needs you, Working, Waiting, Idle) replacing
+  the jump strip; three-line phone rows (title; activity or question;
+  project, remote host and age); and a saved live order (Recently created
+  by default, or Recent activity) applied to live rows and Needs you.
+  Filters work on loaded live sessions; All keeps project, pin and host
+  access; search stays separate.
+- Native safe areas, Dynamic Type, system controls, and the existing
+  transcript Levels and taps stay.
+
 ### Recommended for boards 16 to 21, accepted as a set
 
 The designer recommended these six choices for the screen boards, and
@@ -853,7 +1044,8 @@ Jesse accepted them together:
 
 - On the Board, questions and approvals in Needs you are rows; a card is
   kept only for a failure's Retry.
-- The Board's jump strip counts are SF.
+- The Board's jump strip counts are SF. (Superseded by board 31's filter
+  strip, which keeps counts in each filter's label color.)
 - A queued message shows once, in the dock. There is no copy in the
   transcript.
 - Jump to latest sits centred above the composer, with Needs you alone at
@@ -897,7 +1089,7 @@ The builders and the designer made these calls; most are on no board.
   numbers under the card, and Needs you floats over the transcript, the
   transcript ends higher by the button's height and its clearance, so the
   button rests under both and never on Retry or the numbers.
-- At accessibility sizes a count line's parts wrap whole, and a part that
+- At accessibility sizes a Steps line's parts wrap whole, and a part that
   starts a line has no dot.
 - At accessibility sizes a failed step that does not fit one line gives its
   words the whole width, and its failure takes the line under them with no
@@ -908,7 +1100,8 @@ The builders and the designer made these calls; most are on no board.
 - "A hook failed" inside a stretch carries the red diamond and red words.
 - When only one section of the Board has anything in it, the jump strip is
   hidden and no count shows: there is nothing to jump between, and the rows
-  are there to count.
+  are there to count. (Superseded by board 31's filter strip: all five
+  filters stay exposed and each shows its own empty or partial state.)
 - In a read-only transcript of another agent, touch and hold on a message
   or a notice offers Select text… beside Copy and Share, with no Quote in
   reply.
@@ -935,11 +1128,11 @@ guide are updated in the same change.
 
 Boards come two ways:
 
-- **Built from sources:** boards 15 to 30. Edit the files in [src/](src/),
+- **Built from sources:** boards 15 to 31. Edit the files in [src/](src/),
   then rebuild and commit the sources and boards together:
 
   ```sh
-  ios/scripts/build-design-boards.py           # rebuild boards 15 to 30
+  ios/scripts/build-design-boards.py           # rebuild boards 15 to 31
   ios/scripts/build-design-boards.py --check   # write nothing; name each board that differs
   ```
 
@@ -949,6 +1142,8 @@ Boards come two ways:
   line out of the light or dark copy. The check cannot see a board whose
   source is gone: removing a `*.body.html`, or setting `dark: no`, means
   deleting the built board, or its dark copy, by hand in the same change.
+  Board 31 is `src/Harbor.body.html`; its palette and SF overrides are
+  scoped to its root so rebuilding it never changes boards 1–30.
 - **Hand-written:** boards 1 to 14 have no sources. Edit the `.dc.html`
   file itself. Boards 5 and 6 are copies of 3 and 4 with the root class
   `sheet L` changed to `sheet D` and the title and heading marked dark;
