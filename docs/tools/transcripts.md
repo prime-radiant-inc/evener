@@ -394,7 +394,7 @@ comes from neighboring lines of the saved result and can cross files.
    interval gives `start_byte` and `end_byte`. Try less context or
    read the bytes directly. A skipped interval may contain a match.
 
-[Search](../../agent/retained_output_read.go) returns up to 100 matches
+[Search](../../agent/internal/retainedoutput/read.go) returns up to 100 matches
 with at most 64 KiB of serialized match data per call. It reports up to
 100 skipped intervals at a time. Lines over 64 KiB and matches whose
 encoded text and context alone exceed the budget can be skipped.

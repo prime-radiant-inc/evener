@@ -19,7 +19,7 @@ permissions.
 
 The [CLI dispatcher](../../cmd/evener/main.go) calls `Run` in
 [cmd/evener-doctor](../../cmd/evener-doctor/main.go). The
-[agent tool](../../agent/session_tools_doctor.go) runs in process.
+[agent tool](../../agent/internal/doctortool/doctor.go) runs in process.
 Both call [agent/doctor](../../agent/doctor/) and load the runbook
 from the [embedded skills](../../internal/bundled/bundled.go).
 The tool needs no `evener` on `PATH`. The CLI can examine
