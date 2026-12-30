@@ -152,7 +152,7 @@
 }
 
 :global([data-iphone-glass]) .sidebarMobile .body {
-  background: var(--surface-canvas);
+  background: var(--paper);
 }
 
 .stack {
@@ -248,7 +248,7 @@ details[open] > .watchSummary:not(:hover) {
   font-size: var(--font-size-caption);
 }
 
-.sidebar {background:var(--surface-1);box-shadow:none}
+.sidebar {background:var(--paper);box-shadow:none}
 .sidebar .head {align-items:center;min-height:57px;justify-content:space-between}
 .sidebar .scope {font-size:var(--font-size-body);font-weight:600;min-width:0;flex:1}
 .sidebar .body {padding:12px 18px 24px}
@@ -262,7 +262,6 @@ details[open] > .watchSummary:not(:hover) {
 .body section dl dt,.body section dl dd {font-size:var(--font-size-ui);line-height:1.45}
 .body section dl dd {text-wrap:pretty;text-align:left;}
 .body section dl > div {align-items:baseline;}
-.sidebar:not(.sidebarMobile) {background:var(--surface-canvas);box-shadow:none}
 .sidebar .head{background:inherit}
 
 .body section[aria-label="Timing"]::before {content:none}

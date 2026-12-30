@@ -37,7 +37,7 @@
 }
 
 .rail[data-sidebar-rail] {
-  background: var(--surface-canvas);
+  background: var(--paper);
 }
 
 /* Below 900px either the drawer or the tablet board frames the Rail.
@@ -324,7 +324,7 @@
 .filterBand:focus-within {outline:var(--focus-ring);}
 .rail .body {padding-top:2px; scrollbar-width:thin;}
 .rail .body [role="treeitem"][aria-selected="true"] {
-  background:color-mix(in oklab,var(--accent) 11%,var(--surface-canvas));
+  background:color-mix(in oklab,var(--accent) 11%,var(--paper));
   box-shadow:none;
   border-radius: var(--radius-control);
 }
@@ -337,7 +337,7 @@
 .rail .brandActions{color:var(--ink-mid);}
 .rail .body [role=treeitem]:has([data-live-state]){padding-inline:8px;}
 .rail .body [role=treeitem][aria-selected=true]:has([data-live-state]){
-  background:color-mix(in oklab,var(--accent) 13%,var(--surface-canvas));
+  background:color-mix(in oklab,var(--accent) 13%,var(--paper));
   box-shadow:inset 0 0 0 1px color-mix(in oklab,var(--accent) 17%,transparent);
 }
 .rail .body [role=treeitem]:focus-visible {outline:var(--focus-ring);outline-offset:-2px;}
@@ -376,7 +376,7 @@
 .rail .newSessionRow {padding-inline:16px; bottom:var(--create-inset);}
 .rail .newSessionRow button {
  width:var(--create-size);height:var(--create-size);border-radius:50%;background:var(--accent);color:var(--on-accent);
- box-shadow:0 3px 10px var(--shadow-color),0 0 0 3px var(--surface-canvas);
+ box-shadow:0 3px 10px var(--shadow-color),0 0 0 3px var(--paper);
 }
 .rail .newSessionRow button svg {width:23px;height:23px}
 

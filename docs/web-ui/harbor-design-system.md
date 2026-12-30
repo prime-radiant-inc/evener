@@ -96,7 +96,7 @@ Use the values in `src/styles/tokens.css` for both CSS and JavaScript. CSS recip
 - Preserve the current session when opening Overview, a file or a child agent. Keep the parent out of the child stack. Name a file once. Keep Copy, Reload and Download together.
 - Keep decisions inline. Hide Next in Needs you during a current decision. Use the same name for the visible and accessible action. Keep it quiet with the standard control radius on hover. A down arrow only scrolls. With one destination, omit the picker. With several, hold the intended target through pointer, touch and keyboard interaction. Move focus to a valid choice if its row expires.
 - Respect reduced motion. Use shared motion tokens for hover and panel transitions. Opening a sidebar must preserve the reading position.
-- Give both docked sidebars the same canvas tone. Separate the transcript from the sidebars by surface color and spacing. Omit rules across the filters, transcript header, tab strip and footer. Keep the active tab underline, input boundaries and focus outlines.
+- Use the main pane’s `--paper` background for Sessions and Overview, including the areas behind both toggles. Separate the columns with spacing. Omit rules across the filters, transcript header, tab strip and footer. Keep the active tab underline, input boundaries and focus outlines.
 - Place Sessions and Overview at opposite outer edges of the desktop workspace with equal insets, independent of reading width. Tint open panel icons blue without filling their backgrounds. Keep the logo immediately after the Sessions toggle in both states. Neither toggle moves during the slide. Keep the waiting count in the accessible name and inside the list.
 
 ## Review before shipping

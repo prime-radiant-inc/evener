@@ -58,7 +58,6 @@
   composes: chip from "../styles/dockedEdge.module.css";
   right: 0;
 }
-.overviewToggle:has([aria-pressed="true"]) { background: var(--surface-canvas); }
 .overviewToggle:empty { display: none; }
 
 .content:has(> [data-rail-chip][data-collapsed]) {

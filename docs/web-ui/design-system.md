@@ -873,7 +873,7 @@ theme is applied, `applyTheme` rewrites the meta to the active page ground so li
 browser chrome does not stay dark.
 
 The neutral grounds are the cool-neutral ruling, not a preference: no warm or beige ground
-may replace them. The accent is the one chromatic signature laid over them. The rail uses `--surface-canvas` with a hairline edge.
+may replace them. The accent is the one chromatic signature laid over them. Sessions and Overview use the same `--paper` background as the main pane.
 The workspace uses `--paper`, which resolves to `--surface-1` in light mode and
 `--surface-0` in dark mode. Delivered user messages use a 10% indigo tint on
 that paper with `--ink-hi` text (`--radius-chip` toward the avatar, `--radius-pane` on the other
