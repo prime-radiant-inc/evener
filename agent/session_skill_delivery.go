@@ -378,7 +378,7 @@ func (s *Session) commitSkillDelivery(ctx context.Context, commit skillstate.Del
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if len(commit.Outcomes) == 0 && len(commit.SatisfiedInvocationIDs) == 0 {
+	if len(commit.Outcomes) == 0 {
 		return true, nil
 	}
 	s.mu.Lock()

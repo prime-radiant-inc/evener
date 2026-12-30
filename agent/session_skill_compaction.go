@@ -104,8 +104,10 @@ func (s *Session) requestSkillCompaction(ctx context.Context, note, instructions
 		return 0, err
 	}
 	s.pinnedNoteText = note
-	s.pinnedNoteGen++
-	if !clearOnly {
+	if clearOnly {
+		s.pinnedNoteGen++
+	} else {
+		s.pinnedNoteGen = s.skillLifecycle.PendingCompaction.NoteGeneration
 		// The round-tail trigger is transient; the persisted operation is the
 		// durable instruction owner the tail reads.
 		s.forceRequested = true
@@ -163,7 +165,7 @@ func (s *Session) acceptAutomaticSkillCompaction(ctx context.Context, capturedNo
 		return false, nil
 	}
 	s.pinnedNoteText = note
-	s.pinnedNoteGen++
+	s.pinnedNoteGen = s.skillLifecycle.PendingCompaction.NoteGeneration
 	s.mu.Unlock()
 	if err := s.saveMeta(); err != nil {
 		_ = s.cancelSkillCompaction(ctx, gen, skillstate.CancelSaveFailed)

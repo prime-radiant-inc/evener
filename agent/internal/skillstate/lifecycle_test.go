@@ -87,8 +87,13 @@ func TestSkillReload_RollbackKeepsNewerPublicationAndOperation(t *testing.T) {
 
 func TestSkillDelivery_RollbackCannotOverwriteANewerRevision(t *testing.T) {
 	t.Parallel()
-	lifecycle := schema.SkillLifecycleSnapshot{Obligations: []schema.SkillDeliveryObligation{{InvocationID: "a"}}}
-	commit := DeliveryCommit{SatisfiedInvocationIDs: []string{"a"}}
+	obligation := schema.SkillDeliveryObligation{InvocationID: "a", Identity: schema.SkillContentIdentity{Name: "guide"}}
+	lifecycle := schema.SkillLifecycleSnapshot{
+		Obligations: []schema.SkillDeliveryObligation{obligation},
+		Inventory:   make(map[string]schema.SkillInventoryEntry),
+	}
+	var commit DeliveryCommit
+	commit.PlanDelivery("session", obligation, nil)
 	admission := commit.Apply(&lifecycle)
 	if admission == nil || len(lifecycle.Obligations) != 0 || lifecycle.Revision != 1 {
 		t.Fatalf("admission = %+v", lifecycle)

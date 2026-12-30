@@ -1785,23 +1785,8 @@ func TestSkillDelivery_CommitSaveFailureKeepsObligationsPending(t *testing.T) {
 		t.Fatalf("seed the pending obligation: %v", err)
 	}
 
-	activation := schema.OrdinarySkillActivation{
-		Identity:     identity,
-		Route:        "model_tool",
-		InvocationID: obligation.InvocationID,
-	}
-	commit := skillstate.DeliveryCommit{
-		Revision: revision,
-		Outcomes: []schema.SkillActivationOutcome{{
-			SessionID:    s.id,
-			InvocationID: obligation.InvocationID,
-			ToolCallID:   obligation.ToolCallID,
-			Identity:     identity,
-			Status:       "delivered",
-			Activation:   &activation,
-		}},
-		SatisfiedInvocationIDs: []string{obligation.InvocationID},
-	}
+	commit := skillstate.DeliveryCommit{Revision: revision}
+	commit.PlanDelivery(s.id, obligation, nil)
 
 	repair := breakSessionMetaPath(t, s)
 	if _, err := s.commitSkillDelivery(context.Background(), commit); err == nil {

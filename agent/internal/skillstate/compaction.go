@@ -96,7 +96,7 @@ func RequestCompaction(lifecycle *schema.SkillLifecycleSnapshot, sessionID strin
 		}
 		cancelled = CancelCompaction(lifecycle, sessionID, existing.Generation, CancelSupersededNote)
 	}
-	return beginCompaction(lifecycle, OriginForced, noteGen+1, instructions, selection), cancelled, nil
+	return beginCompaction(lifecycle, OriginForced, noteGen, instructions, selection), cancelled, nil
 }
 
 // AcceptAutomatic rejects an elicitation if the pinned note changed while
@@ -105,7 +105,7 @@ func AcceptAutomatic(lifecycle *schema.SkillLifecycleSnapshot, noteGen, captured
 	if noteGen != capturedNoteGen || lifecycle.PendingCompaction != nil {
 		return 0, false
 	}
-	return beginCompaction(lifecycle, OriginAutomatic, noteGen+1, "", selection), true
+	return beginCompaction(lifecycle, OriginAutomatic, noteGen, "", selection), true
 }
 
 func beginCompaction(lifecycle *schema.SkillLifecycleSnapshot, origin string, noteGen uint64, instructions string, selection schema.SkillReloadSelection) uint64 {
@@ -115,7 +115,7 @@ func beginCompaction(lifecycle *schema.SkillLifecycleSnapshot, origin string, no
 		Generation:     lifecycle.NextOperationGen,
 		Origin:         origin,
 		Instructions:   instructions,
-		NoteGeneration: noteGen,
+		NoteGeneration: noteGen + 1,
 		Selection:      selection,
 		Phase:          PhasePending,
 	}

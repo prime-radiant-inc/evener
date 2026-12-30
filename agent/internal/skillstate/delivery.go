@@ -11,9 +11,9 @@ import (
 // revision it was planned against, the causal outcomes it records, and the
 // invocation identities whose delivery obligations it satisfies.
 type DeliveryCommit struct {
-	Revision               uint64
-	Outcomes               []schema.SkillActivationOutcome
-	SatisfiedInvocationIDs []string
+	Revision  uint64
+	Outcomes  []schema.SkillActivationOutcome
+	satisfied map[string]bool
 
 	// AppendedNotifications reports that prepare appended typed activation
 	// notification turns to the real history — restored carriers AND failure
@@ -112,7 +112,10 @@ func (commit *DeliveryCommit) PlanDelivery(sessionID string, obligation schema.S
 		Activation:       activation,
 		Status:           status,
 	})
-	commit.SatisfiedInvocationIDs = append(commit.SatisfiedInvocationIDs, obligation.InvocationID)
+	if commit.satisfied == nil {
+		commit.satisfied = make(map[string]bool)
+	}
+	commit.satisfied[obligation.InvocationID] = true
 	return activation
 }
 
@@ -162,10 +165,6 @@ func (commit DeliveryCommit) Apply(lifecycle *schema.SkillLifecycleSnapshot) *De
 	if lifecycle.Revision != commit.Revision {
 		return nil
 	}
-	satisfied := map[string]bool{}
-	for _, id := range commit.SatisfiedInvocationIDs {
-		satisfied[id] = true
-	}
 	var newBodies []string
 	// Snapshot what this transaction is about to change so a failed metadata
 	// save can restore it. Without the rollback the in-memory snapshot keeps
@@ -175,7 +174,7 @@ func (commit DeliveryCommit) Apply(lifecycle *schema.SkillLifecycleSnapshot) *De
 	priorObligations := append([]schema.SkillDeliveryObligation(nil), lifecycle.Obligations...)
 	priorInventory := make(map[string]schema.SkillInventoryEntry, len(lifecycle.Inventory))
 	maps.Copy(priorInventory, lifecycle.Inventory)
-	removeObligations(lifecycle, satisfied)
+	removeObligations(lifecycle, commit.satisfied)
 	for _, outcome := range commit.Outcomes {
 		switch outcome.Status {
 		case "delivered":

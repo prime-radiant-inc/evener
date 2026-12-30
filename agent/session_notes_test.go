@@ -255,12 +255,12 @@ func TestAddSessionURLDedupKeepsIdentity(t *testing.T) {
 func TestCanonicalFilePathEscapesDelimiters(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"docs/a#b.md", "docs/a?b.md", "docs/a%b.md"} {
-		var entries []schema.SessionURL
-		entry, err := ApplySessionURLAdd(&entries, name, "", "/tmp/proj", nil, 0)
+		s := newTestNotesSession(t, "/tmp/proj")
+		a, err := s.addSessionURL(name, "")
 		if err != nil {
-			t.Fatalf("canonicalSessionURL(%q): %v", name, err)
+			t.Fatalf("add %q: %v", name, err)
 		}
-		got := entry.URL
+		got := a.URL
 		parsed, err := url.Parse(got)
 		if err != nil {
 			t.Fatalf("parse canonical %q: %v", got, err)
@@ -273,11 +273,6 @@ func TestCanonicalFilePathEscapesDelimiters(t *testing.T) {
 			t.Fatalf("canonical %q decodes to path %q, want %q", got, parsed.Path, wantPath)
 		}
 		// The canonical file:/// URL re-adds to the same entry (dedup).
-		s := newTestNotesSession(t, "/tmp/proj")
-		a, err := s.addSessionURL(name, "")
-		if err != nil {
-			t.Fatalf("add %q: %v", name, err)
-		}
 		b, err := s.addSessionURL(got, "")
 		if err != nil {
 			t.Fatalf("re-add %q: %v", got, err)
