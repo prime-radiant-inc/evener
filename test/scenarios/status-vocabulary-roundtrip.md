@@ -1,7 +1,7 @@
 # Compare session status across the sidebar and AppWire
 
-Check two reasons for an amber **Needs you** dot. The hover card
-should tell a form from a request for a written reply. Every
+Check two reasons for **Needs you**. The hover card distinguishes
+a question form from a request for a written reply. Every
 navigation copy of the session should agree on which one it needs.
 
 ## Pre-state
@@ -47,15 +47,16 @@ for each navigation list to fit on the first page.
    settle. Treat an omitted flag as false. If a session changes
    between reads, take fresh snapshots before comparing them.
 5. [Sign in](../../docs/developing-evener/agentic-testing.md#authenticated-navigation).
-   Expand **Live** and **Needs you**. Find both sessions. For
-   each visible copy, check the accessible name of the image in
-   `rail-row-signal`. Hover `rail-row-title` and inspect the
-   associated card. Use the row's `data-session-ref` to check
-   identity.
+   Select **All** and expand **Needs you**. Find both sessions.
+   Hover `rail-row-title` and inspect the associated card. The group
+   identifies the status, so these rows omit the blue dot.
+6. Expand the corresponding project or pinned group. Match copies by
+   `data-session-ref`. In these rows, check the accessible name of
+   the image in `rail-row-signal` and compare each hover card again.
 
 ## Expected
 
-Both sessions appear in Live and Needs you. Every matching entity
+Both sessions appear in the live navigation data and under **Needs you**. Every matching entity
 reports `awaiting`. The compact signal and detailed labels serve
 different purposes.
 

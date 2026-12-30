@@ -1,5 +1,7 @@
 # Transcript behavior in the legacy renderer
 
+> Historical migration checklist. Use [Harbor](../design-system.md) and the [web hub guide](../README.md) for the current interface.
+
 The numbered lists below record the retired `jstest` suite. Its
 script names, DOM, timing, and labels belong to that renderer.
 Use this inventory to investigate a migration regression. For

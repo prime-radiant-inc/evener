@@ -3,10 +3,10 @@
 **What this covers**: the human whiteboard path end to end on the web
 surface. `notes/human/set` (`appwire/types_thread.go#NotesHumanSetParams`,
 `agent/session_notes_mutations.go:SetHumanNote`) stores the note, emits
-`evener/notes/updated`, and injects a steer that interrupts the running turn;
-the projector labels the steering divider `Human note`
-(`appwire-client/typescript/steeringLabels.ts:44`, kind `human-note` on the wire); the Notes panel's
-Shared notes section renders it (`NotesPanel.tsx:165-261`); and a fresh
+`evener/notes/updated`, and injects a steer that interrupts the running turn.
+The browser labels the disclosure `System steered: Human note`
+(`appwire-client/typescript/steeringLabels.ts`, kind `human-note` on the wire).
+**Overview → About → Notes** shows the draft and saved text. A fresh
 live read carries the note (the Task 7 I1 gap — fixed by the envelope
 projection in `server/thread_envelope.go` + `server/appwire_thread_projection.go`,
 pinned at unit level by
@@ -34,7 +34,7 @@ work. It exercises four things in one run:
 - **The divider label comes from the wire, not the prose** — the steering
   kind `events.SteeringKindHumanNote` is persisted at acceptance, and the
   transcript divider renders `System steered: Human note`
-  (`SteeringItem.tsx:118-122`, label from `steeringLabels.ts:44`) without
+  (`SteeringItem.tsx`, label from `steeringLabels.ts`) without
   guessing from the note's prose.
 - **Rejoin carries the note** — the live envelope seeds `HumanNote` from
   `SessionMeta()` and the root commit path patches it from
@@ -137,12 +137,12 @@ round on. Read the session ref off the resulting `/s/local:<SID>` path.
    await_element [data-testid="composer-input-card"]
    ```
    (Use the literal token, not the path. Note the ref form — a bare `/s/<SID>`
-   renders "Page not found" by design.) Open **Notes** using its session
-   chrome button/menu or `/notes` desktop pane. Find
+   renders "Page not found" by design.) Open **Overview → About** and
+   find **Notes** at the top. Inspect
    `[data-testid="shared-notes-section"]` and read the step-2 text from
    `[data-testid="shared-notes-editor"] textarea[aria-label="Human note"]`
    via `.value`; `shared-notes-human` is ended-session prose, not this live
-   editor. There are no Edit/Save controls (`NotesPanel.tsx:165-187`).
+   editor. The live field saves on a timer.
 
    Edit to a distinct note, then blur. A dirty blur starts a **10,000 ms**
    timer only if no same-session editor remains focused. Observe the RPC
@@ -175,14 +175,11 @@ round on. Read the session ref off the resulting `/s/local:<SID>` path.
    })()
    ```
 
-5. **[browser] Read the labelled steering divider.** The daemon-originated
-   human-note steer renders as the collapsible divider
-   `[data-testid="steering-item"]` (`SteeringItem.tsx:77`) — NOT as a
-   `user-message-item`: that shape is for steers the human typed themselves
-   (see `web-steer-live-turn.md`'s Sharp edges; selecting on
-   `user-message-item` here finds nothing and reads as a regression). Its
-   summary reads `System steered: Human note` (`:51-55` with
-   `steeringLabel("human-note")`, `steeringLabels.ts:44`).
+5. **[browser] Read the human-note disclosure.** Locate
+   `[data-testid="steering-item"]` with the summary
+   `System steered: Human note`. The typed note keeps its own disclosure
+   outside routine system steps. Open the matching summary before reading
+   its body. The browser only mounts the body while the disclosure is open.
    ```javascript
    (() => {
      const items = [...document.querySelectorAll('[data-testid="steering-item"]')];
@@ -294,11 +291,9 @@ above is what keeps this run's sessions out of them.
   exactly like a real regression. Set the note through `/rpc` (step 2) for the
   exact assertion and through the Notes editor (step 4) for the UI one.
 - **A human-note steer is `[data-testid="steering-item"]`, not
-  `user-message-item`.** The divider is for *daemon*-originated steering
-  (labelled `System steered: Human note`); a steer the human typed themselves
-  reuses `UserMessageView` instead (`SteeringItem.tsx:127`). This is the
-  mirror image of `web-steer-live-turn.md`'s Sharp edges — each card's
-  selector is the other's falsification trap.
+  `user-message-item`.** The wire kind `human-note` selects the labelled
+  disclosure even when the source is the user. Ordinary typed steering
+  uses `UserMessageView`. See [steering a live turn](web-steer-live-turn.md).
 - **`expectedInstanceId` is the session id, not the ref.** It is the `local:`
   prefix stripped off (`e2e_control_without_turn_ids_test.go:19-25`
   `localInstanceIDForTestRef`); sending the full ref trips the fencing check

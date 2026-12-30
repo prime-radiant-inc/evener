@@ -1,5 +1,7 @@
 # Behavior contracts: composer, queue, pending/optimistic, attachments, drafts, ask_user, escalations
 
+> Historical migration checklist. Use [Harbor](../design-system.md) and the [web hub guide](../README.md) for the current interface.
+
 > The queue strip, optimistic send chips and steering ghosts are one
 > identity-keyed pending-message stack at the transcript's trailing row. The
 > behavior lines below remain the contract the stack preserves; their old

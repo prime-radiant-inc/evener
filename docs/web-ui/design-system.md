@@ -238,7 +238,7 @@ which is separate from the Waiting filter.
 
 In All, show live sessions, pinned sections, then Projects or Hosts. Keep individual pin
 groups, hosts and projects expandable. Status filters show matching live sessions only. Apply
-the chosen session list style to Live and project rows alike. Compact live rows use two lines.
+the chosen session list style to live sessions and project rows alike. Compact live rows use two lines.
 Three lines puts the project, remote host and age below the activity in that order. Automatic
 uses compact rows on desktop or with a fine hover pointer and three lines on touch layouts.
 
@@ -337,8 +337,9 @@ URL changes, including on Back or Forward. Keep it open for history changes at t
 - In Overview, put Notes, the agent’s note and Goal in About. Use the same
   editing and focus treatment. Keep the editor off the transcript. See
   [shared notes](shared-notes.md) for saving and historical entries.
-- Links opens grouped by type. Put the site icon beside a compact title.
-  Keep the destination available without adding a domain line or a URL block.
+- Links opens grouped by type. Give web links a local globe beside a compact
+  title. Opening the list must never contact a saved destination to fetch an
+  icon. Keep the destination available without adding a domain line or a URL block.
 - The Agents tab keeps the originating tree when the selected agent changes.
   Highlight the selected row. Let its intent use the width left by indentation
   and disclosure. Keep timestamps and branch controls usable at large sizes.
@@ -363,8 +364,10 @@ and in the conversation so all six choices are readable at large text sizes.
 **Step rhythm.** Use one light gray icon per step on the same axis. Center
 each connector in the gap between successive icons and leave equal clearance
 at both ends, including beside multiline text. Stop at the final icon. Match
-the thought bubble, its text and its chevron to the other steps. Keep system
-steering in Steps. Avoid elapsed-time captions on finished operations.
+the thought bubble, its text and its chevron to the other steps. Group routine
+system steering in Steps. A human note keeps its own labelled disclosure.
+Messages from a parent or peer remain visible in the conversation.
+Avoid elapsed-time captions on finished operations.
 Use a compact, unshaded delegate summary. Put detailed counts and history
 behind its disclosure. Fade transcript edges only where more content exists.
 

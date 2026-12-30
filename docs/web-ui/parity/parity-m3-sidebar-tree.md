@@ -1,5 +1,7 @@
 # M3 behavior-parity checklist — sidebar / navigation tree
 
+> Historical migration checklist. Use [Harbor](../design-system.md) and the [web hub guide](../README.md) for the current interface.
+
 - Source: `cmd/evener-hub` in this worktree, branch `worktree-webui-workspace-shell`, commit `8974a0a679d2cc8d6883650d17ee4d15186f79d4` (2026-07-20).
 - Purpose: enumerate every observable behavior of the legacy hand-rolled sidebar/tree JS + its server-side tree/attention logic so the React rewrite (M3 shell work) can be checked off item-by-item instead of eyeballed.
 - Every item cites `path:line` (or a line range) in the CURRENT implementation. Check a box only once you've confirmed the replacement does the same thing (or you've gotten explicit sign-off that the behavior is intentionally dropped/changed).

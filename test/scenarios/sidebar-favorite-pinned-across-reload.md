@@ -4,7 +4,7 @@
 
 **Surface**: see `docs/developing-evener/agentic-testing.md`, especially the setup checklist and the reminder that every `eval` must assert the scenario hub's own `location.port`. Use a **fresh Hub state directory** and a **dedicated Chrome profile** for this scenario only. Never reuse Jesse's real hub, real `$HOME`, or any fixed host port from another run.
 
-A session row is addressed by `[data-session-ref="local:<SID>"]`. Section headings are top-level disclosure buttons named by the section title. The row menu exposes **Pin this session…** or **Move pinned session…** depending on `pin_section_id`. The picker lists durable sections from the AppWire `pin_catalog`, including hidden empties.
+Select **All** in Sessions and clear the filter. A session row is addressed by `[data-session-ref="local:<SID>"]`. Section headings are top-level disclosure buttons named by the section title. The row menu offers **Unpin** for a pinned session and **Pin this session…** otherwise. The picker lists durable sections from the AppWire `pin_catalog`, including hidden empties.
 
 ## Pre-state
 
@@ -43,11 +43,15 @@ Every browser `eval` below must return `location.port` and the check must assert
 4. Assert in the browser that:
 
 ```javascript
-(() => ({
-  port: location.port,
-  clientHeading: !!document.querySelector('[aria-label="Client work"], button[aria-label="Client work"], button[aria-expanded][name="Client work"]'),
-  rowPresent: !!document.querySelector('[data-session-ref="local:<SID_A>"]'),
-}))()
+(() => {
+  const heading = [...document.querySelectorAll("h3 button[aria-expanded]")]
+    .find((button) => button.textContent.trim() === "Client work");
+  return {
+    port: location.port,
+    clientHeading: !!heading,
+    rowPresent: !!heading?.closest("section")?.querySelector('[data-session-ref="local:<SID_A>"]'),
+  };
+})()
 ```
 
 5. Transport cross-check: AppWire `evener/navigation/read` `pin_catalog` contains one `pin_sections[]` entry named `Client work` with `count: 1`. Use that descriptor's `id` as the `sectionId` for the `pin_section` read, verify that resource contains the pinned row, and verify the session's `location.pin_section_id` matches the same ID.
@@ -68,19 +72,22 @@ Every browser `eval` below must return `location.port` and the check must assert
 
 ```javascript
 (() => {
-  const headings = Array.from(document.querySelectorAll('h3,[role="heading"]'), (el) => el.getAttribute('aria-label') || el.textContent || '');
+  const headings = [...document.querySelectorAll("h3")].map((el) => el.textContent.trim());
+  function inSection(name, id) {
+    const heading = [...document.querySelectorAll("h3 button[aria-expanded]")]
+      .find((button) => button.textContent.trim() === name);
+    return !!heading?.closest("section")?.querySelector(`[data-session-ref="local:${id}"]`);
+  }
   return {
     port: location.port,
     headings,
-    clientRows: Array.from(document.querySelectorAll('[data-session-ref]')).filter((el) =>
-      ['local:<SID_A>', 'local:<SID_B>'].includes(el.getAttribute('data-session-ref') || ''),
-    ).length,
-    researchRow: !!document.querySelector('[data-session-ref="local:<SID_C>"]'),
+    clientRows: ["<SID_A>", "<SID_B>"].filter((id) => inSection("Client work", id)).length,
+    researchRow: inSection("Research", "<SID_C>"),
   };
 })()
 ```
 
-4. Assert the visible top-level order is **Live**, **Client work**, **Research**, **Projects** (with any other standard headings preserving their normal positions around them) and that the hard reload still shows the assignments.
+4. With **All** selected, find **Client work** before **Research** below the live status groups and above **Projects** or **Hosts**. Expect two matching rows in **Client work** and the third in **Research**. Copies in the status or project groups do not prove the sessions are pinned.
 5. AppWire cross-check after reload: the `pin_catalog` resource still reports **Client work** and **Research**, and each `pin_section` resource still contains its assigned rows.
 
 ### 4. Collapse **Research**, reload, and verify disclosure state stays collapsed
@@ -88,21 +95,21 @@ Every browser `eval` below must return `location.port` and the check must assert
 1. In the browser collapse **Research**.
 2. Confirm `aria-expanded="false"` on the **Research** disclosure.
 3. Hard reload again via `/auth/$TOKEN?next=/`.
-4. Browser `eval` returns `port`, the **Research** disclosure's `aria-expanded`, and whether `local:<SID_C>` is visible.
-5. Assert the port matches, **Research** remains collapsed, and `local:<SID_C>` is hidden until re-expanded.
+4. Browser `eval` returns `port`, the **Research** disclosure's `aria-expanded`, and whether `local:<SID_C>` is visible inside that section.
+5. Assert the port matches, **Research** remains collapsed, and that section hides its copy of `local:<SID_C>` until re-expanded.
 
-### 5. Move one session from **Client work** to **Research** via **Move pinned session…**
+### 5. Move one session from **Client work** to **Research**
 
 1. Re-expand **Research** if needed.
-2. Open the row menu for `local:<SID_B>`.
-3. Choose **Move pinned session…** and select **Research**.
+2. Choose **Unpin** for `local:<SID_B>` and wait for it to leave **Client work**.
+3. Find the session in its project. Choose **Pin this session…** and select **Research**.
 4. Browser assertion: `local:<SID_B>` disappears from **Client work** and appears under **Research**.
 5. AppWire cross-check: the `pin_catalog` shows **Client work** `count: 1`, **Research** `count: 2`.
 
 ### 6. Unpin the last **Client work** member and verify the empty section disappears
 
 1. Open the row menu for `local:<SID_A>`.
-2. Choose **Move pinned session… → Unpin**.
+2. Choose **Unpin**.
 3. Assert in the browser that the **Client work** heading disappears entirely.
 4. AppWire cross-check: the `pin_catalog` still reports **Client work** with `count: 0`, while its `pin_section` resource returns an empty `sessions` array and the rail omits the section.
 
@@ -204,7 +211,7 @@ For every browser `eval` above, assert `location.port === "$EXPECTED_PORT"`. A p
 ## Expected
 
 - Session pins are section-based and durable across hard reloads.
-- Non-empty named sections render alphabetically between **Live** and **Projects**.
+- In **All**, non-empty named sections appear alphabetically after the live status groups and before **Projects** or **Hosts**.
 - Empty sections become hidden in the sidebar but remain selectable through the picker.
 - Re-entering an existing section name or choosing an existing hidden section reuses the durable section instead of creating a duplicate.
 - Renaming preserves disclosure identity/state because disclosure storage is keyed by section ID, not the mutable display name.
@@ -225,4 +232,4 @@ For every browser `eval` above, assert `location.port === "$EXPECTED_PORT"`. A p
 - Empty sections are intentionally absent from the rendered navigation rail, while the navigation `pin_catalog` retains them so the picker can offer hidden empties.
 - Hidden or dormant durable members must count toward delete confirmation even when the sidebar cannot currently render them.
 - The auth cookie is not port-scoped. A dedicated Chrome profile plus explicit `location.port` assertions are mandatory.
-- Do not introduce or look for a standalone **Add pinned section** sidebar control; creation is only through **Pin this session…** or **Move pinned session…**.
+- Create a section through **Pin this session… → New section…** on an unpinned row.
