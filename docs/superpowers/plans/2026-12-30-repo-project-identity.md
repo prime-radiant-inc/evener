@@ -239,7 +239,8 @@ func TestCoalescingGroupsThroughRepositoryIndex(t *testing.T) {
 	// The same membership as the existing coalescing tests, produced through BuildRepositoryIndex built from the
 	// per-source rows: a local /work with repository A, a host /work with repository B and a host /q with repository A
 	// yields a coalesced row for A whose members are the local /work and the host /q; the host /work stays its own row
-	// with repository B, and every session appears in exactly one project page.
+	// with repository B under a distinct display key, and every session appears in exactly one project page.
+	// Two hosts whose same-path rows carry repositories that neither coalesce also stay two rows with distinct keys.
 }
 
 func TestProjectSummaryCarriesRepository(t *testing.T) {
@@ -254,7 +255,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement the index and route coalescing through it**
 
-Task 2 guarantees that a row with a repository is intact per source and never path-merged with a row of a different repository, so the tree the projection receives already separates repository A's sessions from B's at a shared path. `BuildRepositoryIndex` walks those rows once per catalog and collects members as `navigationCollectProjectMembers` does. `navigationCoalesceRepositoryProjectsContext` groups from that index before the remaining rows are folded by path key, so a repository's page lists only its members' sessions and the catalog keeps one row per key. `projectSummary` sets `Repository` from `TreeProject.Repository` when non-empty.
+Task 2 guarantees that a row with a repository is intact per source and never path-merged with a row of a different repository, so the tree the projection receives already separates repository A's sessions from B's at a shared path. `BuildRepositoryIndex` walks those rows once per catalog and collects members as `navigationCollectProjectMembers` does. `navigationCoalesceRepositoryProjectsContext` groups from that index before the remaining rows are folded by path key. Rows that Task 2 kept apart because their repositories differ stay apart through that fold too: when two such rows would share a navigation key, each keeps a distinct display key (the repository-scoped key `identifier.RepositoryProjectIDForScope` already provides, or the bare key for a row with no repository) and the member metadata keeps its original source and directory key, so a project action still addresses it. A repository's page lists only its members' sessions. `projectSummary` sets `Repository` from `TreeProject.Repository` when non-empty.
 
 - [ ] **Step 4: Run the navigation tests**
 
@@ -285,8 +286,9 @@ Branch: `repo-identity-see`. Base: `origin/main` after PR 1 merges.
 
 **Files:**
 - Modify: `appwire/session_tools.go` (`SessionToolsPeerParams.HubName string`)
-- Modify: `internal/appserver/session_tools_connection.go` (store the name beside `peerHubID`; `SessionToolsPeerName(ctx) string`)
-- Modify: `cmd/evener-hub/internal/sshconn/ensure.go` (send the dialing hub's display name)
+- Modify: `internal/appserver/session_tools_connection.go` (store the name beside `peerHubID`; `SessionToolsPeerName(ctx) string`; a confirmation identify that omits the name keeps the one already stored on that connection)
+- Modify: `cmd/evener-hub/internal/sshconn/ensure.go` (send the dialing hub's display name on the initial identify)
+- Modify: `appwire/client_session_tools.go` (the signed confirmation identify it builds carries `HubName` too)
 - Test: `internal/appserver/session_tools_connection_test.go`, `cmd/evener-hub/internal/sshconn/session_tools_peer_test.go`
 
 **Interfaces:**
@@ -296,7 +298,8 @@ Branch: `repo-identity-see`. Base: `origin/main` after PR 1 merges.
 
 ```go
 func TestIdentifyStoresDialerHubName(t *testing.T) {
-	// After IdentifySessionToolsPeer with HubName "magic-kingdom", SessionToolsPeerName(ctx) returns it.
+	// After the full signed exchange (initial identify with HubName "magic-kingdom", then the confirmation identify),
+	// SessionToolsPeerName(ctx) still returns it; a confirmation that omits the name keeps the stored one.
 }
 ```
 
@@ -426,7 +429,7 @@ Branch: `repo-identity-message`. Base: `origin/main` after PR 2 merges. This PR 
 ### Task 8: Wire shapes
 
 **Files:**
-- Modify: `appwire/session_message.go` (`SessionMessageRequest.ToProject bool`; `SessionMessageRequest.ProjectDelivery bool` and `InstanceID string` for a delivery the hub sends on a listed receiver's behalf; `SessionMessageResponse.Project *SessionProjectReceipt`; `SessionProjectReceipt` with its fields in this order, because the tool result cap keeps the end: `Delivered []SessionProjectDelivered`, `NotDelivered []SessionProjectNotDelivered`, `Unknown []string` (receiver refs), `Unreachable []string` (host names, as `SessionPeersResponse.Unreachable` spells them), `Counts SessionProjectCounts`, `Scope SessionScope`, `MessageID string`, `KnownRecord bool`)
+- Modify: `appwire/session_message.go` (`SessionMessageRequest.ToProject bool`; `SessionMessageRequest.ProjectDelivery bool` and `InstanceID string` for a delivery the hub sends on a listed receiver's behalf; `SessionMessageResponse.Project *SessionProjectReceipt`; `SessionProjectReceipt` with its fields in this order, because the tool result cap keeps the end: `Delivered []SessionProjectDelivered`, `NotDelivered []SessionProjectNotDelivered`, `Unknown []string` (receiver refs), `Unreachable []SessionProjectUnreachable` with `{Host, Reason string}` (the peer listing's own `Unreachable []string` stays as it is), `Counts SessionProjectCounts`, `Scope SessionScope`, `MessageID string`, `KnownRecord bool`)
 - Modify: `appwire/session_tools.go` (`Validate`: `toProject` requires an empty `ref`)
 - Test: `appwire/session_message_test.go`
 - Regenerate: `make generate`
@@ -766,6 +769,7 @@ git commit -m "feat(agent,clients): name the sending hub on a cross-hub session 
 **Files:**
 - Modify: `agent/session_tools_peers.go` (`peerMessagingEnabled` admits a top-level Manager when peer messaging is on)
 - Modify: `agent/session_tool_registry.go` and `agent/session_tools_delegate.go` (a top-level Manager's native `delegate_send` registration gains peer recipients through `WithPeerRecipient`; the standalone peer form is registered only where no native delegate tool exists)
+- Modify: `agent/session_tools_hub.go` (`composeHubSendTool`: a plain reply whose `to` is a peer ref goes to `sendToPeer`; explicit Manager input keeps its route; a child send still reaches the native delegate tool)
 - Test: `agent/session_tools_peers_test.go`, `agent/session_tools_peer_send_test.go`
 - Docs: `docs/product/session-input.md`
 
@@ -773,8 +777,9 @@ git commit -m "feat(agent,clients): name the sending hub on a cross-hub session 
 
 ```go
 func TestTopLevelManagerHasPeerSendWhenPeerMessagingOn(t *testing.T) {
-	// A top-level Manager session with peer messaging on can reply to a peer through its native delegate_send with
-	// peer recipients and can still message its own child; a subagent has neither.
+	// A top-level Manager session with peer messaging on, after its Manager hub binding composes the tool, can reply
+	// to a peer ref through the registered delegate_send without an input_mode, can still message its own child, and
+	// an explicit Manager input keeps its route; a subagent has none of these.
 }
 ```
 

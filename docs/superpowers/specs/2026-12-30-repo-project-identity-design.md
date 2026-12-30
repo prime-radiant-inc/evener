@@ -120,14 +120,14 @@ A project's identity has two rungs. When git names a repository for the session'
   "delivered": [{"ref": "local:035K...", "delivery": "next_step"}],
   "notDelivered": [{"ref": "local:035Q...", "reason": "that session is archived"}],
   "unknown": ["sfo:035R..."],
-  "unreachable": ["sfo"],
+  "unreachable": [{"host": "sfo", "reason": "that host has peer messaging off"}],
   "counts": {"delivered": 4, "notDelivered": 1, "unknown": 1, "unreachable": 1},
   "scope": {"repository": "github.com/prime-radiant-inc/evener"},
   "messageId": "035Nk..."
 }}
 ```
 
-The lists come first and the summary last, because the tool result cap keeps the end of a long result: `messageId`, the caller's client mutation ID for a retry; `scope`, which rung `project` resolved to, so a sender whose project lost its repository is told that its send reached one directory; and `counts`, exact for every bucket. `delivery` uses the four values a single message uses. `notDelivered` names why each receiver did not accept. `unknown` lists receivers whose delivery was sent and whose outcome is unresolved: the message may have arrived. `unreachable` names the hosts the sending hub could not reach, in the shape the peer listing already uses for them; their sessions are not listed one by one. When the receipt is too long for the tool result, the tool layer's existing retention keeps the whole text and names where to read it. The single-session receipt stays as it is when `toProject` is not set.
+The lists come first and the summary last, because the tool result cap keeps the end of a long result: `messageId`, the caller's client mutation ID for a retry; `scope`, which rung `project` resolved to, so a sender whose project lost its repository is told that its send reached one directory; and `counts`, exact for every bucket. `delivery` uses the four values a single message uses. `notDelivered` names why each receiver did not accept. `unknown` lists receivers whose delivery was sent and whose outcome is unresolved: the message may have arrived. `unreachable` names each host the sending hub could not reach, with the reason: offline, peer messaging off, or an older Evener that cannot report its projects. Their sessions are not listed one by one. When the receipt is too long for the tool result, the tool layer's existing retention keeps the whole text and names where to read it. The single-session receipt stays as it is when `toProject` is not set.
 
 **Limits.** These are Jesse's decisions and the only limits. A project send is charged once, at entry, at the sender's own hub; no later step of the send charges the sender again:
 
