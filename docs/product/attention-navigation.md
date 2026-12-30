@@ -211,7 +211,7 @@ requires no new AppWire field, Cadence state, widget, or alert.
 ## Needs you
 
 Press **Needs you** to advance through Needs you, or use the down
-chevron to choose a destination. See [the queue control](../web-ui/README.md#next-in-needs-you)
+chevron to choose a destination. See [the queue control](../web-ui/README.md#needs-you)
 for keyboard and touch behavior.
 
 [ConversationBody](../../cmd/evener-hub/frontend/src/panes/session/ConversationBody.tsx)

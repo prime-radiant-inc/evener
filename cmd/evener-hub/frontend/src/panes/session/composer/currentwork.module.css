@@ -39,7 +39,8 @@
    so a long status ellipsizes like the objective instead of escaping the pane. */
 .status {
   composes: truncate from "../../../styles/text.module.css";
-  flex: 0 1 auto;
+  flex: none;
+  max-width: 30%;
   min-width: 0;
   color: var(--ink-mid);
   font-weight: var(--font-weight-medium);

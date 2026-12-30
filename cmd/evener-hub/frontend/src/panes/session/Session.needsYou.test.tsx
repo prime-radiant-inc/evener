@@ -617,6 +617,7 @@ test("nothing floating: the stack and its slots stay unmounted", async () => {
 });
 
 test("desktop queue stays in the composer footer without reserving overlay space", async () => {
+  vi.mocked(ComposerModule.Composer).mockRestore();
   const fake = connectReadyFakeClient();
   fake.on("thread/read", () => attentionRead("ref_a"));
   installNeedsYouRows(["ref_a", "ref_b"]);
@@ -625,7 +626,7 @@ test("desktop queue stays in the composer footer without reserving overlay space
   window.history.replaceState({}, "", "/s/ref_a");
 
   renderAttentionSession(fake, pane);
-  await screen.findByTestId("composer-slot");
+  await screen.findByTestId("composer-form");
   await flushPendingTurnsProjectionForTests();
 
   expect((await screen.findByTestId("next-needs-you")).closest("[data-composer-footer]")).toBeTruthy();
