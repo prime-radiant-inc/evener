@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/mcpconfig"
@@ -500,11 +501,11 @@ func SessionOwnedDelegateIDs(ctx context.Context, stateDir, sessionID string) ([
 			rootOwned[delegateID] = aggregate
 		}
 	}
-	owners := sessionSubtreeOwners(rootOwned, sessionID)
+	owners := activityquery.SubtreeOwners(rootOwned, sessionID)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// sessionSubtreeOwners seeds the walk with sessionID; the caller asks only
+	// activityquery.SubtreeOwners seeds the walk with sessionID; the caller asks only
 	// for the sessions below it.
 	delete(owners, sessionID)
 	out := make([]string, 0, len(owners))

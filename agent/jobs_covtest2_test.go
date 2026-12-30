@@ -3,8 +3,6 @@ package agent
 import (
 	"errors"
 	"io"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -389,32 +387,6 @@ func TestCovArmPendingTerminalNotifications(t *testing.T) {
 			t.Fatalf("already-pending notification = %+v", got)
 		}
 	})
-}
-
-// TestCovReadClosedJobOutput covers readClosedJobOutput: an invalid limit, a
-// missing file, a total that disagrees with the record, and a whole read.
-func TestCovReadClosedJobOutput(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	path := filepath.Join(dir, "test.log")
-	content := "line1\nline2\nline3\n"
-	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, err := readClosedJobOutput(path, nil, -1, false); !errors.Is(err, jobstore.ErrInvalidLimit) {
-		t.Fatalf("negative limit: %v, want ErrInvalidLimit", err)
-	}
-	if _, _, _, err := readClosedJobOutput(filepath.Join(dir, "missing.log"), nil, 100, false); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("missing file: %v, want ErrNotExist", err)
-	}
-	rec := &jobstore.JobRecord{Status: jobstore.StatusCompleted, OutputBytes: 99}
-	if _, _, _, err := readClosedJobOutput(path, rec, 100, false); err == nil {
-		t.Fatal("a total that disagrees with the record should be refused")
-	}
-	out, total, truncated, err := readClosedJobOutput(path, nil, 100, false)
-	if err != nil || out != content || total != int64(len(content)) || truncated {
-		t.Fatalf("whole read = %q, %d, %v, %v; want the complete content", out, total, truncated, err)
-	}
 }
 
 // TestCovForwardDisabled covers forwardDisabled.

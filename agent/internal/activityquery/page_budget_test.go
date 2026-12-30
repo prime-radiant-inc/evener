@@ -1,4 +1,4 @@
-package agent
+package activityquery
 
 import (
 	"encoding/json"
@@ -26,20 +26,20 @@ func TestSessionActivityPageBudgetEncodesEachCandidateOnce(t *testing.T) {
 	response := struct {
 		Rows []sessionActivityCountedRow `json:"rows"`
 	}{Rows: []sessionActivityCountedRow{}}
-	budget := newSessionActivityPageBudget(response)
+	budget := NewPageBudget(response)
 	for range 200 {
 		row := sessionActivityCountedRow{calls: &calls, text: "candidate"}
 		response.Rows = append(response.Rows, row)
-		if !budget.fits(row, response) {
+		if !budget.Fits(row, response) {
 			t.Fatal("compact page failed to fit")
 		}
 	}
 	if calls != 200 {
 		t.Fatalf("200 candidates caused %d row encodings; want 200", calls)
 	}
-	row := sessionActivityCountedRow{calls: &calls, text: strings.Repeat("x", sessionActivityPageBytes)}
+	row := sessionActivityCountedRow{calls: &calls, text: strings.Repeat("x", PageBytes)}
 	response.Rows = append(response.Rows, row)
-	if budget.fits(row, response) || calls != 201 {
+	if budget.Fits(row, response) || calls != 201 {
 		t.Fatalf("rejected row re-encoded earlier candidates: calls=%d", calls)
 	}
 }
@@ -48,16 +48,16 @@ func TestSessionActivityPageBudgetPreservesMarshalFailureFallback(t *testing.T) 
 	t.Parallel()
 	for _, invalid := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 		response := appwire.SessionWatchesResponse{}
-		budget := newSessionActivityPageBudget(response)
+		budget := NewPageBudget(response)
 		for _, row := range []appwire.SessionWatch{
 			{Watch: appwire.EvenerWatchInfo{ID: "healthy"}},
 			{Watch: appwire.EvenerWatchInfo{ID: "invalid", Cadence: []appwire.EvenerWatchCadence{{Kind: "every", Seconds: invalid}}}},
-			{Watch: appwire.EvenerWatchInfo{ID: "large", Note: strings.Repeat("x", sessionActivityPageBytes)}},
+			{Watch: appwire.EvenerWatchInfo{ID: "large", Note: strings.Repeat("x", PageBytes)}},
 		} {
 			response.Watches = append(response.Watches, row)
 			encoded, _ := json.Marshal(response)
-			want := len(encoded) <= sessionActivityPageBytes-2048
-			if got := budget.fits(row, response); got != want || budget.bytes != len(encoded) {
+			want := len(encoded) <= PageBytes-2048
+			if got := budget.Fits(row, response); got != want || budget.bytes != len(encoded) {
 				t.Fatalf("marshal fallback diverged: fit=%v want=%v bytes=%d encoded=%d", got, want, budget.bytes, len(encoded))
 			}
 		}
@@ -67,11 +67,11 @@ func TestSessionActivityPageBudgetPreservesMarshalFailureFallback(t *testing.T) 
 		Number float64  `json:"number"`
 		Rows   []string `json:"rows"`
 	}{Number: math.NaN(), Rows: []string{}}
-	budget := newSessionActivityPageBudget(response)
-	row := strings.Repeat("x", sessionActivityPageBytes)
+	budget := NewPageBudget(response)
+	row := strings.Repeat("x", PageBytes)
 	response.Rows = append(response.Rows, row)
 	encoded, _ := json.Marshal(response)
-	if !budget.fits(row, response) || budget.bytes != len(encoded) {
+	if !budget.Fits(row, response) || budget.bytes != len(encoded) {
 		t.Fatal("unencodable envelope changed the error-ignored fit result")
 	}
 }
@@ -128,7 +128,7 @@ func TestSessionActivityPageBudgetMatchesTypedEncoding(t *testing.T) {
 func assertSessionActivityPageEncoding[T any](t *testing.T, candidates []T, response func([]T) any) {
 	t.Helper()
 	for _, empty := range [][]T{nil, {}} {
-		budget := newSessionActivityPageBudget(response(empty))
+		budget := NewPageBudget(response(empty))
 		encoded, err := json.Marshal(response(empty))
 		if err != nil || budget.bytes != len(encoded) {
 			t.Fatalf("empty envelope bytes=%d, encoded=%d err=%v", budget.bytes, len(encoded), err)
@@ -141,8 +141,8 @@ func assertSessionActivityPageEncoding[T any](t *testing.T, candidates []T, resp
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := len(encoded) <= sessionActivityPageBytes-2048
-			if got := budget.fits(row, full); got != want {
+			want := len(encoded) <= PageBytes-2048
+			if got := budget.Fits(row, full); got != want {
 				t.Fatalf("fit=%v want=%v at %d bytes", got, want, len(encoded))
 			}
 			if want && budget.bytes != len(encoded) {
@@ -175,19 +175,19 @@ func TestSessionActivityPageBudgetBoundaryAndRejectedRow(t *testing.T) {
 		t.Run(resource.name, func(t *testing.T) {
 			for _, delta := range []int{-1, 0, 1} {
 				t.Run(strconv.Itoa(delta), func(t *testing.T) {
-					budget := newSessionActivityPageBudget(resource.empty)
+					budget := NewPageBudget(resource.empty)
 					_, full := resource.candidate("x")
 					encoded, err := json.Marshal(full)
 					if err != nil {
 						t.Fatal(err)
 					}
-					row, full := resource.candidate(strings.Repeat("x", sessionActivityPageBytes-2048+delta-len(encoded)+1))
+					row, full := resource.candidate(strings.Repeat("x", PageBytes-2048+delta-len(encoded)+1))
 					encoded, err = json.Marshal(full)
-					if err != nil || len(encoded) != sessionActivityPageBytes-2048+delta {
+					if err != nil || len(encoded) != PageBytes-2048+delta {
 						t.Fatalf("boundary fixture bytes=%d err=%v", len(encoded), err)
 					}
 					before := budget.bytes
-					if got := budget.fits(row, full); got != (delta <= 0) {
+					if got := budget.Fits(row, full); got != (delta <= 0) {
 						t.Fatalf("boundary delta=%d fit=%v", delta, got)
 					}
 					if delta > 0 {
@@ -196,7 +196,7 @@ func TestSessionActivityPageBudgetBoundaryAndRejectedRow(t *testing.T) {
 						}
 						row, full = resource.candidate("small replacement")
 						encoded, _ = json.Marshal(full)
-						if !budget.fits(row, full) || budget.bytes != len(encoded) {
+						if !budget.Fits(row, full) || budget.bytes != len(encoded) {
 							t.Fatal("rejected candidate polluted the following probe")
 						}
 					}

@@ -24,7 +24,6 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
-	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
@@ -1256,14 +1255,6 @@ func (e *jobNotFoundError) Unwrap() error { return errJobNotFoundSentinel }
 // isJobNotFoundErr reports whether err is (or wraps) an errJobNotFound value.
 func isJobNotFoundErr(err error) bool { return errors.Is(err, errJobNotFoundSentinel) }
 
-type jobOutputExcerptParts struct {
-	head          string
-	tail          string
-	totalBytes    int64
-	retainedStart int64
-	truncated     bool
-}
-
 func (jm *jobManager) readOutput(jobID string, tailBytes int) (content string, total int64, truncated bool, err error) {
 	return jm.readOutputEdge(jobID, tailBytes, false)
 }
@@ -1287,21 +1278,22 @@ func (jm *jobManager) readOutputEdge(jobID string, maxBytes int, fromHead bool) 
 	if rec == nil {
 		return "", 0, false, errJobNotFound(jobID)
 	}
-	return readClosedJobOutput(jm.outputPathForJob(rec, jobID), rec, maxBytes, fromHead)
+	snapshot, err := jobview.ReadClosedOutput(jm.outputPathForJob(rec, jobID), rec, maxBytes, fromHead)
+	return string(snapshot.Content), snapshot.TotalBytes, snapshot.Truncated, err
 }
 
-func (jm *jobManager) readOutputHeadTail(jobID string, inlineMaxBytes, headBytes, tailBytes int) (jobOutputExcerptParts, error) {
+func (jm *jobManager) readOutputHeadTail(jobID string, inlineMaxBytes, headBytes, tailBytes int) (jobview.OutputExcerpt, error) {
 	run, rec, err := jm.recordForRead(jobID)
 	if err != nil {
-		return jobOutputExcerptParts{}, err
+		return jobview.OutputExcerpt{}, err
 	}
 	if run != nil {
-		return readJobOutputHeadTail(liveJobOutputEdgeReader(run.output), inlineMaxBytes, headBytes, tailBytes)
+		return jobview.ReadLiveExcerpt(run.output, inlineMaxBytes, headBytes, tailBytes)
 	}
 	if rec == nil {
-		return jobOutputExcerptParts{}, errJobNotFound(jobID)
+		return jobview.OutputExcerpt{}, errJobNotFound(jobID)
 	}
-	return readJobOutputHeadTail(closedJobOutputEdgeReader(jm.outputPathForJob(rec, jobID), rec), inlineMaxBytes, headBytes, tailBytes)
+	return jobview.ReadClosedExcerpt(jm.outputPathForJob(rec, jobID), rec, inlineMaxBytes, headBytes, tailBytes)
 }
 
 // readOutputPage resolves the live owner first and reads one coherent raw
@@ -1320,21 +1312,8 @@ func (jm *jobManager) readOutputPage(jobID string, beforeBytes *int64, maxBytes 
 	if rec == nil {
 		return jobstore.OutputWindowSnapshot{}, nil, false, nil
 	}
-	page, err := readJobOutputPageForRecord(jm.outputPathForJob(rec, jobID), rec, beforeBytes, maxBytes)
+	page, err := jobview.ReadOutputPage(jm.outputPathForJob(rec, jobID), rec, beforeBytes, maxBytes)
 	return page, rec, true, err
-}
-
-func readJobOutputPageForRecord(path string, rec *jobstore.JobRecord, beforeBytes *int64, maxBytes int) (jobstore.OutputWindowSnapshot, error) {
-	page, err := readLocalJobOutputPageSnapshot(path, beforeBytes, maxBytes)
-	if err == nil || errors.Is(err, jobstore.ErrOutputPruned) || errors.Is(err, jobstore.ErrInvalidOffset) {
-		if err := checkOutputTotalForRecord(rec, page.TotalBytes); err != nil {
-			return jobstore.OutputWindowSnapshot{}, err
-		}
-		if err := checkOutputFileNotGrownPastRecord(rec, page.FileBytes, page.TotalBytes); err != nil {
-			return jobstore.OutputWindowSnapshot{}, err
-		}
-	}
-	return page, err
 }
 
 // recordForRead resolves jobID's record with the live-first order both
@@ -2190,109 +2169,4 @@ func (jm *jobManager) armPendingTerminalNotifications() error {
 		}
 	}
 	return nil
-}
-
-// checkOutputTotalForRecord rejects a finished job's output file whose
-// lifetime total disagrees with the job record.
-func checkOutputTotalForRecord(rec *jobstore.JobRecord, total int64) error {
-	if rec != nil && rec.Status.IsTerminal() && rec.OutputBytes != total {
-		return fmt.Errorf("jobstore: output metadata total %d does not match job record total %d", total, rec.OutputBytes)
-	}
-	return nil
-}
-
-// checkOutputFileNotGrownPastRecord refuses a terminal job's output file whose
-// physical length exceeds the bytes its metadata vouches for. A finished record
-// is durable before the file grows, so growth is an append made outside the
-// store, not a lost tail: serving it would hand out bytes nothing checksummed.
-func checkOutputFileNotGrownPastRecord(rec *jobstore.JobRecord, fileBytes, total int64) error {
-	if rec != nil && rec.Status.IsTerminal() && fileBytes > total {
-		return fmt.Errorf("jobstore: output file holds %d bytes but its record vouches for %d", fileBytes, total)
-	}
-	return nil
-}
-
-// readClosedJobOutput reads a head or tail window of a closed job's visible
-// output. The window and the metadata describing it come from one opened
-// regular file (readLocalJobOutputSnapshot reopens once on a concurrent
-// change), and output whose lifetime total disagrees with rec is refused.
-func readClosedJobOutput(path string, rec *jobstore.JobRecord, maxBytes int, fromHead bool) (output string, totalBytes int64, truncated bool, err error) {
-	snapshot, err := readLocalJobOutputSnapshot(path, maxBytes, fromHead)
-	snapshot, err = validateClosedJobOutputSnapshot(rec, snapshot, err)
-	if err != nil {
-		return "", 0, false, err
-	}
-	return string(snapshot.Content), snapshot.TotalBytes, snapshot.Truncated, nil
-}
-
-type outputEdgeReader func(maxBytes int, fromHead bool) (string, int64, int64, bool, error)
-
-func liveJobOutputEdgeReader(output *jobstore.OutputStore) outputEdgeReader {
-	return func(maxBytes int, fromHead bool) (string, int64, int64, bool, error) {
-		var b []byte
-		var total int64
-		var truncated bool
-		var err error
-		if fromHead {
-			b, total, truncated, err = output.Head(maxBytes)
-		} else {
-			b, total, truncated, err = output.Tail(maxBytes)
-		}
-		if err != nil {
-			return "", 0, 0, false, err
-		}
-		return string(b), total, output.RetainedStart(), truncated, nil
-	}
-}
-
-func closedJobOutputEdgeReader(path string, rec *jobstore.JobRecord) outputEdgeReader {
-	return func(maxBytes int, fromHead bool) (string, int64, int64, bool, error) {
-		snap, err := readLocalJobOutputSnapshot(path, maxBytes, fromHead)
-		snap, err = validateClosedJobOutputSnapshot(rec, snap, err)
-		if err != nil {
-			return "", 0, 0, false, err
-		}
-		return string(snap.Content), snap.TotalBytes, snap.RetainedStart, snap.Truncated, nil
-	}
-}
-
-func validateClosedJobOutputSnapshot(rec *jobstore.JobRecord, snapshot jobstore.OutputSnapshot, err error) (jobstore.OutputSnapshot, error) {
-	if err != nil {
-		return jobstore.OutputSnapshot{}, err
-	}
-	if totalErr := checkOutputTotalForRecord(rec, snapshot.TotalBytes); totalErr != nil {
-		return jobstore.OutputSnapshot{}, totalErr
-	}
-	if grownErr := checkOutputFileNotGrownPastRecord(rec, snapshot.FileBytes, snapshot.TotalBytes); grownErr != nil {
-		return jobstore.OutputSnapshot{}, grownErr
-	}
-	return snapshot, nil
-}
-
-func readJobOutputHeadTail(readEdge outputEdgeReader, inlineMaxBytes, headBytes, tailBytes int) (jobOutputExcerptParts, error) {
-	content, total, retainedStart, truncated, err := readEdge(inlineMaxBytes, false)
-	if err != nil {
-		return jobOutputExcerptParts{}, err
-	}
-	if total-retainedStart <= int64(inlineMaxBytes) {
-		return jobOutputExcerptParts{head: content, totalBytes: total, retainedStart: retainedStart, truncated: truncated}, nil
-	}
-	head, headTotal, _, _, err := readEdge(headBytes, true)
-	if err != nil {
-		return jobOutputExcerptParts{}, err
-	}
-	var tail string
-	tailTotal, tailRetainedStart := total, retainedStart
-	switch {
-	case tailBytes == 0:
-		tail = ""
-	case tailBytes > 0 && tailBytes <= inlineMaxBytes && len(content) >= tailBytes:
-		tail = string(runetrim.TrimLeadingPartial([]byte(content[len(content)-tailBytes:])))
-	default:
-		tail, tailTotal, tailRetainedStart, _, err = readEdge(tailBytes, false)
-		if err != nil {
-			return jobOutputExcerptParts{}, err
-		}
-	}
-	return jobOutputExcerptParts{head: head, tail: tail, totalBytes: max(headTotal, tailTotal), retainedStart: tailRetainedStart, truncated: true}, nil
 }

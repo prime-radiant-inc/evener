@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/activitybound"
 
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 )
@@ -23,7 +24,7 @@ func LoadSessionActivityWatches(ctx context.Context, stateDir, sessionID string,
 }
 func (read *sessionActivityRead) watchesPage(ctx context.Context, params appwire.SessionActivityListParams) (appwire.SessionWatchesResponse, error) {
 	result := appwire.SessionWatchesResponse{Context: read.context, Scope: read.scope}
-	token, walk, err := read.index.token(params, appwire.SessionActivityResourceWatches, read.context.SessionID)
+	token, walk, err := read.index.Token(params, appwire.SessionActivityResourceWatches, read.context.SessionID, activityMaxTokenBytes)
 	if err != nil {
 		return result, err
 	}
@@ -32,18 +33,15 @@ func (read *sessionActivityRead) watchesPage(ctx context.Context, params appwire
 		return result, err
 	}
 	result.Page.Issues = append([]appwire.SessionActivityIssue(nil), walk.Issues...)
-	pageBudget := newSessionActivityPageBudget(result)
-	if pageBudget.bytes > sessionActivityPageBytes-2048 {
+	pageBudget := activityquery.NewPageBudget(result)
+	if pageBudget.Oversized() {
 		return result, appwire.Unavailable("session activity context and issues exceed response budget")
 	}
 	if !complete {
-		result.Page.NextCursor = read.index.encode(token)
+		result.Page.NextCursor = read.index.Encode(token)
 		return result, nil
 	}
-	if !walk.Ready {
-		_, walk.Highwater, _ = read.nextKey(walk, sessionActivityKey{}, true)
-		walk.Ready = true
-	}
+	read.index.StartRows(walk, true)
 	controller := read.index.controller
 	if controller != nil {
 		controller.mu.Lock()
@@ -56,23 +54,15 @@ func (read *sessionActivityRead) watchesPage(ctx context.Context, params appwire
 		if err := ctx.Err(); err != nil {
 			return result, err
 		}
-		sourceOwner, key, found := read.nextKey(walk, token.After, true)
+		sourceOwner, key, found := read.index.NextKey(walk, token.After, true)
 		if !found {
 			result.Page.Complete = true
 			break
 		}
 		read.budget--
-		source := read.index.jobs[sourceOwner]
-		record := source.Watches[key.ID]
-		if record == nil || (!record.Active && !slices.Contains(source.Ended, key.ID)) || source.CreationOffsets["watch:"+key.ID] > walk.Cutoffs[sourceOwner] || walk.Highwater.before(key) {
-			token.After = key
-			continue
-		}
-		receiver := record.ReceiverSessionID
-		if receiver == "" {
-			receiver = sourceOwner
-		}
-		if !owners[receiver] {
+		source := read.index.Jobs[sourceOwner]
+		record, receiver := walk.Watch(source, sourceOwner, key, owners)
+		if record == nil {
 			token.After = key
 			continue
 		}
@@ -98,7 +88,7 @@ func (read *sessionActivityRead) watchesPage(ctx context.Context, params appwire
 			jm.mu.Unlock()
 		}
 		result.Watches = append(result.Watches, row)
-		if !pageBudget.fits(row, result) {
+		if !pageBudget.Fits(row, result) {
 			result.Watches = result.Watches[:len(result.Watches)-1]
 			if len(result.Watches) == 0 {
 				return result, appwire.Unavailable("session activity row exceeds response budget")
@@ -108,16 +98,16 @@ func (read *sessionActivityRead) watchesPage(ctx context.Context, params appwire
 		token.After = key
 	}
 	if !result.Page.Complete {
-		if _, _, found := read.nextKey(walk, token.After, true); !found {
+		if _, _, found := read.index.NextKey(walk, token.After, true); !found {
 			result.Page.Complete = true
 		} else {
-			result.Page.NextCursor = read.index.encode(token)
+			result.Page.NextCursor = read.index.Encode(token)
 		}
 	}
 	result.Page.Complete = result.Page.Complete && len(result.Page.Issues) == 0
 	return result, nil
 }
-func projectRetainedSessionWatch(owner, receiver string, record *jobstore.WatchRecord, index *sessionActivityJobIndex) appwire.SessionWatch {
+func projectRetainedSessionWatch(owner, receiver string, record *jobstore.WatchRecord, index *activityquery.JobIndex) appwire.SessionWatch {
 	target := record.Target
 	if target == runtimeMessageAliasCaller {
 		target = "self"

@@ -91,7 +91,7 @@ func TestSessionActivityDelegateReadJoinsLiveOverFolded(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		token, walk, err := read.index.token(params, appwire.SessionActivityResourceDelegates, s.ID())
+		token, walk, err := read.index.Token(params, appwire.SessionActivityResourceDelegates, s.ID(), activityMaxTokenBytes)
 		if err != nil {
 			read.index.release()
 			t.Fatal(err)

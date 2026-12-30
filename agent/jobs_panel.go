@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/identifier"
@@ -22,11 +23,6 @@ type JobOutputPage = appwire.JobOutputPage
 // reason JobOutputPage is: the wire shape lives in appwire, and evener/jobs/get
 // returns exactly it.
 type JobActivityJob = appwire.JobActivityJob
-
-const (
-	jobOutputPageDefaultBytes = 4096
-	jobOutputPageMaxBytes     = 65536
-)
 
 // OwnerDeletionFence reports whether the session whose journal and output log a
 // retained read would resolve by identifier is already fenced for deletion.
@@ -55,16 +51,6 @@ func ownerSessionFenced(stateDir, sessionID string, fence OwnerDeletionFence) bo
 	return err == nil
 }
 
-func clampJobPageBytes(maxBytes int64) int {
-	if maxBytes <= 0 {
-		return jobOutputPageDefaultBytes
-	}
-	if maxBytes > jobOutputPageMaxBytes {
-		return jobOutputPageMaxBytes
-	}
-	return int(maxBytes)
-}
-
 // JobOutputPage reads lossless output from the live owner or its durable log.
 // found=false means the job does not exist; unreadable output is an error.
 // The response carries the job's owner-authoritative projection in Job, the
@@ -76,8 +62,8 @@ func (s *Session) JobOutputPage(jobID string, beforeBytes *int64, maxBytes int64
 	if s == nil || s.jobManager == nil {
 		return JobOutputPage{}, false, nil
 	}
-	page, rec, found, err := s.jobManager.readOutputPage(jobID, beforeBytes, clampJobPageBytes(maxBytes))
-	wirePage, found, err := jobOutputPageResult(page, found, err)
+	page, rec, found, err := s.jobManager.readOutputPage(jobID, beforeBytes, jobview.ClampPageBytes(maxBytes))
+	wirePage, found, err := jobview.OutputPageResult(page, found, err)
 	if err == nil && found {
 		// The same projection rule jobs/get applies: a record whose owner claim the
 		// job ID contradicts states another job's launch, so its facts never ride
@@ -92,40 +78,6 @@ func (s *Session) JobOutputPage(jobID string, beforeBytes *int64, maxBytes int64
 		wirePage.Job = &job
 	}
 	return wirePage, found, err
-}
-
-type closedJobStoreError struct {
-	wire error
-}
-
-func (e closedJobStoreError) Error() string   { return e.wire.Error() }
-func (e closedJobStoreError) Unwrap() []error { return []error{e.wire, jobstore.ErrStoreClosed} }
-
-func jobOutputPageResult(page jobstore.OutputWindowSnapshot, found bool, err error) (JobOutputPage, bool, error) {
-	if err != nil {
-		switch {
-		case errors.Is(err, jobstore.ErrOutputPruned):
-			return JobOutputPage{}, found, appwire.JobOutputPruned(page.RetainedStart, page.TotalBytes)
-		case errors.Is(err, jobstore.ErrInvalidOffset):
-			return JobOutputPage{}, found, appwire.InvalidParams("invalid job output beforeBytes")
-		case errors.Is(err, jobstore.ErrStoreClosed):
-			return JobOutputPage{}, found, closedJobStoreError{wire: appwire.Unavailable(err.Error())}
-		default:
-			return JobOutputPage{}, found, appwire.Unavailable(err.Error())
-		}
-	}
-	if !found {
-		return JobOutputPage{}, false, nil
-	}
-	encoding, data := encodeRawOutputBytes(page.Content)
-	return JobOutputPage{
-		OffsetBytes:        page.Start,
-		BytesReturned:      int64(len(page.Content)),
-		TotalBytes:         page.TotalBytes,
-		RetainedStartBytes: page.RetainedStart,
-		Encoding:           encoding,
-		Data:               data,
-	}, true, nil
 }
 
 // ErrJobScopeUnresolved reports a saved-job read that could not establish the
@@ -866,8 +818,8 @@ func LoadSessionJobOutputPage(stateDir, sessionID, jobID string, beforeBytes *in
 	if ownerClaimContradicts(recordForOutputCheck) {
 		recordForOutputCheck = nil
 	}
-	page, err := readJobOutputPageForRecord(outPath, recordForOutputCheck, beforeBytes, clampJobPageBytes(maxBytes))
-	wirePage, found, err := jobOutputPageResult(page, true, err)
+	page, err := jobview.ReadOutputPage(outPath, recordForOutputCheck, beforeBytes, jobview.ClampPageBytes(maxBytes))
+	wirePage, found, err := jobview.OutputPageResult(page, true, err)
 	// The rider is the get read's projection under the same two rules it applies:
 	// launch facts are withheld from a contradictory record, and the validated
 	// identifier — not the record's own claim — names the owner. A status the

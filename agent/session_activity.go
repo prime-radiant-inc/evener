@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -96,7 +97,7 @@ func (s *Session) activityRead(ctx context.Context, params appwire.SessionActivi
 	read := &sessionActivityRead{scope: scope, index: index, root: root, stateDir: s.stateDir, rootID: rootID, budget: activityMaxWorkUnits, bytes: 4 << 20}
 	// ReportPreview advertises the producer capability the push design gates the
 	// no-read delegate merge on (appwire.SessionActivityContext.ReportPreview).
-	read.context = appwire.SessionActivityContext{Ref: params.Ref, SessionID: id, RootRef: encodeRef("", rootID), Epoch: index.epoch, Availability: "live", ReportPreview: true}
+	read.context = appwire.SessionActivityContext{Ref: params.Ref, SessionID: id, RootRef: encodeRef("", rootID), Epoch: index.Epoch, Availability: "live", ReportPreview: true}
 	if controller == nil {
 		if id == rootID {
 			read.context.AncestryKnown = true
@@ -110,8 +111,8 @@ func (s *Session) activityRead(ctx context.Context, params appwire.SessionActivi
 			index.release()
 			return nil, err
 		}
-		read.context.AncestryKnown = activityContextFromDelegates(&read.context, rootID, index.delegates, rootTitle)
-		if !read.context.AncestryKnown && index.delegateComplete {
+		read.context.AncestryKnown = activityContextFromDelegates(&read.context, rootID, index.Delegates, rootTitle)
+		if !read.context.AncestryKnown && index.DelegateComplete {
 			index.release()
 			return nil, appwire.Unavailable("delegate ancestry unavailable")
 		}
@@ -151,23 +152,11 @@ func (s *Session) activityRead(ctx context.Context, params appwire.SessionActivi
 // source failure rather than an oversized response or a stagnant continuation.
 func (read *sessionActivityRead) withBoundedContext() (*sessionActivityRead, error) {
 	encoded, err := json.Marshal(read.context)
-	if err != nil || len(encoded) > sessionActivityPageBytes-2048 {
+	if err != nil || len(encoded) > activityquery.EnvelopeLimit {
 		read.index.release()
 		return nil, appwire.Unavailable("session activity context exceeds response budget")
 	}
 	return read, nil
-}
-
-// Filesystem access can recover without replacing activity authority. Corrupt
-// or unrepresentable stored data remains unavailable until the source changes.
-func sessionActivitySourceReadError(message string, cause error) appwire.WireError {
-	if _, pathError := errors.AsType[*os.PathError](cause); pathError && !errors.Is(cause, os.ErrNotExist) {
-		return sessionActivitySourceUnavailable(message)
-	}
-	return appwire.Unavailable(message)
-}
-func sessionActivitySourceUnavailable(message string) appwire.WireError {
-	return appwire.WireError{Code: appwire.CodeUnavailable, Message: message, Data: appwire.ErrorData{EvenerErrorInfo: appwire.ErrorActionUnavailable, RetryDisposition: appwire.RetryDispositionAutomatic}}
 }
 
 func retainedActivityRead(ctx context.Context, stateDir, sessionID string, params appwire.SessionActivityReadParams) (*sessionActivityRead, error) {
@@ -186,7 +175,7 @@ func retainedActivityRead(ctx context.Context, stateDir, sessionID string, param
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, appwire.ResourceNotFound("session activity source missing")
 		}
-		return nil, sessionActivitySourceReadError("session activity metadata unavailable", err)
+		return nil, activityquery.SourceReadError("session activity metadata unavailable", err)
 	}
 	rootID := activityRootIDFromMeta(id, meta)
 	if schema.ValidateSessionID(rootID) != nil {
@@ -199,18 +188,18 @@ func retainedActivityRead(ctx context.Context, stateDir, sessionID string, param
 	read := &sessionActivityRead{scope: scope, index: index, stateDir: stateDir, rootID: rootID, budget: activityMaxWorkUnits, bytes: 4 << 20}
 	// The retained loader is a producer too, so it authors the same capability
 	// the live read and the delegate frame carry.
-	read.context = appwire.SessionActivityContext{Ref: params.Ref, SessionID: id, RootRef: encodeRef("", rootID), Epoch: index.epoch, Availability: "retained", AncestryKnown: id == rootID, ReportPreview: true}
+	read.context = appwire.SessionActivityContext{Ref: params.Ref, SessionID: id, RootRef: encodeRef("", rootID), Epoch: index.Epoch, Availability: "retained", AncestryKnown: id == rootID, ReportPreview: true}
 	if id != rootID {
 		rootTitle := activityRootTitle(nil, stateDir, rootID)
-		read.context.AncestryKnown = activityContextFromDelegates(&read.context, rootID, index.delegates, rootTitle)
+		read.context.AncestryKnown = activityContextFromDelegates(&read.context, rootID, index.Delegates, rootTitle)
 		if !read.context.AncestryKnown {
 			_, err = read.advanceDelegates(ctx)
 			if err != nil {
 				index.release()
 				return nil, err
 			}
-			read.context.AncestryKnown = activityContextFromDelegates(&read.context, rootID, index.delegates, rootTitle)
-			if !read.context.AncestryKnown && index.delegateComplete {
+			read.context.AncestryKnown = activityContextFromDelegates(&read.context, rootID, index.Delegates, rootTitle)
+			if !read.context.AncestryKnown && index.DelegateComplete {
 				index.release()
 				return nil, appwire.Unavailable("retained delegate ancestry unavailable")
 			}
@@ -220,35 +209,14 @@ func retainedActivityRead(ctx context.Context, stateDir, sessionID string, param
 	return read.withBoundedContext()
 }
 
-func sessionActivityDelegateOwner(state delegatestore.State, row *delegatestore.Aggregate) string {
-	owner, _ := sessionActivityDelegateParent(state, row)
-	return owner
-}
-
-// ParentDelegateID identifies logical ownership; OwnerSessionID can name the
-// physical root that admitted a nested delegate's runtime.
-func sessionActivityDelegateParent(state delegatestore.State, row *delegatestore.Aggregate) (string, *delegatestore.Aggregate) {
-	if row == nil {
-		return "", nil
-	}
-	parentID := row.Descriptor.ParentDelegateID
-	if parentID == "" {
-		return row.Descriptor.OwnerSessionID, nil
-	}
-	if parent := state[parentID]; parent != nil {
-		return parent.Descriptor.ChildSessionID, parent
-	}
-	return "", nil
-}
-
 // sessionSubtreeDelegateIDs lists, in id order, the delegates in sessionID's
 // subtree: for a root its whole tree, for a subagent the delegates its own
 // delegation chain reaches.
 func sessionSubtreeDelegateIDs(state delegatestore.State, sessionID string) []string {
-	owners := sessionSubtreeOwners(state, sessionID)
+	owners := activityquery.SubtreeOwners(state, sessionID)
 	var ids []string
 	for id, row := range state {
-		if row != nil && owners[sessionActivityDelegateOwner(state, row)] {
+		if row != nil && owners[activityquery.DelegateOwner(state, row)] {
 			ids = append(ids, id)
 		}
 	}
@@ -298,7 +266,7 @@ func activityContextFromDelegates(result *appwire.SessionActivityContext, rootID
 			return false
 		}
 		d := aggregate.Descriptor
-		owner := sessionActivityDelegateOwner(state, aggregate)
+		owner := activityquery.DelegateOwner(state, aggregate)
 		if owner == "" {
 			return false
 		}
@@ -339,15 +307,15 @@ func (read *sessionActivityRead) delegatePath() string {
 // A daemon can resume a delegate without touching the hub's retained index.
 // Only a collection read should fold the new records.
 func (read *sessionActivityRead) retainedDelegatesCurrent() bool {
-	if !read.index.delegateComplete {
+	if !read.index.DelegateComplete {
 		return false
 	}
-	return sessionActivitySourceCurrent(read.delegatePath(), &read.index.delegateSource)
+	return sessionActivitySourceCurrent(read.delegatePath(), &read.index.DelegateSource)
 }
 
 // sessionActivitySourceCurrent reports whether a completely folded journal
 // still ends where the fold did.
-func sessionActivitySourceCurrent(path string, source *sessionActivitySource) bool {
+func sessionActivitySourceCurrent(path string, source *activityquery.Source) bool {
 	info, err := os.Stat(path)
 	if source.Info == nil {
 		return errors.Is(err, os.ErrNotExist)
@@ -363,7 +331,7 @@ func (read *sessionActivityRead) expireRetainedJobs(owners map[string]bool) {
 		return
 	}
 	for owner := range owners {
-		source := read.index.jobs[owner]
+		source := read.index.Jobs[owner]
 		if source != nil && source.Complete && !sessionActivitySourceCurrent(filepath.Join(jobsDir(read.stateDir, owner), "jobs.jsonl"), &source.Source) {
 			source.Complete = false
 		}
@@ -379,129 +347,63 @@ func (read *sessionActivityRead) advanceDelegates(ctx context.Context) (bool, er
 	if read.bytes <= 128 {
 		return false, nil
 	}
-	read.bytes -= int64(len(index.delegateSource.Tail))
-	info, err := index.checkSource(path, &index.delegateSource)
+	read.bytes -= int64(len(index.DelegateSource.Tail))
+	info, err := index.CheckSource(path, &index.DelegateSource, nil)
 	if err != nil {
 		return false, err
 	}
 	if info == nil {
-		index.delegateComplete = true
+		index.DelegateComplete = true
 		return true, nil
 	}
-	if index.delegateComplete && index.delegateCursor.Journal.Offset == info.Size() {
+	if index.DelegateComplete && index.DelegateCursor.Journal.Offset == info.Size() {
 		return true, nil
 	}
 	if read.budget == 0 || read.bytes <= 128 {
 		return false, nil
 	}
 	reserved := false
-	if len(index.delegatePending) == 0 {
-		before := index.delegateCursor.Journal.Offset
-		cursor := index.delegateCursor
+	if len(index.DelegatePending) == 0 {
+		before := index.DelegateCursor.Journal.Offset
+		cursor := index.DelegateCursor
 		index.scanCalls++
 		events, complete, scanErr := delegatestore.ReadPage(ctx, path, &cursor, read.bytes-128, read.budget)
 		if scanErr != nil {
 			if ctx.Err() != nil {
 				return false, ctx.Err()
 			}
-			return false, sessionActivitySourceReadError("retained delegate journal unavailable", scanErr)
+			return false, activityquery.SourceReadError("retained delegate journal unavailable", scanErr)
 		}
 		used := cursor.Journal.Offset - before
-		if cursor.Journal.Info != nil && !os.SameFile(index.delegateSource.Info, cursor.Journal.Info) {
-			index.reset()
-			return false, appwire.SessionActivityCursorStale()
-		}
-		if _, sourceErr := index.checkSource(path, &index.delegateSource); sourceErr != nil {
+		if _, sourceErr := index.CheckSource(path, &index.DelegateSource, cursor.Journal.Info); sourceErr != nil {
 			return false, sourceErr
 		}
-		index.rawBytes += uint64(cursor.Journal.ReadBytes)
+		index.RawBytes += uint64(cursor.Journal.ReadBytes)
 		read.bytes -= cursor.Journal.ReadBytes + 128
 		read.budget -= max(len(events), cursor.Journal.ReadLines)
-		index.progress += uint64(used) + uint64(len(events))
-		if err := read.acceptDelegatePage(cursor, events, complete); err != nil {
+		index.Progress += uint64(used) + uint64(len(events))
+		if err := index.AcceptDelegatePage(path, cursor, events, complete); err != nil {
 			return false, err
 		}
 		if !complete && used == 0 && len(events) == 0 {
-			return false, sessionActivitySourceUnavailable("retained delegate journal append incomplete")
+			return false, activityquery.SourceUnavailable("retained delegate journal append incomplete")
 		}
 		reserved = true
 	}
-	for index.delegatePendingPosition < len(index.delegatePending) {
-		i := index.delegatePendingPosition
-		event := index.delegatePending[i]
-		if !reserved {
-			if read.budget == 0 {
-				return false, nil
-			}
-			read.budget--
-		}
-		if err := ctx.Err(); err != nil {
-			return false, err
-		}
-		if event.Seq != index.delegateSequence+1 {
-			return false, appwire.Unavailable("retained delegate sequence invalid")
-		}
-		if err = delegatestore.Apply(index.delegates, event); err != nil {
-			return false, appwire.Unavailable("retained delegate journal invalid")
-		}
-		if event.Created != nil {
-			index.delegateOffsets[event.DelegateID] = index.delegatePendingEnds[i]
-			index.delegateKeys = insertSessionActivityKey(index.delegateKeys, sessionActivityCreationKey(event.TS, event.DelegateID))
-		}
-		index.delegatePendingPosition++
-		index.delegateSequence++
-	}
-
-	index.delegateComplete = index.delegatePendingComplete
-	index.delegatePending = nil
-	index.delegatePendingEnds = nil
-	index.delegatePendingPosition = 0
-	return index.delegateComplete, nil
-}
-func (read *sessionActivityRead) acceptDelegatePage(cursor delegatestore.PageCursor, events []delegatestore.Event, complete bool) error {
-	index := read.index
-	// Capture the candidate fingerprint before accepting its cursor and buffered events.
-	if err := read.captureTail(read.delegatePath(), &index.delegateSource, cursor.Journal.Offset); err != nil {
-		return err
-	}
-	index.delegateCursor = cursor
-	index.delegateComplete = false
-	index.delegatePending = events
-	index.delegatePendingEnds = cursor.EventEnds
-	index.delegatePendingPosition = 0
-	index.delegatePendingComplete = complete
-	return nil
+	return index.FoldDelegates(ctx, &read.budget, reserved)
 }
 
 func (read *sessionActivityRead) state() delegatestore.State {
 	if read.index.controller != nil {
 		return read.index.controller.durable
 	}
-	return read.index.delegates
+	return read.index.Delegates
 }
 func (read *sessionActivityRead) owners() map[string]bool {
 	if read.scope == appwire.SessionActivityScopeSession {
 		return map[string]bool{read.context.SessionID: true}
 	}
-	return sessionSubtreeOwners(read.state(), read.context.SessionID)
-}
-
-// sessionSubtreeOwners is sessionID and every session below it in state's
-// delegate tree.
-func sessionSubtreeOwners(state delegatestore.State, sessionID string) map[string]bool {
-	owners := map[string]bool{sessionID: true}
-	// Membership inspection is in-memory; Created parentage is the authority.
-	changed := true
-	for changed {
-		changed = false
-		for _, row := range state {
-			if row != nil && owners[sessionActivityDelegateOwner(state, row)] && !owners[row.Descriptor.ChildSessionID] {
-				owners[row.Descriptor.ChildSessionID] = true
-				changed = true
-			}
-		}
-	}
-	return owners
+	return activityquery.SubtreeOwners(read.state(), read.context.SessionID)
 }
 
 // ActivitySummary returns scoped counts from cheap live authority or warm indexes.
@@ -528,11 +430,8 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	// Issue admission reserves the optional array envelope. The shared page
-	// allowance leaves 2048 bytes for late count, pending-flag and epoch growth.
-	pageBudget := newSessionActivityPageBudget(result)
-	pageBudget.bytes += len(`,"issues":[]`)
-	if pageBudget.bytes > sessionActivityPageBytes-2048 {
+	pageBudget := activityquery.NewSummaryBudget(result)
+	if pageBudget.Oversized() {
 		return result, appwire.Unavailable("session activity summary context exceeds response budget")
 	}
 	controller := read.index.controller
@@ -553,7 +452,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 	owners := read.owners()
 	if controller != nil || read.retainedDelegatesCurrent() {
 		result.Delegates.Known = true
-		keys := read.index.delegateKeys
+		keys := read.index.DelegateKeys
 		if controller != nil {
 			keys = controller.activityKeys
 		}
@@ -561,7 +460,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 		prefix := 0
 		for _, key := range slices.Backward(keys) {
 			row := state[key.ID]
-			if row != nil && owners[sessionActivityDelegateOwner(state, row)] {
+			if row != nil && owners[activityquery.DelegateOwner(state, row)] {
 				result.Delegates.Total++
 				if !delegateRunTerminal(row.LatestOutcome, row.CurrentRunOpen) {
 					result.Delegates.Active++
@@ -578,17 +477,10 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 	if controller != nil {
 		controller.mu.Unlock()
 	}
-	// Receiver watches can be held by any physical descendant source.
-	sourceOwners := map[string]bool{read.rootID: true}
 	if controller != nil {
 		controller.mu.Lock()
 	}
-	for _, row := range read.state() {
-		if row != nil {
-			sourceOwners[row.Descriptor.ChildSessionID] = true
-		}
-	}
-	newSources := read.newSources()
+	sourceOwners, newSources := read.index.SummarySources(read.rootID, read.state(), read.admissionOf)
 	if controller != nil {
 		controller.mu.Unlock()
 	}
@@ -606,26 +498,26 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 		unavailable[issue.Ref] = true
 	}
 	for owner := range sourceOwners {
-		source := read.index.jobs[owner]
+		source := read.index.Jobs[owner]
 		if source != nil && source.Established && (!source.Complete || source.Version != version) && !unavailable[encodeRef("", owner)] {
 			result.RefreshPending = true
 		}
 	}
-	result.Context.Epoch = read.index.epoch
-	if controller == nil && !read.index.delegateComplete {
+	result.Context.Epoch = read.index.Epoch
+	if controller == nil && !read.index.DelegateComplete {
 		result.Delegates = appwire.SessionActivityCounts{}
 		result.ActiveDelegatePrefix = nil
 	}
 	// A source that is neither established nor new has no authority to count from.
 	result.Jobs.Known = true
 	for owner := range owners {
-		index := read.index.jobs[owner]
+		index := read.index.Jobs[owner]
 		if index == nil || !index.Complete || index.Version != version {
 			result.Jobs = appwire.SessionActivityCounts{}
 			break
 		}
 		for _, job := range index.Jobs {
-			if !activityJobEligible(job) || !read.showsJob(owner, job, func(id string) bool { return owners[id] }) {
+			if !activityquery.JobEligible(job) || !read.index.ShowsJob(read.scope, owner, job, func(id string) bool { return owners[id] }) {
 				continue
 			}
 			terminal, outcome := activityOutcome(job.Status)
@@ -643,7 +535,7 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 	// counts require the same shared-root watch index used by the collection.
 	result.Watches = appwire.SessionActivityCounts{Known: true}
 	for owner := range sourceOwners {
-		source := read.index.jobs[owner]
+		source := read.index.Jobs[owner]
 		if source == nil || !source.Complete || source.Version != version {
 			result.Watches = appwire.SessionActivityCounts{}
 			break

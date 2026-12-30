@@ -39,7 +39,7 @@ func TestReadJobOutputRefusesUnreadableOrUnvouchedOutput(t *testing.T) {
 		},
 		"head_and_tail": func(jm *jobManager, id string) (string, error) {
 			parts, err := jm.readOutputHeadTail(id, 10, 5, 5)
-			return parts.head, err
+			return parts.Head, err
 		},
 	}
 	for name, read := range readers {

@@ -8,9 +8,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/filecheck"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars/userdirs"
@@ -61,111 +61,11 @@ var openLocalJobProjectDirectory = func(path string) (localJobProjectDirectory, 
 	return os.Open(path)
 }
 
-var lstatJobOutputFile = os.Lstat
-
-// jobOutputOpenRoot returns the descriptor-walk root for a job output path in
-// the evener projects layout, or "" when the path is not laid out that way.
-//
-// The root is the projects directory containing the path's bucket, not the
-// state home: the locate step already validated the state home's evener/ and
-// evener/projects/ prefixes and the bucket itself (transcriptsearch.ValidateLayoutPrefix), so
-// rooting the walk above projects/ only re-walks ancestors the read does not
-// need. Stopping at projects/ keeps the bucket a walked component, so the
-// descriptor walk still refuses a bucket — or a sessions/, session, or jobs
-// directory — swapped for a symlink after the locate, and the root open itself
-// refuses a symlinked projects/ (O_NOFOLLOW), while an ancestor above the
-// anchored root stays followable by design.
-//
-// Accepted residual: ancestors above the anchored root — the state home and
-// evener/ — are followed, not no-followed. That is the lane's standing
-// boundary, not new exposure: before this change the root was evener/ and the
-// root open had no O_NOFOLLOW, so a symlinked evener/ was followed too; the
-// transcript and api-log reads anchor lower still (at the bucket), leaving both
-// evener/ and projects/ as followed ancestors. The state root is deliberately
-// trusted so hosts with a symlinked $HOME/XDG_STATE_HOME still read, and
-// transcriptsearch.ValidateLayoutPrefix Lstats evener/, projects/, and the bucket at locate time
-// and refuses symlinks there. The residual is a swap of an ancestor above the
-// anchored root inside the locate-to-open window, which #2594-round-3 accepted
-// for this path.
-func jobOutputOpenRoot(path string) string {
-	candidate := filepath.Dir(filepath.Clean(path))
-	for {
-		if stateHome := userdirs.StateHomeForBucketDir(candidate); stateHome != "" {
-			return filepath.Join(stateHome, "evener", "projects")
-		}
-		parent := filepath.Dir(candidate)
-		if parent == candidate {
-			return ""
-		}
-		candidate = parent
-	}
-}
-
-var openJobOutputFile = func(path string) (*os.File, error) {
-	before, err := lstatJobOutputFile(path)
-	if err != nil {
-		return nil, fmt.Errorf("stat job output before open: %w", err)
-	}
-	if !before.Mode().IsRegular() {
-		return nil, fmt.Errorf("job output %q is not a regular file", path)
-	}
-	var f *os.File
-	if root := jobOutputOpenRoot(path); root != "" {
-		f, err = execenv.OpenRegularBeneathRoot(path, root)
-	} else {
-		f, err = execenv.OpenRegularNoFollow(path)
-	}
-	if err != nil {
-		return nil, err
-	}
-	after, err := f.Stat()
-	if err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("stat opened job output: %w", err)
-	}
-	if !os.SameFile(before, after) {
-		_ = f.Close()
-		return nil, fmt.Errorf("job output %q changed between validation and open", path)
-	}
-	return f, nil
-}
-
 var readLocalJobOutputSnapshot = func(path string, maxBytes int, fromHead bool) (jobstore.OutputSnapshot, error) {
-	return readOpenedJobOutput(path, func(f *os.File) (jobstore.OutputSnapshot, error) {
-		return jobstore.ReadOutputSnapshotFromFile(path, f, maxBytes, fromHead)
-	})
+	return jobview.ReadClosedOutput(path, nil, maxBytes, fromHead)
 }
 
-var readLocalJobOutputWindowSnapshot = func(path string, offset int64, maxBytes int) (jobstore.OutputWindowSnapshot, error) {
-	return readOpenedJobOutput(path, func(f *os.File) (jobstore.OutputWindowSnapshot, error) {
-		return jobstore.ReadOutputWindowSnapshotFromFile(path, f, offset, maxBytes)
-	})
-}
-
-var readLocalJobOutputPageSnapshot = func(path string, beforeBytes *int64, maxBytes int) (jobstore.OutputWindowSnapshot, error) {
-	return readOpenedJobOutput(path, func(f *os.File) (jobstore.OutputWindowSnapshot, error) {
-		return jobstore.ReadOutputPageSnapshotFromFile(path, f, beforeBytes, maxBytes)
-	})
-}
-
-// readOpenedJobOutput runs read on the job output opened through
-// openJobOutputFile, reopening once when the output changed during the read.
-func readOpenedJobOutput[T any](path string, read func(*os.File) (T, error)) (T, error) {
-	for attempt := range 2 {
-		f, err := openJobOutputFile(path)
-		if err != nil {
-			var zero T
-			return zero, err
-		}
-		result, readErr := read(f)
-		_ = f.Close()
-		if errors.Is(readErr, jobstore.ErrOutputChangedDuringRead) && attempt == 0 {
-			continue
-		}
-		return result, readErr
-	}
-	panic("unreachable")
-}
+var readLocalJobOutputWindowSnapshot = jobview.ReadOutputWindow
 
 func locateLocalJob(currentStateDir, jobID string) (localJobLocation, error) {
 	ownerSessionID, err := identifier.JobOwnerSessionID(jobID)

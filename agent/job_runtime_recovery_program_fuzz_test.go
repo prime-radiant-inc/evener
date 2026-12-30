@@ -788,8 +788,8 @@ func jrrpAssertPrunedOutputLifecycle(t *testing.T, p jrrpProgram) {
 		t.Fatalf("pruned terminal head = %q, %d, %v, %v", head, headTotal, headTruncated, err)
 	}
 	parts, err := jm.readOutputHeadTail(rec.JobID, shellInlineOutputBytes, shellInlineOutputBytes, shellInlineOutputBytes)
-	if err != nil || parts.retainedStart <= 0 {
-		t.Fatalf("pruned output dropped bytes = %d, %v", parts.retainedStart, err)
+	if err != nil || parts.RetainedStart <= 0 {
+		t.Fatalf("pruned output dropped bytes = %d, %v", parts.RetainedStart, err)
 	}
 }
 

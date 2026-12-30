@@ -71,8 +71,10 @@ Command-specific private code lives under `cmd/<command>/internal/`.
 `evener-dev` is checkout development tooling and is not installed with the product.
 
 [Session activity](../product/session-activity.md) follows the same process
-boundaries: the agent projects existing delegate/job/watch authorities, daemon
-and hub handlers route the typed reads, and the shared TypeScript store owns
+boundaries: the agent projects existing delegate/job/watch authorities.
+[`activityquery`](../../agent/internal/activityquery) reads retained journals,
+tracks page membership and validates cursors. Daemon and hub handlers route
+the typed reads, and the shared TypeScript store owns
 observed demand and recovery. Navigation carries compact session summaries.
 Rendering adapters do not own network requests or lifecycle state.
 
@@ -144,8 +146,8 @@ lower layer imports a higher one.
   `memorypages` (memory page parsing, generated index rendering, legacy index migration).
 - **Engine internals** (`agent/internal/…`, off the public surface) — `contextmgr`
   (context-pressure management: compaction + the pluggable strategies + recall),
-  [`workspace`](../../agent/internal/workspace) (directory tree and build hints
-  for the environment snapshot, readable without a live session),
+  [`workspace`](../../agent/internal/workspace) (environment and Git snapshots,
+  including resource limits, directory tree and build hints, without a live session),
   [`filetool`](../../agent/internal/filetool) (file handlers that report reads and
   changes to the session’s file history),
   [`tasktool`](../../agent/internal/tasktool) (task arguments and results, with

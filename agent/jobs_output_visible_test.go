@@ -9,37 +9,6 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
-// A closed output file can still hold bytes older than the retention cap;
-// the closed-file reader starts at the first visible lifetime offset and
-// never returns anything before it.
-func TestClosedOutputFileReadersStartAtTheVisibleStart(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "job.log")
-	// Two caps of output stay in the file before compaction; readers see only
-	// the last cap.
-	out, err := jobstore.OpenOutput(path, int64(len("new-1\nnew-2\n")))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, chunk := range []string{"old-a\nold-b\n", "new-1\nnew-2\n"} {
-		if _, err := out.Append([]byte(chunk)); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := out.Close(); err != nil {
-		t.Fatal(err)
-	}
-	total := int64(len("old-a\nold-b\nnew-1\nnew-2\n"))
-
-	tail, gotTotal, truncated, err := readClosedJobOutput(path, nil, 1024, false)
-	if err != nil || tail != "new-1\nnew-2\n" || gotTotal != total || !truncated {
-		t.Fatalf("tail = %q, %d, %v, %v; want the visible bytes, truncated", tail, gotTotal, truncated, err)
-	}
-	head, _, truncated, err := readClosedJobOutput(path, nil, 6, true)
-	if err != nil || head != "new-1\n" || !truncated {
-		t.Fatalf("head = %q, %v, %v; want the first visible line, truncated", head, truncated, err)
-	}
-}
-
 // Closed job output is read through one opened regular file, never through a
 // symlink planted at the output path.
 func TestReadOutputRefusesASymlinkedOutputFile(t *testing.T) {
