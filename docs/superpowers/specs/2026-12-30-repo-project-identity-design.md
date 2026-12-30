@@ -1,0 +1,252 @@
+# Projects across hosts: one identity per git repository
+
+**Status: approach and reply route approved by Jesse. Details are my proposal; the ones most worth a look are in [Choices to review](#choices-to-review).**
+
+Resolves the open question in [Peer sessions](2026-12-24-peer-session-messaging-design.md#connected-hosts) about replies from connected hosts.
+
+## Intent
+
+Jesse runs one repository on several machines, through one or more hubs. Today Evener knows a project as a directory on one host, so the same repository is a different project everywhere it is cloned, and nothing that acts on "the project" can mean the repository. The navigation rail already merges such projects for display, and nothing else can use that merge.
+
+Give a repository one identity wherever git names it, so that every project-wide operation reaches the same set of sessions: showing a project, and messaging a project's sessions.
+
+## Decisions
+
+Jesse decided:
+
+- **Directory identity stays.** Project memory, history, state, favorites and archive keep their current per-directory keys. The repository identity is added beside them for grouping and addressing across hosts (approach A below).
+- **Replies cross hubs.** A hub sends session messages back over the bridge another hub already opened to it, so a session on a connected host can answer (reverse requests below).
+
+Everything else here is my proposal.
+
+## Scope
+
+**Goals**
+
+- A session can ask "who else is working in my repository?" and get every running session of that repository its hub can reach, on any host.
+- A session can send one message to those sessions and get one receipt that says what happened to each.
+- A session on a connected host can reply to a message that came from the controller hub, and can message a controller session directly.
+- The rail's project row and the project-wide operations agree on which projects belong to one repository.
+
+**Not included**
+
+- Renaming or migrating any per-directory project identity or storage key.
+- Sharing project memory or history between hosts.
+- A web or phone control that messages a project. The agent tool comes first; a client can reuse the hub operation later.
+- Merging two different repositories that hold the same code, such as a fork and its upstream, or a repository and a mirror.
+- Coalescing repositories whose only remote is a local path or a loopback address, which `identifier.NormalizeRepository` already rejects because they mean a different place on every machine.
+
+**Must not happen**
+
+- A project message counts as Jesse speaking, answers a question, approves a request or releases a Stop.
+- A message is dropped or shortened without the sender being told.
+- A project message wakes a session that is not running. Only a message addressed to one session resumes an exited session, as today.
+- The per-directory identity of any session, project or stored decision changes.
+
+## Approaches considered
+
+| Approach | Result |
+|---|---|
+| **A. A hub-side resolver, with directory identity kept** | Chosen. One function maps a repository to its projects on every source. Coalescing, peer rows and project messaging call it. No storage changes. |
+| B. The repository becomes the project ID everywhere | Rejected. It rewrites storage keys across hub, web and phone, and has no identity to offer a repository without a remote. |
+| C. Repositories mapped to projects by hand in `hub.toml` | Rejected as the base: it ignores what git already records and is configuration to maintain. It stays available as a later escape hatch for mirrors and forks. |
+
+## How it works
+
+```mermaid
+sequenceDiagram
+    participant S as Session on hub A's host
+    participant A as Hub A (controller)
+    participant B as Hub B (connected host)
+    participant R as Session on B's host
+    S->>A: delegate_send to="project"
+    A->>A: resolve A's repository to members on every source
+    A->>A: deliver to A's own running sessions
+    A->>B: session message, actor peer, over A's bridge
+    B->>R: deliver, with A's hub-qualified sender
+    A-->>S: one receipt: each receiver and its delivery
+    R->>B: delegate_send to="a-hub-id:session"
+    B->>A: reverse request on A's bridge
+    A->>S: deliver, with B's hub-qualified sender
+```
+
+## Part 1: Repository identity and the resolver
+
+**What makes two projects one repository.** Both recorded the same value from `identifier.NormalizeRepository` on their origin remote. That function already removes credentials, default ports and a trailing `.git`, folds case for hosted forges, keeps SSH users apart on generic servers, and rejects local paths and loopback hosts. It is the only normalization; no second one is added.
+
+**Where the origin comes from.** Today one place: each session records `EnvInfo.GitOriginURL` at launch (`agent/session_init.go`) and again when its working directory changes (`agent/session_env_swap.go`), and the tree builder normalizes it into the project's `Repository` (`hubcore/tree.go`). A directory project whose sessions disagree drops its repository; that rule stays.
+
+**Filling gaps on the controller's own host.** A running local session with no recorded origin (launched before the field existed, or whose git probe failed) gets one from git: once per working directory per hub process the hub runs the same `git remote get-url origin` a session runs and normalizes the raw result with `NormalizeRepository`, the way a recorded origin is treated. It never uses the sanitized origin `hubGitHead` puts on the wire for browsers (`app_git_head.go`, `sanitizeGitRemote`): that form is built for links and is empty or reshaped for some remotes, so mixing the two would make a filled session disagree with a recorded one and drop the project's repository. The result feeds the same tree accumulator the recorded origins feed. Remote sessions are not probed: the controller cannot run git on another machine, and whether `evener/git/head` can be forwarded to a remote hub is left for the builder to confirm; a remote session without a recorded origin stays out of the repository.
+
+**The resolver.** One function in the hub:
+
+- Input: a repository value from `NormalizeRepository`, or a session ref (the hub then finds that session's repository, and when there is none, its directory project).
+- Output: the members, each a (source, project key) pair, ordered local first then by source and key. A member is any project in the hub's navigation inputs with that repository. Two clones on one host are two members of the same repository.
+- Empty repository: the member is the session's own directory project on its own source, so a project message in a repository without a remote reaches the sessions beside it.
+
+The addressable key for a repository is `identifier.RepositoryProjectIDForScope(repository, "")`, which exists and is stable across catalogs. Rail rows keep their catalog-scoped keys; nothing about row keys changes.
+
+**Coalescing uses it.** `navigationCoalesceRepositoryProjectsContext` (`cmd/evener-hub/navigation_projection.go`) takes its groups from the resolver instead of grouping by repository itself, so display and addressing cannot drift. Its display rule is unchanged: a row merges only when its members span more than one source, and a repository with more than `maxNavigationProjectMembers` members stays as separate rows. So two clones on one host stay two rows and are one addressable project. That difference is intended.
+
+**Showing a project.** The merged row and its project page already hold the sessions of every member, because the merge combines the tiers before the row is keyed. The only change is that the row's `repository` (the normalized value) joins `NavigationProjectSummary` (`hubapi/navigation.go`), so a client can label a merged row by its repository instead of by one member's directory name. No client is required to change.
+
+## Part 2: Seeing it
+
+`SessionPeer` (`appwire/session_peers.go`) gains `repository`, the normalized origin, omitted when there is none. Peer search matches it like the other fields. A session can then tell that a peer in `~/src/evener` and one in `~/work/evener-qICYX` share its repository, which the basename in `project` cannot say.
+
+`peers` keeps listing only what the caller's hub can reach. A session on a connected host sees its own hub's sessions and the hosts that hub dials; it does not see the controller's sessions, because its hub has no roster for the controller. A reply address still works (Part 4).
+
+## Part 3: Messaging a project's sessions
+
+**The call.**
+
+```json
+{"to": "project", "content": "Heads up: I'm rewriting session_queue.go on branch queue-split. Are you touching it?"}
+```
+
+`to: "project"` means "the other running sessions in my repository", with the fallback to the directory project when the caller has no repository. `delegate_send` resolves `project` before it tries a delegate ID or a session ref; a delegate is never named that way. `max_wait_ms` is refused as it is for any peer.
+
+**Wire.** `SessionMessageRequest` gains `toProject` (bool). With it set, `ref` must be empty. The agent side sends the same request shape it sends today (`agent/session_tools_peer_send.go`), with `toProject` instead of `ref`.
+
+**Who receives.** For each member from the resolver, the top-level sessions that the owning hub reports as running, minus the caller. Not running, crashed, archived and child sessions are not receivers. A session that is waiting on a question, or stopped by its user, is a receiver and follows the existing delivery table.
+
+**A project delivery never resumes a session.** The single-message path resumes an exited receiver (`withSessionResume`, `cmd/evener-hub/app_session_resume.go`), and a project delivery does not: it delivers without that wrapper, locally and on a connected host, so the delivering hub applies the rule and not only the hub that listed the receivers. A receiver whose daemon exited between listing and delivery is reported as not delivered with that reason, and nothing is started. The enumeration can be stale; the delivery rule is what holds.
+
+**Receipt.** One `SessionMessageResponse` gains a project receipt:
+
+```json
+{"project": {
+  "delivered": [{"ref": "local:035K...", "delivery": "next_step"}, {"ref": "sfo:035N...", "delivery": "woken"}],
+  "notDelivered": [{"ref": "sfo:035Q...", "reason": "that session is archived"}],
+  "unknown": [{"ref": "sfo:035R..."}]
+}}
+```
+
+`delivery` uses the four values a single message uses. `notDelivered` means the receiver did not accept the message and names why. `unknown` means the delivery was sent and its outcome was lost, as a lost single send is reported: the message may have arrived, and only a retry with the same request settles it. The single-session receipt stays as it is when `toProject` is not set.
+
+**Limits.** No new limit. A project send counts once against the caller's existing 20 messages per 10 minutes, as one message does, however many receivers it has. There is no cap on receivers. Every refusal reports itself; nothing is silently dropped or shortened.
+
+| Rule | Behaviour |
+|---|---|
+| Lineage | Each delivery carries the caller's lineage with one `message` entry, exactly as a single message does. The lineage and size limits apply per delivery. |
+| Hub switch | `peer_messaging` off on the sending hub refuses the send. A receiving hub with it off reports that receiver as not delivered with that reason. |
+
+**Once only, across retries.** The agent creates one client mutation ID per call, as today, and retries the same request when the hub's answer is lost. The hub records, under that ID and for as long as it keeps the caller's rate window, the receivers it resolved and each one's outcome. A retry does not list receivers again: it answers from that record, delivering again only to receivers whose first outcome was unknown, and never to a receiver that accepted. So a receiver that exits between the two attempts is still reported as delivered, a session that starts in between is not added, and a send that delivered cannot be refused on retry because the receiver list changed. A hub restart loses the record with the rate window; a retry after that lists receivers again, and the per-receiver delivery IDs derived from the caller's ID keep an accepting receiver from seeing the message twice. The existing per-receiver pinning and release rules apply per delivery.
+
+**What the receiver sees.** The same `<session-notification>` as today, with the sender's authenticated ref, name and project. Nothing says "project" to the receiver: it is one message from one session, and its authority label stays `peer`. A receiver replies with `from`, as today.
+
+**What Jesse sees of a cross-hub sender.** The "From session" row links the sender's ref. A ref qualified with another hub's ID names no session on the receiving hub, so the row shows that sender as text and links a sender only when its ref resolves on the receiving hub. The text names the hub: a controller names a host by the host name it configured, and a host names the controller by the name the controller sends with its hub ID when it identifies itself (Part 4). The web and phone row changes are listed with the forward PR.
+
+**Refusals that name the whole send.** No repository and no directory project, no receivers, rate exhausted, switch off. Each is `notAccepted`, so the agent reports a definite refusal.
+
+## Part 4: Across hubs
+
+Two hubs talk over a bridge: the controller dials a configured host and identifies itself with its durable hub ID (`appserver.IdentifySessionToolsPeer`). The remote hub records that ID on the connection (`Connection.peerHubID`, `internal/appserver/session_tools_connection.go`). Each hub's durable ID comes from `hubcore/hub_identity.go`.
+
+### Learning hub IDs
+
+The remote hub already answers the identify with its own hub ID (`SessionToolsPeerResponse.HubID`, `cmd/evener-hub/session_tools.go`); the dialer discards it (`sshconn/ensure.go`). The dialer now stores that ID on the `RemoteHubSource` for that host. The identify also carries the dialing hub's display name, which the remote hub stores beside the dialer's hub ID for the sender row, so a hub has a name for every hub it talks to.
+
+### Forward: controller to connected host
+
+The controller forwards a session message to a receiver on a connected host through the hub-to-hub input method the bridge already carries, `evener/hub/session-tools/input`, with the session message as its inner method. The forward serves two callers: a direct message to `<host>:<session>`, and each delivery of a project fan-out to a remote receiver. A direct message to a host ref lifts today's refusal of any non-local source (`cmd/evener-hub/session_messages.go`, `admitSessionMessage`) and keeps the single-message admission, receipt and refusal shapes, so a refusal from the host hub returns as the same wire error a local refusal would. The remote hub's bridge handler (`registerRemoteInput`, `cmd/evener-hub/session_tools.go`) admits the new inner method with these differences from the Manager input it carries today:
+
+- The actor is `peer`, not `manager`. Nothing else about Manager admission changes.
+- The caller ref must be local to the dialing hub; the remote qualifies it with the dialer's hub ID, as it does for a Manager, so the receiver sees `from="<controller hub ID>:<session>"`.
+- The remote hub has no roster for the caller, so the sending hub supplies the caller's name and project from its own roster, and the remote hub trusts them because the bridge is authenticated and identified. A local send still refuses a request that names its sender.
+- The remote hub delivers through its own local path: admission, journal write, acknowledgement. A direct message resumes an exited receiver, as a local single message does; a project delivery does not (Part 3), and the bridge message says which it is. Its `peer_messaging` switch and the receiver's archive and crash rules apply there.
+- The target ref is translated by the controller's source, as every forwarded operation is.
+
+### Reverse: connected host to controller
+
+The controller's bridge connection is a client connection to the remote hub, and the attach relay between the two hubs passes frames in both directions, so a request from the remote hub reaches the controller's client without a change to the relay. Today the only requests on it travel controller to remote. This design adds one request in the other direction.
+
+- **Method.** One new reverse method, `evener/hub/session/message`, carrying the same fields as the forward message plus the sender ref as the remote hub knows it. It carries session messages and nothing else: no turn starts, no steering, no approvals.
+- **Server side (remote hub).** The remote hub finds the controller's connection by the controller's hub ID. The connection records that ID today; a registry from hub ID to live identified connection is added, and a reconnect replaces the entry. The server already sends requests toward a client it serves: a bound daemon connection carries `sessionToolsConnection.request` (`internal/appserver/session_tools_connection.go`), which allocates negative request IDs, keeps a pending map and routes the response in `receiveSessionFrame`. That machinery is tied to a daemon's runtime binding, and an inbound response on any other connection is answered with an error and reaches no pending call (`Connection.HandleMessage`). The reverse request reuses that machinery for an identified peer connection: pending map, response routing and cancellation on close are generalized from a bound daemon connection to an identified peer connection, with the same budgets a daemon reply gets. This changes the RPC server every daemon and hub share, which is why it is its own PR.
+- **Client side (controller).** The controller's `appwire.Client` for that host installs a handler for the reverse method. Every inbound request currently routes to the daemon binding handler (`receiveSessionRequest` in `appwire/client_session_tools.go`, dispatched from `appwire/client.go`), which refuses without a runtime binding, so a hub-level handler is added beside it. The controller accepts the method only on a connection that completed identify, and only from the host whose stored hub ID matches the remote hub in the sender's qualified ref.
+- **Delivery on the controller.** The controller qualifies the sender with the remote hub's ID and delivers to its own local session through the same local path, with actor `peer` and the sending hub's supplied name and project. The response is the ordinary single-message receipt.
+- **Neither bridge path carries a project fan-out.** Each hub fans out only for its own sessions: a hub resolves its caller's members and sends one single-target message per remote receiver, whether it is the controller or a host hub dialing another host. The bridge's inner method refuses `toProject`, so a peer hub can never make another hub's sessions the receivers of a fan-out.
+- **Routing a reply.** A receiver replies to the `from` it was shown, `<hub ID>:<session>`. A hub resolves that source part in one of two ways: a hub ID it stored for a host it dials resolves to that host's source and travels forward; otherwise it resolves through the registry of hubs dialed into it and travels as a reverse request. A source part that names neither is refused as unreachable.
+
+### Reverse volume
+
+There is no per-hub limit. A peer hub's sessions are counted the way local sessions are: each sender against its own rate window. A hostile or faulty peer hub that presents unlimited distinct senders has no numeric stop at the receiving hub; what bounds what a peer message can do is the receiver's authority label, sandbox and approvals, and `peer_messaging` off on the receiving hub stops the channel entirely.
+
+### Seeing across hosts
+
+`peers` answers from the caller's hub today: the local roster alone (`cmd/evener-hub/session_peers.go`). Goal 1 needs rows from the caller's connected hosts as well. `peers` therefore gains rows from every remote source the hub can reach, read from that source's live thread list and carrying the fields a local row carries, and the response reports each source that could not be reached. The fan-out's receiver enumeration for a remote member uses the same live thread-list read.
+
+### What each side can reach
+
+A controller session can reach every host its hub dials. A host session can reach its own hub's sessions and the hosts that hub dials, and can reply to, or directly message, a controller session by its hub-qualified ref. `peers` on the host does not list the controller's sessions; a controller session that wants a reply has already named itself.
+
+### Mixed versions
+
+No compatibility layer, matching the peer messaging design. An older remote hub answers the forward with method-not-found for the inner method. That refusal names the host's hub as running an older Evener that must be upgraded, because restarting the receiver's session changes nothing; the daemon's own method-not-found keeps today's message that the session must restart. An older controller never sends reverse requests. A newer host hub that sends a reverse request to an older controller receives its "unknown runtime binding" refusal and reports the controller's hub as needing an update; the host's session is told its reply did not arrive.
+
+## Security
+
+- **Origin is a claim.** Any repository can set its `origin` to another repository's URL and join that repository's members on a hub, receiving project messages meant for it. Every host and hub in a bridge relationship belongs to the person who configured it, so this grants nothing they could not already read on their own machines. A repository that wants privacy from a hub's other sessions cannot have it through git identity; the limit is written here rather than hidden.
+- **Reverse requests add one direction of access.** A hub that has been dialed can now send session messages into the dialing hub's sessions. What a peer message can do is bounded: it is text, it carries the `peer` authority label, it cannot approve, answer or release a Stop, and the receiver's sandbox and approvals govern what it does next. The cost is tokens and attention, bounded by the receiver's own rate limit when it replies and by the lineage limit on each exchange. There is no numeric cap at the receiving hub for a peer hub that presents many senders; turning `peer_messaging` off there is the stop.
+- **The dialer is authenticated and identified.** Reverse requests ride only a connection that completed the bridge handshake and identify, and the controller accepts them only for the host it dialed. A token alone authenticates access and never identifies a hub, which is why the controller stores the hub ID from the identify answer rather than from any request field.
+- **A peer hub cannot fan out on another hub.** The bridge carries single-target messages only. A hub's sessions become the receivers of a project message only when a session on that hub, or on a hub that has its sessions in its navigation catalog, sends one.
+- **Local direct sends are unchanged.** A direct message to one session, local or remote, follows every rule a local peer message follows. A project delivery differs in one way: it never resumes a session.
+
+## Failures
+
+| Failure | Result |
+|---|---|
+| A host is offline when the fan-out runs | Its sessions are listed as not delivered with that reason; other hosts' sessions are delivered |
+| A receiver exits between listing and delivery | Not delivered, with that reason; nothing is resumed |
+| The bridge drops after a forward was sent | That receiver is reported as unknown, never retried blindly; a retry with the same request settles it |
+| The hub's answer is lost and the agent retries | The hub answers from its record of the first attempt and redelivers only to receivers with an unknown outcome |
+| The bridge drops before a reply is sent | The reply is refused as unreachable, with the controller's hub named |
+| A reconnect replaces the controller's connection | The registry entry is replaced; a reverse request in flight on the old connection fails and the sender is told the outcome is unknown |
+| Receiver crashes after accepting | Delivered after restart, once, as today |
+| The caller has no receivers | Refused: no other running session in that project |
+
+## Testing
+
+Tests use the scripted provider with real hub and daemon code, assert behaviour rather than wording, and use real two-hub bridges where a rule depends on one.
+
+- **Resolver:** two clones on one host and one clone on another host with the same origin resolve to three members; a local-path origin and a disagreeing directory resolve to none; a session with no origin gets one from git once per directory.
+- **Coalescing:** the rail row and the resolver agree on membership; the row still merges only across sources.
+- **Peers:** a row carries the normalized repository; a session without one omits it; a connected host's running sessions appear as rows, and an unreachable source is reported rather than omitted silently.
+- **Fan-out, local:** two clones on one host each receive the message once; the caller, an exited session, an archived session and a crashed session do not; the receipt names each. A receiver whose daemon exits between listing and delivery is reported as not delivered and is not resumed.
+- **Limits:** a project send counts once against the caller's rate window however many receivers it has; a send past the caller's remaining window is refused as a single message would be.
+- **Retries:** after the hub's answer is lost, the same request is answered from the first attempt's record: a receiver that exited since is still reported delivered, a session that started since is not added, a receiver with an unknown outcome is delivered once more, and no accepting receiver sees the message twice.
+- **Not Jesse:** a project message leaves a pending question pending, before and after a restart, and never releases a Stop.
+- **Forward:** a direct message to a host session ref reaches it and resumes an exited receiver; a message from a controller session shows the controller's hub ID in `from` and the receiver's row names the controller's hub without a link that cannot open; the host hub's switch off reports that receiver as not delivered; the bridge refuses a request carrying `toProject`; a project delivery to a host receiver that exited is not delivered and not resumed.
+- **Reverse:** a host session's reply reaches the controller session; the controller refuses the reverse method from an unidentified connection and from a host whose stored hub ID does not match.
+- **Mixed versions:** an older remote hub's method-not-found on the forward names the host's hub as needing an upgrade; the daemon's own method-not-found keeps the message that the session must restart; an older controller's refusal becomes the controller-needs-update message.
+- **Trust:** a repository whose origin names another repository joins that repository's members, as documented above.
+
+## Delivery
+
+Estimates are production lines.
+
+| PR | Contents | Estimate |
+|---|---|---|
+| **Resolve and show** | Resolver, origin gap-fill on the controller, coalescing through the resolver, `repository` on the project summary and peer rows | 250 |
+| **Message a project** | `toProject` on the wire and the tool, fan-out without resume, per-attempt record, receipts with an unknown bucket, limits, agent retry, client rows for the receipt | 400 |
+| **See across hubs** | `peers` rows from connected sources, unreachable-source reporting | 200 |
+| **Forward across hubs** | Bridge input with actor `peer`, direct sends to host refs, hub ID and name from identify, hub-qualified sender facts, cross-hub sender rows on web and phone, remote receiver enumeration | 350 |
+| **Reverse across hubs** | Reverse method, server pending requests for identified peer connections, connection registry, controller-side handler, reply routing | 450 |
+
+About 1,650 lines, 450 of them in the reverse PR because it changes the RPC server every daemon and hub share. Each PR updates the docs it touches: the subsystem map rows for navigation and session input, [session input](../../product/session-input.md), [remote session actions](../../product/remote-sessions.md), the AppWire protocol reference, the generated clients, and the hub settings reference. The peer messaging design's Connected hosts section points here.
+
+## Left to the builder
+
+- The function and file for the resolver, and how the tree builder calls it without rebuilding groups twice.
+- How the controller determines which remote sessions are running: the live thread-list read `peers` uses, or the navigation tree's session nodes under the member project. The invariant is that the owning hub's answer decides, and that a delivery never resumes.
+- Where the hub keeps a project attempt's receivers and outcomes: beside the in-memory rate record, with its lifetime.
+- Whether `evener/git/head` can be forwarded to a remote hub. If it can, remote origin gap-fill is a small follow-up; this design does not depend on it.
+- The reverse method's params type and where the controller-side handler lives beside the daemon binding handler in `appwire.Client`.
+- How the registry of identified connections is keyed and swept on disconnect.
+
+## Choices to review
+
+1. **A project message reaches running sessions only.** Waking every exited session of a repository would spend tokens without a person present. A message to one session still resumes it.
+2. **A project send counts once against the sender's existing rate limit, with no cap on receivers and no per-hub limit.** Jesse ruled out limits of that kind. The remaining stop for a misbehaving peer hub is `peer_messaging` off on the receiving hub.
+3. **The controller does not probe remote sessions for a missing origin.** A remote session launched before origins were recorded stays out of its repository until it restarts.
+4. **Two clones on one host are one addressable project and two rail rows.**
