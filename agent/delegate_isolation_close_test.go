@@ -87,7 +87,7 @@ func TestDelegateIsolation_CloseWaitsForTheLaneCreateItRaces(t *testing.T) {
 	}
 	closeAwaiting := observeCloseAwaitingEnvWork(root)
 	root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		inner := gitRunner(ctx, env)
+		inner := worktree.NewGitRunner(ctx, env)
 		return func(args ...string) (string, error) {
 			if len(args) >= 2 && args[0] == "worktree" && args[1] == "add" && held.CompareAndSwap(false, true) {
 				go func() {
@@ -137,7 +137,7 @@ func TestDelegateIsolation_LaneCreateAfterCloseBeganIsRefused(t *testing.T) {
 
 	var calls atomic.Int64
 	root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		inner := gitRunner(ctx, env)
+		inner := worktree.NewGitRunner(ctx, env)
 		return func(args ...string) (string, error) {
 			calls.Add(1)
 			return inner(args...)
@@ -292,7 +292,7 @@ func TestDelegateIsolation_CloseWaitsForTheRollbackOfAFailedConstruct(t *testing
 	}
 	closeAwaiting := observeCloseAwaitingEnvWork(root)
 	root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		inner := gitRunner(ctx, env)
+		inner := worktree.NewGitRunner(ctx, env)
 		return func(args ...string) (string, error) {
 			if len(args) >= 2 && args[0] == "worktree" && args[1] == "unlock" && constructFailed.Load() && held.CompareAndSwap(false, true) {
 				go func() {
@@ -374,7 +374,7 @@ func TestDelegateIsolation_CloseBegunBeforeTheRollbackStillFencesIt(t *testing.T
 	}
 	closeAwaiting := observeCloseAwaitingEnvWork(root)
 	root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		inner := gitRunner(ctx, env)
+		inner := worktree.NewGitRunner(ctx, env)
 		return func(args ...string) (string, error) {
 			if len(args) >= 2 && args[0] == "worktree" && args[1] == "unlock" && constructFailed.Load() && held.CompareAndSwap(false, true) {
 				close(rollbackHeld)
@@ -460,7 +460,7 @@ func TestDelegateIsolation_CloseDuringTheLaneCreateStillFencesTheRollback(t *tes
 	}
 	closeAwaiting := observeCloseAwaitingEnvWork(root)
 	root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		inner := gitRunner(ctx, env)
+		inner := worktree.NewGitRunner(ctx, env)
 		return func(args ...string) (string, error) {
 			if len(args) >= 2 && args[0] == "worktree" && args[1] == "add" && heldCreate.CompareAndSwap(false, true) {
 				go func() {
@@ -527,7 +527,7 @@ func TestDelegateIsolation_FenceWarningNamesTheSpawnOrTheRollback(t *testing.T) 
 			<-createHeld
 		}
 		root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-			inner := gitRunner(ctx, env)
+			inner := worktree.NewGitRunner(ctx, env)
 			return func(args ...string) (string, error) {
 				if len(args) >= 2 && args[0] == "worktree" && args[1] == "add" && held.CompareAndSwap(false, true) {
 					go func() {
@@ -601,7 +601,7 @@ func TestDelegateIsolation_FenceWarningNamesTheSpawnOrTheRollback(t *testing.T) 
 			<-rollbackStarted
 		}
 		root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-			inner := gitRunner(ctx, env)
+			inner := worktree.NewGitRunner(ctx, env)
 			return func(args ...string) (string, error) {
 				if len(args) == 3 && args[0] == "worktree" && args[1] == "unlock" && held.CompareAndSwap(false, true) {
 					lanePath = args[2]

@@ -261,14 +261,14 @@ func laneOutOfReach(sc worktree.Sidecar, lanePath string) error {
 	if _, err := os.Lstat(lanePath); !os.IsNotExist(err) {
 		return nil
 	}
-	if worktree.UnderManagedDir(lanePath, sc.OriginalRoot) && directoryExists(sc.OriginalRoot) {
+	if worktree.UnderManagedDir(lanePath, sc.OriginalRoot) && worktree.DirectoryExists(sc.OriginalRoot) {
 		return nil
 	}
 	holder, ok := strings.CutSuffix(lanePath, string(filepath.Separator)+filepath.FromSlash(sc.Name))
 	if !ok {
 		holder = filepath.Dir(lanePath)
 	}
-	if directoryExists(holder) {
+	if worktree.DirectoryExists(holder) {
 		return nil
 	}
 	return fmt.Errorf("%s is missing, so the worktree %s may be out of reach rather than deleted", holder, sc.Name)

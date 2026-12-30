@@ -912,7 +912,7 @@ func (f *worktreeFaults) run(args ...string) (string, error) {
 		switch f.mergeMode {
 		case worktreeFaultUnmerged, worktreeFaultCherry:
 			f.record(args)
-			return "", &gitCmdError{code: 1, args: append([]string(nil), args...), stderr: "not an ancestor"}
+			return "", scriptedGitExitOne("not an ancestor")
 		case worktreeFaultMergeError:
 			f.record(args)
 			return "", errors.New("scripted merge-base failure")
@@ -947,22 +947,6 @@ func (f *worktreeFaults) run(args ...string) (string, error) {
 
 func (f *worktreeFaults) record(args []string) {
 	f.git.calls = append(f.git.calls, append([]string(nil), args...))
-}
-
-// worktreeFaultExecEnv is a fully offline ExecutionEnvironment for directly
-// exercising gitRunner's generic shell-command path. DenyEnv supplies every
-// unrelated interface method; this override records and scripts ExecCommand.
-type worktreeFaultExecEnv struct {
-	*agenttest.DenyEnv
-
-	result  execenv.ExecResult
-	err     error
-	command string
-}
-
-func (e *worktreeFaultExecEnv) ExecCommand(_ context.Context, command string, _ int, _ string, _ map[string]string) (execenv.ExecResult, error) {
-	e.command = command
-	return e.result, e.err
 }
 
 func worktreeFaultWriteSidecar(t *testing.T, h *scriptedWorktreeSession, name, base string, removed bool, tipAtRemoval string, old bool) {

@@ -266,7 +266,7 @@ func (s *Session) delegateWorktreeReport(isolation, workingDir string) *delegate
 	if !ok {
 		return nil
 	}
-	controlEnv, mainRoot, done, ok := s.laneControlEnv(local, lanePath)
+	controlEnv, mainRoot, done, ok := worktree.LaneControlEnv(local, s.currentStateDir(), lanePath)
 	if !ok {
 		return nil
 	}

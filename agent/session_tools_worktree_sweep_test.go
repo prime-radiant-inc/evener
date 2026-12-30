@@ -837,7 +837,11 @@ func TestWorktreeSweep_Sweep1_RevParseHeadFails(t *testing.T) {
 	r := newWorktreeRepo(t)
 	path := r.addManagedWorktreeFixture(t, "lane")
 
-	gitFailOnArgsRepoShim(t, r.mainRoot, "-C", path, "rev-parse", "HEAD")
+	entry, ok := worktree.RegistryEntry(r.mainRoot, path)
+	if !ok {
+		t.Fatalf("no registry entry for %s", path)
+	}
+	gitFailOnArgsRepoShim(t, r.mainRoot, "--git-dir="+entry, "--work-tree="+path, "rev-parse", "HEAD")
 
 	out, err := r.sweepOp(t)
 	if err != nil {
@@ -1736,7 +1740,7 @@ func TestWorktreeSweep_CancelReachesSweeps(t *testing.T) {
 	// The runner itself ignores cancellation, so only the sweeps' own check of
 	// the context can stop the collection.
 	r.s.cfg.testOnly.worktreeGitRunner = func(_ context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		inner := gitRunner(context.WithoutCancel(ctx), env)
+		inner := worktree.NewGitRunner(context.WithoutCancel(ctx), env)
 		return func(args ...string) (string, error) {
 			out, err := inner(args...)
 			if len(args) > 1 && args[0] == "worktree" && args[1] == "list" {

@@ -1,72 +1,9 @@
 package agent
 
 import (
-	"context"
-	"errors"
 	"strings"
 	"testing"
-
-	"primeradiant.com/evener/agent/execenv"
 )
-
-// truncationGitEnv answers RunGit from a table keyed by the joined argv, so a
-// test can hand a record parser a capture with the truncation flag set.
-type truncationGitEnv struct {
-	execenv.ExecutionEnvironment
-	results map[string]execenv.ExecResult
-}
-
-func (truncationGitEnv) WorkingDirectory() string { return "/repo" }
-
-func (e truncationGitEnv) ExecArgv(_ context.Context, _ string, args []string, _ int, _ string, _ map[string]string) (execenv.ExecResult, error) {
-	key := strings.Join(stripSafeWorktreeGitArgs(args), " ")
-	if res, ok := e.results[key]; ok {
-		return res, nil
-	}
-	return execenv.ExecResult{}, errors.New("unscripted git: " + key)
-}
-
-// TestGitRunnerRefusesATruncatedPorcelainCapture pins the worktree GitRunner
-// boundary: a capped capture is head and tail fragments, not a record stream, so
-// gitRunner must refuse it with ErrOutputTruncated and the porcelain readers
-// must not decode a partial listing as the whole one (#4568 round 2). Backing
-// the runner with git is immutable, scripted models refuse the verdicts.
-func TestGitRunnerRefusesATruncatedPorcelainCapture(t *testing.T) {
-	t.Parallel()
-	env := truncationGitEnv{results: map[string]execenv.ExecResult{
-		"worktree list --porcelain": {Stdout: "worktree /x\n", StdoutTruncated: true},
-	}}
-	_, err := gitRunner(context.Background(), env)("worktree", "list", "--porcelain")
-	if !errors.Is(err, execenv.ErrOutputTruncated) {
-		t.Fatalf("gitRunner on a truncated porcelain capture = %v, want ErrOutputTruncated", err)
-	}
-}
-
-// TestGitRunnerLetsAParsedCommandThroughWhenOnlyStderrTrippedTheCap is the same
-// defect at the worktree GitRunner, where it is worse: a parsed-stdout command
-// whose stderr overflowed failed outright, so a clean tree could not be reported
-// clean on the strength of a warning nobody asked for. The stdout refusal is
-// untouched — a capped stdout still refuses.
-func TestGitRunnerLetsAParsedCommandThroughWhenOnlyStderrTrippedTheCap(t *testing.T) {
-	t.Parallel()
-	env := truncationGitEnv{results: map[string]execenv.ExecResult{
-		"worktree list --porcelain": {Stdout: "worktree /x\n", StderrTruncated: true},
-	}}
-	out, err := gitRunner(context.Background(), env)("worktree", "list", "--porcelain")
-	if err != nil {
-		t.Fatalf("a porcelain read with a capped STDERR = %v, want success: its stdout is whole", err)
-	}
-	if !strings.Contains(out, "worktree /x") {
-		t.Fatalf("the whole stdout was not returned: %q", out)
-	}
-
-	capped := truncationGitEnv{results: map[string]execenv.ExecResult{
-		"worktree list --porcelain": {Stdout: "worktree /x\n", StdoutTruncated: true},
-	}}
-	if _, err := gitRunner(context.Background(), capped)("worktree", "list", "--porcelain"); !errors.Is(err, execenv.ErrOutputTruncated) {
-		t.Fatalf("a truncated porcelain capture = %v, want ErrOutputTruncated", err)
-	}
-}
 
 // TestGitStatusPromptStructure checks that the rendered <git> block includes
 // branch metadata and includes/omits status counts according to
@@ -169,31 +106,4 @@ func gitFragment(prompt string) string {
 		}
 	}
 	return prompt
-}
-
-// TestGitRunnerPreservesATruncatedMutation is M1: a successful `worktree add`
-// whose stdout (a verbose post-checkout hook) tripped the capture cap must still
-// succeed — its stdout is progress diagnostic nobody decodes, and failing it
-// would strand the worktree and branch the command just created. A mutating
-// lock is the same; a record-parsing read still refuses.
-func TestGitRunnerPreservesATruncatedMutation(t *testing.T) {
-	t.Parallel()
-	env := truncationGitEnv{results: map[string]execenv.ExecResult{
-		"worktree add --lock --reason r -b b -- /p base": {Stdout: "Preparing worktree\n[... 9 bytes omitted ...]\nhint: done\n", StdoutTruncated: true},
-	}}
-	if _, err := gitRunner(context.Background(), env)("worktree", "add", "--lock", "--reason", "r", "-b", "b", "--", "/p", "base"); err != nil {
-		t.Fatalf("a successful worktree add with truncated diagnostic output = %v, want success", err)
-	}
-	lockEnv := truncationGitEnv{results: map[string]execenv.ExecResult{
-		"worktree lock --reason m /p": {Stdout: "locked\n", StdoutTruncated: true},
-	}}
-	if _, err := gitRunner(context.Background(), lockEnv)("worktree", "lock", "--reason", "m", "/p"); err != nil {
-		t.Fatalf("a successful worktree lock with truncated output = %v, want success", err)
-	}
-	listEnv := truncationGitEnv{results: map[string]execenv.ExecResult{
-		"worktree list --porcelain": {Stdout: "worktree /x\n", StdoutTruncated: true},
-	}}
-	if _, err := gitRunner(context.Background(), listEnv)("worktree", "list", "--porcelain"); !errors.Is(err, execenv.ErrOutputTruncated) {
-		t.Fatalf("a truncated porcelain listing = %v, want ErrOutputTruncated", err)
-	}
 }

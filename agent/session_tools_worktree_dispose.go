@@ -498,7 +498,7 @@ func (s *Session) delegateLaneProvenanceConflict(lanePath, originalRoot string) 
 	if !ok {
 		return "", false
 	}
-	laneMain := resolveLaneMainRoot(local, lanePath)
+	laneMain := worktree.ResolveLaneMainRoot(local, lanePath)
 	if laneMain == "" || filepath.Clean(laneMain) == filepath.Clean(originalRoot) {
 		return "", false
 	}

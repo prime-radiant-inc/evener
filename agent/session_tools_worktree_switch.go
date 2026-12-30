@@ -469,8 +469,8 @@ func (s *Session) worktreeExit(ctx context.Context) (WorktreeExitResult, error) 
 func validateExitRestoreTarget(st worktreeState) error {
 	restoreRoot := st.restoreEnv.WorkingDirectory()
 	usable := false
-	if directoryExists(restoreRoot) {
-		project, err := resolveWorktreeProject(st.restoreEnv, restoreRoot)
+	if worktree.DirectoryExists(restoreRoot) {
+		project, err := worktree.ResolveProject(st.restoreEnv, restoreRoot)
 		usable = err == nil && project.CanonicalPath == st.project.CanonicalPath
 	}
 	if usable {

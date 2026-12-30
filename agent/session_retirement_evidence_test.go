@@ -1033,14 +1033,14 @@ func TestRetirementAutonomousSweep(t *testing.T) {
 			root := r.s
 			c := retirementEvidenceController(t, root)
 			assertRetirementEvidenceEligible(t, c)
-			before, err := gitRunner(t.Context(), root.currentEnv())("worktree", "list", "--porcelain")
+			before, err := worktree.NewGitRunner(t.Context(), root.currentEnv())("worktree", "list", "--porcelain")
 			if err != nil {
 				t.Fatal(err)
 			}
 			entered, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
 			var calls atomic.Int32
 			root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-				next := gitRunner(ctx, env)
+				next := worktree.NewGitRunner(ctx, env)
 				return func(args ...string) (string, error) {
 					if calls.Add(1) == 1 && order == "callback-first" {
 						close(entered)
@@ -1075,7 +1075,7 @@ func TestRetirementAutonomousSweep(t *testing.T) {
 			if calls.Load() == 0 {
 				t.Fatal("resumed sweep never performed Git work")
 			}
-			after, err := gitRunner(t.Context(), root.currentEnv())("worktree", "list", "--porcelain")
+			after, err := worktree.NewGitRunner(t.Context(), root.currentEnv())("worktree", "list", "--porcelain")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1100,13 +1100,13 @@ func TestRetirementAutonomousSweepRefusedRearms(t *testing.T) {
 	root := r.s
 	c := retirementEvidenceController(t, root)
 	assertRetirementEvidenceEligible(t, c)
-	before, err := gitRunner(t.Context(), root.currentEnv())("worktree", "list", "--porcelain")
+	before, err := worktree.NewGitRunner(t.Context(), root.currentEnv())("worktree", "list", "--porcelain")
 	if err != nil {
 		t.Fatal(err)
 	}
 	var calls atomic.Int32
 	root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		next := gitRunner(ctx, env)
+		next := worktree.NewGitRunner(ctx, env)
 		return func(args ...string) (string, error) {
 			calls.Add(1)
 			return next(args...)
@@ -1131,7 +1131,7 @@ func TestRetirementAutonomousSweepRefusedRearms(t *testing.T) {
 	if calls.Load() == 0 {
 		t.Fatal("re-armed sweep never performed Git work")
 	}
-	after, err := gitRunner(t.Context(), root.currentEnv())("worktree", "list", "--porcelain")
+	after, err := worktree.NewGitRunner(t.Context(), root.currentEnv())("worktree", "list", "--porcelain")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1174,7 +1174,7 @@ func TestRetirementAutonomousReLockRetryRefusedRearms(t *testing.T) {
 	var failLock atomic.Bool
 	failLock.Store(true)
 	root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-		next := gitRunner(ctx, env)
+		next := worktree.NewGitRunner(ctx, env)
 		return func(args ...string) (string, error) {
 			calls.Add(1)
 			if len(args) > 1 && args[0] == "worktree" && args[1] == "lock" && failLock.Load() {
@@ -1295,7 +1295,7 @@ func TestRetirementAutonomousReLock(t *testing.T) {
 			pause.Store(order == "resume-first")
 			failLock.Store(order == "pending-retry" || order == "retry-first")
 			root.cfg.testOnly.worktreeGitRunner = func(ctx context.Context, env execenv.ExecutionEnvironment) worktree.GitRunner {
-				next := gitRunner(ctx, env)
+				next := worktree.NewGitRunner(ctx, env)
 				return func(args ...string) (string, error) {
 					calls.Add(1)
 					if pause.CompareAndSwap(true, false) {

@@ -114,3 +114,34 @@ func TestRelPathUnderManagedDir_RelErrorReturnsFalse(t *testing.T) {
 		t.Fatalf("relPathUnderManagedDir with mismatched absolute/relative args: ok=true, want false")
 	}
 }
+
+// TestCovProjectIsGitCheckout covers ProjectIsGitCheckout.
+func TestCovProjectIsGitCheckout(t *testing.T) {
+	t.Parallel()
+	// Empty canonical path — false.
+	if ProjectIsGitCheckout(identifier.Project{}) {
+		t.Fatal("empty project should return false")
+	}
+
+	// Non-git directory — false.
+	dir := t.TempDir()
+	if ProjectIsGitCheckout(identifier.Project{CanonicalPath: dir}) {
+		t.Fatal("non-git dir should return false")
+	}
+
+	// Git directory — true.
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !ProjectIsGitCheckout(identifier.Project{CanonicalPath: dir}) {
+		t.Fatal("git dir should return true")
+	}
+}
+
+// TestCovProjectIsGitCheckout_NoPath covers ProjectIsGitCheckout with empty path.
+func TestCovProjectIsGitCheckout_NoPath(t *testing.T) {
+	t.Parallel()
+	if ProjectIsGitCheckout(identifier.Project{}) {
+		t.Fatal("empty project should return false")
+	}
+}

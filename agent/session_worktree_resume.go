@@ -208,7 +208,7 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 
 	// Re-enter: root the env where the session was in the worktree. No
 	// swapEnvAndRefresh here — see the doc comment above.
-	reentered, err := reroot(directoryInLane(meta.EnvInfo.WorkingDir, target))
+	reentered, err := reroot(worktree.DirectoryInLane(meta.EnvInfo.WorkingDir, target))
 	if err != nil {
 		return err
 	}
@@ -260,7 +260,7 @@ func (s *Session) resumeWorktreeReentry(meta schema.SessionMeta) error {
 //
 // The function decides repo-ness from its own structural facts —
 // ResolveProjectWith (a managed-lane root resolves from its linked-worktree
-// `.git` pointer) and projectIsGitCheckout — NOT from the caller's
+// `.git` pointer) and worktree.ProjectIsGitCheckout — NOT from the caller's
 // session-start git snapshot. That snapshot's IsGitRepo comes from snapshotGit,
 // which reports a probe that timed out or failed as "not a repo"; gating this
 // function on it let a starved probe silently disable the occupancy lock
@@ -309,7 +309,7 @@ func (s *Session) applyInitInsideWorktreeLock() {
 		})
 		return
 	}
-	if !projectIsGitCheckout(project) {
+	if !worktree.ProjectIsGitCheckout(project) {
 		return
 	}
 	recordsRoot, err := s.worktreeRecordsRootForProject(s.currentStateDir(), project)
