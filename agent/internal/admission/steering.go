@@ -61,6 +61,11 @@ type Steering[Image any] struct {
 	turnOwner            *TurnOwner `json:"-"`
 }
 
+// HasContent counts the same input parts before and after promotion to steering.
+func (entry Steering[Image]) HasContent() bool {
+	return hasContent(entry.Text, entry.Images, entry.Files, entry.SkillNames, entry.CommandNames)
+}
+
 // Holds names the queued steering that waits for the user. A drain takes
 // everything else and leaves the held entries queued in their order.
 type Holds struct {

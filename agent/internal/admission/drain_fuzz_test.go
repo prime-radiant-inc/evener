@@ -25,15 +25,21 @@ func FuzzLfSelectDrainNextAction(f *testing.F) {
 	f.Fuzz(func(t *testing.T, kindSel uint8, haveDeferredCont bool,
 		queuedText string, queuedImages, queuedSkills int, notificationsPending bool, queuedCarrier bool, steeringParked bool) {
 
+		// A claim can only contain real slices. Keep the full count domain for
+		// the independent oracle without allocating a fuzzer-controlled size.
+		entry := Input[string]{Text: queuedText, SteeringCarrier: queuedCarrier}
+		if queuedImages > 0 {
+			entry.Images = []string{"image"}
+		}
+		if queuedSkills > 0 {
+			entry.SkillNames = []string{"skill"}
+		}
 		// The corpus cycles through user input, continuation, notification and delegate attention.
 		in := DrainInputs{
 			RanNotification:      kindSel%4 == 2,
 			HaveDeferredCont:     haveDeferredCont,
-			QueuedText:           queuedText,
-			QueuedImages:         queuedImages,
-			QueuedSkills:         queuedSkills,
+			Queued:               entry.Runnable(),
 			NotificationsPending: notificationsPending,
-			QueuedCarrier:        queuedCarrier,
 			SteeringParked:       steeringParked,
 		}
 
@@ -48,7 +54,7 @@ func FuzzLfSelectDrainNextAction(f *testing.F) {
 			t.Fatalf("skipGoalGate=%v want %v (%+v)", skip, wantSkip, in)
 		}
 
-		hasQueued := strings.TrimSpace(in.QueuedText) != "" || in.QueuedImages > 0 || in.QueuedSkills > 0 || in.QueuedCarrier
+		hasQueued := strings.TrimSpace(queuedText) != "" || queuedImages > 0 || queuedSkills > 0 || queuedCarrier
 
 		// A notification can run next even when the goal gate folds before it.
 		var want DrainAction

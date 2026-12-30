@@ -1,17 +1,10 @@
 package admission
 
-import "strings"
-
 // DrainInputs describes a completed turn and the work waiting at its tail.
 type DrainInputs struct {
 	RanNotification      bool
 	HaveDeferredCont     bool
-	QueuedText           string
-	QueuedImages         int
-	QueuedFiles          int
-	QueuedSkills         int
-	QueuedCommands       int
-	QueuedCarrier        bool
+	Queued               bool
 	NotificationsPending bool
 	// An unanswered ask holds notifications and goals. Waiting for a reply to
 	// communicate holds goals, but a notification may carry the answer.
@@ -46,10 +39,8 @@ func SelectDrainNextAction(in DrainInputs) (action DrainAction, skipGoalGate boo
 	// A notification cannot advance the goal, and an already deferred
 	// continuation has had its fold.
 	skipGoalGate = in.RanNotification || in.HaveDeferredCont || in.Awaiting || in.AwaitingAnswer || in.SteeringParked
-	queued := strings.TrimSpace(in.QueuedText) != "" || in.QueuedImages > 0 || in.QueuedFiles > 0 ||
-		in.QueuedSkills > 0 || in.QueuedCommands > 0 || in.QueuedCarrier
 	switch {
-	case queued:
+	case in.Queued:
 		// A claimed message or steering carrier can itself be the user's reply.
 		return RunQueued, skipGoalGate
 	case in.Awaiting || in.StartWaiting || in.HookStoppedInput || in.SteeringParked:

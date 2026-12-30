@@ -671,7 +671,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 							err = errors.Join(err, refusal)
 						} else if queued, claimRefusal := s.popQueueHeadRefusingPoison(); claimRefusal != nil {
 							err = errors.Join(err, claimRefusal)
-						} else if inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) {
+						} else if queued.HasContent() {
 							next = queued.Text
 							nextImages = queued.Images
 							processCtx = s.claimedInputContext(cfg.nextTurnContext(), queued)
@@ -787,7 +787,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// its own turn, and the steering accepted after it rides in it. Only a
 		// serve loop runs a start, so without one none is next.
 		startWaiting := s.hasStartRunner() && s.hasRunnableClientMutationStart()
-		if !startWaiting && !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && !s.steeringParkedNow() && s.hasPendingUserSteering() {
+		if !startWaiting && !queued.HasContent() && !s.steeringParkedNow() && s.hasPendingUserSteering() {
 			carrier, carrierRefusal := s.claimSteeringCarrierInput()
 			if carrierRefusal != nil {
 				return strings.Join(outputs, "\n"), s.refuseTurnOnUnhealthyTranscript(processCtx)
@@ -799,7 +799,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 				}
 			}
 		}
-		noQueued := !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && !queued.SteeringCarrier
+		hasQueued := queued.Runnable()
 		notificationsPending := false
 		// After a terminal communicate, notification work is left to the one-shot
 		// drain rather than run here: a completion the model was never shown is
@@ -808,7 +808,7 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		// one-shot turn path is followed by DrainJobTree (cmd/evener run,
 		// drainForFinalization), and the drain's own turn gate reads the same
 		// two signals.
-		if noQueued && !awaiting && ranKind != EntryNotification {
+		if !hasQueued && !awaiting && ranKind != EntryNotification {
 			notificationsPending = s.hasInlineDrainableNotification()
 		}
 		// A hook stop (prompt continue:false, Stop continue:false, or a
@@ -820,15 +820,10 @@ func (s *Session) processInputKindWithProvenance(ctx context.Context, input stri
 		action, skipGoalGate := admission.SelectDrainNextAction(admission.DrainInputs{
 			RanNotification:      ranKind == EntryNotification,
 			HaveDeferredCont:     haveDeferredCont,
-			QueuedText:           queued.Text,
-			QueuedImages:         len(queued.Images),
-			QueuedFiles:          len(queued.Files),
-			QueuedSkills:         len(queued.SkillNames),
-			QueuedCommands:       len(queued.CommandNames),
+			Queued:               hasQueued,
 			NotificationsPending: notificationsPending,
 			Awaiting:             awaiting,
 			AwaitingAnswer:       awaitingAnswer,
-			QueuedCarrier:        queued.SteeringCarrier,
 			SteeringParked:       steeringParked,
 			HookStoppedInput:     hookStoppedInput,
 			StartWaiting:         startWaiting,
