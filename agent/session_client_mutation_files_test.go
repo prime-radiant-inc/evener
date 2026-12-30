@@ -43,9 +43,8 @@ func uploadsEntries(t *testing.T, sess *Session) []os.DirEntry {
 // final attachment may exist either.
 func TestClientMutationFileRejectionLeavesNoUploads(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: "cm-running",
@@ -73,9 +72,8 @@ func TestClientMutationFileRejectionLeavesNoUploads(t *testing.T) {
 // record, stages again, and promotes the same bytes onto the same path.
 func TestClientMutationFileInFlightTakeoverPromotesIdempotently(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	data := []byte("idempotent bytes")
 	params := appwire.TurnStartParams{
@@ -127,9 +125,8 @@ func TestClientMutationFileInFlightTakeoverPromotesIdempotently(t *testing.T) {
 // drain (even across reload).
 func TestClientMutationFilePromotionFailureRejectsAndReleasesReservations(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	queued, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
 		ClientMutationID: "cm-queued-survivor",
@@ -219,9 +216,8 @@ func TestClientMutationFilePromotionFailureRejectsAndReleasesReservations(t *tes
 // once the scratch filesystem recovers.
 func TestClientMutationFileStagingFailureReturnsNotAcceptedAndAllowsSameIDRetry(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	scratch := sessionScratchDir(t, s)
 	uploadsBlocker := filepath.Join(scratch, uploadsSubdir)
@@ -277,9 +273,8 @@ func TestClientMutationFileStagingFailureReturnsNotAcceptedAndAllowsSameIDRetry(
 // durable receipt for an ID-only reconnect.
 func TestClientMutationFileDrainAndPromoteCarryFiles(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	promotedData := []byte("promoted bytes")
 	queued, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
@@ -373,9 +368,8 @@ func TestClientMutationFileDrainAndPromoteCarryFiles(t *testing.T) {
 // turn that names an unreadable path.
 func TestMissingScratchFileFailsStartTerminally(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	if _, err := s.AcceptClientMutationStart(appwire.TurnStartParams{
 		ClientMutationID: "cm-file-start-gone",
@@ -407,9 +401,8 @@ func TestMissingScratchFileFailsStartTerminally(t *testing.T) {
 // queued turn: the mutation is retired, not returned to the queue.
 func TestMissingScratchFileFailsQueuedTurnTerminally(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
 		ClientMutationID: "cm-file-queue-gone",
@@ -453,9 +446,8 @@ func TestMissingScratchFileFailsQueuedTurnTerminally(t *testing.T) {
 // requeued forever.
 func TestMissingScratchFileFailsSteeringTerminally(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	if _, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{
 		ClientMutationID: "cm-file-steer-gone",
@@ -491,9 +483,8 @@ func TestMissingScratchFileFailsSteeringTerminally(t *testing.T) {
 // claimed and run, not popped, treated as empty, and abandoned.
 func TestClientMutationFileOnlyQueuedInputRunsThroughProcessPendingUserInput(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
 		ClientMutationID: "cm-file-only-run",
@@ -539,9 +530,8 @@ func TestClientMutationFileOnlyQueuedInputRunsThroughProcessPendingUserInput(t *
 // enqueue gate: a steer whose content is an attachment is not empty.
 func TestTrySteerMessageUnlessSupersededAcceptsFileOnlySteering(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	ok, err := s.trySteerMessageUnlessSuperseded(steeringMessage{
 		Files: []schema.AttachedFile{{Name: "steer.csv", MediaType: "text/csv", Size: 1, Path: "/tmp/steer.csv", Marker: 1}},
@@ -559,9 +549,8 @@ func TestTrySteerMessageUnlessSupersededAcceptsFileOnlySteering(t *testing.T) {
 // FIFO-aligned with Preview once one entry carries a file.
 func TestClientMutationProjectionCarriesFileCounts(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
 		ClientMutationID: "cm-projection-text",
@@ -592,9 +581,8 @@ func TestClientMutationProjectionCarriesFileCounts(t *testing.T) {
 // projection loses the attachment items.
 func TestClientMutationDrainKeepsFileItemsInPendingInput(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
 		ClientMutationID: "cm-file-drain-input-queued",
@@ -662,9 +650,8 @@ func TestClientMutationDrainKeepsFileItemsInPendingInput(t *testing.T) {
 	// (including when a marker grows from 1 digit to 2 digits: 9 -> 10).
 	t.Run("colliding markers renumber distinctly and preserve mention offsets", func(t *testing.T) {
 		t.Parallel()
-		s2 := newTestSessionForEnvctx(t)
+		s2 := newServedMutationSession(t)
 		defer s2.Close()
-		serveSessionWithMutationStore(t, s2)
 
 		firstText := "Check (attached file 9: report.csv)"
 		if _, err := s2.AcceptClientMutationQueue(appwire.TurnQueueParams{
@@ -757,9 +744,8 @@ func TestClientMutationDrainKeepsFileItemsInPendingInput(t *testing.T) {
 // neither bytes nor a path.
 func TestClientMutationPushQueueHeadKeepsFileItems(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	data := []byte("requeue bytes")
 	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
@@ -835,9 +821,8 @@ func projectedPendingFiles(t *testing.T, s *Session, clientMutationID string, wa
 // outbox identity.
 func TestClientMutationQueuedFileProjectionCarriesStagedSize(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	data := []byte("a,b\n1,2\n")
 	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
@@ -858,9 +843,8 @@ func TestClientMutationQueuedFileProjectionCarriesStagedSize(t *testing.T) {
 // its marker and size, so that client can fetch the bytes on demand.
 func TestClientMutationFileProjectionCarriesAttachmentReferenceAndHash(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	data := []byte("a,b\n1,2\n")
 	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
@@ -910,9 +894,8 @@ func TestClientMutationFileProjectionCarriesAttachmentReferenceAndHash(t *testin
 // entry's input.
 func TestClientMutationClaimedFileProjectionCarriesStagedSize(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	data := []byte("claimed bytes")
 	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
@@ -934,9 +917,8 @@ func TestClientMutationClaimedFileProjectionCarriesStagedSize(t *testing.T) {
 // projection with several files attributes each size to its own attachment.
 func TestClientMutationProjectionPairsFileSizesWithTheirItems(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	first := []byte("first,1\nsecond,2\n")
 	second := []byte("x,y\n")

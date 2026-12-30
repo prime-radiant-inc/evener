@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -248,5 +249,41 @@ func TestAskFencePairShapeValidatedAtAllAdmissions(t *testing.T) {
 				requireAskFenceError(t, err, appwire.ErrorInvalidParams)
 			})
 		}
+	}
+}
+
+func TestClientMutationPersist_RestoreRejectsMalformedSnapshot(t *testing.T) {
+	t.Parallel()
+	stateDir := t.TempDir()
+	sess, _ := newAdmissionSession(t, stateDir)
+	sessionID := sess.ID()
+	sess.Close()
+
+	path := filepath.Join(stateDir, "mutations", sessionID+".json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(`{"journal":`), 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	meta, err := schema.LoadSessionMeta(stateDir, sessionID)
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	client, _ := agenttest.OpenAIClient()
+	restored, err := agent.RestoreSessionFromMetaWithConfig(
+		client,
+		provider.NewOpenAIProfile("gpt-5.2"),
+		execenv.NewLocalExecutionEnvironment(stateDir),
+		meta,
+		agent.RestoreSessionConfig{StateDir: stateDir},
+	)
+	if restored != nil {
+		restored.Close()
+		t.Fatal("RestoreSessionFromMetaWithConfig returned a session for a malformed mutation snapshot")
+	}
+	if err == nil {
+		t.Fatal("RestoreSessionFromMetaWithConfig accepted a malformed mutation snapshot")
 	}
 }

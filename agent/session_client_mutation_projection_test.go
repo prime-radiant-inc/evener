@@ -22,9 +22,8 @@ import (
 // answers with an empty receipts array, which serializes as [] and never null.
 func TestClientMutationStatusEmptyIsNonNil(t *testing.T) {
 	t.Parallel()
-	s := newTestSessionForEnvctx(t)
+	s := newServedMutationSession(t)
 	defer s.Close()
-	serveSessionWithMutationStore(t, s)
 
 	for _, tc := range []struct {
 		name string
@@ -113,88 +112,6 @@ func TestClientMutationReceiptsSkipsInFlightAndRejected(t *testing.T) {
 	}
 }
 
-func TestAcceptedClientMutationProjection(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		method string
-		want   appwire.MutationProjectionState
-	}{
-		{mutationstore.MethodStart, appwire.MutationProjectionPending},
-		{mutationstore.MethodSteer, appwire.MutationProjectionPending},
-		{mutationstore.MethodQueue, appwire.MutationProjectionPending},
-		{mutationstore.MethodDrain, appwire.MutationProjectionPending},
-		{mutationstore.MethodPromote, appwire.MutationProjectionPending},
-		{mutationstore.MethodInterrupt, appwire.MutationProjectionReflected},
-		{mutationstore.MethodCancel, appwire.MutationProjectionRemoved},
-		{"unknown_method", appwire.MutationProjectionPending},
-		{"", appwire.MutationProjectionPending},
-	}
-	for _, tc := range tests {
-		got := mutationstore.AcceptedProjection(tc.method)
-		if got != tc.want {
-			t.Errorf("mutationstore.AcceptedProjection(%q) = %v, want %v", tc.method, got, tc.want)
-		}
-	}
-}
-
-func TestMutationReceipt(t *testing.T) {
-	t.Parallel()
-	record := mutationstore.Record{
-		ClientMutationID:    "cm_123",
-		StableTurnID:        "turn_456",
-		StableQueueEntryIDs: []string{"queue_1", "queue_2"},
-	}
-	receipt := mutationstore.Receipt("thread_abc", record, appwire.MutationDispositionApplied, appwire.MutationProjectionPending)
-	if receipt.ClientMutationID != "cm_123" {
-		t.Fatalf("cmID = %q", receipt.ClientMutationID)
-	}
-	if receipt.Disposition != appwire.MutationDispositionApplied {
-		t.Fatalf("disposition = %v", receipt.Disposition)
-	}
-	if receipt.ThreadID != "thread_abc" {
-		t.Fatalf("threadID = %q", receipt.ThreadID)
-	}
-	if receipt.TurnID != "turn_456" {
-		t.Fatalf("turnID = %q", receipt.TurnID)
-	}
-	if len(receipt.QueueEntryIDs) != 2 || receipt.QueueEntryIDs[0] != "queue_1" {
-		t.Fatalf("queueEntryIDs = %v", receipt.QueueEntryIDs)
-	}
-	if receipt.ProjectionState != appwire.MutationProjectionPending {
-		t.Fatalf("projectionState = %v", receipt.ProjectionState)
-	}
-}
-
-func TestMutationReceiptEmpty(t *testing.T) {
-	t.Parallel()
-	receipt := mutationstore.Receipt("t", mutationstore.Record{}, appwire.MutationDispositionReplayed, appwire.MutationProjectionReflected)
-	if receipt.ClientMutationID != "" || receipt.TurnID != "" {
-		t.Fatalf("expected empty fields")
-	}
-	if len(receipt.QueueEntryIDs) != 0 {
-		t.Fatalf("expected empty queue entry IDs")
-	}
-}
-
-func TestApplyClientMutationRecord(t *testing.T) {
-	t.Parallel()
-	record := &mutationstore.Record{ClientMutationID: "cm_1"}
-	result := json.RawMessage(`{"key":"val"}`)
-	mutationstore.ApplyRecord(record, result, appwire.MutationProjectionPending)
-	if record.OperationState != mutationstore.OperationApplied {
-		t.Fatalf("operationState = %v", record.OperationState)
-	}
-	if record.ExecutionState != "accepted" {
-		t.Fatalf("executionState = %q", record.ExecutionState)
-	}
-	if record.ProjectionState != appwire.MutationProjectionPending {
-		t.Fatalf("projectionState = %v", record.ProjectionState)
-	}
-	if string(record.Result) != `{"key":"val"}` {
-		t.Fatalf("result = %q", string(record.Result))
-	}
-}
-
 func TestQueueResponseFromRecord(t *testing.T) {
 	t.Parallel()
 	t.Run("with result", func(t *testing.T) {
@@ -238,35 +155,6 @@ func TestQueueResponseFromRecord(t *testing.T) {
 	t.Run("invalid result json", func(t *testing.T) {
 		record := mutationstore.Record{Result: json.RawMessage(`invalid`)}
 		_, err := queueResponseFromRecord("t", record, appwire.MutationDispositionApplied)
-		if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
-			t.Fatalf("expected decode error, got %v", err)
-		}
-	})
-}
-
-func TestReplayClientMutationResult(t *testing.T) {
-	t.Parallel()
-	t.Run("valid result", func(t *testing.T) {
-		record := mutationstore.Record{Result: json.RawMessage(`{"key":"val"}`)}
-		var dest map[string]any
-		err := mutationstore.ReplayResult(record, &dest)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if dest["key"] != "val" {
-			t.Fatalf("dest = %v", dest)
-		}
-	})
-	t.Run("empty result", func(t *testing.T) {
-		record := mutationstore.Record{}
-		var dest map[string]any
-		err := mutationstore.ReplayResult(record, &dest)
-		requireWireCode(t, err, appwire.CodeInternalError)
-	})
-	t.Run("invalid json", func(t *testing.T) {
-		record := mutationstore.Record{Result: json.RawMessage(`invalid`)}
-		var dest map[string]any
-		err := mutationstore.ReplayResult(record, &dest)
 		if _, ok := errors.AsType[*json.SyntaxError](err); !ok {
 			t.Fatalf("expected decode error, got %v", err)
 		}

@@ -1,23 +1,18 @@
-package agent
+package admission_test
 
 import (
 	"slices"
 	"testing"
 
+	"primeradiant.com/evener/agent"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
 
-func newDaemonSteeringStore(t *testing.T) *HeadlessClientMutationStore {
+func incorporateDaemonStart(t *testing.T, store *agent.HeadlessClientMutationStore) (appwire.TurnStartResponse, agent.HeadlessInputClaim) {
 	t.Helper()
-	store, _ := newHeadlessStoreForTest(t, HeadlessClientMutationConfig{})
-	return store
-}
-
-func incorporateDaemonStart(t *testing.T, store *HeadlessClientMutationStore) (appwire.TurnStartResponse, HeadlessInputClaim) {
-	t.Helper()
-	start := acceptHeadlessStart(t, store, "start", "first", false)
+	start := acceptHeadlessStart(t, store, "start", "first")
 	first, ok, err := store.ClaimNextTurn(false)
 	if err != nil || !ok || first.ClientMutationID != "start" {
 		t.Fatalf("start claim = %+v ok=%t err=%v", first, ok, err)
@@ -29,7 +24,7 @@ func incorporateDaemonStart(t *testing.T, store *HeadlessClientMutationStore) (a
 }
 
 func TestHeadlessDaemonSteeringCarrierAndKind(t *testing.T) {
-	store := newDaemonSteeringStore(t)
+	store := openHeadlessStore(t, t.TempDir())
 	if err := store.AcceptDaemonSteer("current task reminder", events.SteeringKindCurrentTask); err != nil {
 		t.Fatalf("AcceptDaemonSteer: %v", err)
 	}
@@ -37,14 +32,14 @@ func TestHeadlessDaemonSteeringCarrierAndKind(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("ClaimNextTurn = %+v ok=%t err=%v", claim, ok, err)
 	}
-	if claim.Kind != HeadlessInputSteering || claim.Text != "current task reminder" || len(claim.Steering) != 1 {
+	if claim.Kind != agent.HeadlessInputSteering || claim.Text != "current task reminder" || len(claim.Steering) != 1 {
 		t.Fatalf("carrier claim = %+v", claim)
 	}
 	steer := claim.Steering[0]
 	if steer.Text != "current task reminder" || steer.SteeringKind != events.SteeringKindCurrentTask || steer.Source != "" {
 		t.Fatalf("daemon steering input = %+v", steer)
 	}
-	turn := HeadlessSteeringTurn(steer, claim.TurnID)
+	turn := agent.HeadlessSteeringTurn(steer, claim.TurnID)
 	if turn.SteeringKind != events.SteeringKindCurrentTask || turn.SteeringSource != "" {
 		t.Fatalf("daemon steering turn = %+v", turn)
 	}
@@ -63,7 +58,7 @@ func TestHeadlessDaemonSteeringCarrierAndKind(t *testing.T) {
 }
 
 func TestHeadlessDaemonSteeringRidesQueueTurnAndPreservesOrder(t *testing.T) {
-	store := newDaemonSteeringStore(t)
+	store := openHeadlessStore(t, t.TempDir())
 	start, first := incorporateDaemonStart(t, store)
 	if _, err := store.AcceptTurnQueue(appwire.TurnQueueParams{
 		ClientMutationID: "queue", ExpectedInstanceID: headlessSessionID,
@@ -81,7 +76,7 @@ func TestHeadlessDaemonSteeringRidesQueueTurnAndPreservesOrder(t *testing.T) {
 		t.Fatalf("CompleteTurn first: %v", err)
 	}
 	next, ok, err := store.ClaimNextTurn(false)
-	if err != nil || !ok || next.Kind != HeadlessInputQueue || next.Text != "queued" {
+	if err != nil || !ok || next.Kind != agent.HeadlessInputQueue || next.Text != "queued" {
 		t.Fatalf("queue claim = %+v ok=%t err=%v", next, ok, err)
 	}
 	if len(next.Steering) != 2 || next.Steering[0].Text != "next task" || next.Steering[1].Text != "all done" {
@@ -105,7 +100,7 @@ func TestHeadlessDaemonSteeringRidesQueueTurnAndPreservesOrder(t *testing.T) {
 }
 
 func TestHeadlessDaemonSteeringRecoveryDropsRecordedCarrier(t *testing.T) {
-	store := newDaemonSteeringStore(t)
+	store := openHeadlessStore(t, t.TempDir())
 	if err := store.AcceptDaemonSteer("reminder", events.SteeringKindCurrentTask); err != nil {
 		t.Fatalf("AcceptDaemonSteer: %v", err)
 	}
@@ -113,11 +108,11 @@ func TestHeadlessDaemonSteeringRecoveryDropsRecordedCarrier(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("ClaimNextTurn = %+v ok=%t err=%v", claim, ok, err)
 	}
-	recovery, err := store.RecoverTranscribed(HeadlessTranscriptIndex{
-		Turns: map[string]HeadlessTranscriptTurn{
+	recovery, err := store.RecoverTranscribed(agent.HeadlessTranscriptIndex{
+		Turns: map[string]agent.HeadlessTranscriptTurn{
 			claim.ClientMutationID: {TurnID: claim.TurnID, Steering: true},
 		},
-		Completions: map[string]HeadlessCompletion{},
+		Completions: map[string]agent.HeadlessCompletion{},
 	})
 	if err != nil {
 		t.Fatalf("RecoverTranscribed: %v", err)
@@ -131,19 +126,19 @@ func TestHeadlessDaemonSteeringRecoveryDropsRecordedCarrier(t *testing.T) {
 }
 
 func TestHeadlessHumanNoteSteeringKeepsKindAndStripping(t *testing.T) {
-	store := newDaemonSteeringStore(t)
+	store := openHeadlessStore(t, t.TempDir())
 	if _, err := store.SetHumanNote("note-1", "saved note"); err != nil {
 		t.Fatalf("SetHumanNote: %v", err)
 	}
 	claim, ok, err := store.ClaimNextTurn(false)
-	if err != nil || !ok || claim.Kind != HeadlessInputSteering || len(claim.Steering) != 1 {
+	if err != nil || !ok || claim.Kind != agent.HeadlessInputSteering || len(claim.Steering) != 1 {
 		t.Fatalf("note steering claim = %+v ok=%t err=%v", claim, ok, err)
 	}
 	steer := claim.Steering[0]
 	if steer.SteeringKind != events.SteeringKindHumanNote || steer.Source != events.SteeringSourceUser {
 		t.Fatalf("note steering input = %+v", steer)
 	}
-	turn := HeadlessSteeringTurn(steer, claim.TurnID)
+	turn := agent.HeadlessSteeringTurn(steer, claim.TurnID)
 	if turn.SteeringKind != events.SteeringKindHumanNote || turn.SteeringSource != events.SteeringSourceUser {
 		t.Fatalf("note steering turn = %+v", turn)
 	}
@@ -153,7 +148,7 @@ func TestHeadlessHumanNoteSteeringKeepsKindAndStripping(t *testing.T) {
 }
 func TestHeadlessSteeringTurnCarriesInheritedConversationInputIDs(t *testing.T) {
 	t.Parallel()
-	store := newDaemonSteeringStore(t)
+	store := openHeadlessStore(t, t.TempDir())
 	actor := schema.SessionActor{Kind: "human"}
 	_, first := incorporateDaemonStart(t, store)
 	for _, entry := range []struct{ id, text string }{{"queue-1", "one"}, {"queue-2", "two"}} {
@@ -174,7 +169,7 @@ func TestHeadlessSteeringTurnCarriesInheritedConversationInputIDs(t *testing.T) 
 		t.Fatal(err)
 	}
 	carrier, ok, err := store.ClaimNextTurn(false)
-	if err != nil || !ok || carrier.Kind != HeadlessInputSteering || len(carrier.Steering) != 1 {
+	if err != nil || !ok || carrier.Kind != agent.HeadlessInputSteering || len(carrier.Steering) != 1 {
 		t.Fatalf("drain carrier = %+v ok=%t err=%v", carrier, ok, err)
 	}
 	steer := carrier.Steering[0]
@@ -183,7 +178,7 @@ func TestHeadlessSteeringTurnCarriesInheritedConversationInputIDs(t *testing.T) 
 			t.Fatalf("steering input IDs = %v, missing %q", steer.ConversationInputIDs, want)
 		}
 	}
-	turn := HeadlessSteeringTurn(steer, carrier.TurnID)
+	turn := agent.HeadlessSteeringTurn(steer, carrier.TurnID)
 	for _, want := range []string{"client:drain-1", "client:queue-1", "client:queue-2"} {
 		if !slices.Contains(turn.ConversationInputIDs, want) {
 			t.Fatalf("steering row IDs = %v, missing %q", turn.ConversationInputIDs, want)
@@ -193,7 +188,7 @@ func TestHeadlessSteeringTurnCarriesInheritedConversationInputIDs(t *testing.T) 
 
 func TestHeadlessConversationProvenanceRetiresCanceledQueueInput(t *testing.T) {
 	t.Parallel()
-	store := newDaemonSteeringStore(t)
+	store := openHeadlessStore(t, t.TempDir())
 	actor := schema.SessionActor{Kind: "human"}
 	incorporateDaemonStart(t, store)
 	queued, err := store.AcceptTurnQueue(appwire.TurnQueueParams{
@@ -220,7 +215,7 @@ func TestHeadlessConversationProvenanceRetiresCanceledQueueInput(t *testing.T) {
 
 func TestHeadlessDaemonSteerReplacesSupersededTaskReminders(t *testing.T) {
 	t.Parallel()
-	store := newDaemonSteeringStore(t)
+	store := openHeadlessStore(t, t.TempDir())
 	if err := store.AcceptDaemonSteer("current task", events.SteeringKindCurrentTask); err != nil {
 		t.Fatal(err)
 	}
@@ -242,5 +237,135 @@ func TestHeadlessDaemonSteerReplacesSupersededTaskReminders(t *testing.T) {
 	}
 	if !slices.Equal(texts, []string{"unrelated notice", "all done"}) || !slices.Equal(kinds, []string{events.SteeringKindNotification, events.SteeringKindTasksDone}) {
 		t.Fatalf("claimed steering texts=%v kinds=%v, want stale task reminder replaced", texts, kinds)
+	}
+}
+
+func TestHeadlessInputBoundaryOrderAndSteeringCarrier(t *testing.T) {
+	t.Parallel()
+	store := openHeadlessStore(t, t.TempDir())
+	actor := schema.SessionActor{Kind: "human"}
+
+	start := acceptHeadlessStart(t, store, "start-order", "work")
+	startClaim, ok, err := store.ClaimNextTurn(false)
+	if err != nil || !ok {
+		t.Fatalf("claim start = %+v ok=%t err=%v", startClaim, ok, err)
+	}
+	if err := store.IncorporateClaim(startClaim); err != nil {
+		t.Fatalf("IncorporateClaim start: %v", err)
+	}
+
+	if _, err := store.AcceptTurnQueue(appwire.TurnQueueParams{
+		ClientMutationID:   "queue-a",
+		ExpectedInstanceID: headlessSessionID,
+		Input:              headlessTextInput("queued one"),
+	}, actor); err != nil {
+		t.Fatalf("queue a: %v", err)
+	}
+	if _, err := store.AcceptTurnQueue(appwire.TurnQueueParams{
+		ClientMutationID:   "queue-b",
+		ExpectedInstanceID: headlessSessionID,
+		Input:              headlessTextInput("queued two"),
+	}, actor); err != nil {
+		t.Fatalf("queue b: %v", err)
+	}
+	steer, err := store.AcceptTurnSteer(appwire.TurnSteerParams{
+		ClientMutationID:   "steer-a",
+		ExpectedInstanceID: headlessSessionID,
+		Input:              headlessTextInput("steer now"),
+	}, actor)
+	if err != nil {
+		t.Fatalf("steer a: %v", err)
+	}
+	if steer.Receipt.TurnID == "" || steer.Receipt.TurnID == start.Turn.ID {
+		t.Fatalf("steer receipt = %+v, want its own reserved turn id", steer.Receipt)
+	}
+	if _, ok, err := store.ClaimNextTurn(false); err != nil || ok {
+		t.Fatalf("claim while active ok=%t err=%v, want none", ok, err)
+	}
+	if err := store.CompleteTurn(startClaim, "terminal"); err != nil {
+		t.Fatalf("CompleteTurn start: %v", err)
+	}
+
+	first, ok, err := store.ClaimNextTurn(false)
+	if err != nil || !ok || first.Kind != agent.HeadlessInputQueue || first.ClientMutationID != "queue-a" {
+		t.Fatalf("boundary claim = %+v ok=%t err=%v, want queue-a", first, ok, err)
+	}
+	if first.Text != "queued one" || len(first.Steering) != 1 ||
+		first.Steering[0].ClientMutationID != "steer-a" || first.Steering[0].Text != "steer now" ||
+		first.Steering[0].StableTurnID != steer.Receipt.TurnID {
+		t.Fatalf("boundary claim = %+v, want queue-a plus pending steering in order", first)
+	}
+	if err := store.IncorporateClaim(first); err != nil {
+		t.Fatalf("IncorporateClaim queue-a: %v", err)
+	}
+	queue, pending := store.QueueProjection()
+	if queue.Depth != 1 || queue.Texts[0] != "queued two" {
+		t.Fatalf("queue after queue-a claim = %+v, want queue-b left", queue)
+	}
+	for _, p := range pending {
+		if p.ClientMutationID == "steer-a" {
+			t.Fatalf("steer-a still pending after incorporation: %+v", pending)
+		}
+	}
+	if err := store.CompleteTurn(first, "terminal"); err != nil {
+		t.Fatalf("CompleteTurn queue-a: %v", err)
+	}
+
+	second, ok, err := store.ClaimNextTurn(false)
+	if err != nil || !ok || second.Kind != agent.HeadlessInputQueue || second.ClientMutationID != "queue-b" {
+		t.Fatalf("second boundary claim = %+v ok=%t err=%v, want queue-b", second, ok, err)
+	}
+	if len(second.Steering) != 0 {
+		t.Fatalf("queue-b inherited steering: %+v", second)
+	}
+	if err := store.IncorporateClaim(second); err != nil {
+		t.Fatalf("IncorporateClaim queue-b: %v", err)
+	}
+	if err := store.CompleteTurn(second, "terminal"); err != nil {
+		t.Fatalf("CompleteTurn queue-b: %v", err)
+	}
+
+	carrierA, err := store.AcceptTurnSteer(appwire.TurnSteerParams{
+		ClientMutationID:   "carrier-a",
+		ExpectedInstanceID: headlessSessionID,
+		Input:              headlessTextInput("change course"),
+	}, actor)
+	if err != nil {
+		t.Fatalf("carrier-a: %v", err)
+	}
+	carrierB, err := store.AcceptTurnSteer(appwire.TurnSteerParams{
+		ClientMutationID:   "carrier-b",
+		ExpectedInstanceID: headlessSessionID,
+		Input:              headlessTextInput("and hurry"),
+	}, actor)
+	if err != nil {
+		t.Fatalf("carrier-b: %v", err)
+	}
+	carrier, ok, err := store.ClaimNextTurn(false)
+	if err != nil || !ok || carrier.Kind != agent.HeadlessInputSteering {
+		t.Fatalf("carrier claim = %+v ok=%t err=%v, want a steering carrier", carrier, ok, err)
+	}
+	if carrier.ClientMutationID != "carrier-a" || carrier.TurnID != carrierA.Receipt.TurnID ||
+		carrier.Text != "change course\n\nand hurry" || len(carrier.Steering) != 2 ||
+		carrier.Steering[0].ClientMutationID != "carrier-a" ||
+		carrier.Steering[1].ClientMutationID != "carrier-b" ||
+		carrier.Steering[1].StableTurnID != carrierB.Receipt.TurnID {
+		t.Fatalf("carrier claim = %+v, want both pending steers in order on the head steer's turn", carrier)
+	}
+	if _, ok, err := store.ClaimNextTurn(false); err != nil || ok {
+		t.Fatalf("claim with carrier active ok=%t err=%v, want none", ok, err)
+	}
+	if err := store.IncorporateClaim(carrier); err != nil {
+		t.Fatalf("IncorporateClaim carrier: %v", err)
+	}
+	_, pending = store.QueueProjection()
+	if len(pending) != 0 {
+		t.Fatalf("pending after carrier incorporation = %+v, want steers finalized", pending)
+	}
+	if err := store.CompleteTurn(carrier, "terminal"); err != nil {
+		t.Fatalf("CompleteTurn carrier: %v", err)
+	}
+	if _, ok, err := store.ClaimNextTurn(false); err != nil || ok {
+		t.Fatalf("claim after carrier complete ok=%t err=%v, want none", ok, err)
 	}
 }
