@@ -6,10 +6,10 @@ cwd: extensions-workspace
 stdout:
 HOOK_END {"event": "SessionStart", "matcher": "startup", "plugin_name": "hello-plugin", "exit_code": 0}
 PLUGIN_LOADED {"name": "hello-plugin"}
-USER_INPUT {"text": "Summarize this change: dd240de28d1bfa15e87209801b413bb9\nState the evidence and anything not verified. Do not edit files.\n"}
+USER_INPUT {"text": "Summarize this change: f771cdd6ad8ef4dc0e0c7a2c01bfd6c9\nState the evidence and anything not verified. Do not edit files.\n"}
 SKILL_ACTIVATED {"name": "change-summary"}
-TOOL_CALL_START {"tool_name": "example__echo", "call_id": "call_fakellm_2", "arguments_json": "{\"message\":\"3feb018914f0218e9a02a60d61bea274\"}"}
-TOOL_CALL_END {"tool_name": "example__echo", "call_id": "call_fakellm_2", "arguments_json": "{\"message\":\"3feb018914f0218e9a02a60d61bea274\"}", "output": "3feb018914f0218e9a02a60d61bea274"}
+TOOL_CALL_START {"tool_name": "example__echo", "call_id": "call_fakellm_2", "arguments_json": "{\"message\":\"ae6a8636a769749d445749b4fee353ee\"}"}
+TOOL_CALL_END {"tool_name": "example__echo", "call_id": "call_fakellm_2", "arguments_json": "{\"message\":\"ae6a8636a769749d445749b4fee353ee\"}", "output": "ae6a8636a769749d445749b4fee353ee"}
 
 stderr:
 
