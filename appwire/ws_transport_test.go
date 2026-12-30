@@ -855,7 +855,7 @@ func (o *capturedFrameObserver) RecordRecv(data []byte) {
 	o.received = append(o.received, append([]byte(nil), data...))
 }
 
-func dialObservedSocket(t *testing.T, ctx context.Context, server *httptest.Server) *websocket.Conn {
+func dialObservedSocket(ctx context.Context, t *testing.T, server *httptest.Server) *websocket.Conn {
 	t.Helper()
 	conn, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(server.URL, "http"), &websocket.DialOptions{HTTPClient: server.Client()})
 	if err != nil {
@@ -884,7 +884,7 @@ func TestObservedWSTransportReportsExactWireBytes(t *testing.T) {
 	defer server.Close()
 
 	ctx := context.Background()
-	conn := dialObservedSocket(t, ctx, server)
+	conn := dialObservedSocket(ctx, t, server)
 	observer := &capturedFrameObserver{}
 	transport := NewObservedWSTransport(conn, observer)
 	defer transport.Close() //nolint:errcheck // test cleanup
@@ -916,7 +916,7 @@ func TestObservedWSTransportDoesNotReportFailedSend(t *testing.T) {
 	defer server.Close()
 
 	ctx := context.Background()
-	conn := dialObservedSocket(t, ctx, server)
+	conn := dialObservedSocket(ctx, t, server)
 	observer := &capturedFrameObserver{}
 	transport := NewObservedWSTransport(conn, observer)
 	conn.CloseNow()

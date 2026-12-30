@@ -7,7 +7,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func completeWithHasher(t *testing.T, ctx context.Context, hasher *llm.ContinuationHasher) llm.Response {
+func completeWithHasher(ctx context.Context, t *testing.T, hasher *llm.ContinuationHasher) llm.Response {
 	t.Helper()
 	srv, _ := server(t, 200, responseJSON)
 	p := &Protocol{Client: srv.Client(), Hasher: hasher}
@@ -31,7 +31,7 @@ func TestStampsResponseIDHashFromContext(t *testing.T) {
 
 	t.Run("complete", func(t *testing.T) {
 		ctx := llm.ContextWithContinuationHasher(context.Background(), hasher)
-		resp := completeWithHasher(t, ctx, nil)
+		resp := completeWithHasher(ctx, t, nil)
 		if resp.Raw["id_hash"] != want {
 			t.Fatalf("id_hash = %v, want %q", resp.Raw["id_hash"], want)
 		}
@@ -60,7 +60,7 @@ func TestStampsResponseIDHashFromContext(t *testing.T) {
 	})
 
 	t.Run("no hasher at all", func(t *testing.T) {
-		resp := completeWithHasher(t, context.Background(), nil)
+		resp := completeWithHasher(context.Background(), t, nil)
 		if _, stamped := resp.Raw["id_hash"]; stamped {
 			t.Fatalf("nothing to hash with, nothing stamped: %v", resp.Raw)
 		}
@@ -77,7 +77,7 @@ func TestStampsResponseIDHashFromProtocolHasher(t *testing.T) {
 	if err != nil {
 		t.Fatalf("HashContinuationHandle: %v", err)
 	}
-	resp := completeWithHasher(t, context.Background(), hasher)
+	resp := completeWithHasher(context.Background(), t, hasher)
 	if resp.ID != "resp_1" {
 		t.Fatalf("id = %q, want the fixture's resp_1", resp.ID)
 	}
