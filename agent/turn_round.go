@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
@@ -15,19 +14,6 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
-
-func (r *turnRun) clearRoundAttemptState() {
-	r.accepted = attemptResult{}
-	r.calls = nil
-	r.roundCtx = nil
-	r.imageCapRetries = 0
-}
-
-func (r *turnRun) startRound(now time.Time, askBefore int) {
-	r.roundStart = now
-	r.askBefore = askBefore
-	r.timings = events.RoundTimings{Round: r.rounds.Index()}
-}
 
 // finishRounds turns the owner's end-of-rounds decision into the turn's error:
 // a goal-controlled cut succeeds, and only a spent input cap reports exhaustion.
@@ -55,16 +41,6 @@ func (r *turnRun) stripLiveRollover() (strip liveRolloverStrip, anchor string, s
 		r.accepted.reply.ID = ""
 	}
 	return strip, anchor, true
-}
-
-func (r *turnRun) finishRoundTimings(elapsed time.Duration, includeToolPhases bool) events.RoundTimings {
-	r.timings.TotalRound = elapsed
-	overhead := r.timings.TotalRound - r.timings.SystemPrompt - r.timings.ContextMgmt - r.timings.HistoryExpand - r.timings.ToolDefs - r.timings.RequestBuild - r.timings.LLMCall
-	if includeToolPhases {
-		overhead -= r.timings.ToolExec + r.timings.Persistence + r.timings.AfterAction
-	}
-	r.timings.LoopOverhead = overhead
-	return r.timings
 }
 
 func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.RoundResult {
@@ -114,16 +90,14 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 	}
 
 	reply := &run.accepted.reply
-	run.lastText = reply.Text()
-	calls := reply.ToolCalls()
 	protocol := run.accepted.usedProfile.Protocol()
 	googleTerminalSettlement := isGoogleNonAuthorizingTerminalSettlement(protocol, reply.Finish)
 	if isGoogleNonAuthorizingStatus(protocol, reply.Finish) {
 		reply.Message = stripToolCallsFromMessage(reply.Message)
-		calls = nil
-		s.resetCommunicatePreviews(run.communicatePreviewCalls)
+		s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 	}
-	content := turn.ClassifyContent(run.lastText, len(calls), reply.Message.Content)
+	content, calls := run.rounds.ReadReply(reply)
+	text := run.rounds.LastText
 	pauseTurn := reply.Finish.Reason == llm.FinishReasonPauseTurn
 	// Keep partial provider state (such as a server-side web search) and
 	// terminal settlements even when they have no text or client tool calls.
@@ -147,15 +121,14 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 		}
 	}
 	var bareStop hooks.StopResult
-	quietCompanion := !bareQuiet && strings.TrimSpace(run.lastText) != "" && s.hasQuietCommunicateCall(calls)
+	quietCompanion := !bareQuiet && strings.TrimSpace(text) != "" && s.hasQuietCommunicateCall(calls)
 	if quietCompanion {
 		roundCtx = context.WithValue(roundCtx, communicateCompanionKey{}, &communicateCompanion{text: quietCompanionText(reply.Message.Content)})
 	}
-	run.roundCtx = roundCtx
 	if bareReply && run.accepted.kept != nil {
 		bareStop = run.accepted.kept.hook
 	} else if bareReply {
-		bareStop = s.runReplyStopHook(ctx, run.lastText)
+		bareStop = s.runReplyStopHook(ctx, text)
 		if bareStop.Stopped {
 			// The provider's stored response holds only the vetoed draft; clear
 			// its continuation anchor so the next request replays full history.
@@ -171,7 +144,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 		stopErr = s.deliverReplyStopHookContext(bareStop.ModelContext)
 		bareStop.ModelContext = nil
 	}
-	if abortErr := errors.Join(s.emitAssistantResponse(ctx, *reply, run.accepted.modelResponse, run.lastText, content.SkipHistory, run.accepted.metadata, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), stopErr); abortErr != nil {
+	if abortErr := errors.Join(s.emitAssistantResponse(ctx, *reply, run.accepted.modelResponse, text, content.SkipHistory, run.accepted.metadata, acceptedBareReply && stopErr == nil, bareQuiet, quietCompanion), stopErr); abortErr != nil {
 		if refused, ok := errors.AsType[refusedEntryError](abortErr); ok && refused.entry.Kind == schema.TurnAssistant {
 			// Its text left every screen with the turn, so it is sent again.
 			run.accepted.modelResponse.StreamedAssistant, run.accepted.modelResponse.CommunicatePreviewCallIDs = false, nil
@@ -207,10 +180,10 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 				Resumable: true,
 			}
 		}
-		s.emit(run.finishRoundTimings(s.since(run.roundStart), false))
+		s.emit(run.rounds.FinishTimings(s.sclock().Now(), false))
 		if exhausted != nil {
 			s.emitBudgetExhaustionFailure(exhausted)
-			return turn.End(run.lastText, exhausted)
+			return turn.End(text, exhausted)
 		}
 		return turn.RetrySameRound()
 	}
@@ -226,7 +199,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 	}
 
 	if bareReply {
-		done, reply, err := s.deliverBareReply(ctx, run.lastText, bareStop)
+		done, reply, err := s.deliverBareReply(ctx, text, bareStop)
 		if done || err != nil {
 			if err == nil {
 				// The worker chose to stop and say something.
@@ -234,11 +207,11 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 			}
 			return turn.End(reply, err)
 		}
-		yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, nil, nil, &run.loops)
+		yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, nil, nil, &run.rounds.Loops)
 		if steerErr != nil {
 			return turn.End("", steerErr)
 		}
-		s.emit(run.finishRoundTimings(s.since(run.roundStart), false))
+		s.emit(run.rounds.FinishTimings(s.sclock().Now(), false))
 		if yieldToObserverCallback || sessionLifecycleFault(ctx, "yield_observer") != nil {
 			// A scheduling cut: the worker was still doing tools.
 			s.noteGoalBoundary(goal.MoreWork)
@@ -276,11 +249,10 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 			return turn.End("", ferr)
 		}
 		// Don't count empty/bare-text retries as tool rounds.
-		s.emit(run.finishRoundTimings(s.since(run.roundStart), false))
+		s.emit(run.rounds.FinishTimings(s.sclock().Now(), false))
 		return turn.RetrySameRound()
 	}
-	run.calls = calls
-	return s.executeRoundTools(ctx, run)
+	return s.executeRoundTools(ctx, roundCtx, run, calls)
 }
 
 func (s *Session) finalizeInputRounds(ctx context.Context, run *turnRun) (out string, progressed bool, err error) {
@@ -293,5 +265,5 @@ func (s *Session) finalizeInputRounds(ctx context.Context, run *turnRun) (out st
 		s.emit(events.TurnLimitData{MaxToolRoundsPerInput: finished.Limit})
 	}
 	s.finishProcessingAtFailureBoundary(ctx)
-	return run.lastText, run.progressed, err
+	return run.rounds.LastText, run.rounds.Progressed, err
 }

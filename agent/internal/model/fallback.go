@@ -6,13 +6,10 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// GroupResult pairs a retry group's outcome with facts about the dispatched
-// request that cannot be inferred from the provider error alone.
+// GroupResult pairs a retry group's outcome with the dispatched request.
 type GroupResult struct {
-	Err                   error
-	ProviderContextLength bool
-	// Inspect the error and request only if neither compaction nor replay wins.
-	ToolImageRejected func() bool
+	Err     error
+	Request *llm.Request
 }
 
 type GroupAction int
@@ -28,14 +25,15 @@ const (
 // Context disagreement belongs to the outer compaction loop. A rejected delta
 // needs a nonempty history to replay; only the replay's own failure can then
 // open the fallback chain. Recover tool images on the primary before switching.
-func (r GroupResult) AfterPrimary(req *llm.Request, hasFullHistory bool, fallbacks []string, policy llm.RetryPolicy) GroupAction {
-	if r.Err == nil || r.ProviderContextLength {
+func (r GroupResult) AfterPrimary(hasFullHistory bool, fallbacks []string, policy llm.RetryPolicy) GroupAction {
+	if r.Err == nil || IsProviderContextLengthError(r.Err) {
 		return FinishSequence
 	}
-	if hasFullHistory && ShouldRetryContinuationAsFullHistory(*req, r.Err) {
+	if hasFullHistory && ShouldRetryContinuationAsFullHistory(*r.Request, r.Err) {
 		return RetryFullHistory
 	}
-	if !r.ToolImageRejected() && len(fallbacks) > 0 && FallbackEligible(r.Err, policy) {
+	imageRejected := (IsUnsupportedImageRejection(r.Err) || isImageCountLimitRejection(r.Err)) && hasToolResultImage(*r.Request)
+	if !imageRejected && len(fallbacks) > 0 && FallbackEligible(r.Err, policy) {
 		return TryFallback
 	}
 	return FinishSequence
@@ -45,7 +43,7 @@ func (r GroupResult) AfterPrimary(req *llm.Request, hasFullHistory bool, fallbac
 // Once the walk starts, ordinary failures advance regardless of retry class.
 // An unhealthy verdict must survive as the round's terminal error.
 func (r GroupResult) AfterFallback() GroupAction {
-	if r.Err == nil || r.ProviderContextLength || r.ToolImageRejected() {
+	if r.Err == nil || IsProviderContextLengthError(r.Err) || (isImageCountLimitRejection(r.Err) && hasToolResultImage(*r.Request)) {
 		return UseFallback
 	}
 	if _, ok := errors.AsType[*llm.ProviderUnhealthyError](r.Err); ok {

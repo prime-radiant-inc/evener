@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/goal"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
@@ -1423,9 +1424,7 @@ func testContentFilterRecoveryAdjustsBaseline(t *testing.T, withGoalSteering boo
 		map[string]any{"error": map[string]any{"code": "invalid_prompt"}},
 		nil,
 	)
-	retried := false
-	documentRejectRetried := false
-	retry, err := s.handleModelError(context.Background(), contentFilterErr, llm.Request{}, &retried, &documentRejectRetried, false)
+	retry, err := s.handleModelError(context.Background(), contentFilterErr, llm.Request{}, &model.Recovery{}, false)
 	if err != nil {
 		t.Fatalf("handleModelError: %v", err)
 	}
@@ -1499,15 +1498,13 @@ func TestHandleModelError_ContentFilterRetry_PreservesConcurrentAppendDuringSlow
 		map[string]any{"error": map[string]any{"code": "invalid_prompt"}},
 		nil,
 	)
-	retried := false
-	documentRejectRetried := false
 	type result struct {
 		retry bool
 		err   error
 	}
 	resultCh := make(chan result, 1)
 	go func() {
-		retry, err := s.handleModelError(context.Background(), contentFilterErr, llm.Request{}, &retried, &documentRejectRetried, false)
+		retry, err := s.handleModelError(context.Background(), contentFilterErr, llm.Request{}, &model.Recovery{}, false)
 		resultCh <- result{retry, err}
 	}()
 

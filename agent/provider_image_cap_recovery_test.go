@@ -277,8 +277,8 @@ func TestProviderImageCapRecoveryWithoutToolImagesFailsWithoutRetry(t *testing.T
 	}
 }
 
-// TestProviderImageCapRecoveryIgnoresUnrelatedRejections pins that a permanent
-// invalid-request error and an auth failure do not trigger image eviction.
+// A generic request-size error, invalid parameter or auth failure does not
+// justify evicting tool-result images.
 func TestProviderImageCapRecoveryIgnoresUnrelatedRejections(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -288,97 +288,32 @@ func TestProviderImageCapRecoveryIgnoresUnrelatedRejections(t *testing.T) {
 	}{
 		{name: "invalid parameter", status: 400, message: "invalid parameter: temperature"},
 		{name: "authentication", status: 401, message: "invalid api key"},
+		{name: "generic payload rejection", status: 413, message: "payload too large"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			sess, adapter, _ := newImageCapSession(t, func(llm.Request) error {
 				return llm.ErrorFromHTTPStatus("anthropic", tc.status, tc.message, nil, nil)
 			})
+			if tc.status == 413 {
+				// Isolate image retries from ordinary context compaction.
+				sess.strategy = nil
+				sess.contextMgr = nil
+			}
 			sess.appendTurn(schema.TurnToolResults, imageCapToolResults(t, 1, 18))
 
 			ctx := t.Context()
 			if _, err := sess.ProcessInput(ctx, "go", nil); err == nil {
 				t.Fatalf("%v unexpectedly succeeded", tc.message)
 			}
-			if got := len(adapter.Requests()); got != 1 {
-				t.Fatalf("requests = %d, want 1 (unrelated rejection must not trigger image eviction)", got)
+			reqs := adapter.Requests()
+			if len(reqs) != 1 {
+				t.Fatalf("requests = %d, want 1 (unrelated rejection must not trigger image eviction)", len(reqs))
+			}
+			if _, _, ids := imageCapRequest(reqs[0]); len(ids) != 18 {
+				t.Fatalf("rejected tool images = %d, want 18", len(ids))
 			}
 		})
-	}
-}
-
-// TestImageCountLimitDetection pins the rejection classifier: it recognizes the
-// cap phrasings providers use, parses a stated cap, and never reads a
-// capability rejection into a count limit.
-func TestImageCountLimitDetection(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		message string
-		wantMax int
-		want    bool
-	}{
-		{name: "unnumbered", message: "too many images", want: true},
-		{name: "observed gateway", message: "lunaroute error (status=400): chat.completions(stream) failed: too many images: max 16 images per request, got 18", wantMax: 16, want: true},
-		{name: "at most", message: "at most 8 images per request", wantMax: 8, want: true},
-		{name: "more than", message: "model does not support more than 1 image per request", wantMax: 1, want: true},
-		{name: "maximum of", message: "maximum of 4 images", wantMax: 4, want: true},
-		{name: "limit of", message: "limit of 10 images", wantMax: 10, want: true},
-		{name: "maximum number of", message: "request exceeds the maximum number of images", want: true},
-		{name: "after noun", message: "maximum number of images: 16", wantMax: 16, want: true},
-		{name: "max_images snake", message: "max_images=16 exceeded", wantMax: 16, want: true},
-		{name: "too_many_images code", message: "code too_many_images", want: true},
-		{name: "invalid image number", message: "invalid image: 400"},
-		{name: "decode image bytes", message: "failed to decode image: 12345 bytes"},
-		{name: "invalid parameter", message: "invalid parameter: temperature"},
-		{name: "image normalization", message: "image normalization failed"},
-		{name: "minimum", message: "request requires more than 1 image"},
-		{name: "image too large", message: "image exceeds maximum dimensions"},
-		{name: "context length", message: "maximum context length exceeded"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			err := llm.ErrorFromHTTPStatus("anthropic", 400, tc.message, nil, nil)
-			maxImages, ok := imageCountLimit(err)
-			if ok != tc.want || maxImages != tc.wantMax {
-				t.Fatalf("imageCountLimit(%q) = (%d, %v), want (%d, %v)", tc.message, maxImages, ok, tc.wantMax, tc.want)
-			}
-			if isUnsupportedImageRejection(err) {
-				t.Fatalf("isUnsupportedImageRejection(%q) = true; a cap or unrelated error is not a vision-capability rejection", tc.message)
-			}
-		})
-	}
-}
-
-// TestRecoverToolResultImageCapDoesNotRetry pins that retryable classes, auth
-// failures, unrelated invalid requests, and requests with no evictable
-// tool-result image never trigger the eviction retry.
-func TestRecoverToolResultImageCapDoesNotRetry(t *testing.T) {
-	t.Parallel()
-	req := llm.Request{Messages: []llm.Message{imageCapToolResults(t, 1, 1)}}
-	for _, tc := range []struct {
-		name string
-		err  error
-	}{
-		{name: "rate limit", err: llm.ErrorFromHTTPStatus("gw", 429, "too many images: max 16 images per request", nil, nil)},
-		{name: "server", err: llm.ErrorFromHTTPStatus("gw", 500, "too many images: max 16 images per request", nil, nil)},
-		{name: "auth", err: llm.ErrorFromHTTPStatus("gw", 401, "too many images: max 16 images per request", nil, nil)},
-		{name: "unrelated 400", err: llm.ErrorFromHTTPStatus("gw", 400, "invalid parameter: temperature", nil, nil)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			if (&Session{}).recoverToolResultImageCap(tc.err, req) {
-				t.Fatalf("recoverToolResultImageCap(%v) retried; want false", tc.err)
-			}
-		})
-	}
-
-	userOnly := llm.Request{Messages: []llm.Message{{Role: llm.RoleUser, Content: []llm.ContentPart{
-		{Kind: llm.ContentImage, Image: &llm.ImageData{Data: []byte("png-bytes"), MediaType: "image/png"}},
-	}}}}
-	capErr := llm.ErrorFromHTTPStatus("gw", 400, "too many images: max 16 images per request", nil, nil)
-	if (&Session{}).recoverToolResultImageCap(capErr, userOnly) {
-		t.Fatal("recoverToolResultImageCap retried user-only images; there is nothing evictable")
 	}
 }
 

@@ -1084,9 +1084,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		s.mu.Unlock()
 	}()
 	defer func() {
-		for callID := range run.communicatePreviewCalls {
-			s.emit(events.CommunicatePreviewResetData{CallID: callID})
-		}
+		s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 	}()
 	// Only an input that reached its round loop was admitted as a turn; a wake
 	// that stood down earlier (an unnameable turn, a parked rail) does not
@@ -1212,7 +1210,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 	if atLimit {
 		return s.finalizeInputRounds(ctx, run)
 	}
-	return text, run.progressed, roundErr
+	return text, run.rounds.Progressed, roundErr
 }
 
 // Slash-command interception (design §10, P3). Gated on EntryUserInput so

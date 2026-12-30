@@ -3,13 +3,10 @@ package agent
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -22,7 +19,6 @@ import (
 	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/internal/tasktool"
-	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/sandbox"
@@ -1148,7 +1144,7 @@ func (s *Session) projectUserImagesForTarget(profile *provider.Profile, messages
 	if !rejected && !llm.RowRulesOutImages(profile.Resolved()) {
 		return messages
 	}
-	if !slices.ContainsFunc(messages, messageHasUserImage) {
+	if !slices.ContainsFunc(messages, model.MessageHasUserImage) {
 		return messages
 	}
 	// from is the message index just past the opening prompt of the in-flight
@@ -1160,7 +1156,7 @@ func (s *Session) projectUserImagesForTarget(profile *provider.Profile, messages
 	keep := -1
 	if carries {
 		for i := from - 1; i >= 0; i-- {
-			if messageHasUserImage(messages[i]) {
+			if model.MessageHasUserImage(messages[i]) {
 				keep = i
 				break
 			}
@@ -1172,7 +1168,7 @@ func (s *Session) projectUserImagesForTarget(profile *provider.Profile, messages
 func withoutHistoricalUserImages(messages []llm.Message, from, keep int) []llm.Message {
 	var out []llm.Message
 	for i := range messages {
-		if i >= from || i == keep || !messageHasUserImage(messages[i]) {
+		if i >= from || i == keep || !model.MessageHasUserImage(messages[i]) {
 			continue
 		}
 		if out == nil {
@@ -1186,24 +1182,8 @@ func withoutHistoricalUserImages(messages []llm.Message, from, keep int) []llm.M
 	return out
 }
 
-func messageHasUserImage(m llm.Message) bool {
-	return m.Role == llm.RoleUser && slices.ContainsFunc(m.Content, func(p llm.ContentPart) bool {
-		return p.Kind == llm.ContentImage && p.Image != nil
-	})
-}
-
-// A mixed request gets the tool-result recovery first. Only a refusal with
-// user images alone establishes that the target rejects attachments.
 func (s *Session) recoverUserImageHistory(err error, req *llm.Request, target registry.Resolved, source roundFallbackSource) bool {
-	if len(source.turns) == 0 || !isUnsupportedImageRejection(err) {
-		return false
-	}
-	if !slices.ContainsFunc(req.Messages, messageHasUserImage) || hasToolResultImage(*req) {
-		return false
-	}
-	// Refusing one format says nothing about other attachments in history.
-	text := sanitizedProviderErrorText(err)
-	if strings.Contains(text, "image format") || strings.Contains(text, "image_format") {
+	if len(source.turns) == 0 || !model.RejectsUserImages(err, req) {
 		return false
 	}
 	key := replay.NativeImageUnsupportedKey{Provider: target.Instance, Model: target.ModelID}
@@ -1214,7 +1194,7 @@ func (s *Session) recoverUserImageHistory(err error, req *llm.Request, target re
 	// The opening prompt and steering admitted since it started belong to
 	// this request. A retry without either would answer a different question.
 	from := min(max(source.scope.Boundaries.Image, 0), len(source.turns))
-	if carries || slices.ContainsFunc(source.turns[from:], func(t schema.Turn) bool { return messageHasUserImage(t.Message) }) {
+	if carries || slices.ContainsFunc(source.turns[from:], func(t schema.Turn) bool { return model.MessageHasUserImage(t.Message) }) {
 		return false
 	}
 	req.Messages = withoutHistoricalUserImages(req.Messages, len(req.Messages), -1)
@@ -1263,11 +1243,10 @@ func (s *Session) disableResponsesContinuationForRequest(req llm.Request, stream
 	s.responsesContinuation.Reject(key)
 }
 
-// handleModelError reacts to a failed model call. It returns retry=true when the
-// turn should retry the round — content-filter recovery, which compacts away the
-// offending content (the next request often succeeds) and records that it has
-// tried once via *contentFilterRetried. Provider retryability governs request
-// retries elsewhere; every remaining provider failure is terminal for this turn.
+// handleModelError retries the round after stripping a rejected document or
+// compacting filtered content. Each recovery is available once per input.
+// Provider retryability governs request retries elsewhere; every remaining
+// provider failure is terminal for this turn.
 // A cancellation propagates verbatim, but not before settling any partial the
 // round had already streamed (settleInterruptedRound).
 // The terminal path emits the failure, terminates any active goal, and settles
@@ -1276,7 +1255,7 @@ func (s *Session) disableResponsesContinuationForRequest(req llm.Request, stream
 // failure from agent quiescence; the original error is preserved via
 // errors.Unwrap, kata 3xbh). The outer lifecycle error boundary remains an
 // idempotent tail for this provider-owned path.
-func (s *Session) handleModelError(ctx context.Context, err error, req llm.Request, contentFilterRetried, documentRejectRetried *bool, suppressContextWarning bool) (retry bool, ferr error) {
+func (s *Session) handleModelError(ctx context.Context, err error, req llm.Request, recovery *model.Recovery, suppressContextWarning bool) (retry bool, ferr error) {
 	// A document-stripped retry that still fails did not resolve the error, so
 	// its speculative suppression must not outlive it (#4465).
 	s.mu.Lock()
@@ -1288,33 +1267,29 @@ func (s *Session) handleModelError(ctx context.Context, err error, req llm.Reque
 	// document persists the suppression; any other invalid request strips them
 	// for one speculative retry, so an unrelated 400 cannot bury a document the
 	// provider already accepted.
-	if !*documentRejectRetried && llm.Kind(err) == llm.KindInvalidRequest {
-		if ids := toolResultDocumentCallIDs(req); len(ids) > 0 {
-			*documentRejectRetried = true
-			subject := "a tool-result document"
-			if len(ids) > 1 {
-				subject = sysmsg.PluralizedUnit(len(ids), "tool-result document")
-			}
-			if documentRejectionEvidence(err) {
-				s.mu.Lock()
-				s.mediaReplay.SuppressDocuments(ids)
-				s.mu.Unlock()
-				s.emit(bareWarningDataFromError(
-					"Provider rejected "+subject+" — retrying without the document payload", err))
-			} else {
-				s.mu.Lock()
-				s.mediaReplay.SpeculateDocuments(ids)
-				s.mu.Unlock()
-				s.emit(bareWarningDataFromError(
-					"Provider rejected the request — retrying without the tool-result document payload", err))
-			}
-			return true, nil
+	if ids, retry := recovery.ClaimDocumentRetry(llm.Kind(err) == llm.KindInvalidRequest, req); retry {
+		subject := "a tool-result document"
+		if len(ids) > 1 {
+			subject = sysmsg.PluralizedUnit(len(ids), "tool-result document")
 		}
+		if model.DocumentRejectionEvidence(err) {
+			s.mu.Lock()
+			s.mediaReplay.SuppressDocuments(ids)
+			s.mu.Unlock()
+			s.emit(bareWarningDataFromError(
+				"Provider rejected "+subject+" — retrying without the document payload", err))
+		} else {
+			s.mu.Lock()
+			s.mediaReplay.SpeculateDocuments(ids)
+			s.mu.Unlock()
+			s.emit(bareWarningDataFromError(
+				"Provider rejected the request — retrying without the tool-result document payload", err))
+		}
+		return true, nil
 	}
-	dec := model.ClassifyError(
+	dec := recovery.ClassifyError(
 		isTurnCancellation(ctx, err),
 		llm.Kind(err),
-		*contentFilterRetried,
 		s.contextMgr != nil,
 	)
 
@@ -1329,7 +1304,6 @@ func (s *Session) handleModelError(ctx context.Context, err error, req llm.Reque
 	case model.ErrorContentFilterRetry:
 		// Content filter recovery: compaction often removes the offending content,
 		// allowing the next request to succeed. Try once.
-		*contentFilterRetried = true
 		s.emit(bareWarningDataFromError("Content filter hit — compacting context and retrying", err))
 		// This can race another ForceCompact/ManageContext publisher
 		// (Compact(), applyPendingForceCompact, or the round loop's own
@@ -1423,178 +1397,18 @@ type roundFallbackSource struct {
 	previews map[string]string
 }
 
-// documentRejectionEvidence reports whether a provider rejection names the
-// document payload — the only evidence that justifies suppressing it for the
-// rest of the session (#4465). It reads the provider's own rejection, not
-// Evener's configuration hint (which mentions the provider's documentation) or
-// the provider identity label.
-func documentRejectionEvidence(err error) bool {
-	text := sanitizedProviderErrorText(err)
-	return strings.Contains(text, "document") || strings.Contains(text, "pdf")
-}
-
-// sanitizedProviderErrorText returns the lowercased provider rejection text
-// and error code with Evener's hint and provider identity removed, so a
-// provider name or hint cannot match media-rejection keywords.
-func sanitizedProviderErrorText(err error) string {
-	text := err.Error()
-	if hint := llm.ErrorHint(err); hint != "" {
-		text = strings.Replace(text, " (hint: "+hint+")", "", 1)
-	}
-	if providerErr, ok := errors.AsType[llm.Error](err); ok {
-		if name := providerErr.Provider(); name != "" {
-			text = strings.ReplaceAll(text, name, "")
-		}
-		if code := strings.TrimSpace(providerErr.ErrorCode()); code != "" {
-			text += " " + code
-		}
-	}
-	return strings.ToLower(text)
-}
-
-// isUnsupportedImageRejection reports a typed 4xx provider error saying the
-// model/endpoint does not support image or multimodal input. It excludes
-// 429/5xx/401/403/404/413, context-length and content-filter errors, image
-// normalization errors, and unrelated 400s.
-func isUnsupportedImageRejection(err error) bool {
-	if llm.Kind(err) != llm.KindInvalidRequest || llm.IsImageNormalizationError(err) {
-		return false
-	}
-	haystack := sanitizedProviderErrorText(err)
-	// A per-request image-count cap is not a capability statement: the model
-	// does see images, it just cannot take this many at once (#8569).
-	if _, limited := imageCountLimitText(haystack); limited {
-		return false
-	}
-	containsAny := func(needles []string) bool {
-		return slices.ContainsFunc(needles, func(s string) bool { return strings.Contains(haystack, s) })
-	}
-	return containsAny([]string{"image", "vision", "multimodal"}) && containsAny([]string{
-		"not support", "unsupported", "doesn't support",
-		"only supported", "no endpoint", "unknown variant",
-		"invalid content type", "invalid type", "unexpected type",
-		"cannot process", "can't process", "cannot accept", "can't accept",
-		"not a vision", "no vision", "without vision", "text-only", "text only",
-		"not allowed", "not permitted", "not enabled", "not available", "not accepted", "not compatible",
-	})
-}
-
-// imageCountLimitPattern matches a stated per-request image cap, either
-// "max 16 images"/"at most 16 images"/"limit of 16 images" or
-// "maximum number of images: 16"/"max_images=16". Every branch requires an
-// explicit limit keyword so unrelated errors like "invalid image: 400" never
-// match.
-var imageCountLimitPattern = regexp.MustCompile(`(?:(?:max(?:imum)?|limit|at most|up to|(?:no|not support) more than)(?:\s+(?:number|count|of|allowed|per|request|is))*\s*[:=]?\s*(\d+)\s+images?|(?:max(?:imum)?|limit)(?:[\s_]+(?:number|count|of|allowed|per|request))*[\s_]+images?\s*(?:is\s*)?[:=]\s*(\d+))`)
-
-// imageCountLimitPhrases name a per-request image cap without a number.
-var imageCountLimitPhrases = []string{
-	"too many images",
-	"too_many_images",
-	"maximum number of images",
-	"image limit exceeded",
-	"exceeded the image limit",
-	"exceeds the image limit",
-}
-
-// imageCountLimitText reports whether provider error text rejects a request for
-// carrying more images than the endpoint accepts, returning a stated cap.
-func imageCountLimitText(text string) (maxImages int, ok bool) {
-	if !strings.Contains(text, "image") {
-		return 0, false
-	}
-	if m := imageCountLimitPattern.FindStringSubmatch(text); m != nil {
-		if n, err := strconv.Atoi(cmp.Or(m[1], m[2])); err == nil && n > 0 {
-			maxImages = n
-		}
-		return maxImages, true
-	}
-	return 0, slices.ContainsFunc(imageCountLimitPhrases, func(p string) bool { return strings.Contains(text, p) })
-}
-
-// imageCountLimit reports a provider 4xx rejecting a request for carrying too
-// many images, and the stated per-request cap when there is one.
-func imageCountLimit(err error) (int, bool) {
-	if llm.Kind(err) != llm.KindInvalidRequest || llm.IsImageNormalizationError(err) {
-		return 0, false
-	}
-	return imageCountLimitText(sanitizedProviderErrorText(err))
-}
-
-// isImageCountLimitRejection reports a provider 4xx rejecting too many images.
-func isImageCountLimitRejection(err error) bool {
-	_, ok := imageCountLimit(err)
-	return ok
-}
-
-type rejectedToolResultImage struct {
-	path string
-	res  tool.ExecResult
-}
-
-func toolResultImagesInRequest(req llm.Request) []rejectedToolResultImage {
-	var out []rejectedToolResultImage
-	var seen map[string]bool
-	for _, m := range req.Messages {
-		for _, p := range m.Content {
-			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 || !llm.IsImageMediaType(p.ToolResult.ImageMediaType) {
-				continue
-			}
-			id := p.ToolResult.ToolCallID
-			if id != "" {
-				if seen[id] {
-					continue
-				}
-				if seen == nil {
-					seen = map[string]bool{}
-				}
-				seen[id] = true
-			}
-			out = append(out, rejectedToolResultImage{res: tool.ExecResult{
-				CallID: id, ToolName: p.ToolResult.Name, ImageData: p.ToolResult.ImageData,
-				ImageMediaType: p.ToolResult.ImageMediaType,
-			}})
-		}
-	}
-	if len(out) == 0 || len(seen) == 0 {
-		return out
-	}
-	type readImageArgs struct {
-		FilePath     string `json:"file_path"`
-		VisionPrompt string `json:"vision_prompt"`
-	}
-	metaByID := make(map[string]readImageArgs, len(seen))
-	for _, m := range req.Messages {
-		for _, p := range m.Content {
-			if p.Kind != llm.ContentToolCall || p.ToolCall == nil || !seen[p.ToolCall.ID] {
-				continue
-			}
-			var args readImageArgs
-			if json.Unmarshal(p.ToolCall.Arguments, &args) == nil {
-				metaByID[p.ToolCall.ID] = args
-			}
-		}
-	}
-	for i := range out {
-		if meta, ok := metaByID[out[i].res.CallID]; ok {
-			out[i].path = meta.FilePath
-			out[i].res.ImagePrompt = meta.VisionPrompt
-		}
-	}
-	return out
-}
-
-func (s *Session) recoverNativeImageRejection(ctx context.Context, prov, model string, err error, images []rejectedToolResultImage) error {
+func (s *Session) recoverNativeImageRejection(ctx context.Context, prov, model string, err error, images []model.RejectedToolResultImage) error {
 	s.latchNativeImageUnsupported(prov, model)
 	s.emit(bareWarningDataFromError(
 		"Provider rejected native image input for "+prov+"/"+model+" — retrying without raw image bytes", err))
 	for _, img := range images {
 		s.mu.Lock()
-		described := s.mediaReplay.IsToolResultImageDescribed(img.res.CallID)
+		described := s.mediaReplay.IsToolResultImageDescribed(img.Result.CallID)
 		s.mu.Unlock()
 		if described {
 			continue
 		}
-		if sideErr := s.runVisionSideChannelForResult(ctx, img.path, img.res, true); sideErr != nil {
+		if sideErr := s.runVisionSideChannelForResult(ctx, img.Path, img.Result, true); sideErr != nil {
 			return sideErr
 		}
 	}
@@ -1603,10 +1417,10 @@ func (s *Session) recoverNativeImageRejection(ctx context.Context, prov, model s
 }
 
 func (s *Session) recoverUnsupportedNativeImages(ctx context.Context, err error, req llm.Request) (retry bool, cancelErr error) {
-	if !isUnsupportedImageRejection(err) {
+	if !model.IsUnsupportedImageRejection(err) {
 		return false, nil
 	}
-	images := toolResultImagesInRequest(req)
+	images := model.ToolResultImagesInRequest(req)
 	if len(images) == 0 {
 		return false, nil
 	}
@@ -1624,120 +1438,13 @@ func (s *Session) recoverUnsupportedNativeImages(ctx context.Context, err error,
 	return true, nil
 }
 
-// maxImageCapRecoveryRetries bounds same-round image-cap retries. Each retry
-// evicts at least one tool-result image and stops when none remain, so the
-// bound backs up a malformed rejection rather than defining termination.
-const maxImageCapRecoveryRetries = 64
-
-// hasToolResultImage reports whether req carries at least one tool-result
-// raster image payload, short-circuiting on the first match.
-func hasToolResultImage(req llm.Request) bool {
-	for _, m := range req.Messages {
-		for _, p := range m.Content {
-			if p.Kind == llm.ContentToolResult && p.ToolResult != nil &&
-				len(p.ToolResult.ImageData) > 0 && llm.IsImageMediaType(p.ToolResult.ImageMediaType) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// requestImageSummary counts every image req carries (user ContentImage parts
-// and tool-result raster payloads) and collects deduplicated non-empty
-// tool-result image call IDs in chronological request order in a single pass.
-func requestImageSummary(req llm.Request) (total int, toolIDs []string) {
-	var seen map[string]struct{}
-	for _, m := range req.Messages {
-		for _, p := range m.Content {
-			switch p.Kind {
-			case llm.ContentImage:
-				if p.Image != nil {
-					total++
-				}
-			case llm.ContentToolResult:
-				if p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 || !llm.IsImageMediaType(p.ToolResult.ImageMediaType) {
-					continue
-				}
-				total++
-				id := p.ToolResult.ToolCallID
-				if id == "" {
-					continue
-				}
-				if _, dup := seen[id]; dup {
-					continue
-				}
-				if seen == nil {
-					seen = map[string]struct{}{}
-				}
-				seen[id] = struct{}{}
-				toolIDs = append(toolIDs, id)
-			}
-		}
-	}
-	return total, toolIDs
-}
-
-// recoverToolResultImageCap evicts the oldest tool-result image payloads when a
-// provider rejects a request for carrying more images than its per-request cap
-// (#8569). The results' text stays, the transcript keeps the bytes, and the
-// evicted IDs are suppressed for the rest of the session.
-func (s *Session) recoverToolResultImageCap(err error, req llm.Request) bool {
-	maxImages, ok := imageCountLimit(err)
-	if !ok {
-		return false
-	}
-	total, toolIDs := requestImageSummary(req)
-	if len(toolIDs) == 0 {
-		return false
-	}
-	drop := max(1, len(toolIDs)/2)
-	if maxImages > 0 {
-		// A stated cap leaves room for exactly maxImages images; evict at least
-		// one so a provider counting differently still makes progress.
-		drop = max(1, total-maxImages)
-	}
+// evictToolResultImages suppresses payloads for the session. The request
+// keeps the result text and the transcript keeps the original bytes.
+func (s *Session) evictToolResultImages(err error, ids []string) {
 	s.mu.Lock()
-	s.mediaReplay.EvictImages(toolIDs[:min(drop, len(toolIDs))])
+	s.mediaReplay.EvictImages(ids)
 	s.mu.Unlock()
 	s.emit(bareWarningDataFromError("Request exceeded the provider's per-request image limit — retrying without the oldest tool-result images", err))
-	return true
-}
-
-// isDocumentPayloadSizeRejection reports a request-size rejection (HTTP 413 or
-// its error code). Compaction cannot recover one caused by the newest tool
-// results, because compaction preserves that tail (#4465).
-func isDocumentPayloadSizeRejection(err error) bool {
-	providerErr, ok := errors.AsType[llm.Error](err)
-	if !ok {
-		return false
-	}
-	if providerErr.StatusCode() == 413 {
-		return true
-	}
-	switch strings.ToLower(strings.TrimSpace(providerErr.ErrorCode())) {
-	case "request_too_large", "payload_too_large", "too_large":
-		return true
-	}
-	return false
-}
-
-// toolResultDocumentCallIDs returns the tool-call IDs of the tool-result
-// document payloads a request carries.
-func toolResultDocumentCallIDs(req llm.Request) []string {
-	var ids []string
-	for _, m := range req.Messages {
-		for _, p := range m.Content {
-			if p.Kind != llm.ContentToolResult || p.ToolResult == nil || len(p.ToolResult.ImageData) == 0 {
-				continue
-			}
-			if !llm.IsDocumentMediaType(p.ToolResult.ImageMediaType) {
-				continue
-			}
-			ids = append(ids, p.ToolResult.ToolCallID)
-		}
-	}
-	return ids
 }
 
 // recordResponseUsage accumulates the response usage into the context manager and
@@ -1758,7 +1465,7 @@ func (s *Session) recordResponseUsage(resp llm.Response, req llm.Request, answer
 		replay.ResponseHasServerWebSearch(resp.Message.Content) || req.UncachedTailMessages > 0,
 	)
 	if record {
-		_, sent := requestImageSummary(req)
+		_, sent := model.RequestImageSummary(req)
 		// The check and the recording are one critical section: a publication
 		// rewrites history and clears the count under s.mu, so a reply that
 		// validated just before it could otherwise reinstall its count after the
@@ -2195,7 +1902,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 			resetGroup()
 			resp, err = send()
 		}
-		used, limit, rejected := imageByteRejection(err)
+		used, limit, rejected := model.ImageByteRejection(err)
 		if !rejected {
 			return resp, err
 		}
@@ -2224,7 +1931,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 				s.rememberImageBudget(route.Resolved(), batch, dropped, used, limit)
 				break
 			}
-			if used, limit, rejected = imageByteRejection(err); !rejected {
+			if used, limit, rejected = model.ImageByteRejection(err); !rejected {
 				break
 			}
 		}
@@ -2236,14 +1943,8 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 	// warning — must describe that same model.
 	usedProfile := profile
 	afterPrimary := func(err error, hasFullHistory bool) model.GroupAction {
-		result := model.GroupResult{
-			Err:                   err,
-			ProviderContextLength: err != nil && isProviderContextLengthError(err),
-			ToolImageRejected: func() bool {
-				return (isUnsupportedImageRejection(err) || isImageCountLimitRejection(err)) && hasToolResultImage(req)
-			},
-		}
-		return result.AfterPrimary(&req, hasFullHistory, fallbacks, policy)
+		result := model.GroupResult{Err: err, Request: &req}
+		return result.AfterPrimary(hasFullHistory, fallbacks, policy)
 	}
 	modelResp, err := call(primaryRoute, &req)
 	next := afterPrimary(err, len(fullHistory) > 0)
@@ -2321,8 +2022,8 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 			} else {
 				modelResp, err = call(fallbackRoute, &fbReq)
 			}
-			if err != nil && isUnsupportedImageRejection(err) {
-				if images := toolResultImagesInRequest(fbReq); len(images) > 0 {
+			if err != nil && model.IsUnsupportedImageRejection(err) {
+				if images := model.ToolResultImagesInRequest(fbReq); len(images) > 0 {
 					fbProv := cmp.Or(strings.TrimSpace(fbReq.Provider), strings.TrimSpace(fbProfile.ID()))
 					fbMod := cmp.Or(strings.TrimSpace(fbReq.Model), strings.TrimSpace(fbProfile.Model()))
 					if fbProv != "" && fbMod != "" {
@@ -2359,13 +2060,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 					usedProfile = fbProfile
 				}
 			}
-			result := model.GroupResult{
-				Err:                   err,
-				ProviderContextLength: err != nil && isProviderContextLengthError(err),
-				ToolImageRejected: func() bool {
-					return isImageCountLimitRejection(err) && hasToolResultImage(fbReq)
-				},
-			}
+			result := model.GroupResult{Err: err, Request: &fbReq}
 			switch result.AfterFallback() {
 			case model.TryFallback:
 				continue
@@ -2506,23 +2201,6 @@ func (s *Session) warnOutputReduction(profile *provider.Profile, budget llm.Toke
 		Hint:   "The model's output allocation was reduced to fit its context window. No action needed.",
 		Code:   events.WarningCodeContextBudget,
 	})
-}
-
-func isLocalContextBudgetError(err error) bool {
-	var budgetErr *llm.ContextBudgetError
-	return errors.As(err, &budgetErr)
-}
-
-func isLocalContextCompactionError(err error) bool {
-	var budgetErr *llm.ContextBudgetError
-	if !errors.As(err, &budgetErr) {
-		return false
-	}
-	return budgetErr.Limit == "max_input" || budgetErr.Limit == "context_window"
-}
-
-func isProviderContextLengthError(err error) bool {
-	return !isLocalContextBudgetError(err) && llm.Kind(err) == llm.KindContextLength
 }
 
 // forceCompactForModelRecovery rebuilds the session history from a fresh copy

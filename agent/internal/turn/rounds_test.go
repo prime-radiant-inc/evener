@@ -5,7 +5,9 @@ import (
 	"errors"
 	"slices"
 	"testing"
+	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/goal"
 )
 
@@ -70,6 +72,41 @@ func checkUnboundedRounds(t *testing.T, rounds Rounds) {
 	})
 	if atLimit || rounds.Index() != 100 || text != "answer" || err != nil {
 		t.Fatalf("unbounded round %d returned %q, atLimit=%t, err=%v", rounds.Index(), text, atLimit, err)
+	}
+}
+
+func TestTurnRunRoundTimings(t *testing.T) {
+	t.Parallel()
+	rounds := NewRounds(false, 3, 0)
+	var got events.RoundTimings
+	calls := 0
+	_, atLimit, err := rounds.Run(func() RoundResult {
+		start := time.Unix(int64(calls), 0)
+		rounds.Start(start, calls)
+		if calls >= 3 || rounds.Timings != (events.RoundTimings{Round: calls}) {
+			t.Fatalf("initial timings on call %d = %+v", calls, rounds.Timings)
+		}
+		if rounds.Asked(calls) || !rounds.Asked(calls+1) {
+			t.Fatalf("round %d lost its pending question baseline", calls)
+		}
+		rounds.Timings.LLMCall = 3 * time.Millisecond
+		rounds.RecordToolExecution(2*time.Millisecond, calls == 0)
+		rounds.Timings.Persistence = time.Millisecond
+		rounds.Timings.AfterAction = 4 * time.Millisecond
+		rounds.Timings.SystemPrompt = time.Millisecond
+		got = rounds.FinishTimings(start.Add(20*time.Millisecond), true)
+		calls++
+		return NextRound()
+	})
+	if !atLimit || err != nil || !rounds.Progressed {
+		t.Fatalf("atLimit=%t, err=%v, progressed=%t", atLimit, err, rounds.Progressed)
+	}
+	if got.Round != 2 || got.TotalRound != 20*time.Millisecond || got.LoopOverhead != 9*time.Millisecond {
+		t.Fatalf("round timings = %+v, want round 2 with 20ms total and 9ms overhead", got)
+	}
+	if got.LLMCall != 3*time.Millisecond || got.ToolExec != 2*time.Millisecond ||
+		got.Persistence != time.Millisecond || got.AfterAction != 4*time.Millisecond {
+		t.Fatalf("round phase timings = %+v, want the recorded attempt and tool phases", got)
 	}
 }
 
