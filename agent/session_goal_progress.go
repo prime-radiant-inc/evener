@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/singlecall"
@@ -91,7 +92,7 @@ func (s *Session) goalProgressRuntimeSnapshot() goalProgressRuntimeState {
 		if len(shells) > 0 {
 			rt.RunningBackgroundShells = make([]string, 0, len(shells))
 			for _, sh := range shells {
-				cmd := limitWatchText(strings.Join(strings.Fields(sh.Command), " "), goalProgressMaxShellCommandRunes)
+				cmd := delivery.LimitWatchText(strings.Join(strings.Fields(sh.Command), " "), goalProgressMaxShellCommandRunes)
 				rt.RunningBackgroundShells = append(rt.RunningBackgroundShells, sh.ID+": "+cmd)
 			}
 		}

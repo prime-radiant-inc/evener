@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
@@ -29,7 +30,7 @@ func refuseWatchEnds(runtime *Session) (refusing *atomic.Bool, notices *atomic.I
 		}
 		return appendEvents(batch)
 	}
-	jm.enqueue = func(n jobNotification) {
+	jm.enqueue = func(n delivery.JobNotification) {
 		notices.Add(1)
 		enqueue(n)
 	}

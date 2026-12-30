@@ -7,10 +7,25 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 )
+
+// watchSendSettlement is the live bundle a watch frame's deliverable carries:
+// the owning job manager, the watch and its pending send, so the session can
+// note and settle the frame once its reminder is durable. Delivery stores the
+// bundle and never reads it.
+type watchSendSettlement struct {
+	jm    *jobManager
+	cfg   *watchConfig
+	state jobstore.WatchSendState
+}
+
+// deliverableJobNotification binds the delivery owner's deliverable to the
+// live watch settlement bundle.
+type deliverableJobNotification = delivery.Deliverable[watchSendSettlement]
 
 // acceptNotificationInput records a job-completion notification turn at the
 // start of an input turn. It mirrors acceptContinuationInput's framing — the
@@ -84,7 +99,7 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 	// suppressed.
 	var notificationProvenance *provenance.Causal
 	for _, n := range append(carried, jobNotifs...) {
-		notificationProvenance = provenance.Union(notificationProvenance, n.notification.Provenance)
+		notificationProvenance = provenance.Union(notificationProvenance, n.Notification.Provenance)
 	}
 	s.replaceActiveProvenanceKeepingSessionMessages(notificationProvenance)
 
@@ -107,7 +122,7 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 		}
 		reminder = s.formatJobNotificationReminder(jobNotifs)
 		if err := errors.Join(s.appendSteeringTurnDurablyForOwner(reminder, events.SteeringKindNotification, turnID), sessionLifecycleFault(ctx, "append_notification")); err != nil {
-			s.requeueJobNotifications(jobNotifications(jobNotifs))
+			s.requeueJobNotifications(delivery.Notifications[watchSendSettlement](jobNotifs))
 			s.finishNotificationNoop()
 			return false
 		}
@@ -139,8 +154,8 @@ func (s *Session) acceptNotificationInput(ctx context.Context, turnID string) (p
 // them.
 func (s *Session) settleDeliveredJobNotifications(ctx context.Context, jobNotifs []deliverableJobNotification) {
 	for _, d := range jobNotifs {
-		if d.watchJM != nil {
-			d.watchJM.noteWatchSendTranscribed(d.watchState.DeliveryID)
+		if d.Watch.jm != nil {
+			d.Watch.jm.noteWatchSendTranscribed(d.Watch.state.DeliveryID)
 		}
 	}
 	deliveredFailures := s.markJobNotificationsDelivered(jobNotifs)
@@ -153,7 +168,7 @@ func (s *Session) settleDeliveredJobNotifications(ctx context.Context, jobNotifs
 	// persisted (above): the durable pending survives an appendSteeringTurnDurablyForOwner
 	// failure for re-token (at-least-once contract, spec §4.3).
 	for _, d := range jobNotifs {
-		if d.watchJM == nil {
+		if d.Watch.jm == nil {
 			continue
 		}
 		s.settleDeliveredWatchNotification(ctx, d)
@@ -181,11 +196,11 @@ func (s *Session) injectLaterJobNotifications(ctx context.Context) {
 	}
 	reminder := s.formatJobNotificationReminder(jobNotifs)
 	if err := s.appendSteeringTurnDurablyForOwner(reminder, events.SteeringKindNotification, s.activeTurnOwner()); err != nil {
-		s.requeueJobNotifications(jobNotifications(jobNotifs))
+		s.requeueJobNotifications(delivery.Notifications[watchSendSettlement](jobNotifs))
 		return
 	}
 	for _, n := range jobNotifs {
-		s.unionActiveProvenance(n.notification.Provenance)
+		s.unionActiveProvenance(n.Notification.Provenance)
 	}
 	s.emit(events.SteeringInjectedData{Text: reminder, Kind: events.SteeringKindNotification})
 	s.awaitRequestForJobNotifications(ctx, jobNotifs)
@@ -202,7 +217,7 @@ func (s *Session) injectLaterJobNotifications(ctx context.Context) {
 // pending to render again.
 func (s *Session) awaitRequestForJobNotifications(ctx context.Context, jobNotifs []deliverableJobNotification) {
 	s.pendingJobNotifsMu.Lock()
-	settleNow := s.jobNotifs.carry(jobNotifs)
+	settleNow := s.jobNotifs.Carry(jobNotifs)
 	s.pendingJobNotifsMu.Unlock()
 	if len(settleNow) > 0 {
 		s.settleDeliveredJobNotifications(ctx, settleNow)
@@ -214,9 +229,9 @@ func (s *Session) awaitRequestForJobNotifications(ctx context.Context, jobNotifs
 // its reminder again or settle it before that request.
 func (s *Session) withoutAwaitingRequest(notifs []deliverableJobNotification) []deliverableJobNotification {
 	s.pendingJobNotifsMu.Lock()
-	awaited := s.jobNotifs.awaitedKeys()
+	awaited := s.jobNotifs.AwaitedKeys()
 	s.pendingJobNotifsMu.Unlock()
-	return withoutAwaiting(notifs, awaited)
+	return delivery.WithoutAwaiting(notifs, awaited)
 }
 
 // jobNotificationsAwaitingRequest returns the completions whose reminder no
@@ -224,7 +239,7 @@ func (s *Session) withoutAwaitingRequest(notifs []deliverableJobNotification) []
 func (s *Session) jobNotificationsAwaitingRequest() []deliverableJobNotification {
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	return s.jobNotifs.carriedCompletions()
+	return s.jobNotifs.CarriedCompletions()
 }
 
 // settleJobNotificationsCarriedByRequest settles every completion awaiting a
@@ -232,7 +247,7 @@ func (s *Session) jobNotificationsAwaitingRequest() []deliverableJobNotification
 // the transcript that holds their reminders.
 func (s *Session) settleJobNotificationsCarriedByRequest(ctx context.Context) {
 	s.pendingJobNotifsMu.Lock()
-	carried := s.jobNotifs.takeCarried()
+	carried := s.jobNotifs.TakeCarried()
 	s.pendingJobNotifsMu.Unlock()
 	if len(carried) > 0 {
 		s.settleDeliveredJobNotifications(ctx, carried)
@@ -244,14 +259,14 @@ func (s *Session) settleJobNotificationsCarriedByRequest(ctx context.Context) {
 // loop does not run a notification turn straight after one, so the paced
 // notification retry wakes the session for them. When the input was admitted
 // to its round loop, the turn counts against each completion's allowance, and
-// one that has now ended maxUndispatchedNotificationTurns admitted turns
+// one that has now ended delivery.MaxUndispatchedNotificationTurns admitted turns
 // undispatched settles instead. A wake that stood down before admission
 // spends nothing, so a stand-down that lasts (a failing mutation store) keeps
 // the completion owed under the paced retry, which backs off to
 // backoff.MaxDelay.
 func (s *Session) endTurnForJobNotificationsAwaitingRequest(admitted bool) {
 	s.pendingJobNotifsMu.Lock()
-	exhausted, owed := s.jobNotifs.endTurn(admitted)
+	exhausted, owed := s.jobNotifs.EndTurn(admitted)
 	if owed {
 		s.scheduleJobNotificationRetryLocked()
 	}
@@ -262,7 +277,7 @@ func (s *Session) endTurnForJobNotificationsAwaitingRequest(admitted bool) {
 }
 
 func (s *Session) settleDeliveredWatchNotification(ctx context.Context, d deliverableJobNotification) {
-	if err := d.watchJM.settleWatchSendDelivered(d.watchCfg, d.watchState); err != nil {
+	if err := d.Watch.jm.settleWatchSendDelivered(d.Watch.cfg, d.Watch.state); err != nil {
 		s.emit(events.WarningData{Message: "watch send settle failed: " + err.Error()})
 	}
 }
@@ -279,12 +294,12 @@ func (s *Session) finishNotificationNoop() {
 	s.suppressSessionEnd()
 }
 
-func (s *Session) filterDeliverableJobNotifications(raw []jobNotification) ([]deliverableJobNotification, []jobNotification, []deliverableJobNotification) {
+func (s *Session) filterDeliverableJobNotifications(raw []delivery.JobNotification) ([]deliverableJobNotification, []delivery.JobNotification, []deliverableJobNotification) {
 	if len(raw) == 0 {
 		return nil, nil, nil
 	}
 	survivors := make([]deliverableJobNotification, 0, len(raw))
-	durableRaw := make([]jobNotification, 0, len(raw))
+	durableRaw := make([]delivery.JobNotification, 0, len(raw))
 	seenTok := make(map[jobstore.WatchSendKey]bool)
 	for _, n := range raw {
 		if n.WatchSend != nil {
@@ -303,26 +318,26 @@ func (s *Session) filterDeliverableJobNotifications(raw []jobNotification) ([]de
 				}
 				continue
 			}
-			n.watchSendFrame = state.Frame
-			if n.backstopFires = jm.watchSendBackstopFires(cfg, state); n.backstopFires > 0 && n.OriginWatchID == "" {
+			n.WatchSendFrame = state.Frame
+			if n.BackstopFires = jm.watchSendBackstopFires(cfg, state); n.BackstopFires > 0 && n.OriginWatchID == "" {
 				n.OriginWatchID = cfg.watchID
 			}
 			n.Provenance = provenance.Union(n.Provenance, state.Provenance)
-			survivors = append(survivors, deliverableJobNotification{notification: n, watchJM: jm, watchCfg: cfg, watchState: state})
+			survivors = append(survivors, deliverableJobNotification{Notification: n, Watch: watchSendSettlement{jm: jm, cfg: cfg, state: state}})
 			continue
 		}
-		if n.isWatch() {
+		if n.IsWatch() {
 			if n.WatchID != "" && !n.Terminal && !s.timerWatchIsLive(n.WatchID) {
 				continue // the timer was cleared after this tick was built
 			}
-			if n.isLongRunningJobsReminder() {
+			if n.IsLongRunningJobsReminder() {
 				var keep bool
 				n, keep = s.refreshLongRunningReminder(n)
 				if !keep {
 					continue
 				}
 			}
-			survivors = append(survivors, deliverableJobNotification{notification: n})
+			survivors = append(survivors, deliverableJobNotification{Notification: n})
 			continue
 		}
 		durableRaw = append(durableRaw, n)
@@ -351,7 +366,7 @@ func (s *Session) filterDeliverableJobNotifications(raw []jobNotification) ([]de
 			alreadyInjected[rec.JobID] = s.jobNotificationAlreadyInjected(rec.JobID)
 		}
 	}
-	durableSurvivors, injected := classifyDurableNotifications(durableRaw, recs, alreadyInjected)
+	durableSurvivors, injected := delivery.ClassifyDurable[watchSendSettlement](durableRaw, recs, alreadyInjected)
 	survivors = append(survivors, durableSurvivors...)
 	return survivors, nil, injected
 }
@@ -371,42 +386,6 @@ func (s *Session) timerWatchIsLive(watchID string) bool {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	return jm.watches[keySelf] != nil || jm.watches[keyCaller] != nil
-}
-
-// classifyDurableNotifications is the pure durable-notification classification
-// core: given the drained durable notifications, the loaded job records, and a
-// per-job "already injected into history" snapshot, it partitions the durable
-// entries into fresh survivors and already-injected replays. It applies the
-// ShouldDeliver gate and the terminal-generation dedupe (DedupeKey), so an exact
-// duplicate terminal event contributes at most one deliverable. It takes only
-// data snapshots and performs no I/O, locking, mutation, or event emission.
-func classifyDurableNotifications(
-	durableRaw []jobNotification,
-	recs map[string]*jobstore.JobRecord,
-	alreadyInjected map[string]bool,
-) (survivors, injected []deliverableJobNotification) {
-	seen := make(map[jobstore.DedupeKey]bool)
-	for _, n := range durableRaw {
-		rec := recs[n.JobID]
-		if rec == nil || !jobstore.ShouldDeliver(rec) {
-			continue
-		}
-		key := rec.DedupeKey()
-		if seen[key] {
-			continue
-		}
-		seen[key] = true
-		deliverable := deliverableJobNotification{
-			notification: jobNotificationFromRecord(rec),
-			terminalGen:  rec.TerminalGen,
-		}
-		if alreadyInjected[rec.JobID] {
-			injected = append(injected, deliverable)
-			continue
-		}
-		survivors = append(survivors, deliverable)
-	}
-	return survivors, injected
 }
 
 func (s *Session) jobNotificationAlreadyInjected(jobID string) bool {
@@ -457,23 +436,23 @@ func durableJobNotificationAlreadyInjected(text, needle string) bool {
 	}
 }
 
-func (s *Session) markJobNotificationsDelivered(notifs []deliverableJobNotification) []jobNotification {
+func (s *Session) markJobNotificationsDelivered(notifs []deliverableJobNotification) []delivery.JobNotification {
 	if len(notifs) == 0 || s.jobManager == nil {
 		return nil
 	}
-	var failed []jobNotification
+	var failed []delivery.JobNotification
 	for _, n := range notifs {
-		if n.terminalGen == "" {
+		if n.TerminalGen == "" {
 			continue
 		}
 		if err := s.jobManager.appendEvent(jobstore.Event{
 			Kind:        jobstore.EventJobNotificationDelivered,
 			TS:          s.jobManager.now(),
-			JobID:       n.notification.JobID,
-			TerminalGen: n.terminalGen,
+			JobID:       n.Notification.JobID,
+			TerminalGen: n.TerminalGen,
 		}); err != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("job notification delivery mark failed: %v", err)})
-			failed = append(failed, n.notification)
+			failed = append(failed, n.Notification)
 			continue
 		}
 		// Forward the settle up so the parent's forwarded COPY of a child-owned job
@@ -486,24 +465,13 @@ func (s *Session) markJobNotificationsDelivered(notifs []deliverableJobNotificat
 		if ferr := s.jobManager.forwardSnapshot(jobstore.Event{
 			Kind:        jobstore.EventJobNotificationDelivered,
 			TS:          s.jobManager.now(),
-			JobID:       n.notification.JobID,
-			TerminalGen: n.terminalGen,
+			JobID:       n.Notification.JobID,
+			TerminalGen: n.TerminalGen,
 		}); ferr != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("job notification delivery forward failed: %v", ferr)})
 		}
 	}
 	return failed
-}
-
-func jobNotifications(notifs []deliverableJobNotification) []jobNotification {
-	if len(notifs) == 0 {
-		return nil
-	}
-	out := make([]jobNotification, 0, len(notifs))
-	for _, n := range notifs {
-		out = append(out, n.notification)
-	}
-	return out
 }
 
 // formatJobNotificationReminder renders notification blocks for a notification
@@ -513,9 +481,9 @@ func jobNotifications(notifs []deliverableJobNotification) []jobNotification {
 func (s *Session) formatJobNotificationReminder(jobNotifs []deliverableJobNotification) string {
 	blocks := make([]string, 0, len(jobNotifs))
 	for _, n := range jobNotifs {
-		block := formatJobNotificationBlock(n.notification, s.terminalNotificationExcerpt(n.notification), s.transcriptReader())
-		if len(n.notification.finalSilenceReminderJobs) > 0 {
-			block += "\n" + longRunningJobsFinalNotice(n.notification.finalSilenceReminderJobs, s.canInstructTool("job_watch"))
+		block := formatJobNotificationBlock(n.Notification, s.terminalNotificationExcerpt(n.Notification), s.transcriptReader())
+		if len(n.Notification.FinalSilenceReminderJobs) > 0 {
+			block += "\n" + longRunningJobsFinalNotice(n.Notification.FinalSilenceReminderJobs, s.canInstructTool("job_watch"))
 		}
 		blocks = append(blocks, block)
 	}

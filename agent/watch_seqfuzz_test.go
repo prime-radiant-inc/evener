@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -213,7 +214,7 @@ type ws_harness struct {
 	jobIDs []string
 
 	capMu    sync.Mutex
-	captured []jobNotification
+	captured []delivery.JobNotification
 
 	// feedOffsets tracks each job's monotone lifetime output offset so
 	// feedJobOutputWithProvenance's monotone-offset contract holds across sequential feeds.
@@ -235,7 +236,7 @@ func ws_newHarness(t *testing.T, rt *rapid.T) *ws_harness {
 		rt.Fatalf("mkdir temp: %v", err)
 	}
 	h := &ws_harness{t: t, dir: dir, feedOffsets: map[string]int64{}}
-	jm, err := newJobManager(dir, ws_sessionID, func(n jobNotification) {
+	jm, err := newJobManager(dir, ws_sessionID, func(n delivery.JobNotification) {
 		h.capMu.Lock()
 		h.captured = append(h.captured, n)
 		h.capMu.Unlock()
@@ -413,7 +414,7 @@ func (h *ws_harness) applyEmit(op ws_op) ws_opOutcome {
 	observed := 0
 	h.capMu.Lock()
 	for _, n := range h.captured[before:] {
-		if n.Kind == jobNotificationKindWatch && n.WatchSend == nil {
+		if n.Kind == delivery.JobNotificationKindWatch && n.WatchSend == nil {
 			observed++
 		}
 	}

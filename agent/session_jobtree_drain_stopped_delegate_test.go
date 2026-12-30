@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/llm"
 )
@@ -529,7 +530,7 @@ func TestDrainProgressRestartsSecondContinuousWindow(t *testing.T) {
 	}
 
 	f.clk.Advance(DrainStallTimeout - time.Nanosecond)
-	f.root.enqueueJobNotificationAndNotify(jobNotification{JobID: "job_progress", Status: "completed"})
+	f.root.enqueueJobNotificationAndNotify(delivery.JobNotification{JobID: "job_progress", Status: "completed"})
 	d.releaseKick(t)
 	<-progressed
 	// The successful notification turn continues directly into the next pass;
@@ -741,7 +742,7 @@ func TestDrainDoesNotDriveAChildItHasAbandoned(t *testing.T) {
 	// drive is not blocked by the row's busy flags and the gate is what decides.
 	f.setSubagentRunning(false)
 	seedForwardedChildPending(t, f.root.jobManager, "job_child_tail", f.child.ID())
-	f.child.enqueueJobNotification(jobNotification{JobID: "job_child_tail", Status: "completed"})
+	f.child.enqueueJobNotification(delivery.JobNotification{JobID: "job_child_tail", Status: "completed"})
 
 	drainStartedAt := f.clk.Now()
 	f.clk.Advance(DrainStallTimeout)
@@ -948,8 +949,8 @@ func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
 	// stands in for that turn: it consumes the notification and accepts the
 	// terminal communicate the model's reply would have accepted.
 	f.root.pendingJobNotifsMu.Lock()
-	f.root.jobNotifs.queued = append(f.root.jobNotifs.queued, jobNotification{
-		Kind:   jobNotificationKindTerminal,
+	f.root.jobNotifs.Enqueue(delivery.JobNotification{
+		Kind:   delivery.JobNotificationKindTerminal,
 		JobID:  "job_quiet_terminal",
 		Status: "completed",
 	})
@@ -957,7 +958,7 @@ func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
 	turnRan := make(chan struct{}, 1)
 	process := func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
 		f.root.pendingJobNotifsMu.Lock()
-		f.root.jobNotifs.queued = nil
+		f.root.jobNotifs.Drain()
 		f.root.pendingJobNotifsMu.Unlock()
 		f.root.acceptTerminalCommunicate()
 		select {

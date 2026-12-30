@@ -3,6 +3,7 @@ package agent
 import (
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/provenance"
 )
 
@@ -120,8 +121,8 @@ func TestW2Conc_FireProgressTickJobTargetGoneBails(t *testing.T) {
 func TestW2Conc_FireProgressTickCountsDeliveryAndStaysInstalled(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	cfg, err := newWatchConfig(watchArgs{Target: rec.JobID, ProgressIntervalMS: minWatchProgressIntervalMS}, jm.now(), "")

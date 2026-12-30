@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 )
@@ -16,8 +17,8 @@ import (
 func TestEventWatchFiresAndNotifiesCaller(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	installWatchBelowValidation(t, jm, watchArgs{Target: "caller", Events: []string{"communicate"}})
 	onSessionEventKD(jm, events.EventCommunicate, nil)
@@ -33,8 +34,8 @@ func TestEventWatchFiresAndNotifiesCaller(t *testing.T) {
 func TestEventWatchFiltersAssistantToolByNameAndStatus(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	installWatchBelowValidation(t, jm, watchArgs{
 		Target: runtimeMessageAliasCaller,
@@ -59,8 +60,8 @@ func TestEventWatchFiltersAssistantToolByNameAndStatus(t *testing.T) {
 func TestWildcardEventWatchOnlyFiresSupportedEvents(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	installWatchBelowValidation(t, jm, watchArgs{Target: "caller", Events: []string{"*"}})
 	onSessionEventKD(jm, events.EventSteeringInjected, events.SteeringInjectedData{Text: "internal"})
@@ -82,8 +83,8 @@ func TestWildcardEventWatchOnlyFiresSupportedEvents(t *testing.T) {
 func TestWildcardJobEventWatchNotifiesConcreteJob(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	if _, err := jm.configureWatch(watchArgs{Target: "*", Events: []string{"job.notification"}}); err != nil {
 		t.Fatalf("configure: %v", err)
@@ -107,8 +108,8 @@ func TestWildcardJobEventWatchNotifiesConcreteJob(t *testing.T) {
 func TestSelfWatchJobFinishedIdentifiesOwnJobConcurrently(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	first, err := jm.createShell(createShellOpts{Command: "sleep 30"})
 	if err != nil {
@@ -142,7 +143,7 @@ func TestSelfWatchJobFinishedIdentifiesOwnJobConcurrently(t *testing.T) {
 		t.Fatalf("job.notification events must notify the self watch twice, got %d", len(notified))
 	}
 
-	byJobID := map[string]jobNotification{}
+	byJobID := map[string]delivery.JobNotification{}
 	for _, n := range notified {
 		byJobID[n.JobID] = n
 	}
@@ -167,8 +168,8 @@ func TestSelfWatchJobFinishedIdentifiesOwnJobConcurrently(t *testing.T) {
 func TestConcreteJobEventWatchIgnoresOtherJobsBeforeEveryCount(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	watched, err := jm.createShell(createShellOpts{Command: "sleep 30"})
 	if err != nil {
@@ -220,8 +221,8 @@ func TestConcreteJobEventWatchIgnoresOtherJobsBeforeEveryCount(t *testing.T) {
 func TestReceiverWatchNotificationWithoutCallbackDoesNotNotifyOwner(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, err := jm.createShell(createShellOpts{Command: "sleep 30"})
 	if err != nil {
@@ -248,7 +249,7 @@ func TestEventWatchTriggerEveryNth(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	var fires int
-	jm.enqueue = func(jobNotification) { fires++ }
+	jm.enqueue = func(delivery.JobNotification) { fires++ }
 
 	installWatchBelowValidation(t, jm, watchArgs{
 		Target: "caller",
@@ -267,7 +268,7 @@ func TestEventWatchIgnoresUnwatchedKind(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	var fires int
-	jm.enqueue = func(jobNotification) { fires++ }
+	jm.enqueue = func(delivery.JobNotification) { fires++ }
 	installWatchBelowValidation(t, jm, watchArgs{Target: "caller", Events: []string{"communicate"}})
 	onSessionEventKD(jm, events.EventToolCallEnd, nil)
 	if fires != 0 {
@@ -317,8 +318,8 @@ func TestConcreteJobEventWatchSendsFrame(t *testing.T) {
 func TestOutputMatchWatchFiresOnAppendedBytes(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "(?i)ready"}); err != nil {
@@ -341,8 +342,8 @@ func TestOutputMatchWatchFiresOnAppendedBytes(t *testing.T) {
 func TestOutputMatchHonorsScanOffsetThroughFeedPath(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "(?i)ready"}); err != nil {
@@ -389,8 +390,8 @@ func TestOutputMatchHonorsScanOffsetThroughFeedPath(t *testing.T) {
 func TestOutputMatchEndToEndOffsetThreadsFromStore(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	output := jm.running[rec.JobID].output
@@ -455,8 +456,8 @@ func TestOutputMatchEndToEndOffsetThreadsFromStore(t *testing.T) {
 func TestOutputMatchDropsOnEndOffsetRegression(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "(?i)ready"}); err != nil {
@@ -489,8 +490,8 @@ func TestOutputMatchDropsOnEndOffsetRegression(t *testing.T) {
 func TestAttachScanFiresOnceForAlreadyPrintedToken(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	// Three matching lines retained BEFORE the watch is configured. No watch exists,
@@ -524,7 +525,7 @@ func TestAttachScanFiresOnceForAlreadyPrintedToken(t *testing.T) {
 func TestAttachScanSendArmFiresOnce(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.enqueue = func(jobNotification) {}
+	jm.enqueue = func(delivery.JobNotification) {}
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, []byte("ready one\nready two\nready three\n")); err != nil {
@@ -571,8 +572,8 @@ func TestAttachScanSendArmFiresOnce(t *testing.T) {
 func TestAttachScanTokenStraddlingBoundaryFiresOnce(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	output := jm.running[rec.JobID].output
@@ -614,8 +615,8 @@ func TestAttachScanTokenStraddlingBoundaryFiresOnce(t *testing.T) {
 func TestAttachScanNoMatchThenLiveFires(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	output := jm.running[rec.JobID].output
@@ -645,8 +646,8 @@ func TestAttachScanNoMatchThenLiveFires(t *testing.T) {
 func TestAttachScanIdempotentReinstallDoesNotRefire(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	if _, err := jm.appendJobOutput(rec.JobID, jm.running[rec.JobID].output, []byte("ready\n")); err != nil {
@@ -677,7 +678,7 @@ func TestAttachScanIdempotentReinstallDoesNotRefire(t *testing.T) {
 func TestConcreteWatchExpiresOnTerminal(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.enqueue = func(jobNotification) {}
+	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	_, _ = jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"})
 	if jm.watchCount() != 1 {
@@ -693,7 +694,7 @@ func TestConcreteWatchExpiresOnTerminal(t *testing.T) {
 func TestSessionWatchSurvivesAJobTerminal(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.enqueue = func(jobNotification) {}
+	jm.enqueue = func(delivery.JobNotification) {}
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	installWatchBelowValidation(t, jm, watchArgs{Target: "caller", Events: []string{"communicate"}})
 	code := 0
@@ -707,8 +708,8 @@ func TestConcreteWatchFlushesBeforeTerminalNotification(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	var order []string
-	jm.enqueue = func(n jobNotification) {
-		if n.Status == jobNotificationEventWatch {
+	jm.enqueue = func(n delivery.JobNotification) {
+		if n.Status == delivery.JobNotificationEventWatch {
 			order = append(order, "watch")
 		} else {
 			order = append(order, "terminal")
@@ -736,7 +737,7 @@ func TestProgressTimerFiresPeriodically(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	fired := make(chan struct{}, 16)
-	jm.enqueue = func(jobNotification) { fired <- struct{}{} }
+	jm.enqueue = func(delivery.JobNotification) { fired <- struct{}{} }
 
 	// A repeating timer, not a concrete-job progress watch: this test pins that
 	// the ticker itself is periodic, and a timer's cadence is time rather than
@@ -778,8 +779,8 @@ func TestProgressTimerFiresPeriodically(t *testing.T) {
 func TestProgressTimerStopsOnClose(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	fired := make(chan jobNotification, 16)
-	jm.enqueue = func(n jobNotification) { fired <- n }
+	fired := make(chan delivery.JobNotification, 16)
+	jm.enqueue = func(n delivery.JobNotification) { fired <- n }
 
 	if _, err := jm.configureWatch(watchArgs{Target: "caller", ProgressIntervalMS: minWatchProgressIntervalMS}); err != nil {
 		t.Fatalf("configure: %v", err)
@@ -855,8 +856,8 @@ func TestTerminalCatchupNoSendFiresNotification(t *testing.T) {
 	jobID := terminalShellWithOutput(t, jm, "line one\nserver ready\nline three\n")
 	// Capture only post-finalize notifications: the job-completion notification
 	// finalize enqueues is pre-existing and unrelated to catch-up.
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	res, err := jm.configureWatch(watchArgs{Target: jobID, OutputMatch: "ready"})
 	if err != nil {
@@ -894,8 +895,8 @@ func TestTerminalCatchupCarriesTheNote(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	jobID := terminalShellWithOutput(t, jm, "line one\nserver ready\n")
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	res, err := jm.configureWatch(watchArgs{Target: jobID, OutputMatch: "ready", Note: "deploy gate"})
 	if err != nil {
@@ -922,8 +923,8 @@ func TestTerminalCatchupNoMatchReportsTerminalCatchup(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	jobID := terminalShellWithOutput(t, jm, "nothing interesting here\n")
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	res, err := jm.configureWatch(watchArgs{Target: jobID, OutputMatch: "ready"})
 	if err != nil {
@@ -953,8 +954,8 @@ func TestTerminalCatchupFinalUnterminatedLineFires(t *testing.T) {
 	jm := newTestJM(t)
 	// Note: NO trailing newline on the matching final line.
 	jobID := terminalShellWithOutput(t, jm, "warming up\nserver ready")
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	res, err := jm.configureWatch(watchArgs{Target: jobID, OutputMatch: "ready"})
 	if err != nil {
@@ -979,8 +980,8 @@ func TestTerminalCatchupFinalUnterminatedLineFires(t *testing.T) {
 func TestTerminalCatchupRejectsEventsCondition(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 	jobID := terminalShellWithOutput(t, jm, "server ready\n")
 
 	for _, tc := range []struct {
@@ -1038,8 +1039,8 @@ func TestTerminalCatchupProgressOnlyReturnsTerminalStatus(t *testing.T) {
 			if err := jm.finalize(rec.JobID, tc.status, tc.reason, &code); err != nil {
 				t.Fatalf("finalize: %v", err)
 			}
-			var notified []jobNotification
-			jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+			var notified []delivery.JobNotification
+			jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 			res, err := jm.configureWatch(watchArgs{
 				Target:             rec.JobID,
@@ -1277,8 +1278,8 @@ func TestMarshalWatchResultTerminalCatchupProjection(t *testing.T) {
 func TestOutputMatchFiresInsideOneEnormousLine(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "BUILD_DONE"}); err != nil {
@@ -1311,8 +1312,8 @@ func TestTerminalCatchupFiresInsideOneEnormousLine(t *testing.T) {
 	jm := newTestJM(t)
 	blob := strings.Repeat("=", 5000) + "BUILD_DONE" + strings.Repeat("=", 5000)
 	jobID := terminalShellWithOutput(t, jm, blob)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	res, err := jm.configureWatch(watchArgs{Target: jobID, OutputMatch: "BUILD_DONE"})
 	if err != nil {
@@ -1336,8 +1337,8 @@ func TestTerminalCatchupFiresInsideOneEnormousLine(t *testing.T) {
 func TestOutputMatchFiresOnceAcrossAttachStreamAndTerminal(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	output := jm.running[rec.JobID].output
@@ -1385,8 +1386,8 @@ func TestOutputMatchFiresOnceAcrossAttachStreamAndTerminal(t *testing.T) {
 func TestOutputMatchWatchOnJobWithNoOutputStoreIsLoud(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "sleep 30"})
 	jm.mu.Lock()

@@ -275,3 +275,20 @@ func NewWatchGeneration() string {
 func NewWatchSendDeliveryID() string {
 	return identifier.MustNewWatchDeliveryID()
 }
+
+// ShellTranscriptRef is the transcript reference of a shell job's output.
+func ShellTranscriptRef(jobID string) string {
+	return "job:" + jobID
+}
+
+// JobTranscriptRef is the transcript reference a job's record can be read
+// under; only a shell job keeps a readable output transcript.
+func JobTranscriptRef(rec *JobRecord) string {
+	if rec == nil {
+		return ""
+	}
+	if rec.Type == JobShell && rec.JobID != "" {
+		return ShellTranscriptRef(rec.JobID)
+	}
+	return ""
+}

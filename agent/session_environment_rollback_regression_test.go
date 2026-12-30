@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -848,7 +849,7 @@ func TestPoisonedWriterRefusesTheTurnBehindAPoisoningTurn(t *testing.T) {
 		armEnvironmentPartialWriteAfter(fs, 2)
 		return agenttest.FinalResponse("ok")
 	}
-	sess.enqueueJobNotification(watchNotification("job_behind_poisoning", "output_match: done"))
+	sess.enqueueJobNotification(delivery.WatchNotification("job_behind_poisoning", "output_match: done"))
 	drainPendingEvents(sess)
 
 	_, err := sess.ProcessInput(t.Context(), "poisons mid-turn", nil)

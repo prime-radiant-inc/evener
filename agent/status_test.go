@@ -664,7 +664,7 @@ func TestSession_DetailedStatus_Jobs(t *testing.T) {
 	}
 	job := ds.Jobs[0]
 	if job.JobID != jobID || job.JobType != string(jobstore.JobShell) || job.Status != string(jobstore.StatusCommandExitedNonzero) ||
-		job.Reason != "exit_nonzero" || job.TranscriptRef != shellTranscriptRef(jobID) ||
+		job.Reason != "exit_nonzero" || job.TranscriptRef != jobstore.ShellTranscriptRef(jobID) ||
 		job.OutputBytes != 128 || job.ExitCode == nil || *job.ExitCode != exitCode {
 		t.Fatalf("job status = %+v", job)
 	}

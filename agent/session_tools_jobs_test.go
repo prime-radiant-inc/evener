@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
@@ -39,7 +40,7 @@ func handlerJSON(t *testing.T, value any) []byte {
 
 func newWalkJobManager(t *testing.T, sessionID string) *jobManager {
 	t.Helper()
-	manager, err := newJobManager(t.TempDir(), sessionID, func(jobNotification) {})
+	manager, err := newJobManager(t.TempDir(), sessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("new jobManager %q: %v", sessionID, err)
 	}

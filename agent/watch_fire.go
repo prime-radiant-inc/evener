@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -43,7 +44,7 @@ func (jm *jobManager) onSessionEventContext(ctx context.Context, ev events.Sessi
 // onSessionEvent, so an emit under jobManager.mu self-deadlocks loudly instead
 // of wedging the daemon. A wrapper that acquired the lock one call deeper would
 // satisfy the behaviour and fail the specification.
-func (jm *jobManager) evaluateWatchesLocked(ev events.SessionEvent) (notifications []jobNotification, deliveries []watchSendDelivery, emitting bool) {
+func (jm *jobManager) evaluateWatchesLocked(ev events.SessionEvent) (notifications []delivery.JobNotification, deliveries []watchSendDelivery, emitting bool) {
 	kind := ev.Kind
 	for _, cfg := range jm.watches {
 		// A watch never wakes its receiver with the receiver's own event.
@@ -71,7 +72,7 @@ func (jm *jobManager) evaluateWatchesLocked(ev events.SessionEvent) (notificatio
 			// send-coalescing key deliberately stays target-shaped; only the
 			// notify-branch frame identity is fixed here).
 			if data, ok := jobFinishedEventData(ev.Data); ok && data.JobID != "" {
-				n[0] = jobFinishedEventIdentity(n[0], data)
+				n[0] = delivery.WithJobFinishedIdentity(n[0], data)
 			}
 			notifications = append(notifications, n...)
 			jm.countWatchDeliveryLocked(cfg)
@@ -89,7 +90,7 @@ func (jm *jobManager) evaluateWatchesLocked(ev events.SessionEvent) (notificatio
 //
 // Called from Session.emit; only persist + wake here so watch delivery does not
 // re-enter session event emission (spec §3).
-func (jm *jobManager) finishWatchEvaluation(ctx context.Context, notifications []jobNotification, deliveries []watchSendDelivery, emitting bool) {
+func (jm *jobManager) finishWatchEvaluation(ctx context.Context, notifications []delivery.JobNotification, deliveries []watchSendDelivery, emitting bool) {
 	defer jm.publishWatchActivityContext(ctx)
 	jm.recordWatchSendsAndKick(deliveries)
 	jm.enqueueWatchNotifications(notifications)
@@ -248,7 +249,7 @@ func (jm *jobManager) fuseDepthLocked(cfg *watchConfig, p *provenance.Causal) in
 // it is not a fire: a turn it causes stays in the stopped chain however long
 // that lineage grows (or truncates). A fire from outside the chain starts again
 // at 0, and the watch stays armed. The caller must hold jm.mu.
-func (jm *jobManager) conditionFireNotificationLocked(cfg *watchConfig, jobID, reason string, root *provenance.Causal) (notifications []jobNotification, fired bool) {
+func (jm *jobManager) conditionFireNotificationLocked(cfg *watchConfig, jobID, reason string, root *provenance.Causal) (notifications []delivery.JobNotification, fired bool) {
 	own := ownWatchFires(root, cfg.watchID)
 	if slices.ContainsFunc(own, cfg.inStoppedRunawayChain) {
 		return nil, false
@@ -257,12 +258,12 @@ func (jm *jobManager) conditionFireNotificationLocked(cfg *watchConfig, jobID, r
 		cfg.rememberStoppedRunawayChain(own)
 		diagnostic := watchSendDiagnosticNotification(cfg.watchID, jobID, "watch notification dropped: runaway")
 		diagnostic.Provenance = provenance.Clone(root)
-		return []jobNotification{diagnostic}, false
+		return []delivery.JobNotification{diagnostic}, false
 	}
 	n := jm.watchNotificationWithDelivery(cfg, jobID, reason, root, jobstore.NewWatchSendDeliveryID())
-	n.backstopFires = jm.watchBackstopNoticeLocked(cfg)
-	n.ownMessageHops = provenance.MessagesFrom(root, jm.watchReceiverSession(cfg))
-	return []jobNotification{n}, true
+	n.BackstopFires = jm.watchBackstopNoticeLocked(cfg)
+	n.OwnMessageHops = provenance.MessagesFrom(root, jm.watchReceiverSession(cfg))
+	return []delivery.JobNotification{n}, true
 }
 
 // conditionFireSendLocked counts a send watch's condition fire toward the
@@ -562,7 +563,7 @@ func (jm *jobManager) feedJobOutputWithProvenance(jobID string, chunk []byte, en
 	if len(chunk) == 0 {
 		return
 	}
-	var notifications []jobNotification
+	var notifications []delivery.JobNotification
 	var deliveries []watchSendDelivery
 
 	root := events.SessionEvent{SessionID: jm.sessionID, Provenance: provenance.Union(jobProvenanceForWatch(jm, jobID), p)}
@@ -573,8 +574,8 @@ func (jm *jobManager) feedJobOutputWithProvenance(jobID string, chunk []byte, en
 		if endOffset < run.lastFedOffset {
 			last := run.lastFedOffset
 			jm.mu.Unlock()
-			jm.enqueueWatchNotifications([]jobNotification{
-				watchNotification(jobID, fmt.Sprintf("output dropped: feed offset regressed from %d to %d", last, endOffset)),
+			jm.enqueueWatchNotifications([]delivery.JobNotification{
+				delivery.WatchNotification(jobID, fmt.Sprintf("output dropped: feed offset regressed from %d to %d", last, endOffset)),
 			})
 			return
 		}
@@ -657,8 +658,8 @@ func (jm *jobManager) prepareAttachScanLocked(cfg *watchConfig, run *runningJob)
 // lock gap) is a quiet no-fire.
 func (jm *jobManager) completeAttachScan(cfg *watchConfig, jobID string, data []byte, scan bool, prepErr error) bool {
 	if prepErr != nil {
-		jm.enqueueWatchNotifications([]jobNotification{
-			jm.watchNotificationFromWatch(cfg, jobID, "output_match attach scan skipped: "+limitWatchText(prepErr.Error(), watchReadErrorMaxChars), nil),
+		jm.enqueueWatchNotifications([]delivery.JobNotification{
+			jm.watchNotificationFromWatch(cfg, jobID, "output_match attach scan skipped: "+delivery.LimitWatchText(prepErr.Error(), watchReadErrorMaxChars), nil),
 		})
 		return false
 	}
@@ -819,7 +820,7 @@ func (jm *jobManager) runTerminalCatchup(a watchArgs, key watchKey, status jobst
 	jm.mu.Unlock()
 
 	if a.Send == nil {
-		jm.enqueueWatchNotifications([]jobNotification{jm.watchNotificationFromWatch(cfg, key.Target, matchReason, jobProvenanceForWatch(jm, key.Target))})
+		jm.enqueueWatchNotifications([]delivery.JobNotification{jm.watchNotificationFromWatch(cfg, key.Target, matchReason, jobProvenanceForWatch(jm, key.Target))})
 		return result, nil
 	}
 	result = watchResultFromConfig(cfg, false)

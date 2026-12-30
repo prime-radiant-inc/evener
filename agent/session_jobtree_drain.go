@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -1920,7 +1921,7 @@ func (s *Session) rematerializeDurablePendings() error {
 			continue
 		}
 		if jm.enqueue != nil {
-			jm.enqueue(jobNotificationFromRecord(rec))
+			jm.enqueue(delivery.FromRecord(rec))
 		}
 	}
 	return nil

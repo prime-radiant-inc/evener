@@ -16,6 +16,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
@@ -858,21 +859,21 @@ func (jm *jobManager) endHubWatch(watchID, reason string, completion *watchSendD
 	// current. Cleared again on every completion and rollback path.
 	cfg.terminalDeliveryPending = true
 	jm.rememberDetachedPendingLocked(cfg)
-	var delivery watchSendDelivery
+	var ended watchSendDelivery
 	if completion != nil {
-		delivery = *completion
+		ended = *completion
 	} else {
-		delivery = jm.watchSendSnapshot(cfg, cfg.hubRef+"#ended", "watch ended: "+strings.TrimSpace(reason)+"; re-register if observation is still needed", events.SessionEvent{SessionID: jm.sessionID})
-		delivery.endNotice = true
+		ended = jm.watchSendSnapshot(cfg, cfg.hubRef+"#ended", "watch ended: "+strings.TrimSpace(reason)+"; re-register if observation is still needed", events.SessionEvent{SessionID: jm.sessionID})
+		ended.endNotice = true
 	}
-	delivery.allowAfterTerminalExpiry = true
+	ended.allowAfterTerminalExpiry = true
 	deliveries := cfg.deliveries
 	jm.mu.Unlock()
 	if jm.testOnlyBeforeTerminalWatchSend != nil {
 		jm.testOnlyBeforeTerminalWatchSend()
 	}
-	delivery = jm.snapshotWatchSendFrame(delivery)
-	state, _, recorded, err := jm.recordWatchSend(delivery, []jobstore.Event{watchClearedEvent(jm, cfg, reason, deliveries)})
+	ended = jm.snapshotWatchSendFrame(ended)
+	state, _, recorded, err := jm.recordWatchSend(ended, []jobstore.Event{watchClearedEvent(jm, cfg, reason, deliveries)})
 	committed := state.DeliveryID != ""
 	if !committed {
 		jm.mu.Lock()
@@ -895,7 +896,7 @@ func (jm *jobManager) endHubWatch(watchID, reason string, completion *watchSendD
 	// after, so it is never orphaned by the detach.
 	if recorded {
 		if state.Key.ResolvedSendTo == runtimeMessageAliasCaller {
-			if !jm.enqueueNotifications([]jobNotification{watchSendTokenNotification("", state)}) {
+			if !jm.enqueueNotifications([]delivery.JobNotification{delivery.WatchSendTokenNotification("", state)}) {
 				jm.kick()
 			}
 		} else {

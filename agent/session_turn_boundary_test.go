@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appprojector"
@@ -152,7 +153,7 @@ func TestNotificationBoundaryPrecedesItsJobReminder(t *testing.T) {
 	}
 	s.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, s.ID())
-	s.enqueueJobNotification(jobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
 
 	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 		t.Fatalf("ProcessInputKind(EntryNotification): %v", err)
@@ -233,7 +234,7 @@ func TestRefusedDurableAppendAnnouncesNoBoundary(t *testing.T) {
 	}
 	s.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, s.ID())
-	s.enqueueJobNotification(jobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
 
 	ctx := context.WithValue(context.Background(), sessionLifecycleFaultsKey{},
 		map[string]error{"append_notification": errors.New("append failed")})
@@ -278,7 +279,7 @@ func TestWakeStandsDownWhileAUserTurnIsClaimed(t *testing.T) {
 	}
 	s.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, s.ID())
-	s.enqueueJobNotification(jobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
 
 	// A turn/start the client has been told exists, accepted but not yet run.
 	if err := s.ensureClientMutationStore(); err != nil {
@@ -537,7 +538,7 @@ func TestWakeResumesOnceTheUserTurnReleasesTheName(t *testing.T) {
 	}
 	s.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, s.ID())
-	s.enqueueJobNotification(jobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
 
 	if err := s.ensureClientMutationStore(); err != nil {
 		t.Fatalf("ensureClientMutationStore: %v", err)

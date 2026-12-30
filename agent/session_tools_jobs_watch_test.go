@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/doctor"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
@@ -1513,7 +1514,7 @@ func TestTerminalCatchupWatchIDAndInspectHistory(t *testing.T) {
 		t.Fatalf("doctor watch view deliveries = %d/%d, want 1/1", docView.DistinctDeliveries, docView.Delivered)
 	}
 
-	reopenedJM, err := newJobManager(stateDir, s.ID(), func(jobNotification) {})
+	reopenedJM, err := newJobManager(stateDir, s.ID(), func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("reopen jobManager: %v", err)
 	}
@@ -1636,14 +1637,14 @@ func TestSession_TimerWatchIsLive_PublicSourceSelf(t *testing.T) {
 	}
 
 	// Verify filterDeliverableJobNotifications keeps a tick from this live timer.
-	tick := jobNotification{
-		Kind:            jobNotificationKindWatch,
+	tick := delivery.JobNotification{
+		Kind:            delivery.JobNotificationKindWatch,
 		WatchID:         created.WatchID,
 		IntervalSeconds: 60,
 		Fires:           1,
 		Reason:          "Timer fired (every 60s), 1 times since your last turn.",
 	}
-	survivors, err, _ := s.filterDeliverableJobNotifications([]jobNotification{tick})
+	survivors, err, _ := s.filterDeliverableJobNotifications([]delivery.JobNotification{tick})
 	if err != nil {
 		t.Fatalf("filterDeliverableJobNotifications: %v", err)
 	}

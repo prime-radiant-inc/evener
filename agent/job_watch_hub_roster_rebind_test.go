@@ -101,7 +101,7 @@ func rosterFrameNotification(t *testing.T, root *Session) deliverableJobNotifica
 	var found []deliverableJobNotification
 	delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
 	for _, n := range delivered {
-		if rosterFrameField(n.notification.watchSendFrame, "roster_events: ") != "" {
+		if rosterFrameField(n.Notification.WatchSendFrame, "roster_events: ") != "" {
 			found = append(found, n)
 		}
 	}
@@ -129,7 +129,7 @@ func rosterDeliveryFixture(t *testing.T) (*Session, *jobManager, string, appwire
 		t.Fatal(err)
 	}
 	initial := rosterFrameNotification(t, root)
-	if err := jm.settleWatchSendDelivered(initial.watchCfg, initial.watchState); err != nil {
+	if err := jm.settleWatchSendDelivered(initial.Watch.cfg, initial.Watch.state); err != nil {
 		t.Fatal(err)
 	}
 	return root, jm, result.WatchID, a, b
@@ -188,12 +188,12 @@ func TestHubRosterWatchSupersededRebindKeepsWatch(t *testing.T) {
 			t.Fatal(err)
 		}
 		got := rosterFrameNotification(t, root)
-		entries := rosterFrameEntries(t, got.notification.watchSendFrame)
+		entries := rosterFrameEntries(t, got.Notification.WatchSendFrame)
 		if len(entries) != 1 || entries[0].Ref != b.Ref || entries[0].Kind != "new" {
 			t.Fatalf("reconnect roster entries=%+v, want only local:b as new", entries)
 		}
-		if rosterFrameField(got.notification.watchSendFrame, "roster_initial: ") != "" {
-			t.Fatalf("reconnect frame is a full initial, not a delta: %s", got.notification.watchSendFrame)
+		if rosterFrameField(got.Notification.WatchSendFrame, "roster_initial: ") != "" {
+			t.Fatalf("reconnect frame is a full initial, not a delta: %s", got.Notification.WatchSendFrame)
 		}
 	})
 }
@@ -238,12 +238,12 @@ func TestHubRosterWatchLateConsumerKeepsWatch(t *testing.T) {
 			t.Fatal("a late-starting consumer ended the durable roster watch")
 		}
 		got := rosterFrameNotification(t, root)
-		entries := rosterFrameEntries(t, got.notification.watchSendFrame)
+		entries := rosterFrameEntries(t, got.Notification.WatchSendFrame)
 		if len(entries) != 1 || entries[0].Ref != b.Ref || entries[0].Kind != "new" {
 			t.Fatalf("late rebind roster entries=%+v, want only local:b as new", entries)
 		}
-		if rosterFrameField(got.notification.watchSendFrame, "roster_initial: ") != "" {
-			t.Fatalf("late rebind frame is a full initial, not a delta: %s", got.notification.watchSendFrame)
+		if rosterFrameField(got.Notification.WatchSendFrame, "roster_initial: ") != "" {
+			t.Fatalf("late rebind frame is a full initial, not a delta: %s", got.Notification.WatchSendFrame)
 		}
 	})
 }
@@ -337,7 +337,7 @@ func TestHubRosterWatchReconnectDuringStateKeepsWatch(t *testing.T) {
 			t.Fatal("a reconnect during the state check ended the durable roster watch instead of recovering")
 		}
 		got := rosterFrameNotification(t, root)
-		entries := rosterFrameEntries(t, got.notification.watchSendFrame)
+		entries := rosterFrameEntries(t, got.Notification.WatchSendFrame)
 		if len(entries) != 1 || entries[0].Ref != b.Ref || entries[0].Kind != "new" {
 			t.Fatalf("reconnect roster entries=%+v, want only local:b as new", entries)
 		}

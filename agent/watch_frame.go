@@ -5,33 +5,24 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/lineend"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/appwire"
 )
-
-func watchNotification(jobID, reason string) jobNotification {
-	return jobNotification{
-		Kind:    jobNotificationKindWatch,
-		JobID:   jobID,
-		JobType: jobNotificationEventWatch,
-		Status:  jobNotificationEventWatch,
-		Reason:  reason,
-	}
-}
 
 // watchSendDiagnosticNotification builds a send-rail diagnostic (a drop, a
 // failed persist, an eviction) that names the watch whose delivery failed.
 // The watch id rides the display-only OriginWatchID field — never WatchID,
 // which would subject the diagnostic to the orphan-tick drop once its watch
 // detaches (see OriginWatchID's doc comment in jobs.go).
-func watchSendDiagnosticNotification(watchID, jobID, reason string) jobNotification {
-	n := watchNotification(jobID, reason)
+func watchSendDiagnosticNotification(watchID, jobID, reason string) delivery.JobNotification {
+	n := delivery.WatchNotification(jobID, reason)
 	n.OriginWatchID = watchID
 	return n
 }
 
-func (jm *jobManager) watchNotificationFromWatch(cfg *watchConfig, jobID, reason string, root *provenance.Causal) jobNotification {
+func (jm *jobManager) watchNotificationFromWatch(cfg *watchConfig, jobID, reason string, root *provenance.Causal) delivery.JobNotification {
 	return jm.watchNotificationWithDelivery(cfg, jobID, reason, root, "")
 }
 
@@ -39,8 +30,8 @@ func (jm *jobManager) watchNotificationFromWatch(cfg *watchConfig, jobID, reason
 // on the notification's own lineage entry. A no-send condition fire carries
 // one, so the runaway guard can count how many of this watch's fires an
 // event descends from (conditionFireNotificationLocked).
-func (jm *jobManager) watchNotificationWithDelivery(cfg *watchConfig, jobID, reason string, root *provenance.Causal, deliveryID string) jobNotification {
-	n := watchNotification(jobID, reason)
+func (jm *jobManager) watchNotificationWithDelivery(cfg *watchConfig, jobID, reason string, root *provenance.Causal, deliveryID string) delivery.JobNotification {
+	n := delivery.WatchNotification(jobID, reason)
 	if cfg == nil {
 		return n
 	}
@@ -58,9 +49,9 @@ func (jm *jobManager) watchNotificationWithDelivery(cfg *watchConfig, jobID, rea
 	}
 	n.Provenance = provenance.WithWatch(root, cfg.watchID, cfg.generation, deliveryID, visibleSessionID, jobID)
 	if cfg.receiverSessionID != "" {
-		n.receiverSessionID = cfg.receiverSessionID
-		n.receiverNotify = cfg.receiverNotify
-		n.receiverHoldWake = cfg.receiverHoldWake
+		n.ReceiverSessionID = cfg.receiverSessionID
+		n.ReceiverNotify = cfg.receiverNotify
+		n.ReceiverHoldWake = cfg.receiverHoldWake
 	}
 	return n
 }
@@ -78,23 +69,23 @@ func (jm *jobManager) buildWatchFrame(cfg *watchConfig, jobID string, trigger st
 	b.WriteString("Watch frame\n")
 	if cfg.watchID != "" {
 		b.WriteString("watch_id: ")
-		b.WriteString(limitWatchText(cfg.watchID, watchTriggerMaxChars))
+		b.WriteString(delivery.LimitWatchText(cfg.watchID, watchTriggerMaxChars))
 		b.WriteString("\n")
 	}
 	if deliveryID != "" {
 		b.WriteString("delivery_id: ")
-		b.WriteString(limitWatchText(deliveryID, watchTriggerMaxChars))
+		b.WriteString(delivery.LimitWatchText(deliveryID, watchTriggerMaxChars))
 		b.WriteString("\n")
 	}
 	b.WriteString("job_id: ")
-	b.WriteString(limitWatchText(jobID, watchTriggerMaxChars))
+	b.WriteString(delivery.LimitWatchText(jobID, watchTriggerMaxChars))
 	b.WriteString("\n")
-	writeWatchFrameTopField(&b, "trigger", limitWatchText(trigger, watchTriggerMaxChars))
+	writeWatchFrameTopField(&b, "trigger", delivery.LimitWatchText(trigger, watchTriggerMaxChars))
 	// A send delivers the frame instead of a rendered notification body, so the
 	// note has to ride here or a stable receiver never sees why the watch was
 	// armed. Bounded where the note is stored, as watchConditionSummary bounds it.
 	if cfg.note != "" {
-		writeWatchFrameTopField(&b, "note", limitWatchText(cfg.note, watchMessageMaxChars))
+		writeWatchFrameTopField(&b, "note", delivery.LimitWatchText(cfg.note, watchMessageMaxChars))
 	}
 	writeWatchFrameProvenance(&b, p)
 	if observation != nil {
@@ -103,7 +94,7 @@ func (jm *jobManager) buildWatchFrame(cfg *watchConfig, jobID string, trigger st
 		writeWatchFrameEvent(&b, ev)
 	}
 
-	return limitWatchText(b.String(), watchFrameMaxChars)
+	return delivery.LimitWatchText(b.String(), watchFrameMaxChars)
 }
 
 // appendWatchFrameJobRead teaches a recipient how to read the concrete job
@@ -151,14 +142,14 @@ func writeWatchFrameProvenance(b *strings.Builder, p *provenance.Causal) {
 	b.WriteString("  watch_keys:\n")
 	for _, key := range p.WatchKeys {
 		b.WriteString("    - watch_id: ")
-		b.WriteString(limitWatchText(key.WatchID, watchTriggerMaxChars))
+		b.WriteString(delivery.LimitWatchText(key.WatchID, watchTriggerMaxChars))
 		b.WriteString("\n      watch_generation: ")
-		b.WriteString(limitWatchText(key.WatchGeneration, watchTriggerMaxChars))
+		b.WriteString(delivery.LimitWatchText(key.WatchGeneration, watchTriggerMaxChars))
 		b.WriteString("\n")
 	}
 	if latest := provenance.LatestDeliveryID(p); latest != "" {
 		b.WriteString("  latest_delivery_id: ")
-		b.WriteString(limitWatchText(latest, watchTriggerMaxChars))
+		b.WriteString(delivery.LimitWatchText(latest, watchTriggerMaxChars))
 		b.WriteString("\n")
 	}
 }
@@ -244,11 +235,11 @@ func writeHubObservationWatchEvent(b *strings.Builder, data *hubObservationFrame
 		b.WriteString("event:\n")
 		b.WriteString("  kind: question\n")
 		if question := data.Question; question != nil {
-			writeWatchFrameOptionalField(b, "question", limitWatchText(question.Question, watchEventExcerptMaxChars))
+			writeWatchFrameOptionalField(b, "question", delivery.LimitWatchText(question.Question, watchEventExcerptMaxChars))
 			if len(question.Options) > 0 {
 				b.WriteString("  options:\n")
 				for _, option := range question.Options {
-					writeWatchFrameListEntry(b, limitWatchText(option, watchTriggerMaxChars))
+					writeWatchFrameListEntry(b, delivery.LimitWatchText(option, watchTriggerMaxChars))
 				}
 			}
 			if question.Count > 0 {
@@ -276,7 +267,7 @@ func writeHubObservationWatchEvent(b *strings.Builder, data *hubObservationFrame
 }
 
 func writeCommunicateWatchEvent(b *strings.Builder, data events.CommunicateData) {
-	message := limitWatchText(data.Message, watchEventExcerptMaxChars)
+	message := delivery.LimitWatchText(data.Message, watchEventExcerptMaxChars)
 	truncated := message != data.Message
 	b.WriteString("event:\n")
 	b.WriteString("  kind: communicate\n")
@@ -345,7 +336,7 @@ func writeJobNotificationWatchEvent(b *strings.Builder, data events.JobFinishedD
 }
 
 func limitedWatchEventText(s string) (string, bool) {
-	limited := limitWatchText(s, events.ToolEndExcerptRunes)
+	limited := delivery.LimitWatchText(s, events.ToolEndExcerptRunes)
 	return limited, limited != s
 }
 
@@ -365,16 +356,16 @@ func watchToolEndField(text string, fullBytes int) (string, bool) {
 	}
 	runes := []rune(text)
 	keep := min(len(runes), toolEndExcerptKeepRunes)
-	return string(runes[:keep]) + watchTruncatedIndicator, true
+	return string(runes[:keep]) + delivery.WatchTruncatedIndicator, true
 }
 
 // toolEndExcerptKeepRunes is how much of a bounded field fits beside the
 // truncation indicator within the excerpt bound. The indicator is ASCII, so its
 // byte length is its rune count.
-const toolEndExcerptKeepRunes = events.ToolEndExcerptRunes - len(watchTruncatedIndicator)
+const toolEndExcerptKeepRunes = events.ToolEndExcerptRunes - len(delivery.WatchTruncatedIndicator)
 
 func writeWatchFrameOptionalField(b *strings.Builder, name, value string) {
-	value = limitWatchText(value, watchTriggerMaxChars)
+	value = delivery.LimitWatchText(value, watchTriggerMaxChars)
 	if value == "" {
 		return
 	}
@@ -401,19 +392,7 @@ func writeWatchFrameBoolField(b *strings.Builder, name string, value bool) {
 	}
 }
 
-func limitWatchText(s string, maxChars int) string {
-	if maxChars <= 0 || len([]rune(s)) <= maxChars {
-		return s
-	}
-	indicator := watchTruncatedIndicator
-	keep := maxChars - len([]rune(indicator))
-	if keep <= 0 {
-		return string([]rune(s)[:maxChars])
-	}
-	return string([]rune(s)[:keep]) + indicator
-}
-
-func (jm *jobManager) enqueueWatchNotifications(notifications []jobNotification) {
+func (jm *jobManager) enqueueWatchNotifications(notifications []delivery.JobNotification) {
 	_ = jm.enqueueNotifications(jm.routeWatchNotifications(notifications))
 }
 
@@ -423,7 +402,7 @@ func (jm *jobManager) enqueueWatchNotifications(notifications []jobNotification)
 // event (armFinalizedJob, which also has the job's terminal status) can then
 // queue the whole group with one wake; enqueueWatchNotifications is the
 // nothing-else-to-add case.
-func (jm *jobManager) routeWatchNotifications(notifications []jobNotification) []jobNotification {
+func (jm *jobManager) routeWatchNotifications(notifications []delivery.JobNotification) []delivery.JobNotification {
 	if len(notifications) == 0 {
 		return nil
 	}
@@ -435,40 +414,40 @@ func (jm *jobManager) routeWatchNotifications(notifications []jobNotification) [
 	if closing {
 		return nil
 	}
-	var own []jobNotification
+	var own []delivery.JobNotification
 	type receiverGroup struct {
 		sessionID string
-		notify    func(jobNotification)
+		notify    func(delivery.JobNotification)
 		hold      func() func()
-		notices   []jobNotification
+		notices   []delivery.JobNotification
 	}
 	var receiverGroups []receiverGroup
 	groupBySession := make(map[string]int)
 	for _, n := range notifications {
-		if n.receiverNotify != nil {
-			if n.receiverHoldWake == nil {
-				enqueue := n.receiverNotify
-				n.receiverNotify = nil
-				n.receiverHoldWake = nil
+		if n.ReceiverNotify != nil {
+			if n.ReceiverHoldWake == nil {
+				enqueue := n.ReceiverNotify
+				n.ReceiverNotify = nil
+				n.ReceiverHoldWake = nil
 				enqueue(n)
 				continue
 			}
-			group, ok := groupBySession[n.receiverSessionID]
+			group, ok := groupBySession[n.ReceiverSessionID]
 			if !ok {
 				group = len(receiverGroups)
-				groupBySession[n.receiverSessionID] = group
+				groupBySession[n.ReceiverSessionID] = group
 				receiverGroups = append(receiverGroups, receiverGroup{
-					sessionID: n.receiverSessionID,
-					notify:    n.receiverNotify,
-					hold:      n.receiverHoldWake,
+					sessionID: n.ReceiverSessionID,
+					notify:    n.ReceiverNotify,
+					hold:      n.ReceiverHoldWake,
 				})
 			}
-			n.receiverNotify = nil
-			n.receiverHoldWake = nil
+			n.ReceiverNotify = nil
+			n.ReceiverHoldWake = nil
 			receiverGroups[group].notices = append(receiverGroups[group].notices, n)
 			continue
 		}
-		if n.receiverSessionID != "" && n.receiverSessionID != jm.sessionID {
+		if n.ReceiverSessionID != "" && n.ReceiverSessionID != jm.sessionID {
 			continue
 		}
 		own = append(own, n)

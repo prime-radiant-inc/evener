@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
@@ -431,7 +432,7 @@ func (s *Session) hasInlineDrainableTerminalCompletion() bool {
 	}
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	return s.jobNotifs.has(jobNotificationKindTerminal)
+	return s.jobNotifs.Has(delivery.JobNotificationKindTerminal)
 }
 
 // evaluateDueGoalProgressAtContinuationStart runs any due cheap-model progress

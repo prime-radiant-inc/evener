@@ -30,6 +30,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -109,15 +110,15 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 	stoppedStart, stoppedEnd := ranFor(1)
 	exhaustedStart, exhaustedEnd := ranFor(14)
 
-	shell := func(jobID, intent string, status jobstore.Status, reason string, exitCode *int) jobNotification {
-		return jobNotification{
+	shell := func(jobID, intent string, status jobstore.Status, reason string, exitCode *int) delivery.JobNotification {
+		return delivery.JobNotification{
 			JobID:         jobID,
 			JobType:       string(jobstore.JobShell),
 			Intent:        intent,
 			Status:        string(status),
 			Reason:        reason,
 			ExitCode:      exitCode,
-			TranscriptRef: shellTranscriptRef(jobID),
+			TranscriptRef: jobstore.ShellTranscriptRef(jobID),
 		}
 	}
 	// Statuses, reasons and exit codes as job_shell.go's terminal status
@@ -131,25 +132,25 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 	shellKilled := shell("job_11", "Serve the docs preview", jobstore.StatusCommandKilled, "killed_by_signal: SIGKILL", new(-1))
 	shellCancelled := shell("job_12", "Rebuild the fuzz corpus", jobstore.StatusCancelled, "cancelled", nil)
 	shellUnderDelegate := shell("job_10", "Run the settle tests", jobstore.StatusCompleted, "exit_zero", new(0))
-	timerFired := jobNotification{
-		JobType:         jobNotificationEventWatch,
-		Status:          jobNotificationEventWatch,
+	timerFired := delivery.JobNotification{
+		JobType:         delivery.JobNotificationEventWatch,
+		Status:          delivery.JobNotificationEventWatch,
 		WatchID:         "watch_3",
 		IntervalSeconds: 300,
 		Terminal:        true,
 		Note:            "Check whether CI finished.",
 	}
-	watchSend := watchSendTokenNotification("", jobstore.WatchSendState{
+	watchSend := delivery.WatchSendTokenNotification("", jobstore.WatchSendState{
 		Key:           jobstore.WatchSendKey{ResolvedWatchedIdentity: "job_7"},
 		TriggerReason: "output_match: PASS",
 		DeliveryID:    "wsd_1",
 	})
-	watchSend.watchSendFrame = "CI finished: 3 checks passed."
+	watchSend.WatchSendFrame = "CI finished: 3 checks passed."
 	// A job-targeted watch delivers the finished job's own identity: the
 	// notification starts as the thin generic watch shape and the watch-fire
 	// path stamps the completed job onto it. The watched job here exited 1.
 	watchOnFailedJob := newTestJM(t).watchNotificationFromWatch(&watchConfig{watchID: "watch_1"}, shellFailed.JobID, "output_match: FAIL", nil)
-	watchOnFailedJob = jobFinishedEventIdentity(watchOnFailedJob, events.JobFinishedData{
+	watchOnFailedJob = delivery.WithJobFinishedIdentity(watchOnFailedJob, events.JobFinishedData{
 		JobID:         shellFailed.JobID,
 		JobType:       shellFailed.JobType,
 		Status:        shellFailed.Status,
@@ -164,7 +165,7 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 	// skipped attach scan, and the runtime fallback drop. Each names a failed
 	// delivery, never a trigger.
 	watchSendFailed := watchSendDiagnosticNotification("watch_2", "job_7", "watch send failed: delivery_id=wd_2: child unreachable: output_match: PASS")
-	watchOutputDropped := watchNotification("job_7", "output dropped: feed offset regressed from 10 to 5")
+	watchOutputDropped := delivery.WatchNotification("job_7", "output dropped: feed offset regressed from 10 to 5")
 	watchAttachScanSkipped := newTestJM(t).watchNotificationFromWatch(&watchConfig{watchID: "watch_5"}, "job_7", "output_match attach scan skipped: offset outside the readable window", nil)
 	watchChildUnreachable := watchSendDiagnosticNotification("watch_6", "job_7", "child unreachable: output_match: PASS")
 	// The runaway guard's diagnostic drops a condition fire's notification, and
@@ -172,7 +173,7 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 	// itself, prefixed "child unreachable:"; that one is a job frame, not a
 	// watch.
 	watchRunawayDropped := watchSendDiagnosticNotification("watch_7", "job_7", "watch notification dropped: runaway")
-	unreachableFailedChild := jobNotificationFromRecord(&jobstore.JobRecord{
+	unreachableFailedChild := delivery.FromRecord(&jobstore.JobRecord{
 		JobID:    "job_12",
 		Type:     jobstore.JobShell,
 		Status:   jobstore.StatusCommandExitedNonzero,
@@ -186,7 +187,7 @@ func TestSteeringNotificationWireFixtures(t *testing.T) {
 		text:     "--- FAIL: TestTreeSettle (0.02s)\n    tree_test.go:88: drain ran before settle\nFAIL",
 		complete: true,
 	}
-	frame := func(n jobNotification, excerpt notificationExcerpt) string {
+	frame := func(n delivery.JobNotification, excerpt notificationExcerpt) string {
 		return formatJobNotificationBlock(n, excerpt, transcriptReaderDirect)
 	}
 	const entityText = `& < &lt; &amp; &amp;lt; " > ' &quot; &gt; &#39;`

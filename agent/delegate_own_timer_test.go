@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
@@ -288,7 +289,7 @@ func TestDelegateOwnTimer_HoldsUntilTheLastNoticeIsQueued(t *testing.T) {
 	}
 	decided := make(chan decision, 1)
 	enqueue := jm.enqueue
-	jm.enqueue = func(n jobNotification) {
+	jm.enqueue = func(n delivery.JobNotification) {
 		claim, retryable, err := tree.ClaimIdleRuntimeRelease(d.DelegateID)
 		if claim != nil {
 			_ = tree.AbortRuntimeReclamation(claim)

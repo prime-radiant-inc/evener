@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
@@ -57,7 +58,7 @@ func TestFinalizeInterruptHoldsNoSessionLock(t *testing.T) {
 
 	// Held across the call: a finalizer that took Session.mu could not finish.
 	sess.mu.Lock()
-	_, err := finalizeClientMutationInterrupt(&snapshot, sess.ID(), func(string) string { return "" }, claimedRecorded)
+	_, err := admission.FinalizeInterrupt(&snapshot, sess.ID(), func(string) string { return "" }, claimedRecorded)
 	sess.mu.Unlock()
 	if err != nil {
 		t.Fatalf("finalize: %v", err)

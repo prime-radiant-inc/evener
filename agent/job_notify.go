@@ -6,21 +6,9 @@ import (
 	"strconv"
 	"strings"
 
-	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/provenance"
-	"primeradiant.com/evener/envvars"
 )
-
-type deliverableJobNotification struct {
-	notification jobNotification
-	terminalGen  string
-	watchJM      *jobManager
-	watchCfg     *watchConfig
-	watchState   jobstore.WatchSendState
-}
-
-const jobNotificationEventWatch = "watch"
 
 // terminalExcerptBytes bounds the delegate head excerpt; shell completions
 // inline up to terminalShellInlineMaxBytes and otherwise stitch head+tail.
@@ -48,16 +36,6 @@ const (
 // pattern, so the search it teaches recognizes these same diagnostics.
 var failureMarkerRe = regexp.MustCompile(`(?i)(--- FAIL|^FAIL|\bFAILED\b|^[^ \t]*\.go:[0-9]+:|\berrors?\b|panic:|\bfatal\b|command not found|permission denied|no such file or directory)`)
 
-// recordNotificationProvenance is the causal provenance a record's notification
-// carries: the explicit NotificationProvenance set at finish time, falling back
-// to the record's own Provenance. Callers wrap the result with provenance.Clone.
-func recordNotificationProvenance(rec *jobstore.JobRecord) *provenance.Causal {
-	if rec.NotificationProvenance != nil {
-		return rec.NotificationProvenance
-	}
-	return rec.Provenance
-}
-
 func jobRecordDisplayLabel(rec *jobstore.JobRecord) string {
 	description := rec.Description
 	if description == "" {
@@ -67,65 +45,6 @@ func jobRecordDisplayLabel(rec *jobstore.JobRecord) string {
 		description = rec.Task
 	}
 	return description
-}
-
-// jobRecordNotificationLabel is the label a job notification carries for its
-// job: the record's own gloss (the shell tool's separate `description`
-// argument), falling back to the delegate task. NEVER the command: this label
-// renders on the web card's head line beside the title, where the command
-// would headline a failed job with its invocation instead of its purpose.
-// Identification-by-command stays with the jobs listing
-// (projectJobRecordAt's jobRecordDisplayLabel).
-func jobRecordNotificationLabel(rec *jobstore.JobRecord) string {
-	return envvars.FirstNonEmpty(rec.Description, rec.Task)
-}
-
-func jobNotificationFromRecord(rec *jobstore.JobRecord) jobNotification {
-	return jobNotification{
-		JobID:            rec.JobID,
-		TerminalGen:      rec.TerminalGen,
-		JobType:          string(rec.Type),
-		Description:      jobRecordNotificationLabel(rec),
-		Intent:           rec.Intent,
-		Status:           string(rec.Status),
-		Reason:           rec.Reason,
-		ExhaustionBudget: rec.ExhaustionBudget,
-		ExhaustionLimit:  rec.ExhaustionLimit,
-		TranscriptRef:    jobTranscriptRef(rec),
-		OutputBytes:      rec.OutputBytes,
-		ExitCode:         rec.ExitCode,
-		Provenance:       provenance.Clone(recordNotificationProvenance(rec)),
-	}
-}
-
-// jobFinishedEventIdentity stamps a job.notification watch's default (thin)
-// jobNotification with the concrete completed job's identity, read straight
-// off the triggering EventJobFinished payload rather than a store record — a
-// self/parent-target watch fires under jm.mu (onSessionEvent),
-// where a jobNotificationFromRecord-style store read would deadlock against
-// jm.liveJobRecords. jobs.go's emitJobFinished builds that payload from the
-// same job record jobNotificationFromRecord reads at terminal-flush time and
-// stamps the record's own label and intent on it, so this mirrors that
-// mapping — including the never-the-command label policy
-// (jobRecordNotificationLabel) — instead of diverging into a second, thinner
-// notification shape. data.Command stays the jobs listing's identification
-// field and is never a label source here (kata 673k: without the identity
-// stamp, self-watch JOB_FINISHED frames carry job_id="" and no way to tell
-// which of several concurrent jobs finished).
-func jobFinishedEventIdentity(n jobNotification, data events.JobFinishedData) jobNotification {
-	n.JobID = data.JobID
-	n.JobType = data.JobType
-	n.Description = envvars.FirstNonEmpty(data.Description, data.Task)
-	n.Intent = data.Intent
-	n.Status = data.Status
-	n.Reason = data.Reason
-	n.ExhaustionBudget = data.ExhaustionBudget
-	n.ExhaustionLimit = data.ExhaustionLimit
-	n.Resumable = data.Resumable
-	n.TranscriptRef = data.TranscriptRef
-	n.OutputBytes = data.OutputBytes
-	n.ExitCode = data.ExitCode
-	return n
 }
 
 // notificationExcerpt is a rendered terminal-result excerpt plus whether it
@@ -140,10 +59,10 @@ type notificationExcerpt struct {
 // finished job notification (shell full-or-head+tail, delegate head), re-read
 // from the job's output at render time. Watch frames, no-job watch events,
 // empty outputs, and failed reads return the zero value.
-func (s *Session) terminalNotificationExcerpt(n jobNotification) notificationExcerpt {
+func (s *Session) terminalNotificationExcerpt(n delivery.JobNotification) notificationExcerpt {
 	// Watch frames and watch events (with or without a job id) are not terminal
 	// job_finished notifications and carry no result excerpt.
-	if n.WatchSend != nil || n.JobID == "" || n.Status == jobNotificationEventWatch {
+	if n.WatchSend != nil || n.JobID == "" || n.Status == delivery.JobNotificationEventWatch {
 		return notificationExcerpt{}
 	}
 	jm, rec, err := s.nestedOrLocalJobManager(n.JobID)
@@ -169,7 +88,7 @@ func (s *Session) terminalNotificationExcerpt(n jobNotification) notificationExc
 }
 
 func formatTruncatedHeadExcerpt(excerpt string, truncated bool) notificationExcerpt {
-	rendered := limitWatchText(strings.ToValidUTF8(excerpt, "\uFFFD"), terminalExcerptMaxChars)
+	rendered := delivery.LimitWatchText(strings.ToValidUTF8(excerpt, "\uFFFD"), terminalExcerptMaxChars)
 	if truncated {
 		rendered += "\n[excerpt truncated]"
 	}
@@ -182,14 +101,14 @@ func formatShellNotificationExcerpt(parts jobOutputExcerptParts, transcriptRef s
 	}
 	if !parts.truncated {
 		return notificationExcerpt{
-			text:     limitWatchText(strings.ToValidUTF8(parts.head, "\uFFFD"), terminalExcerptMaxChars),
+			text:     delivery.LimitWatchText(strings.ToValidUTF8(parts.head, "\uFFFD"), terminalExcerptMaxChars),
 			complete: true,
 		}
 	}
 	if parts.tail == "" {
 		prefix := fmt.Sprintf("[... %d bytes dropped past retention cap ...]\n", parts.retainedStart)
 		return notificationExcerpt{
-			text:     limitWatchText(prefix+strings.ToValidUTF8(parts.head, "\uFFFD"), terminalExcerptMaxChars),
+			text:     delivery.LimitWatchText(prefix+strings.ToValidUTF8(parts.head, "\uFFFD"), terminalExcerptMaxChars),
 			complete: false,
 		}
 	}
@@ -206,7 +125,7 @@ func formatShellNotificationExcerpt(parts jobOutputExcerptParts, transcriptRef s
 	b.WriteString(hint)
 	b.WriteByte('\n')
 	b.WriteString(tailText)
-	return notificationExcerpt{text: limitWatchText(b.String(), terminalExcerptMaxChars), complete: false}
+	return notificationExcerpt{text: delivery.LimitWatchText(b.String(), terminalExcerptMaxChars), complete: false}
 }
 
 func shellNotificationElisionHint(elidedBytes, retainedStart, offsetBytes int64, transcriptRef string, reader transcriptReaderMode) string {
@@ -229,7 +148,7 @@ func shellNotificationElisionHint(elidedBytes, retainedStart, offsetBytes int64,
 	return fmt.Sprintf("[... %d bytes elided%s ...]", elidedBytes, retention)
 }
 
-func notificationTranscriptRef(n jobNotification) string {
+func notificationTranscriptRef(n delivery.JobNotification) string {
 	if n.TranscriptRef != "" {
 		return n.TranscriptRef
 	}
@@ -304,19 +223,19 @@ func notificationAttr(key, value string) string {
 // tool the receiver cannot call, and nested routes the pointer through
 // run_code's tools.read_transcript because the code_mode_only surface
 // rejects a plain call.
-func formatJobNotificationBlock(n jobNotification, excerpt notificationExcerpt, reader transcriptReaderMode) string {
+func formatJobNotificationBlock(n delivery.JobNotification, excerpt notificationExcerpt, reader transcriptReaderMode) string {
 	block := formatJobNotificationBody(n, excerpt, reader)
-	if n.ownMessageHops > 0 {
-		block += "\n" + ownMessageNotice(n.ownMessageHops)
+	if n.OwnMessageHops > 0 {
+		block += "\n" + ownMessageNotice(n.OwnMessageHops)
 	}
-	if n.backstopFires > 0 {
-		block += "\n" + watchBackstopNotice(n.OriginWatchID, n.backstopFires)
+	if n.BackstopFires > 0 {
+		block += "\n" + watchBackstopNotice(n.OriginWatchID, n.BackstopFires)
 	}
 	return block
 }
 
 // formatJobNotificationBody renders the <job-notification> block itself.
-func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, reader transcriptReaderMode) string {
+func formatJobNotificationBody(n delivery.JobNotification, excerpt notificationExcerpt, reader transcriptReaderMode) string {
 	if n.WatchSend != nil {
 		attrs := []string{
 			notificationAttr("job_id", n.JobID),
@@ -325,7 +244,7 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, r
 			notificationAttr("trigger", n.Reason),
 		}
 		return fmt.Sprintf("<job-notification %s>\n%s\n</job-notification>",
-			strings.Join(attrs, " "), escapeNotificationBody(n.watchSendFrame))
+			strings.Join(attrs, " "), escapeNotificationBody(n.WatchSendFrame))
 	}
 
 	event := n.Status
@@ -371,7 +290,7 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, r
 	if n.OriginWatchID != "" && n.WatchID == "" {
 		attrs = append(attrs, notificationAttr("watch_id", n.OriginWatchID))
 	}
-	if n.Status == jobNotificationEventWatch && n.JobID == "" {
+	if n.Status == delivery.JobNotificationEventWatch && n.JobID == "" {
 		if n.WatchID != "" {
 			attrs = append(attrs, notificationAttr("watch_id", n.WatchID))
 			var sentence string
@@ -385,7 +304,7 @@ func formatJobNotificationBody(n jobNotification, excerpt notificationExcerpt, r
 			}
 			return fmt.Sprintf("<job-notification %s>\n%s\n</job-notification>", strings.Join(attrs, " "), withNotificationNote(sentence, n.Note))
 		}
-		if n.isLongRunningJobsReminder() {
+		if n.IsLongRunningJobsReminder() {
 			return fmt.Sprintf("<job-notification %s>\n%s\n</job-notification>", strings.Join(attrs, " "), escapeNotificationBody(n.Note))
 		}
 		body := fmt.Sprintf("Watch event triggered: %s.", escapeNotificationBody(n.Reason))

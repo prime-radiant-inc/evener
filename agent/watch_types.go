@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/appwire"
@@ -42,7 +43,6 @@ const (
 	watchEventExcerptMaxChars  = 1000
 	watchTriggerMaxChars       = 1024
 	watchReadErrorMaxChars     = 256
-	watchTruncatedIndicator    = "\n[truncated]"
 	defaultWatchSendPendingCap = 32
 	// maxWatchEvents bounds the events list ONE watch may carry, next to
 	// maxLiveWatches' bound on how many watches a manager holds. The list is
@@ -217,7 +217,7 @@ type watchConfig struct {
 	sourcePublic       string
 	receiverSessionID  string
 	receiverDelegateID string
-	receiverNotify     func(jobNotification)
+	receiverNotify     func(delivery.JobNotification)
 	receiverHoldWake   func() func()
 	sourceDelegateID   string
 	sourceGeneration   uint64
@@ -348,7 +348,7 @@ type watchArgs struct {
 	Target             string
 	ReceiverSessionID  string
 	ReceiverDelegateID string
-	ReceiverNotify     func(jobNotification)
+	ReceiverNotify     func(delivery.JobNotification)
 	ReceiverHoldWake   func() func()
 	OutputMatch        string
 	ProgressIntervalMS int
@@ -528,30 +528,4 @@ type restoredWatchConfigKey struct {
 	sourceDelegateID   string
 	sourceGeneration   uint64
 	stableReceiver     bool
-}
-
-// watchSendToken identifies a pending caller-targeted watch send. Tokens are
-// at-least-once and harmless when stale: render-by-key skips any token whose
-// pending state was replaced, cleared, dropped, or already settled.
-type watchSendToken struct {
-	ChildSessionID string // "" = the session's own jobManager
-	Key            jobstore.WatchSendKey
-	UpdateSeq      uint64
-	DeliveryID     string
-}
-
-func watchSendTokenNotification(childSessionID string, state jobstore.WatchSendState) jobNotification {
-	return jobNotification{
-		Kind:       jobNotificationKindWatch,
-		JobID:      state.Key.ResolvedWatchedIdentity,
-		Status:     jobNotificationEventWatch,
-		Reason:     state.TriggerReason,
-		Provenance: provenance.Clone(state.Provenance),
-		WatchSend: &watchSendToken{
-			ChildSessionID: childSessionID,
-			Key:            state.Key,
-			UpdateSeq:      state.UpdateSeq,
-			DeliveryID:     state.DeliveryID,
-		},
-	}
 }

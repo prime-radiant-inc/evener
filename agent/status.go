@@ -731,7 +731,7 @@ func projectJobStatusInfos(records []*jobstore.JobRecord) []JobStatusInfo {
 			Reason:           rec.Reason,
 			ExhaustionBudget: rec.ExhaustionBudget,
 			ExhaustionLimit:  rec.ExhaustionLimit,
-			TranscriptRef:    jobTranscriptRef(rec),
+			TranscriptRef:    jobstore.JobTranscriptRef(rec),
 			OutputBytes:      rec.OutputBytes,
 			ExitCode:         rec.ExitCode,
 			Command:          rec.Command,

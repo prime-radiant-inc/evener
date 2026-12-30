@@ -975,7 +975,7 @@ type Session struct {
 	// hooks, so that mutex is the outer lock and this one is never held when
 	// jm.mu is taken.
 	pendingJobNotifsMu tracedMutex
-	jobNotifs          jobNotificationInbox
+	jobNotifs          delivery.Inbox[watchSendSettlement]
 	// jobStatusPolls backs the refusal of repeated job_status calls that carry no news.
 	jobStatusPolls jobStatusPolls
 	// notifyWakeHolds counts in-flight holdJobNotificationWake holds, and
@@ -1384,7 +1384,7 @@ const (
 	runningTurnReleaseRetryLimit = 8
 )
 
-func (s *Session) enqueueJobNotification(n jobNotification) {
+func (s *Session) enqueueJobNotification(n delivery.JobNotification) {
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
 	s.appendOrFoldJobNotificationLocked(n)
@@ -1395,15 +1395,15 @@ func (s *Session) enqueueJobNotification(n jobNotification) {
 // repeat are dropped first. The caller holds pendingJobNotifsMu. This method
 // must never take jm.mu: the job manager releases it before calling the
 // session's enqueue and wake hooks.
-func (s *Session) appendOrFoldJobNotificationLocked(n jobNotification) {
+func (s *Session) appendOrFoldJobNotificationLocked(n delivery.JobNotification) {
 	s.forgetJobStatusPolls(n)
-	s.jobNotifs.enqueue(n)
+	s.jobNotifs.Enqueue(n)
 }
 
 // forgetJobStatusPolls drops the job_status refusal state a notice makes
 // stale: its news answers what a repeated poll would ask for. The caller
 // holds pendingJobNotifsMu.
-func (s *Session) forgetJobStatusPolls(n jobNotification) {
+func (s *Session) forgetJobStatusPolls(n delivery.JobNotification) {
 	if n.JobID == "" {
 		// A self timer is about no one job: the recheck it schedules is news
 		// for every running target.
@@ -1413,7 +1413,7 @@ func (s *Session) forgetJobStatusPolls(n jobNotification) {
 	s.jobStatusPolls.forget(n.JobID)
 }
 
-func (s *Session) enqueueJobNotificationAndNotify(n jobNotification) {
+func (s *Session) enqueueJobNotificationAndNotify(n delivery.JobNotification) {
 	s.pendingJobNotifsMu.Lock()
 	s.appendOrFoldJobNotificationLocked(n)
 	held := s.notifyWakeHolds > 0
@@ -1431,7 +1431,7 @@ func (s *Session) consumeJobNotification(jobID string) {
 		return
 	}
 	s.pendingJobNotifsMu.Lock()
-	s.jobNotifs.consume(jobID)
+	s.jobNotifs.Consume(jobID)
 	s.pendingJobNotifsMu.Unlock()
 }
 
@@ -1462,20 +1462,20 @@ func (s *Session) holdJobNotificationWake() func() {
 	}
 }
 
-func (s *Session) requeueJobNotifications(notifs []jobNotification) {
+func (s *Session) requeueJobNotifications(notifs []delivery.JobNotification) {
 	if len(notifs) == 0 {
 		return
 	}
 	s.pendingJobNotifsMu.Lock()
-	s.jobNotifs.requeue(notifs, s.forgetJobStatusPolls)
+	s.jobNotifs.Requeue(notifs, s.forgetJobStatusPolls)
 	s.scheduleJobNotificationRetryLocked()
 	s.pendingJobNotifsMu.Unlock()
 }
 
-func (s *Session) drainJobNotifications() []jobNotification {
+func (s *Session) drainJobNotifications() []delivery.JobNotification {
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	return s.jobNotifs.drain()
+	return s.jobNotifs.Drain()
 }
 
 // stableChildTurnNeedsLease reports whether this turn is running on a stable
@@ -1521,7 +1521,7 @@ func (s *Session) stableChildTurnNeedsLease(ctx context.Context) bool {
 //
 // No flag distinguishes "this notice may run without a lease". The structural
 // predicate is the child's ownership (stableChildTurnNeedsLease) plus the
-// notice's kind (jobNotification.isWatch).
+// notice's kind (delivery.JobNotification.IsWatch).
 
 // deferUnleasedWatchNotices is THE RULE's one split point. On a leased turn it
 // does nothing: the lease is the presentation a watch notice waits for, so the
@@ -1549,14 +1549,14 @@ func (s *Session) deferUnleasedWatchNotices(ctx context.Context, jobNotifs []del
 	if !s.stableChildTurnNeedsLease(ctx) {
 		return jobNotifs
 	}
-	var retry []jobNotification
+	var retry []delivery.JobNotification
 	kept := jobNotifs[:0:0]
 	for _, d := range jobNotifs {
-		if !d.notification.isWatch() {
+		if !d.Notification.IsWatch() {
 			kept = append(kept, d)
 			continue
 		}
-		appended, err := s.persistDeferredWatchNotice(d.notification)
+		appended, err := s.persistDeferredWatchNotice(d.Notification)
 		if err != nil {
 			s.emit(warningDataFromError("persist deferred watch notice", err))
 			if !appended {
@@ -1565,7 +1565,7 @@ func (s *Session) deferUnleasedWatchNotices(ctx context.Context, jobNotifs []del
 				// durable. A notice that IS durable is not re-offered here: that
 				// would present it unleased as well as to the leased run that
 				// row already waits for.
-				retry = append(retry, d.notification)
+				retry = append(retry, d.Notification)
 				continue
 			}
 		}
@@ -1597,7 +1597,7 @@ const deferredWatchAttentionPrefix = "watchdefer:"
 // lineage for a condition fire. A notice with neither -- a send-rail diagnostic
 // -- keeps the coarser identity, because one repeated failure really is one item
 // and it has no delivery of its own to tell apart.
-func deferredWatchAttentionID(n jobNotification) string {
+func deferredWatchAttentionID(n delivery.JobNotification) string {
 	scope := n.WatchID
 	if scope == "" {
 		scope = n.OriginWatchID
@@ -1627,9 +1627,9 @@ func deferredWatchAttentionID(n jobNotification) string {
 // same notice into an unleased reminder while its durable row stayed pending, so
 // it would be presented unleased AND presented again by the leased run. The arm
 // retry owns that recovery; the caller must not re-offer the notice.
-func (s *Session) persistDeferredWatchNotice(n jobNotification) (appended bool, err error) {
+func (s *Session) persistDeferredWatchNotice(n delivery.JobNotification) (appended bool, err error) {
 	attentionID := deferredWatchAttentionID(n)
-	content := s.formatJobNotificationReminder([]deliverableJobNotification{{notification: n}})
+	content := s.formatJobNotificationReminder([]deliverableJobNotification{{Notification: n}})
 	if s.delegateController != nil {
 		// Register the notice's cause before the item can be presented: a
 		// runaway-watch diagnostic carries the chain the breaker stopped, and the
@@ -1659,7 +1659,7 @@ func (s *Session) persistDeferredWatchNotice(n jobNotification) (appended bool, 
 func (s *Session) peekNotifications() int {
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	return s.jobNotifs.owed()
+	return s.jobNotifs.Owed()
 }
 
 // countJobNotificationsDelivered records n job notifications delivered to the
@@ -1670,7 +1670,7 @@ func (s *Session) countJobNotificationsDelivered(n int) {
 	}
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	s.jobNotifs.countDelivered(n)
+	s.jobNotifs.CountDelivered(n)
 }
 
 // jobNotificationsDelivered reports the lifetime count of job notifications
@@ -1678,7 +1678,7 @@ func (s *Session) countJobNotificationsDelivered(n int) {
 func (s *Session) jobNotificationsDelivered() uint64 {
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	return s.jobNotifs.deliveredCount()
+	return s.jobNotifs.DeliveredCount()
 }
 
 // SetNotifyFunc registers the callback the server uses to wake an idle session
@@ -1745,7 +1745,7 @@ func (s *Session) beginJobNotifyCallback() (func(), error) {
 }
 
 func (s *Session) scheduleJobNotificationRetryLocked() {
-	delay, generation, armed := s.jobNotifs.armRetry()
+	delay, generation, armed := s.jobNotifs.ArmRetry()
 	if !armed {
 		return
 	}
@@ -1753,7 +1753,8 @@ func (s *Session) scheduleJobNotificationRetryLocked() {
 		// A reset cannot cancel this one-shot. Reject an already superseded
 		// firing before admission would create a lease and reset idle eligibility.
 		s.pendingJobNotifsMu.Lock()
-		stale := s.jobNotifs.retrySuperseded(generation)
+		retry := s.jobNotifs.RetryState()
+		stale := retry.Superseded(generation)
 		s.pendingJobNotifsMu.Unlock()
 		if stale {
 			return
@@ -1769,7 +1770,7 @@ func (s *Session) scheduleJobNotificationRetryLocked() {
 			// resetJobNotificationRetry or a newer schedule, and re-arming it
 			// would resurrect a stale wake the owner already settled.
 			s.pendingJobNotifsMu.Lock()
-			if s.jobNotifs.rearmRetryAfterRefusal(generation) {
+			if s.jobNotifs.RearmRetryAfterRefusal(generation) {
 				s.scheduleJobNotificationRetryLocked()
 			}
 			s.pendingJobNotifsMu.Unlock()
@@ -1779,7 +1780,7 @@ func (s *Session) scheduleJobNotificationRetryLocked() {
 		s.pendingJobNotifsMu.Lock()
 		// A reset may have landed between the precheck and admission; a firing
 		// it superseded wakes nothing.
-		pending := s.jobNotifs.fireRetry(generation, delay)
+		pending := s.jobNotifs.FireRetry(generation, delay)
 		s.pendingJobNotifsMu.Unlock()
 		if pending {
 			s.notify()
@@ -1789,7 +1790,7 @@ func (s *Session) scheduleJobNotificationRetryLocked() {
 
 func (s *Session) resetJobNotificationRetry() {
 	s.pendingJobNotifsMu.Lock()
-	s.jobNotifs.resetRetry()
+	s.jobNotifs.ResetRetry()
 	s.pendingJobNotifsMu.Unlock()
 }
 

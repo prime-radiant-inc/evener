@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -240,8 +241,8 @@ func assertJobManagerLostRuntimeRecovery(t *testing.T, p jobManagerErrorProgram)
 		t.Fatalf("close recovery source store: %v", err)
 	}
 
-	var notifications []jobNotification
-	restarted, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(n jobNotification) {
+	var notifications []delivery.JobNotification
+	restarted, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(n delivery.JobNotification) {
 		notifications = append(notifications, n)
 	})
 	if err != nil {

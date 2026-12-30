@@ -4,6 +4,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -36,7 +37,7 @@ func createJobWithOutput(t *testing.T, jm *jobManager, output string) *jobstore.
 	return rec
 }
 
-func countNotificationsMentioning(notifications []jobNotification, text string) int {
+func countNotificationsMentioning(notifications []delivery.JobNotification, text string) int {
 	count := 0
 	for _, notification := range notifications {
 		if strings.Contains(notification.Reason, text) {
@@ -51,8 +52,8 @@ func countNotificationsMentioning(notifications []jobNotification, text string) 
 // later output fires the watch again exactly once per new match.
 func TestOutputMatchAttachFiresOnceForTheLastExistingMatch(t *testing.T) {
 	jm := newOutputWatchManager(t)
-	var notifications []jobNotification
-	jm.enqueue = func(n jobNotification) { notifications = append(notifications, n) }
+	var notifications []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
 
 	rec := createJobWithOutput(t, jm, "noise\nneedle first\nneedle final\n")
 	result, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "needle"})
@@ -102,8 +103,8 @@ func TestOutputMatchAttachWithSendLeavesOnePendingDelivery(t *testing.T) {
 // its delivery pending for the caller.
 func TestOutputMatchOnAFinishedJobCatchesUpWithoutInstallingAWatch(t *testing.T) {
 	jm := newOutputWatchManager(t)
-	var notifications []jobNotification
-	jm.enqueue = func(n jobNotification) { notifications = append(notifications, n) }
+	var notifications []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
 	rec := createJobWithOutput(t, jm, "terminal needle-done")
 	if err := jm.finalize(rec.JobID, jobstore.StatusCompleted, "fixture complete", nil); err != nil {
 		t.Fatalf("finalize fixture: %v", err)
@@ -145,8 +146,8 @@ func TestOutputMatchOnAFinishedJobCatchesUpWithoutInstallingAWatch(t *testing.T)
 // time, and the finished job keeps no live watch.
 func TestOutputMatchWithoutNewlineFiresAtAttachAndIsNotReplayedAtFinish(t *testing.T) {
 	jm := newOutputWatchManager(t)
-	var notifications []jobNotification
-	jm.enqueue = func(n jobNotification) { notifications = append(notifications, n) }
+	var notifications []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
 	rec := createJobWithOutput(t, jm, "unterminated needle flush")
 
 	result, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "needle"})

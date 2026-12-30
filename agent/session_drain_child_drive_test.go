@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/llm"
 )
@@ -27,7 +28,7 @@ func TestDriveChildrenSettlesTheForwardedPendingAfterAHandoff(t *testing.T) {
 		root.sendersWG.Wait()
 	})
 	seedForwardedChildPending(t, root.jobManager, "job_child_tail", child.ID())
-	child.enqueueJobNotification(jobNotification{JobID: "job_child_tail", Status: "completed"})
+	child.enqueueJobNotification(delivery.JobNotification{JobID: "job_child_tail", Status: "completed"})
 
 	root.driveChildrenWithUndeliveredAttention()
 	if state := forwardedPendingNotifyState(t, root.jobManager, "job_child_tail"); state != jobstore.NotifyDelivered {
@@ -42,7 +43,7 @@ func TestWakeEdgeDriveSkipsAChildTheDrainAbandoned(t *testing.T) {
 	f.requestStop(t)
 	f.setSubagentRunning(false)
 	seedForwardedChildPending(t, f.root.jobManager, "job_child_tail", f.child.ID())
-	f.child.enqueueJobNotification(jobNotification{JobID: "job_child_tail", Status: "completed"})
+	f.child.enqueueJobNotification(delivery.JobNotification{JobID: "job_child_tail", Status: "completed"})
 	sub := f.root.getSub(f.child.ID())
 	if sub == nil {
 		t.Fatal("child is not tracked")
@@ -82,8 +83,8 @@ func TestDrainJobManagerWatchSendsRetokensOnlyTheOwnersCallerSends(t *testing.T)
 			t.Parallel()
 			s := newSession(t)
 			jm := s.jobManager
-			var tokens []jobNotification
-			jm.enqueue = func(n jobNotification) { tokens = append(tokens, n) }
+			var tokens []delivery.JobNotification
+			jm.enqueue = func(n delivery.JobNotification) { tokens = append(tokens, n) }
 			appendForwardedChildCallerWatchSend(t, jm, jm.sessionID, "job_caller_watch")
 			if err := jm.restoreWatchSendPending(); err != nil {
 				t.Fatal(err)

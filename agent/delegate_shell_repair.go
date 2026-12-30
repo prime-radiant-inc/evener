@@ -14,6 +14,7 @@ import (
 
 	agentevent "primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/transcript"
@@ -121,7 +122,7 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 }
 
 func stableShellAttentionContent(storePath string, descriptor delegatestore.Descriptor, record *jobstore.JobRecord) string {
-	notification := jobNotificationFromRecord(record)
+	notification := delivery.FromRecord(record)
 	// The descriptor persists the child's code-mode settings: a
 	// code_mode_only delegate reads through run_code's tools.read_transcript,
 	// and the replay must stay byte-identical to the live path's wording or
@@ -152,7 +153,7 @@ func stableShellNotificationExcerptWithReadTranscript(storePath string, record *
 		if err != nil {
 			return notificationExcerpt{}
 		}
-		n := jobNotificationFromRecord(record)
+		n := delivery.FromRecord(record)
 		return formatShellNotificationExcerpt(parts, notificationTranscriptRef(n), reader)
 	}
 	excerpt, _, truncated, err := readClosedJobOutput(path, record, terminalExcerptBytes, true)

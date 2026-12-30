@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/mutationstore"
@@ -755,7 +756,7 @@ func TestAskUser_EntryGateRefusesNotificationWake(t *testing.T) {
 		t.Fatalf("state before entry-gate probe = %q, want %q", got, SessionAwaiting)
 	}
 
-	sess.enqueueJobNotification(watchNotification("job_wake", "output_match: done"))
+	sess.enqueueJobNotification(delivery.WatchNotification("job_wake", "output_match: done"))
 
 	out, err := sess.ProcessInputKind(ctx, "", nil, EntryNotification)
 	if err != nil {
@@ -936,7 +937,7 @@ func TestAskUser_BoundaryDrainHoldsNotifications(t *testing.T) {
 		"test-only: enqueues a job notification mid-round, simulating a job finishing while the model is asking a question",
 		map[string]any{"type": "object", "properties": map[string]any{}},
 		func(context.Context, any) (any, error) {
-			sess.enqueueJobNotification(watchNotification("job_during_ask", "output_match: done"))
+			sess.enqueueJobNotification(delivery.WatchNotification("job_during_ask", "output_match: done"))
 			return "queued", nil
 		})
 
@@ -3178,7 +3179,7 @@ func TestAskUser_NotificationHeldWhilePendingAskSurvivesAHumanNoteCarrierRound(t
 	if got := sess.askPendingCount(); got != 1 {
 		t.Fatalf("pre-note pending count = %d, want 1 (test setup broken)", got)
 	}
-	sess.enqueueJobNotification(watchNotification("job_during_ask", "output_match: done"))
+	sess.enqueueJobNotification(delivery.WatchNotification("job_during_ask", "output_match: done"))
 
 	if _, err := sess.SetHumanNote("note-1", "watch the ingest path"); err != nil {
 		t.Fatalf("SetHumanNote: %v", err)
@@ -3363,7 +3364,7 @@ func TestAskUser_RestoreRebuildsPendingHoldsEntryGate(t *testing.T) {
 		t.Fatalf("restored state = %q, want %q (test setup broken)", got, SessionAwaiting)
 	}
 
-	restored.enqueueJobNotification(watchNotification("job_wake", "output_match: done"))
+	restored.enqueueJobNotification(delivery.WatchNotification("job_wake", "output_match: done"))
 
 	out, err := restored.ProcessInputKind(ctx, "", nil, EntryNotification)
 	if err != nil {
@@ -4211,7 +4212,7 @@ func TestAskUser_LiveStateAfterNotificationYieldMatchesRestore(t *testing.T) {
 	if _, err := sess.SetHumanNote("note-notification-yield", "watch the ingest path"); err != nil {
 		t.Fatalf("SetHumanNote: %v", err)
 	}
-	sess.enqueueJobNotification(jobNotification{JobID: "pending-notification", JobType: "shell", Status: "completed"})
+	sess.enqueueJobNotification(delivery.JobNotification{JobID: "pending-notification", JobType: "shell", Status: "completed"})
 	if _, ran, err := sess.ProcessPendingUserInput(ctx, nil); err != nil || !ran {
 		t.Fatalf("ProcessPendingUserInput: ran=%v err=%v, want the carrier round to yield for notification", ran, err)
 	}
@@ -4249,7 +4250,7 @@ func TestAskUser_LiveStateAfterCommunicateWithPendingNotificationMatchesRestore(
 	var sess *Session
 	c := llm.NewClient()
 	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response {
-		sess.enqueueJobNotification(jobNotification{JobID: "pending-notification", JobType: "shell", Status: "completed"})
+		sess.enqueueJobNotification(delivery.JobNotification{JobID: "pending-notification", JobType: "shell", Status: "completed"})
 		return agenttest.CommunicateResponse(true, "note recorded")
 	})
 	c.Register(adapter)

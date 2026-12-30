@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provenance"
@@ -168,23 +169,23 @@ func (s *Session) DrainExternalNotifications(deliver func(ExternalNotification) 
 		s.requeueJobNotifications(unverified)
 	}
 	for _, d := range deliverable {
-		n := d.notification
+		n := d.Notification
 		block := formatJobNotificationBlock(n, s.terminalNotificationExcerpt(n), reader)
-		if len(n.finalSilenceReminderJobs) > 0 {
-			block += "\n" + longRunningJobsFinalNotice(n.finalSilenceReminderJobs, s.canInstructTool("job_watch"))
+		if len(n.FinalSilenceReminderJobs) > 0 {
+			block += "\n" + longRunningJobsFinalNotice(n.FinalSilenceReminderJobs, s.canInstructTool("job_watch"))
 		}
 		if err := deliver(ExternalNotification{
 			Kind:  events.SteeringKindNotification,
 			JobID: n.JobID,
 			Text:  block,
 		}); err != nil {
-			s.requeueJobNotifications([]jobNotification{n})
+			s.requeueJobNotifications([]delivery.JobNotification{n})
 			continue
 		}
 		if failed := s.markJobNotificationsDelivered([]deliverableJobNotification{d}); len(failed) > 0 {
 			s.requeueJobNotifications(failed)
 		}
-		if d.watchJM != nil {
+		if d.Watch.jm != nil {
 			s.settleDeliveredWatchNotification(s.sessionCtx, d)
 		}
 	}
@@ -230,10 +231,10 @@ func (s *Session) DrainExternalNotificationsBatch(deliver func([]ExternalNotific
 	steering := s.drainSteering()
 	batch := make([]ExternalNotification, 0, len(deliverable)+len(steering))
 	for _, d := range deliverable {
-		n := d.notification
+		n := d.Notification
 		block := formatJobNotificationBlock(n, s.terminalNotificationExcerpt(n), reader)
-		if len(n.finalSilenceReminderJobs) > 0 {
-			block += "\n" + longRunningJobsFinalNotice(n.finalSilenceReminderJobs, s.canInstructTool("job_watch"))
+		if len(n.FinalSilenceReminderJobs) > 0 {
+			block += "\n" + longRunningJobsFinalNotice(n.FinalSilenceReminderJobs, s.canInstructTool("job_watch"))
 		}
 		batch = append(batch, ExternalNotification{
 			Kind:  events.SteeringKindNotification,
@@ -252,7 +253,7 @@ func (s *Session) DrainExternalNotificationsBatch(deliver func([]ExternalNotific
 	}
 	if err := deliver(batch); err != nil {
 		if len(deliverable) > 0 {
-			s.requeueJobNotifications(jobNotifications(deliverable))
+			s.requeueJobNotifications(delivery.Notifications[watchSendSettlement](deliverable))
 		}
 		if len(steering) > 0 {
 			s.prependSteering(steering)
@@ -264,7 +265,7 @@ func (s *Session) DrainExternalNotificationsBatch(deliver func([]ExternalNotific
 			s.requeueJobNotifications(failed)
 		}
 		for _, d := range deliverable {
-			if d.watchJM != nil {
+			if d.Watch.jm != nil {
 				s.settleDeliveredWatchNotification(s.sessionCtx, d)
 			}
 		}

@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -29,7 +30,7 @@ func TestInterruptedSessionEndCarriesTheWireState(t *testing.T) {
 	_ = sess.reg.Register(tool.RegisteredTool{
 		Definition: llm.ToolDefinition{Name: "slow", Description: "Wait for cancellation."},
 		Exec: func(ctx context.Context, _ execenv.ExecutionEnvironment, _ map[string]any) (any, error) {
-			sess.enqueueJobNotification(jobNotification{JobID: "job_during_turn"})
+			sess.enqueueJobNotification(delivery.JobNotification{JobID: "job_during_turn"})
 			started <- struct{}{}
 			<-ctx.Done()
 			return "", ctx.Err()

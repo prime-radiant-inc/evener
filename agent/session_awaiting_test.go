@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -169,7 +170,7 @@ func TestWireState_PendingParentWorkMakesIdleParentActive(t *testing.T) {
 	if got := withNotification.WireState(); got != string(SessionIdle) {
 		t.Fatalf("WireState idle = %q", got)
 	}
-	withNotification.enqueueJobNotification(jobNotification{})
+	withNotification.enqueueJobNotification(delivery.JobNotification{})
 	if got := withNotification.WireState(); got != string(SessionProcessing) {
 		t.Fatalf("WireState with pending notification = %q, want %q", got, SessionProcessing)
 	}
@@ -209,7 +210,7 @@ func TestWireState_AwaitingOutranksAutonomy(t *testing.T) {
 		t.Fatalf("state after clean completion = %q, want %q", got, SessionAwaiting)
 	}
 	// A job notification lands after the session settled awaiting.
-	sess.enqueueJobNotification(jobNotification{})
+	sess.enqueueJobNotification(delivery.JobNotification{})
 	if got := sess.WireState(); got != string(SessionAwaiting) {
 		t.Fatalf("WireState awaiting+pending notification = %q, want %q (awaiting outranks autonomy)", got, SessionAwaiting)
 	}

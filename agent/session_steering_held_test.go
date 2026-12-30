@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -734,7 +735,7 @@ func TestStopOnACarrierParksItsUnrecordedSteerAndTheHoldNamesIt(t *testing.T) {
 		t.Fatalf("the Stop cancelled turn %q, want the carrier turn %q; the exclusion this test names would not apply", response.Receipt.TurnID, carrier)
 	}
 	// No append ever landed here, so the steer is still accepted in the
-	// store at finalization: the Stop parks it (reconcileClientSteering rule
+	// store at finalization: the Stop parks it (ReconcileSteering rule
 	// 2). The hold names that steer -- it is not the hold naming nothing
 	// that #710 forbids.
 	snapshot := sess.clientMutations.Snapshot()
@@ -744,7 +745,7 @@ func TestStopOnACarrierParksItsUnrecordedSteerAndTheHoldNamesIt(t *testing.T) {
 	if !snapshot.SteeringHeld {
 		t.Fatal("the Stop finalized without parking the steer the carrier never recorded: the next wake would deliver what the user just stopped")
 	}
-	if !snapshotHasPendingUserSteering(&snapshot) {
+	if !slices.Contains(snapshot.SteeringOrder, "steer-with-no-turn") {
 		t.Fatal("the hold names nothing: exactly the hold #710 forbids")
 	}
 }
@@ -877,7 +878,7 @@ func TestNoticeBesideAParkedSteerCostsOneRequest(t *testing.T) {
 	runNoticeTurn(t, s)
 	for range 3 {
 		// The notice of a job no record names has nothing to deliver.
-		s.enqueueJobNotification(jobNotification{JobID: "job_unknown", JobType: "shell", Status: "completed"})
+		s.enqueueJobNotification(delivery.JobNotification{JobID: "job_unknown", JobType: "shell", Status: "completed"})
 		if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 			t.Fatalf("wake without news: %v", err)
 		}

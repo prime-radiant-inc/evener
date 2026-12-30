@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -86,7 +87,7 @@ func TestConfigureWatchReplacementThatCannotBeWrittenKeepsTheOldWatch(t *testing
 func TestConfigureWatchReturnsTheWatchInstalledWhileItToreDownResidue(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.enqueue = func(jobNotification) {}
+	jm.enqueue = func(delivery.JobNotification) {}
 	rec, err := jm.createShell(createShellOpts{Command: "sleep 30"})
 	if err != nil {
 		t.Fatal(err)

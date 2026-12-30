@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -71,7 +72,7 @@ func TestJobStatusAfterNotificationIsAllowed(t *testing.T) {
 	if res := callTool(s, "job_status", map[string]any{"job_id": jobID}); !isWaitRefused(res) {
 		t.Fatalf("setup: repeat was not refused: %+v", res)
 	}
-	s.enqueueJobNotification(jobNotification{Kind: jobNotificationKindWatch, JobID: jobID, WatchID: "w1"})
+	s.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, JobID: jobID, WatchID: "w1"})
 	if res := callTool(s, "job_status", map[string]any{"job_id": jobID}); res.IsError {
 		t.Fatalf("job_status after a notification about the job was refused: %s", res.Output)
 	}
@@ -282,7 +283,7 @@ func TestJobStatusAfterSelfTimerWakeIsAllowed(t *testing.T) {
 		t.Fatalf("setup: repeat was not refused: %+v", res)
 	}
 	// A self timer carries no job id: it is not about any one job.
-	s.enqueueJobNotification(jobNotification{Kind: jobNotificationKindWatch, WatchID: "timer1", Fires: 1})
+	s.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, WatchID: "timer1", Fires: 1})
 	if res := callTool(s, "job_status", map[string]any{"job_id": jobID}); res.IsError {
 		t.Fatalf("scheduled recheck after a self-timer wake was refused: %s", res.Output)
 	}

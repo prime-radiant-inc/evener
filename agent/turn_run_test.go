@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
@@ -28,7 +29,7 @@ func TestTurnRunDelegateAttentionWithPendingWork(t *testing.T) {
 	t.Parallel()
 	var s *Session
 	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-		s.enqueueJobNotification(jobNotification{JobID: "finished-during-attention"})
+		s.enqueueJobNotification(delivery.JobNotification{JobID: "finished-during-attention"})
 		return bareTextResponse("Attention prose", llm.FinishReasonStop)
 	})
 	s, _, lease := newAttentionDelegateTestSession(t, t.TempDir(), adapter)

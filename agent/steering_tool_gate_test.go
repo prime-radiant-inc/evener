@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
@@ -156,7 +157,7 @@ func TestCompactionMetaReportsTheSessionsTranscriptTools(t *testing.T) {
 // pointer is unfollowable, so the notification says nothing about it.
 func TestJobNotificationOutputPointerGatesOnTranscriptTool(t *testing.T) {
 	t.Parallel()
-	n := jobNotification{JobID: "job_1", Status: "completed", TranscriptRef: "local:abc"}
+	n := delivery.JobNotification{JobID: "job_1", Status: "completed", TranscriptRef: "local:abc"}
 
 	withTool := formatJobNotificationBlock(n, notificationExcerpt{}, transcriptReaderDirect)
 	if !strings.Contains(withTool, "read_transcript") {
@@ -182,7 +183,7 @@ func TestJobNotificationOutputPointerGatesOnTranscriptTool(t *testing.T) {
 func TestJobNotificationReminderGatesAtTheCallSite(t *testing.T) {
 	t.Parallel()
 	notifs := []deliverableJobNotification{
-		{notification: jobNotification{JobID: "job_1", JobType: "shell", Status: "completed", TranscriptRef: "local:abc"}},
+		{Notification: delivery.JobNotification{JobID: "job_1", JobType: "shell", Status: "completed", TranscriptRef: "local:abc"}},
 	}
 
 	s := newTestSession(t)

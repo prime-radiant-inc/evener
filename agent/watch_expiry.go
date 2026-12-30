@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/internal/shorthash"
@@ -42,11 +43,11 @@ func (jm *jobManager) expireJobWatchesLocked(jobID string) ([]jobstore.Event, []
 	return registryEvents, expired, root.Provenance
 }
 
-func (jm *jobManager) completeExpiredJobWatchesLocked(jobID string, expired []expiredJobWatch, rootProvenance *provenance.Causal) ([]jobNotification, []watchSendDelivery) {
+func (jm *jobManager) completeExpiredJobWatchesLocked(jobID string, expired []expiredJobWatch, rootProvenance *provenance.Causal) ([]delivery.JobNotification, []watchSendDelivery) {
 	if len(expired) == 0 {
 		return nil, nil
 	}
-	var notifications []jobNotification
+	var notifications []delivery.JobNotification
 	var deliveries []watchSendDelivery
 	root := events.SessionEvent{SessionID: jm.sessionID, Provenance: provenance.Clone(rootProvenance)}
 	endStatus, endReason, endOutputBytes := jm.terminalJobFactsLocked(jobID)
@@ -263,7 +264,7 @@ func (jm *jobManager) notifyRestartCancelledCallbackWatches() error {
 			errs = append(errs, fmt.Errorf("route callback cancellation notification to session %q: no system-notification route", receiver))
 			continue
 		}
-		jm.enqueue(jobNotification{Kind: jobNotificationKindWatch, Status: jobNotificationEventWatch, Reason: callbackWatchesCancelledAtRestartMessage})
+		jm.enqueue(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, Status: delivery.JobNotificationEventWatch, Reason: callbackWatchesCancelledAtRestartMessage})
 	}
 	return errors.Join(errs...)
 }

@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
@@ -212,8 +213,8 @@ func TestGoalRemindersFollowStops(t *testing.T) {
 // the drain picks a notification wake that filters to nothing at delivery: the
 // wake admits no turn and makes no boundary decision.
 func enqueueFilteredWatchTick(sess *Session) {
-	sess.enqueueJobNotification(jobNotification{
-		Kind:    jobNotificationKindWatch,
+	sess.enqueueJobNotification(delivery.JobNotification{
+		Kind:    delivery.JobNotificationKindWatch,
 		WatchID: "handoff-dead-watch",
 		JobID:   "handoff-dead-watch-job",
 	})

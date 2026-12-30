@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -43,8 +44,8 @@ func countEventKind(kinds []jobstore.EventKind, want jobstore.EventKind) int {
 func TestOutputMatchWatchOnJobWithUnreadableOutputInstallsAndWarns(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 	rec, err := jm.createShell(createShellOpts{Command: "sleep 30"})
 	if err != nil {
 		t.Fatal(err)
@@ -87,8 +88,8 @@ func TestTerminalCatchupFaultRegistersNoWatchAndNotifiesNoOne(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			jm := newTestJM(t)
-			var notified []jobNotification
-			jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+			var notified []delivery.JobNotification
+			jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 			const jobID = "job_finished_without_output"
 			journalFinishedJob(t, jm, jobID, filepath.Join(t.TempDir(), "gone.log"), 3)
 
@@ -198,7 +199,7 @@ func TestEvaluateWatchEventSendToWatchedSkipsSessionTargets(t *testing.T) {
 func TestAttachScanSendFireCountsAsAFireAndKeepsTheWatchLive(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.enqueue = func(jobNotification) {}
+	jm.enqueue = func(delivery.JobNotification) {}
 	rec, err := jm.createShell(createShellOpts{Command: "sleep 30"})
 	if err != nil {
 		t.Fatal(err)

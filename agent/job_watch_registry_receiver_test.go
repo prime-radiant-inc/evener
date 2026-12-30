@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -26,7 +27,7 @@ func TestWatchRegistryRowCarriesReceiverIdentity(t *testing.T) {
 		OutputMatch:        "(FAIL|ok  |PASS)",
 		ReceiverSessionID:  "S-observer",
 		ReceiverDelegateID: "dlg_obs",
-		ReceiverNotify:     func(jobNotification) {},
+		ReceiverNotify:     func(delivery.JobNotification) {},
 	}); err != nil {
 		t.Fatalf("install receiver watch: %v", err)
 	}
@@ -56,7 +57,7 @@ func TestFoldedWatchRecordCarriesReceiverIdentity(t *testing.T) {
 		Target:            rec.JobID,
 		OutputMatch:       "(FAIL|ok  |PASS)",
 		ReceiverSessionID: "S-observer",
-		ReceiverNotify:    func(jobNotification) {},
+		ReceiverNotify:    func(delivery.JobNotification) {},
 	})
 	if err != nil {
 		t.Fatalf("install receiver watch: %v", err)

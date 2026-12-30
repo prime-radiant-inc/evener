@@ -96,7 +96,7 @@ func TestInterruptStopsATurnItCannotName(t *testing.T) {
 }
 
 // TestInterruptFenceRecordsTheTurnItCancelled pins the half of the
-// design that keeps finalizeClientMutationInterrupt unchanged: the client does
+// design that keeps admission.FinalizeInterrupt unchanged: the client does
 // not supply a target, so the fence takes the id the durable store is holding
 // and terminalizes exactly that turn's pending execution.
 func TestInterruptFenceRecordsTheTurnItCancelled(t *testing.T) {

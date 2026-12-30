@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/execsupport/procgroup"
@@ -176,7 +177,7 @@ func TestReconcileLostJobsReapsTheSurvivingGroup(t *testing.T) {
 	sleeper := startProcessGroup(t)
 	writeRunningBackgroundRecord(t, stateDir, sessionID, "job_restore_reap", sleeper.pid, sleeper.started)
 
-	jm, err := newJobManager(stateDir, sessionID, func(jobNotification) {})
+	jm, err := newJobManager(stateDir, sessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatal(err)
 	}

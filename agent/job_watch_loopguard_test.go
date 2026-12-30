@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provenance"
@@ -92,7 +93,7 @@ func TestSelfDeliveryWatchShapesInstall(t *testing.T) {
 			t.Parallel()
 			jm := newTestJM(t)
 			t.Cleanup(func() { _ = jm.close() })
-			jm.enqueue = func(jobNotification) {}
+			jm.enqueue = func(delivery.JobNotification) {}
 			args := tt.build(t, jm)
 			res, err := jm.configureWatch(args)
 			if err != nil {
@@ -188,8 +189,8 @@ func TestEventWatchDeliversWatchOriginatedSubagentEventsClassified(t *testing.T)
 func TestNoSendWatchNotificationCarriesProvenanceForEchoClassification(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 	if _, err := jm.configureWatch(watchArgs{
 		Target: "caller",
 		Events: []string{"job.notification"},
@@ -265,8 +266,8 @@ func TestWatchOriginDeliversDelegateLifecycleWatchSendsClassified(t *testing.T) 
 func TestOutputMatchDeliversSameWatchProvenanceClassifiedSelfInfluenced(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "(?i)ready"}); err != nil {
@@ -289,8 +290,8 @@ func TestOutputMatchDeliversSameWatchProvenanceClassifiedSelfInfluenced(t *testi
 func TestOutputMatchAllowsDifferentWatchProvenance(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "(?i)ready"}); err != nil {
@@ -317,8 +318,8 @@ func TestOutputMatchAllowsDifferentWatchProvenance(t *testing.T) {
 func TestOutputMatchDeliversSameWatchProvenanceAcrossSplitLineClassified(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	if _, err := jm.configureWatch(watchArgs{Target: rec.JobID, OutputMatch: "ready"}); err != nil {
@@ -373,8 +374,8 @@ func TestOutputMatchDeliversSameWatchProvenanceOnTerminalFlushClassified(t *test
 func TestProgressTickDeliversSameWatchProvenanceClassified(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	cfg, err := newWatchConfig(watchArgs{Target: rec.JobID, ProgressIntervalMS: minWatchProgressIntervalMS}, jm.now(), "")
@@ -422,8 +423,8 @@ func TestWatchWatchedAliasSendRejectsConcreteTarget(t *testing.T) {
 func TestWatchWatchedAliasSendRejectsWildcardJobNotification(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 	if _, err := jm.configureWatch(watchArgs{
 		Target: "*",
 		Events: []string{"job.notification"},

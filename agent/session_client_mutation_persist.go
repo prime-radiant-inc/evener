@@ -10,6 +10,7 @@ import (
 
 	"github.com/spf13/afero"
 
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
@@ -169,7 +170,7 @@ func readSettledClientMutationSnapshot(ctx context.Context, stateDir, sessionID 
 	// The input a Stop ended never runs, so it is not waiting. The steers and
 	// claims the transcript decides are already settled above.
 	unrecorded := func(string) string { return "" }
-	if _, err := finalizeClientMutationInterrupt(&snapshot, sessionID, unrecorded, nil); err != nil {
+	if _, err := admission.FinalizeInterrupt(&snapshot, sessionID, unrecorded, nil); err != nil {
 		return mutationstore.Snapshot{}, nil, err
 	}
 	return snapshot, incorporated, nil

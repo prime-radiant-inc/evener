@@ -779,7 +779,7 @@ func marshalCompleteOrHandleResult(res shellResult, maxChars, maxLines int, turn
 	}
 	ref := ""
 	if jobID != "" {
-		ref = shellTranscriptRef(jobID)
+		ref = jobstore.ShellTranscriptRef(jobID)
 	}
 	digest := shellInlineDigestWithinWithRef(res.Output, res.TotalBytes, res.DroppedBytes, maxLines, charBudget, ref)
 	peekTruncated := true

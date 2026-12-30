@@ -177,7 +177,7 @@ Accepted input persists these locations; queue reads and `thread/queueChanged`
 project FIFO-aligned `mentions` beside full text and canonical name lists, so a
 fresh client's edit restores the chosen kind without selecting duplicate prose.
 Attachment marker translation shifts locations at the submission boundary.
-Automatic transcript-refusal recovery uses `returnClaimedQueuedMutation` to
+Automatic transcript-refusal recovery uses `admission.ReturnClaimedQueued` to
 clone the original `pending.Input`, retaining text items and their locations.
 The separate `pushQueueHead` helper has no production callers; explicit use of
 it retains locations in the flattened returned text. Public `turn/drainAsSteer`

@@ -6,11 +6,12 @@ import (
 	"fmt"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
 // This file fuzzes the pure durable-notification classification core extracted
-// from filterDeliverableJobNotifications. classifyDurableNotifications takes only
+// from filterDeliverableJobNotifications. delivery.ClassifyDurable takes only
 // data snapshots (the drained durable notifications, the loaded job records, and
 // a per-job already-injected map) and partitions the durable entries into fresh
 // survivors and already-injected replays under the ShouldDeliver gate and the
@@ -23,15 +24,15 @@ import (
 // input: a list of durable notifications (with repeated job ids to force token
 // dedupe), a records map keyed by job id (some job ids intentionally absent to
 // exercise the rec==nil skip), and a per-job already-injected snapshot.
-func lx_buildDurableInputs(data []byte) ([]jobNotification, map[string]*jobstore.JobRecord, map[string]bool) {
-	durableRaw := make([]jobNotification, 0, len(data)/2+1)
+func lx_buildDurableInputs(data []byte) ([]delivery.JobNotification, map[string]*jobstore.JobRecord, map[string]bool) {
+	durableRaw := make([]delivery.JobNotification, 0, len(data)/2+1)
 	recs := make(map[string]*jobstore.JobRecord)
 	alreadyInjected := make(map[string]bool)
 	for i := 0; i+1 < len(data); i += 2 {
 		b0 := data[i]
 		b1 := data[i+1]
 		jobID := fmt.Sprintf("job%d", b0%4)
-		durableRaw = append(durableRaw, jobNotification{JobID: jobID})
+		durableRaw = append(durableRaw, delivery.JobNotification{JobID: jobID})
 		if _, ok := recs[jobID]; !ok {
 			// A record is only introduced for some job ids; the rest resolve to
 			// rec==nil and must be skipped by the classifier.
@@ -63,8 +64,8 @@ func lx_sameDeliverables(a, b []deliverableJobNotification) bool {
 		return false
 	}
 	for i := range a {
-		if a[i].notification.JobID != b[i].notification.JobID ||
-			a[i].terminalGen != b[i].terminalGen {
+		if a[i].Notification.JobID != b[i].Notification.JobID ||
+			a[i].TerminalGen != b[i].TerminalGen {
 			return false
 		}
 	}
@@ -81,26 +82,26 @@ func FuzzLxClassifyDurableNotifications(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		durableRaw, recs, alreadyInjected := lx_buildDurableInputs(data)
 
-		survivors, injected := classifyDurableNotifications(durableRaw, recs, alreadyInjected)
+		survivors, injected := delivery.ClassifyDurable[watchSendSettlement](durableRaw, recs, alreadyInjected)
 
 		// Determinism: identical snapshots yield identical partitions.
-		s2, i2 := classifyDurableNotifications(durableRaw, recs, alreadyInjected)
+		s2, i2 := delivery.ClassifyDurable[watchSendSettlement](durableRaw, recs, alreadyInjected)
 		if !lx_sameDeliverables(survivors, s2) || !lx_sameDeliverables(injected, i2) {
-			t.Fatalf("classifyDurableNotifications nondeterministic")
+			t.Fatalf("delivery.ClassifyDurable nondeterministic")
 		}
 
 		outKeys := make(map[jobstore.DedupeKey]bool)
 		checkOutput := func(kind string, d deliverableJobNotification, wantInjected bool) {
-			rec := recs[d.notification.JobID]
+			rec := recs[d.Notification.JobID]
 			// Validity: every output must resolve to a deliverable record.
 			if rec == nil {
-				t.Fatalf("%s references job %q with no record", kind, d.notification.JobID)
+				t.Fatalf("%s references job %q with no record", kind, d.Notification.JobID)
 			}
 			if !jobstore.ShouldDeliver(rec) {
 				t.Fatalf("%s emitted non-deliverable record for job %q (state=%v)", kind, rec.JobID, rec.NotifyState)
 			}
 			// Well-formedness: the deliverable is rebuilt from the record.
-			if d.notification.JobID != rec.JobID || d.terminalGen != rec.TerminalGen {
+			if d.Notification.JobID != rec.JobID || d.TerminalGen != rec.TerminalGen {
 				t.Fatalf("%s deliverable does not match its record: %+v vs %+v", kind, d, rec)
 			}
 			// Routing: survivors are fresh, injected are already present.

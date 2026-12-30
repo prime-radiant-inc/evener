@@ -359,6 +359,15 @@ watches, persist durable state, append to a queue, and kick a wake — nothing m
 may **not** append turns, steer a session, resume a delegate, or otherwise deliver a
 message. Delivery is the owning loop's job, done at a named boundary.
 
+**Stop and claim settlement.** Native and headless owners sample live work
+outside the mutation store's serializer. Inside it, [admission](../../agent/internal/admission/stop.go)
+selects the interrupted turn, fences new input and parks the queue and pending
+steering. The owner cancels the runner outside the serializer. In a second
+durable update, admission uses the owner's transcript evidence to return
+unrecorded claims to the held queue and retire recorded claims, even if the
+incorporation mark failed. It settles steering and clears the fence in that
+same update.
+
 **The three queues.** A session has three durable/in-memory mailboxes. Each has many
 appenders and exactly one drainer:
 
@@ -366,7 +375,7 @@ appenders and exactly one drainer:
   [session inbox](../../agent/internal/admission/inbox.go) under `mu`. The loop calls `drainSteering`
   at round boundaries.
 - **Job notifications.** The `jobManager` calls `enqueueJobNotificationAndNotify`.
-  Under `pendingJobNotifsMu`, the [job inbox](../../agent/job_notification_inbox.go)
+  Under `pendingJobNotifsMu`, the [job inbox](../../agent/internal/delivery/inbox.go)
   coalesces watch ticks and tracks retries. The [session loop](../../agent/session_notifications.go)
   drains the inbox and normally records a completion as delivered when the model
   client sends a request carrying its reminder. [Session](../../agent/session.go)

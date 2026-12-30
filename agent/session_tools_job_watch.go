@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -515,7 +516,7 @@ func marshalWatchResult(res watchResult, maxChars int) (any, error) {
 		Reason:             res.Reason,
 	}
 	if out.TerminalCatchup && strings.HasPrefix(out.Source, "job_") {
-		out.TranscriptRef = shellTranscriptRef(out.Source)
+		out.TranscriptRef = jobstore.ShellTranscriptRef(out.Source)
 	}
 	if res.OneShot {
 		out.AfterSeconds = res.TimerSeconds

@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	clockpkg "primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -454,7 +455,7 @@ func TestCovHasPendingWatchSends(t *testing.T) {
 	}
 }
 
-// TestCovWatchSendTokenNotification covers watchSendTokenNotification.
+// TestCovWatchSendTokenNotification covers delivery.WatchSendTokenNotification.
 func TestCovWatchSendTokenNotification(t *testing.T) {
 	t.Parallel()
 	state := jobstore.WatchSendState{
@@ -466,15 +467,15 @@ func TestCovWatchSendTokenNotification(t *testing.T) {
 		TriggerReason: "output_match: ready",
 		Provenance:    &provenance.Causal{ChainTruncated: true},
 	}
-	notif := watchSendTokenNotification("child_session_1", state)
-	if notif.Kind != jobNotificationKindWatch {
+	notif := delivery.WatchSendTokenNotification("child_session_1", state)
+	if notif.Kind != delivery.JobNotificationKindWatch {
 		t.Fatalf("kind = %v, want watch", notif.Kind)
 	}
 	if notif.JobID != "job_watched" {
 		t.Fatalf("jobID = %q, want job_watched", notif.JobID)
 	}
-	if notif.Status != jobNotificationEventWatch {
-		t.Fatalf("status = %q, want %q", notif.Status, jobNotificationEventWatch)
+	if notif.Status != delivery.JobNotificationEventWatch {
+		t.Fatalf("status = %q, want %q", notif.Status, delivery.JobNotificationEventWatch)
 	}
 	if notif.Reason != "output_match: ready" {
 		t.Fatalf("reason = %q", notif.Reason)
@@ -505,7 +506,7 @@ func TestCovJobManagerForToken(t *testing.T) {
 	}
 
 	// Token with empty ChildSessionID — returns the session's own jm.
-	tok := &watchSendToken{ChildSessionID: ""}
+	tok := &delivery.WatchSendToken{ChildSessionID: ""}
 	if s.jobManagerForToken(tok) != jm {
 		t.Fatal("empty child session should return session's own jm")
 	}
@@ -518,7 +519,7 @@ func TestCovJobManagerForToken(t *testing.T) {
 
 	// nil subagents — returns nil.
 	s2 := &Session{}
-	tok2 := &watchSendToken{ChildSessionID: "child_1"}
+	tok2 := &delivery.WatchSendToken{ChildSessionID: "child_1"}
 	if s2.jobManagerForToken(tok2) != nil {
 		t.Fatal("nil subagents should return nil")
 	}
@@ -537,7 +538,7 @@ func TestCovResolveWatchSendToken(t *testing.T) {
 	}
 
 	// Token for non-existent config — returns ok=false.
-	tok := &watchSendToken{
+	tok := &delivery.WatchSendToken{
 		ChildSessionID: "",
 		Key:            jobstore.WatchSendKey{WatchTarget: "job_none"},
 		UpdateSeq:      1,

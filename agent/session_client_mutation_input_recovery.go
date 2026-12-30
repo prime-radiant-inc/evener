@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"slices"
 
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -84,11 +85,11 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 		// remnants with no pending execution.
 		for _, id := range slices.Clone(snapshot.SteeringOrder) {
 			if _, ok := snapshot.PendingExecutions[id]; !ok {
-				removeClientMutationSteeringOrder(snapshot, id)
+				admission.RemoveSteeringOrder(snapshot, id)
 				continue
 			}
 			if state := recordedSteering(id); state != "" {
-				finalizeSteeringInSnapshot(snapshot, id, state)
+				admission.FinalizeSteering(snapshot, id, state)
 			}
 		}
 		// Daemon steering has no journal record: a transcript row proves it
@@ -115,7 +116,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 					continue
 				}
 				if pending.Method == mutationstore.MethodQueue && pending.ExecutionState == "claimed" && !recordedUser {
-					// finalizeClientMutationInterrupt returns this claimed queue
+					// admission.FinalizeInterrupt returns this claimed queue
 					// entry to the queue rather than retiring it.
 					continue
 				}
@@ -150,7 +151,7 @@ func (s *HeadlessClientMutationStore) RecoverTranscribed(index HeadlessTranscrip
 					claimedRecorded[id] = true
 				}
 			}
-			if _, err := finalizeClientMutationInterrupt(snapshot, s.store.SessionID(), recordedSteering, claimedRecorded); err != nil {
+			if _, err := admission.FinalizeInterrupt(snapshot, s.store.SessionID(), recordedSteering, claimedRecorded); err != nil {
 				return err
 			}
 		}

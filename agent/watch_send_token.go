@@ -6,12 +6,13 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
 
 // jobManagerForToken resolves which jobManager owns a token's pending state.
-func (s *Session) jobManagerForToken(tok *watchSendToken) *jobManager {
+func (s *Session) jobManagerForToken(tok *delivery.WatchSendToken) *jobManager {
 	if tok == nil {
 		return nil
 	}
@@ -29,7 +30,7 @@ func (s *Session) jobManagerForToken(tok *watchSendToken) *jobManager {
 
 // resolveWatchSendToken returns the CURRENT frame for a token, or ok=false if
 // the token is stale (latest-frame-wins; also covers delivery-after-drop).
-func (s *Session) resolveWatchSendToken(tok *watchSendToken) (jm *jobManager, cfg *watchConfig, state jobstore.WatchSendState, ok bool) {
+func (s *Session) resolveWatchSendToken(tok *delivery.WatchSendToken) (jm *jobManager, cfg *watchConfig, state jobstore.WatchSendState, ok bool) {
 	jm = s.jobManagerForToken(tok)
 	if jm == nil {
 		return nil, nil, jobstore.WatchSendState{}, false

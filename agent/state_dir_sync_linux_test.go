@@ -3,6 +3,7 @@ package agent
 import (
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/execsupport/fsatomic/fsatomictest"
 )
 
@@ -16,7 +17,7 @@ func TestStateSubdirectoryNamesAreSyncedByTheirCreator(t *testing.T) {
 			return saveQueues(dir, sessionID, []steeringMessage{{Text: "steer"}})
 		},
 		"job journal": func(dir string) error {
-			jm, err := newJobManager(dir, sessionID, func(jobNotification) {})
+			jm, err := newJobManager(dir, sessionID, func(delivery.JobNotification) {})
 			if err != nil {
 				return err
 			}
