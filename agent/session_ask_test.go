@@ -2305,8 +2305,8 @@ func TestAskUser_RestoreUsesJournalProvenanceForAKindlessLegacyHumanNoteTurn(t *
 // provenance -- the sibling case TestAskUser_RestoreUsesJournalProvenanceForAKindlessLegacyHumanNoteTurn
 // covers has a journal record, this one does not -- read as an ordinary
 // (kindless) answering steer and wrongly resolved a pending ask. This is
-// exactly what happens to an inherited fork prefix: steeringOriginBoundary
-// nils the origins lookup for every turn before divergenceTurn regardless of
+// exactly what happens to an inherited fork prefix: the scan skips the
+// origins lookup for every turn before divergenceTurn regardless of
 // what the map carries, so a legacy pre-kind-stamping note in that prefix has
 // no provenance left except its own text. Built directly against
 // deriveRestoredAskPending/deriveRestoredState, like the sibling test, with
@@ -2329,7 +2329,7 @@ func TestAskUser_RestoreClassifiesAKindlessProvenancelessHumanNoteByItsTextShape
 	legacyNote.SteeringSource = events.SteeringSourceUser
 	legacyNote.ClientMutationID = "note-legacy-inherited"
 	history := append(append([]schema.Turn{}, sess.history...), legacyNote)
-	divergenceTurn := len(history) + 1 // entirely inherited: admission.SteeringOriginBoundary nils origins for it
+	divergenceTurn := len(history) + 1 // entirely inherited: the scan uses nil origins
 	origins := map[string]conversation.SteeringOrigin{"note-legacy-inherited": {Method: mutationstore.MethodNotesHumanSet}}
 
 	state, pending, isAskRound := admission.DeriveRestoredState(history, divergenceTurn, origins)
@@ -2792,7 +2792,7 @@ func buildAnsweredAskHistoryForFork(t *testing.T, clientMutationID string) []sch
 // same id -- let the child's record reclassify the parent's turn as a
 // non-resolving note, so restore rederives the already-answered ask1 as
 // still pending. Fixed by scoping the provenance lookup exactly like
-// escapeHistoryWithSessionProvenance already does (steeringOriginBoundary):
+// escapeHistoryWithSessionProvenance already does (conversation.InheritedTurns):
 // nil origins for turns before DivergenceTurn, the child's own journal only
 // for turns at or after it. inheritedHistory here is entirely inherited
 // (DivergenceTurn = len+1), mirroring

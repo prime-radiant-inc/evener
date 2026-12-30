@@ -553,7 +553,12 @@ for a failed start.
 
 The [conversation](../../agent/internal/conversation) pairs S09's
 [live history](../../agent/internal/conversation/history.go) with the S10
-[recorder](../../agent/internal/conversation/recorder.go). The recorder tracks
+[recorder](../../agent/internal/conversation/recorder.go). On resume it
+[reconstructs history](../../agent/internal/conversation/recovery.go) from
+retained entries, [repairs interrupted tool rounds](../../agent/internal/conversation/repair.go)
+and maps fork boundaries and public ordinals to the repaired history.
+[Session](../../agent/history_repair.go) publishes live repairs and retries
+pending watch sends. The recorder tracks
 turns held before attachment, results still owed and the entries a fold must
 replay. A tool can keep private evidence in the model context while writing
 a different message to disk. Only an exact

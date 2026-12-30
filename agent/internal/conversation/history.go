@@ -1,5 +1,6 @@
-// Package conversation owns the ordered live history a session shows the
-// model and the recorder that pairs each turn with its transcript entry.
+// Package conversation owns the ordered history a session shows the model,
+// the recorder that pairs each turn with its transcript entry, and recovery
+// of that history and its fork boundaries from durable entries.
 // The live history and the persisted transcript are two projections of one
 // conversation: a live turn may carry private evidence the persisted form
 // replaces, so only a write that recorded the very message the model saw may

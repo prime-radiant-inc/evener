@@ -45,29 +45,6 @@ func SteeringAnswersAsk(source string, origin conversation.SteeringOrigin, textE
 	return source == events.SteeringSourceUser && !origin.IsHumanNoteSteer(textEvidence)
 }
 
-// SteeringOriginBoundary clamps divergenceTurn (expressed exactly as
-// escapeHistoryWithSessionProvenance defines it, session_init.go) to a valid
-// inherited-turn count for a history of historyLen turns: turns before the
-// bound came from a parent session whose journal this session does not
-// hold, and a child mutation may reuse a parent's client mutation id, so
-// provenance lookups for them must use nil origins; turns from the bound
-// onward are this session's own and may consult its journal. Shared by
-// escapeHistoryWithSessionProvenance and turnResolvesAskBoundary's callers
-// (DeriveRestoredState/deriveRestoredAskPending) so a second copy of the
-// clamp can't drift from it (RoboRev #1806 round-5 Medium: the ask-boundary
-// scan used to apply the whole journal to the whole history, letting a
-// reused id misclassify an inherited turn).
-func SteeringOriginBoundary(divergenceTurn, historyLen int) int {
-	inherited := divergenceTurn - 1
-	if inherited <= 0 {
-		return 0
-	}
-	if inherited >= historyLen {
-		return historyLen
-	}
-	return inherited
-}
-
 // ParseAskQuestions extracts the askQuestions from an ask_user call's parsed
 // arguments. Schema-level shape (question/option counts, required fields) is
 // already enforced by the registry's JSON-Schema

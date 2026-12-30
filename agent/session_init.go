@@ -83,7 +83,7 @@ func resolveInstallationID(cfg SessionConfig, stateDir string) string {
 // the history being escaped, not the transcript's (see the caller's shift), so a
 // compacted fork keeps its own turns' provenance.
 func escapeHistoryWithSessionProvenance(history []schema.Turn, divergenceTurn int, origins map[string]conversation.SteeringOrigin) []schema.Turn {
-	inherited := admission.SteeringOriginBoundary(divergenceTurn, len(history))
+	inherited := conversation.InheritedTurns(divergenceTurn, len(history))
 	out := escapeNotesHistoryTurns(history[:inherited], nil)
 	return append(out, escapeNotesHistoryTurns(history[inherited:], origins)...)
 }
@@ -100,10 +100,9 @@ func escapeInheritedHistory(inherited []transcript.Entry) []schema.Turn {
 
 func escapeInheritedHistoryWithLimits(inherited []transcript.Entry, limits map[string]schema.ToolOutputLimit, store artifactStore) []schema.Turn {
 	entries := transcript.EntriesOf(inherited)
-	superseded := supersededDelegateAttentionIDs(entries)
-	turns, insertions := resumeHistoryIndexedWithSuperseded(entries, superseded)
-	turns = escapeNotesHistoryTurns(turns, nil)
-	return foldTranscriptGrepResults(turns, entries, superseded, insertions, true, limits, store)
+	recovered := conversation.Resume(entries, verifiedAttention(entries))
+	recovered.Turns = escapeNotesHistoryTurns(recovered.Turns, nil)
+	return foldTranscriptGrepResults(recovered, true, limits, store)
 }
 
 // initEnvContext constructs the session's environment-context collector and

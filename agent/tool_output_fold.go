@@ -12,7 +12,6 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
-	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 	"primeradiant.com/evener/llm/registry"
 )
@@ -358,15 +357,13 @@ func extractLiveArtifactRef(raw string, store artifactStore) (body, ref string, 
 // live artifact:<id> references when still readable (e.g. fork_context) and
 // otherwise using read_transcript(transcript_ref="current", expand_turn=N).
 func foldTranscriptGrepResults(
-	turns []schema.Turn,
-	entries *transcript.Entries,
-	superseded map[string]bool,
-	repairInsertions []int,
+	recovered conversation.Recovery,
 	foldAll bool,
 	limits map[string]schema.ToolOutputLimit,
 	store artifactStore,
 ) []schema.Turn {
-	if len(turns) == 0 || entries.Len() == 0 || hasExplicitToolOutputLimitInMap(limits, "grep") {
+	turns := recovered.Turns
+	if len(turns) == 0 || hasExplicitToolOutputLimitInMap(limits, "grep") {
 		return turns
 	}
 	lastConsuming := len(turns)
@@ -376,52 +373,10 @@ func foldTranscriptGrepResults(
 			return turns
 		}
 	}
-	entryPubSeq := make([]int, entries.Len())
-	pubCount := 0
-	for i, entry := range entries.All() {
-		if entry.Turn.InPublicTranscript() {
-			entryPubSeq[i] = pubCount
-			pubCount++
-		} else {
-			entryPubSeq[i] = -1
-		}
-	}
-	for i, entry := range entries.All() {
-		if entry.Turn.OriginalOrdinal != nil {
-			orig := int(*entry.Turn.OriginalOrdinal)
-			if orig >= 0 && orig < entries.Len() {
-				entryPubSeq[i] = entryPubSeq[orig]
-			}
-		}
-	}
-
-	start := retainedFrom(entries)
-	preRepair := make([]int, 0, entries.Len()-start)
-	for i, entry := range entries.From(start) {
-		if entry.Turn.Kind.TranscriptOnly() {
-			continue
-		}
-		if len(superseded) > 0 && superseded[entry.Turn.AttentionID] {
-			continue
-		}
-		preRepair = append(preRepair, entryPubSeq[i])
-	}
-	if len(preRepair)+len(repairInsertions) != len(turns) {
+	turnPubSeq := recovered.PublicOrdinals()
+	if len(turnPubSeq) != len(turns) {
 		return turns
 	}
-	turnPubSeq := make([]int, len(turns))
-	insPos := 0
-	prePos := 0
-	for i := range turns {
-		if insPos < len(repairInsertions) && repairInsertions[insPos] == i {
-			turnPubSeq[i] = -1
-			insPos++
-			continue
-		}
-		turnPubSeq[i] = preRepair[prePos]
-		prePos++
-	}
-
 	var out []schema.Turn
 	firstColdDigestRewrite := -1
 	for i := range lastConsuming {

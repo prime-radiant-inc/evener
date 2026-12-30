@@ -245,7 +245,7 @@ native:agent:./internal/contextmgr:FuzzCtxmgrSessionLogManageContext
 native:agent:./internal/contextmgr:FuzzCtxmgrSummarizeSteered
 native:agent:./internal/contextmgr:FuzzFc1EstimateUsedTokens
 native:agent:./internal/contextmgr:FuzzFc1SummarizationRoutes
-native:agent:.:FuzzFc1RepairOrphanedToolResults
+native:agent:./internal/conversation:FuzzFc1RepairOrphanedToolResults
 native:agent:./doctor:FuzzDoctorRenderAPILog
 native:agent:./doctor:FuzzDoctorRenderWatches
 native:agent:./execenv:FuzzEgrepGrepNative

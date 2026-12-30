@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/turn"
@@ -1530,11 +1531,11 @@ func TestIsDelegateUpdateAttentionIDClassifiesReopenedRows(t *testing.T) {
 		want        bool
 	}{
 		{update, true},
-		{delegateAttentionReopenID(update, 1), true},
-		{delegateAttentionReopenID(delegateAttentionReopenID(update, 1), 1), true},
+		{conversation.ReopenID(update, 1), true},
+		{conversation.ReopenID(conversation.ReopenID(update, 1), 1), true},
 		{report, false},
-		{delegateAttentionReopenID(report, 1), false},
-		{delegateAttentionReopenID(delegateAttentionReopenID(report, 1), 1), false},
+		{conversation.ReopenID(report, 1), false},
+		{conversation.ReopenID(conversation.ReopenID(report, 1), 1), false},
 		{delegateAttentionID("dlg_worker/update/7/reopened/not-a-generation"), false},
 	}
 	for _, tc := range cases {

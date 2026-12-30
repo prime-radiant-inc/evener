@@ -1220,40 +1220,6 @@ func TestDelegateAttention_PublicJSONLPreservesExactToolResultNumbers(t *testing
 	}
 }
 
-func TestDelegateAttention_HistoryRepairCannotCreateOrphanedToolResult(t *testing.T) {
-	t.Parallel()
-	const callID = "call-with-resolution"
-	attention := schema.NewTurn(schema.TurnSteering, llm.User("delegate completed"))
-	attention.AttentionID = "delegate:delivery-1"
-	history := []schema.Turn{
-		attention,
-		schema.NewTurn(schema.TurnAssistant, delegateAttentionToolCall(callID)),
-		delegateAttentionResolutionTurn(attention.AttentionID, delegateAttentionConsumed),
-		schema.NewTurn(schema.TurnToolResults, llm.ToolResultNamed(callID, "probe", "real result", false)),
-	}
-	repaired, repairs := repairOrphanedToolResults(history)
-	if repairs != 0 {
-		t.Fatalf("repair count = %d, want 0; history=%#v", repairs, repaired)
-	}
-	if !reflect.DeepEqual(repaired, history) {
-		t.Fatalf("repair changed valid history:\n got %#v\nwant %#v", repaired, history)
-	}
-	results := 0
-	for _, turn := range repaired {
-		for _, part := range turn.Message.Content {
-			if part.ToolResult != nil && part.ToolResult.ToolCallID == callID {
-				results++
-				if part.ToolResult.IsError || part.ToolResult.Content != "real result" {
-					t.Fatalf("tool result = %#v, want real non-error result", part.ToolResult)
-				}
-			}
-		}
-	}
-	if results != 1 {
-		t.Fatalf("matching tool results = %d, want 1", results)
-	}
-}
-
 func TestDelegateAttention_RestartFoldIsProviderFreeAndReadOnly(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()

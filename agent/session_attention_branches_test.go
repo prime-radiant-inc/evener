@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -97,7 +98,7 @@ func TestValidateDelegateAttentionResolutions_ReopenSupersedesSourceClaim(t *tes
 	// The row re-delivered under attn_2's reopen identity may claim the same
 	// generation: the source's claim belongs to a start that never committed,
 	// so the retry of that generation presents the re-delivered row.
-	reopened := delegateAttentionReopenID("attn_2", 5)
+	reopened := conversation.ReopenID("attn_2", 5)
 	fold.content[reopened] = llm.User("hello")
 	fold.order = append(fold.order, reopened)
 	if err := validateDelegateAttentionResolutions(fold, []string{reopened}, delegateAttentionConsumed, 5); err != nil {
@@ -122,8 +123,8 @@ func TestValidateDelegateAttentionResolutions_ChainedReopenSupersedesAncestorCla
 	fold := newDelegateAttentionFold()
 	fold.content["attn_1"] = llm.User("hello")
 	fold.order = append(fold.order, "attn_1")
-	reopened := delegateAttentionReopenID("attn_2", 5)
-	grandchild := delegateAttentionReopenID(reopened, 5)
+	reopened := conversation.ReopenID("attn_2", 5)
+	grandchild := conversation.ReopenID(reopened, 5)
 	// Every reopen appends its row before the next start can consume it, so
 	// each ancestor's superseding row is in the fold the chain leaves.
 	fold.content[reopened] = llm.User("hello")
@@ -309,7 +310,7 @@ func TestFoldDelegateAttention_SupersededClaimReleasesGeneration(t *testing.T) {
 	}
 	// The busy start's reopen row precedes the second row's takeover marker,
 	// the order every live drive appends in.
-	reopened := delegateAttentionReopenID("attn_x", 5)
+	reopened := conversation.ReopenID("attn_x", 5)
 	waived := []transcript.Entry{
 		row("attn_x", "the report"),
 		marker("attn_x", 5),
@@ -366,8 +367,8 @@ func TestResumeHistorySkipsSupersededDelegateAttentionTurns(t *testing.T) {
 	// The transcript a busy-settled presentation leaves: the report consumed
 	// for a start that never presented, and the reopen's fresh row carrying
 	// the same content.
-	reopened := delegateAttentionReopenID("attn_report", 2)
-	history, _ := resumeHistoryIndexed([]transcript.Entry{
+	reopened := "attn_report/reopened/2"
+	history := ResumeHistory([]transcript.Entry{
 		row("attn_report", "the report content"),
 		marker("attn_report", 2),
 		row(reopened, "the report content"),
@@ -379,7 +380,7 @@ func TestResumeHistorySkipsSupersededDelegateAttentionTurns(t *testing.T) {
 
 	// A consumed row no reopen has superseded keeps its turn: the resident
 	// view keeps it too, and its generation still owes the presentation.
-	history, _ = resumeHistoryIndexed([]transcript.Entry{
+	history = ResumeHistory([]transcript.Entry{
 		row("attn_owed", "still owed"),
 		marker("attn_owed", 2),
 	})
@@ -389,8 +390,8 @@ func TestResumeHistorySkipsSupersededDelegateAttentionTurns(t *testing.T) {
 
 	// A chained reopen supersedes every ancestor: each consumed link's own
 	// reopen row exists, so only the deepest re-delivery stays.
-	grandchild := delegateAttentionReopenID(reopened, 2)
-	history, _ = resumeHistoryIndexed([]transcript.Entry{
+	grandchild := conversation.ReopenID(reopened, 2)
+	history = ResumeHistory([]transcript.Entry{
 		row("attn_report", "the report content"),
 		marker("attn_report", 2),
 		row(reopened, "the report content"),
@@ -400,6 +401,27 @@ func TestResumeHistorySkipsSupersededDelegateAttentionTurns(t *testing.T) {
 	counts = attentionIDs(history)
 	if counts["attn_report"] != 0 || counts[reopened] != 0 || counts[grandchild] != 1 {
 		t.Fatalf("resumed history attention ids = %v, want only the chained reopen's deepest row", counts)
+	}
+
+	// A conflicting resolution invalidates the ledger. Keep both rows
+	// rather than suppressing a report based on a partial fold.
+	history = ResumeHistory([]transcript.Entry{
+		row("attn_report", "report"),
+		marker("attn_report", 2),
+		row(reopened, "report"),
+		marker("attn_report", 3),
+	})
+	if counts = attentionIDs(history); counts["attn_report"] != 1 || counts[reopened] != 1 {
+		t.Fatalf("unverified history attention ids = %v, want both reports", counts)
+	}
+
+	history = ResumeHistory([]transcript.Entry{
+		row("attn_report", "report"),
+		marker("attn_report", 0),
+		row("attn_report/reopened/0", "report"),
+	})
+	if counts = attentionIDs(history); counts["attn_report"] != 1 {
+		t.Fatalf("a resolution without a resume claim dropped the source: %v", counts)
 	}
 }
 
@@ -426,7 +448,7 @@ func TestHistoryIndexCountsSupersededAttentionRowsAsSkipped(t *testing.T) {
 	}
 	// The superseded row sits before the reopen marker, so the marker's
 	// attempt start and any later fork boundary both shift past it.
-	reopened := delegateAttentionReopenID("attn_report", 2)
+	reopened := conversation.ReopenID("attn_report", 2)
 	entries := []transcript.Entry{
 		{Turn: schema.NewTurn(schema.TurnUserInput, llm.User("first"))},
 		row("attn_report", "the report content"),
@@ -435,8 +457,13 @@ func TestHistoryIndexCountsSupersededAttentionRowsAsSkipped(t *testing.T) {
 		reopenMarker("t_attempt"),
 		{Turn: schema.NewTurn(schema.TurnUserInput, llm.User("after"))},
 	}
-	if got := resumedDivergence(transcript.EntriesOf(entries), 5, nil, supersededDelegateAttentionIDs(transcript.EntriesOf(entries))); got != 3 {
+	all := transcript.EntriesOf(entries)
+	resumed := conversation.Resume(all, verifiedAttention(all))
+	if got := resumed.Divergence(5); got != 3 {
 		t.Fatalf("resumed divergence = %d, want 3 with the superseded source skipped", got)
+	}
+	if got := resumed.PublicOrdinals(); !reflect.DeepEqual(got, []int{0, -1, 2, 3}) {
+		t.Fatalf("public ordinals = %v, want hidden resolution and the superseded source's slot preserved", got)
 	}
 }
 

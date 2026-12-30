@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/sysmsg"
 
 	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/transcript"
@@ -855,7 +856,7 @@ func delegateAttentionDeliveryBacked(attentionID string) bool {
 // or the finalization drain stops waking a turn for the child's question.
 func isDelegateUpdateAttentionID(attentionID string) bool {
 	deliveryID, ok := strings.CutPrefix(attentionID, delegateAttentionID(""))
-	return ok && delegatestore.IsUpdateDeliveryID(stripDelegateAttentionReopenSegments(deliveryID))
+	return ok && delegatestore.IsUpdateDeliveryID(conversation.StripReopenSegments(deliveryID))
 }
 
 // completeDelegateDeliveryCommits acknowledges one tool call's delivery

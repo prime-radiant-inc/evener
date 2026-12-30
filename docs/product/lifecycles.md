@@ -128,7 +128,7 @@ or a turn that ends the wait for results, not a marker or a delivery alone. The
 last call of a conversation nothing was added to stays `inProgress`. A legacy
 result recorded after all completes its own call, wherever it was recorded.
 
-The [model](../../agent/history_repair.go) hears the same: its request answers
+The [model](../../agent/internal/conversation/repair.go) hears the same: its request answers
 the call with an error saying that the output was never recorded and that the
 call may not have finished. A reclaimed turn
 [records that result](../../agent/session_execution_answered.go) behind its
