@@ -85,6 +85,13 @@ func TestAssembleOutputDigest(t *testing.T) {
 		if counts := sizes.FindAllString(got, -1); !slices.Equal(counts, tc.wantSizes) {
 			t.Fatalf("digest byte counts = %v, want %v:\n%s", counts, tc.wantSizes, got)
 		}
+		// A saved turn can recover its entire middle. Eviction must leave
+		// that same first field intact and account for lost bytes separately.
+		turn := assembleTranscriptTurnDigest(head, tail, tc.total-tc.dropped, 1)
+		recoverable, _, ok := strings.Cut(turn, ";")
+		if !ok || !strings.HasPrefix(got, recoverable+";") {
+			t.Fatalf("recoverable bytes differ for the same retained output:\n%s\n%s", got, turn)
+		}
 		checkDigestLabels(t, got, tc.dropped)
 		if strings.Contains(got, "~") {
 			t.Fatalf("digest must not fabricate a line-count estimate:\n%s", got)
