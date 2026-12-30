@@ -539,7 +539,7 @@ func (jm *jobManager) onHubObservationPayload(watchID string, update appwire.Ses
 		}
 	}
 	if m.CausalKnown && !complete {
-		cfg.conditionFires++
+		cfg.accounting.Match()
 	}
 	// The completion's dedup marker commits only after its terminal send
 	// persists (in the end retry below): a failed end leaves the watch
@@ -679,7 +679,7 @@ func (jm *jobManager) endHubWatch(watchID, reason string, completion *watchSendD
 		ended.endNotice = true
 	}
 	ended.allowAfterTerminalExpiry = true
-	deliveries := cfg.deliveries
+	deliveries := cfg.accounting.Deliveries()
 	jm.mu.Unlock()
 	if jm.testOnlyBeforeTerminalWatchSend != nil {
 		jm.testOnlyBeforeTerminalWatchSend()

@@ -1573,7 +1573,7 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 	}
 	firesBefore := 0
 	if watched != nil {
-		firesBefore = watched.conditionFires
+		firesBefore = watched.accounting.Matches()
 	}
 	jm.mu.Unlock()
 	if watched == nil {
@@ -1611,8 +1611,8 @@ func TestSession_TerminalBoundaryReachesNoJobWatch(t *testing.T) {
 	if len(jm.watches) != 0 {
 		t.Fatalf("job manager still holds %d watch(es) after close; the terminal boundary's fan-out would have had a registry to reach", len(jm.watches))
 	}
-	if watched.conditionFires != firesBefore {
-		t.Fatalf("watch fires = %d, want %d unchanged: the terminal boundary reached job-tree projection after all", watched.conditionFires, firesBefore)
+	if watched.accounting.Matches() != firesBefore {
+		t.Fatalf("watch fires = %d, want %d unchanged: the terminal boundary reached job-tree projection after all", watched.accounting.Matches(), firesBefore)
 	}
 }
 

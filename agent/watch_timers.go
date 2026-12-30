@@ -104,7 +104,7 @@ func (jm *jobManager) fireProgressTick(key watchKey, cfg *watchConfig) bool {
 		// the reuse is either a silent no-op or a conflicting-content error. A
 		// coalesced batch keeps the first fire's value because the queue entry
 		// is the survivor (appendOrFoldJobNotificationLocked).
-		n.OriginWatchID, n.DeliveryOrdinal = cfg.watchID, cfg.deliveries+1
+		n.OriginWatchID, n.DeliveryOrdinal = cfg.watchID, cfg.accounting.Deliveries()+1
 		if cfg.timer {
 			n.WatchID, n.Fires, n.IntervalSeconds, n.Terminal = cfg.watchID, 1, cfg.timerSeconds, cfg.oneShot
 		}
@@ -211,7 +211,7 @@ func (s *Session) endOwnTimers() {
 		if !cfg.timer {
 			continue
 		}
-		target := watchConfigTerminalSnapshot{key: key, cfg: cfg, endReason: "cleared", deliveries: cfg.deliveries}
+		target := watchConfigTerminalSnapshot{key: key, cfg: cfg, endReason: "cleared", deliveries: cfg.accounting.Deliveries()}
 		jm.detachWatchConfigSnapshotLocked(target)
 		jm.owedTimerEnds = append(jm.owedTimerEnds, target)
 		ended = true

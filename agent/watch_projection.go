@@ -300,7 +300,7 @@ func inspectResultFromWatchConfig(cfg *watchConfig) watch.InspectResult {
 		Watching:   true,
 		Condition:  watchConditionSummary(cfg),
 		Note:       cfg.note,
-		Deliveries: cfg.deliveries,
+		Deliveries: cfg.accounting.Deliveries(),
 		CreatedAt:  cfg.createdAt.Format(time.RFC3339Nano),
 	}
 }
@@ -338,7 +338,7 @@ func formatWatchSummaries(cfgs []*watchConfig) []watchListEntry {
 			ID:         cfg.watchID,
 			Source:     watch.PublicSource(cfg.sourcePublic, cfg.target),
 			Condition:  watchConditionSummary(cfg),
-			Deliveries: cfg.deliveries,
+			Deliveries: cfg.accounting.Deliveries(),
 			CreatedAt:  cfg.createdAt.Format(time.RFC3339Nano),
 		})
 	}
@@ -427,7 +427,7 @@ func (jm *jobManager) visibleWatchConfigSnapshots(sessionID string) []*watchConf
 // install and never mutated.
 func snapshotWatchConfigForProjection(cfg *watchConfig) watchConfig {
 	snapshot := *cfg
-	snapshot.deliveryTimes = append([]time.Time(nil), cfg.deliveryTimes...)
+	snapshot.accounting = cfg.accounting.Projection()
 	return snapshot
 }
 
@@ -565,8 +565,8 @@ func watchStatusInfoFromConfig(cfg *watchConfig) WatchStatusInfo {
 		OutputMatch:    cfg.outputMatch,
 		Events:         append([]string(nil), cfg.events...),
 		WildcardEvents: cfg.wildcardEvents,
-		Deliveries:     cfg.deliveries,
-		DeliveryTimes:  watchDeliveryTimesOf(cfg),
+		Deliveries:     cfg.accounting.Deliveries(),
+		DeliveryTimes:  cfg.accounting.DeliveryTimes(),
 		CreatedAt:      cfg.createdAt.Format(time.RFC3339Nano),
 		// A one-shot that has already fired is no longer armed, even while its
 		// durable teardown is still pending: the armed state and the derived next
@@ -577,22 +577,7 @@ func watchStatusInfoFromConfig(cfg *watchConfig) WatchStatusInfo {
 
 // The delivery ring includes condition fires that the clock cannot observe.
 func watchOneShotHasFired(cfg *watchConfig) bool {
-	return cfg != nil && cfg.clock.OneShotSpent(cfg.oneShot, len(cfg.deliveryTimes) > 0)
-}
-
-// watchDeliveryTimesOf renders cfg's bounded delivery-instant ring oldest
-// first, formatting each instant exactly the way watchStatusInfoFromConfig
-// formats CreatedAt (RFC3339Nano). An empty ring yields nil, which the
-// omitempty wire tag renders as an absent field.
-func watchDeliveryTimesOf(cfg *watchConfig) []string {
-	if cfg == nil || len(cfg.deliveryTimes) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(cfg.deliveryTimes))
-	for _, at := range cfg.deliveryTimes {
-		out = append(out, at.Format(time.RFC3339Nano))
-	}
-	return out
+	return cfg != nil && cfg.clock.OneShotSpent(cfg.oneShot, cfg.accounting.HasDeliveryTime())
 }
 
 // watchCadencesOf projects a config's orthogonal trigger sources into cadence
@@ -631,7 +616,7 @@ func watchDerivedNextFireAt(cfg *watchConfig, interval time.Duration) string {
 	if cfg == nil {
 		return ""
 	}
-	next, ok := cfg.clock.NextFire(cfg.createdAt, interval, cfg.oneShot, len(cfg.deliveryTimes) > 0)
+	next, ok := cfg.clock.NextFire(cfg.createdAt, interval, cfg.oneShot, cfg.accounting.HasDeliveryTime())
 	if !ok {
 		return ""
 	}

@@ -20,7 +20,7 @@ import (
 // call the ticker goroutine makes, on an injected fake clock that never
 // advances — so the watch's own background ticker parks and the test owns the
 // cadence. Deliveries are counted through jm.enqueue, the seam the existing
-// progress-tick tests use, and through cfg.deliveries, which is the count
+// progress-tick tests use, and through cfg.accounting.Deliveries(), which is the count
 // job_list reports.
 
 // coalesceHarness arms a concrete-job progress watch on a parked fake clock.
@@ -101,7 +101,7 @@ func (h *coalesceHarness) produce(t *testing.T, text string) {
 func (h *coalesceHarness) deliveries() int {
 	h.jm.mu.Lock()
 	defer h.jm.mu.Unlock()
-	return h.cfg.deliveries
+	return h.cfg.accounting.Deliveries()
 }
 
 func (h *coalesceHarness) installed() bool {
@@ -114,7 +114,7 @@ func (h *coalesceHarness) nextFire() (time.Time, bool) {
 	h.jm.mu.Lock()
 	defer h.jm.mu.Unlock()
 	interval := time.Duration(h.cfg.progressIntervalMS) * time.Millisecond
-	return h.cfg.clock.NextFire(h.cfg.createdAt, interval, h.cfg.oneShot, len(h.cfg.deliveryTimes) > 0)
+	return h.cfg.clock.NextFire(h.cfg.createdAt, interval, h.cfg.oneShot, h.cfg.accounting.HasDeliveryTime())
 }
 
 // The central claim: with no new output, the second and third ticks deliver

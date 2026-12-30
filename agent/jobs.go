@@ -787,7 +787,7 @@ func (jm *jobManager) closeRuntimeState(ctx context.Context) error {
 			cfg:        cfg,
 			terminal:   watchSendTerminalSnapshotsLocked(cfg, jobstore.EventWatchSendDropped, "job manager closed", jm.now()),
 			endReason:  "job_manager_closed",
-			deliveries: cfg.deliveries,
+			deliveries: cfg.accounting.Deliveries(),
 		})
 	}
 	markWatchConfigSnapshotsRejectingLocked(targets)

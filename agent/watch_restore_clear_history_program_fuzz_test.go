@@ -516,7 +516,7 @@ func wrcExerciseClearHelpers(t *testing.T, r *wrcReader) {
 	}
 
 	registered := watchRegisteredEvent(jm, progressCfg)
-	cleared := watchClearedEvent(jm, progressCfg, "cleared", progressCfg.deliveries)
+	cleared := watchClearedEvent(jm, progressCfg, "cleared", progressCfg.accounting.Deliveries())
 	if registered.Kind != jobstore.EventWatchRegistered || registered.Watch == nil || cleared.Kind != jobstore.EventWatchCleared || cleared.Watch == nil {
 		t.Fatalf("watch registry events are malformed: registered=%+v cleared=%+v", registered, cleared)
 	}
@@ -587,7 +587,7 @@ func wrcExerciseHistoryAndProjections(t *testing.T, r *wrcReader) {
 			cfg.receiverDelegateID = "dlg_hidden"
 		}
 		key := watchKey{VisibleSessionID: jm.sessionID, Target: cfg.target, SendTo: "dlg_history", ReceiverSessionID: cfg.receiverSessionID, ReceiverDelegateID: cfg.receiverDelegateID}
-		cfg.deliveries = i
+		cfg.accounting = watchAccounting(i)
 		jm.recordWatchEndedLocked(key, cfg, r.pick([]string{"cleared", "finished", "budget_exhausted"}))
 	}
 	jm.mu.Unlock()

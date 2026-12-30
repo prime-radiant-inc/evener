@@ -24,14 +24,6 @@ func availableEventKindNames() []string { return append([]string(nil), WatchEven
 const (
 	watchReadErrorMaxChars     = 256
 	defaultWatchSendPendingCap = 32
-	// watchDeliveryTimeCap bounds the per-watch ring of recent delivery instants
-	// that feeds the activity panel's delivery timeline. The ring is a display
-	// aid, not an audit log: progress ticks make a watch's delivery count
-	// unbounded, so the cap trades history older than the most recent deliveries
-	// for a small fixed per-watch footprint (32 × 24-byte time.Time) that stays
-	// bounded across an unbounded number of live watches. 32 is more instants
-	// than a readable timeline plots.
-	watchDeliveryTimeCap = 32
 	// maxLiveTimers caps timers per job manager; with the 60-second floor it
 	// bounds a session to eight timer wakes a minute.
 	maxLiveTimers = 8
@@ -55,12 +47,6 @@ const (
 	// watch send, or a no-send watch's fire, may descend from before the breaker
 	// drops it as a runaway.
 	runawaySelfInfluenceDepth = 8
-	// watchBackstopFires and watchBackstopWindow are the hourly backstop: the
-	// delivery after watchBackstopFires deliveries from one watch within
-	// watchBackstopWindow carries a notice with the count and how to throttle or
-	// clear the watch, at most once per window. Deliveries go on unchanged.
-	watchBackstopFires  = 60
-	watchBackstopWindow = time.Hour
 	// maxStoppedRunawayFires bounds the fires a no-send watch remembers from
 	// chains its runaway guard has stopped.
 	maxStoppedRunawayFires = 64
@@ -240,45 +226,18 @@ type watchConfig struct {
 	terminalDeliveryPending bool
 	nextUpdateSeq           uint64
 	progressStop            chan struct{}
-	// deliveries counts model-facing deliveries for this watch config (rendered
-	// caller frames + delivered sidecar sends + no-send watch notifications +
-	// periodic progress ticks). It is the volume job_list reports. Counted
-	// jm-side under jm.mu; survives the observation/drain split with the cfg
-	// pointer; a replacement cfg from newWatchConfig starts fresh at 0.
-	deliveries int
-	// conditionFires counts actual condition matches, distinct from deliveries:
-	// progress ticks and teardown notices are deliveries but do not satisfy the
-	// condition the model asked this watch to observe.
-	conditionFires int
+	// Guarded by jm.mu; outstanding sends keep this config across replacement.
+	accounting watch.Accounting
 	// stoppedRunawayFires are the delivery ids of a no-send watch's fires in
 	// chains its runaway guard has stopped, newest last
 	// (conditionFireNotificationLocked). Guarded by jm.mu.
 	stoppedRunawayFires []string
-	// recentDeliveries are the instants of this watch's condition deliveries
-	// within watchBackstopWindow, oldest first, and lastBackstopNotice is when a
-	// delivery last carried the backstop notice (watchBackstopNoticeLocked).
-	// Guarded by jm.mu.
-	recentDeliveries   []time.Time
-	lastBackstopNotice time.Time
-	// conditionFrames are the delivery ids of this send watch's pending
-	// condition frames, which count toward the backstop when they settle;
-	// backstopNoticeFrame and backstopNoticeCount are the frame chosen to carry
-	// the notice and its count (watchSendBackstopFiresLocked). Guarded by jm.mu.
-	conditionFrames     map[string]struct{}
-	backstopNoticeFrame string
-	backstopNoticeCount int
 	// createdAt is the install time of this live watch config, stamped from
 	// jm.now() in newWatchConfig and surfaced by job_list (spec §4 F2). A
 	// replacement config is a new watch, so it gets a fresh timestamp. Configs
 	// reconstructed into terminalFlush on restore are never built via
 	// newWatchConfig and so are intentionally left zero (they are not live).
 	createdAt time.Time
-	// deliveryTimes is a bounded ring of the most recent delivery instants for
-	// this config, oldest first and capped at watchDeliveryTimeCap. It is
-	// stamped from jm.now() in the same locked helper that increments
-	// deliveries, so the count and the ring can never diverge. It feeds the
-	// activity panel's timeline only; nothing schedules from it.
-	deliveryTimes []time.Time
 }
 type watchSendDelivery struct {
 	cfg                      *watchConfig

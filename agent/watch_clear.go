@@ -74,7 +74,7 @@ func (jm *jobManager) clearWatchByIDMatchingWithReason(watchID string, allow fun
 		cfg:        cfg,
 		terminal:   watchSendTerminalSnapshotsLocked(cfg, jobstore.EventWatchSendDropped, "watch cleared", jm.now()),
 		endReason:  endReason,
-		deliveries: cfg.deliveries,
+		deliveries: cfg.accounting.Deliveries(),
 	}}
 	teardown := watchTeardown{targets: targets, detachedCfgs: detachedCfgs}
 	teardown.markRejectingLocked()
@@ -208,15 +208,9 @@ func (jm *jobManager) countWatchDeliveryLocked(cfg *watchConfig) {
 	if cfg == nil {
 		return
 	}
-	cfg.deliveries++
+	cfg.accounting.CountDelivery()
 	jm.noteWatchActivity(cfg.receiverSessionID)
-	now := jm.now()
-	if len(cfg.deliveryTimes) == watchDeliveryTimeCap {
-		copy(cfg.deliveryTimes, cfg.deliveryTimes[1:])
-		cfg.deliveryTimes[watchDeliveryTimeCap-1] = now
-		return
-	}
-	cfg.deliveryTimes = append(cfg.deliveryTimes, now)
+	cfg.accounting.StampDelivery(jm.now())
 }
 
 // liveTimerCountLocked counts installed timer watches. Caller holds jm.mu.
@@ -271,7 +265,7 @@ func (jm *jobManager) pruneWatchedTargetWatchesLocked(jobID, reason string, now 
 			key:        key,
 			cfg:        cfg,
 			terminal:   watchSendTerminalSnapshotsLocked(cfg, jobstore.EventWatchSendDropped, reason, now),
-			deliveries: cfg.deliveries,
+			deliveries: cfg.accounting.Deliveries(),
 		})
 	}
 	markWatchConfigSnapshotsRejectingLocked(targets)

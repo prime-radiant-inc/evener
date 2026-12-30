@@ -72,7 +72,7 @@ func TestWatchCadencesDeriveNextFireForClockCadencesOnly(t *testing.T) {
 			name: "a one-shot that already fired carries no next fire",
 			cfg: &watchConfig{
 				timer: true, oneShot: true, timerSeconds: 600, progressIntervalMS: 600_000,
-				createdAt: created, clock: pendingEndClock(), deliveryTimes: []time.Time{at(600)},
+				createdAt: created, clock: pendingEndClock(), accounting: watchAccounting(0, at(600)),
 			},
 			want: []WatchCadenceInfo{{Kind: "after", Seconds: 600}},
 		},
@@ -92,7 +92,7 @@ func TestWatchCadencesDeriveNextFireForClockCadencesOnly(t *testing.T) {
 			name: "a delivery after the newest clock fire does not move the clock row",
 			cfg: &watchConfig{
 				outputMatch: "ready", progressIntervalMS: 1_000, createdAt: created,
-				clock: firedWatchClock(at(1)), deliveryTimes: []time.Time{at(1), at(30)},
+				clock: firedWatchClock(at(1)), accounting: watchAccounting(0, at(1), at(30)),
 			},
 			want: []WatchCadenceInfo{
 				{Kind: "output"},
@@ -169,13 +169,13 @@ func TestWatchCadencesDeriveNextFireFromTheClockFireNotAnyDelivery(t *testing.T)
 	jm.feedJobOutputWithProvenance(rec.JobID, chunk, int64(len(chunk)), nil)
 
 	jm.mu.Lock()
-	ring := append([]time.Time(nil), cfg.deliveryTimes...)
+	ring := cfg.accounting.DeliveryTimes()
 	interval := time.Duration(watch.MinProgressIntervalMS) * time.Millisecond
 	next, scheduled := cfg.clock.NextFire(cfg.createdAt, interval, cfg.oneShot, len(ring) > 0)
 	cadences := watchCadencesOf(cfg)
 	jm.mu.Unlock()
 	// The scenario under test: the newest ring entry is the MATCH, not the tick.
-	if len(ring) < 2 || !ring[len(ring)-1].Equal(match) {
+	if len(ring) < 2 || ring[len(ring)-1] != match.Format(time.RFC3339Nano) {
 		t.Fatalf("delivery ring = %v, want the output match at %v as the newest entry", ring, match)
 	}
 	// The tick stamped the clock's own history, and the match did not move it.
@@ -257,8 +257,8 @@ func TestWatchOneShotFiredByConditionIsSpent(t *testing.T) {
 	created := time.Date(2026, 9, 12, 10, 0, 0, 0, time.UTC)
 	fired := &watchConfig{
 		timer: true, oneShot: true, timerSeconds: 600, progressIntervalMS: 600_000,
-		createdAt: created, deliveries: 1,
-		deliveryTimes: []time.Time{created.Add(30 * time.Second)},
+		createdAt:  created,
+		accounting: watchAccounting(1, created.Add(30*time.Second)),
 	}
 	got := watchCadencesOf(fired)
 	if len(got) != 1 || got[0].Kind != "after" || got[0].DerivedNextFireAt != "" {
@@ -343,7 +343,7 @@ func TestJobManagerHasArmedWatch(t *testing.T) {
 	oneShotSpent := map[string]*watchConfig{
 		"firedPendingEnd signal": {oneShot: true, clock: pendingEndClock()},
 		"lastClockFire signal":   {oneShot: true, clock: firedWatchClock(time.Now())},
-		"deliveryTimes signal":   {oneShot: true, deliveryTimes: []time.Time{time.Now()}},
+		"deliveryTimes signal":   {oneShot: true, accounting: watchAccounting(0, time.Now())},
 	}
 	for name, cfg := range oneShotSpent {
 		t.Run(name, func(t *testing.T) {

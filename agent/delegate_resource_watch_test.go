@@ -603,7 +603,7 @@ func TestDelegateWatch_ConcurrentRedrainsClaimSupersededAckOnce(t *testing.T) {
 	old, newer, originalAppend := seedSupersededStableWatchAckFailure(t, fixture, fs)
 	cfg := fixture.onlyWatchConfig(t)
 	fixture.sourceJM.mu.Lock()
-	deliveriesBefore := cfg.deliveries
+	deliveriesBefore := cfg.accounting.Deliveries()
 	fixture.sourceJM.mu.Unlock()
 
 	oldAckEntered := make(chan struct{}, 2)
@@ -658,7 +658,7 @@ func TestDelegateWatch_ConcurrentRedrainsClaimSupersededAckOnce(t *testing.T) {
 		t.Fatalf("concurrent old source acknowledgements = %d, want exactly 1", got)
 	}
 	fixture.sourceJM.mu.Lock()
-	deliveriesAfter := cfg.deliveries
+	deliveriesAfter := cfg.accounting.Deliveries()
 	fixture.sourceJM.mu.Unlock()
 	if deliveriesAfter != deliveriesBefore+1 {
 		t.Fatalf("concurrent old delivery budget = %d, want %d", deliveriesAfter, deliveriesBefore+1)
@@ -1206,8 +1206,9 @@ func TestDelegateWatch_RestartReplaysANoticeBearingFrameUnchanged(t *testing.T) 
 	// so the frame this test delivers carries the notice.
 	fixture.sourceJM.mu.Lock()
 	seeded := time.Now().UTC()
-	for i := range watchBackstopFires {
-		cfg.recentDeliveries = append(cfg.recentDeliveries, seeded.Add(-time.Duration(i+1)*time.Second))
+	for i := range 60 {
+		at := seeded.Add(-time.Duration(i+1) * time.Second)
+		cfg.accounting.Notify(at, at)
 	}
 	fixture.sourceJM.mu.Unlock()
 
@@ -1566,7 +1567,7 @@ func TestStableWatchBoundarySettleWakesOwnerForEnvelopeRefresh(t *testing.T) {
 	cfg := fixture.onlyWatchConfig(t)
 
 	fixture.sourceJM.mu.Lock()
-	before := cfg.deliveries
+	before := cfg.accounting.Deliveries()
 	fixture.sourceJM.mu.Unlock()
 
 	if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); err != nil {
@@ -1574,7 +1575,7 @@ func TestStableWatchBoundarySettleWakesOwnerForEnvelopeRefresh(t *testing.T) {
 	}
 
 	fixture.sourceJM.mu.Lock()
-	after := cfg.deliveries
+	after := cfg.accounting.Deliveries()
 	fixture.sourceJM.mu.Unlock()
 	if after != before+1 {
 		t.Fatalf("watch deliveries = %d, want %d after the boundary drain settled the frame", after, before+1)

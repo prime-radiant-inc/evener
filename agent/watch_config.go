@@ -241,7 +241,7 @@ func (jm *jobManager) persistWatchReplacementLocked(key watchKey, cfg *watchConf
 			key: key, cfg: existing,
 			terminal:   watchSendTerminalSnapshotsLocked(existing, jobstore.EventWatchSendDropped, "watch replaced", jm.now()),
 			endReason:  "replaced",
-			deliveries: existing.deliveries,
+			deliveries: existing.accounting.Deliveries(),
 		})
 	}
 	teardown := watchTeardown{targets: targets, detachedCfgs: detachedCfgs}

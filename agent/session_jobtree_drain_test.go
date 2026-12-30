@@ -1047,7 +1047,7 @@ func TestDrainDoesNotExcuseFiredReadinessWatch(t *testing.T) {
 	for key, cfg := range sess.jobManager.watches {
 		if key.Target == started.JobID {
 			live = true
-			fired = cfg.deliveries > 0 && cfg.conditionFires > 0
+			fired = cfg.accounting.Deliveries() > 0 && cfg.accounting.Matches() > 0
 		}
 	}
 	sess.jobManager.mu.Unlock()
