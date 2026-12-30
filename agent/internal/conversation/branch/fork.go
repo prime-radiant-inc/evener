@@ -302,10 +302,10 @@ func writeChild(fs afero.Fs, stateDir, parentID string, parentHeader transcript.
 	return writeChildWithConfig(fs, stateDir, parentID, parentHeader, parentMeta, prefixEntries, divergenceTurn, editedMessage, nil, options, deps)
 }
 
-// InheritsParentPrompt reports whether a fork/aside child shares the
+// inheritsParentPrompt reports whether a fork/aside child shares the
 // parent's role and plugin configuration and therefore inherits its launch
 // prompt and baseline.
-func InheritsParentPrompt(parentMeta schema.SessionMeta, childCfg schema.ConfigSnapshot, childProfileID string) bool {
+func inheritsParentPrompt(parentMeta schema.SessionMeta, childCfg schema.ConfigSnapshot, childProfileID string) bool {
 	return !parentMeta.IsSubagent && !parentMeta.Manager && !parentMeta.Config.Manager &&
 		!parentMeta.Config.SessionSpawning && !childCfg.SessionSpawning &&
 		childCfg.AgentName == parentMeta.Config.AgentName && slices.Equal(childCfg.PluginDirs, parentMeta.Config.PluginDirs) &&
@@ -316,7 +316,7 @@ func InheritsParentPrompt(parentMeta schema.SessionMeta, childCfg schema.ConfigS
 // session actually owns. A recovered Meta.LaunchSystemPrompt is authoritative;
 // otherwise headerPrompt is accepted only if walking the non-subagent ancestor
 // chain (while LaunchSystemPrompt == "") finds no unrecovered fork boundary
-// where InheritsParentPrompt is false.
+// where inheritsParentPrompt is false.
 func ResolveEffectiveSavedSystemPrompt(loadMeta func(id string) (schema.SessionMeta, error), meta schema.SessionMeta, headerPrompt string) (prompt string, legacyMismatched bool) {
 	if recovered := schema.ValidSavedSystemPrompt(meta.LaunchSystemPrompt); recovered != "" {
 		return recovered, false
@@ -336,7 +336,7 @@ func ResolveEffectiveSavedSystemPrompt(loadMeta func(id string) (schema.SessionM
 		if err != nil {
 			break
 		}
-		if !InheritsParentPrompt(parentMeta, cur.Config, "") {
+		if !inheritsParentPrompt(parentMeta, cur.Config, "") {
 			return "", true
 		}
 		if recovered := schema.ValidSavedSystemPrompt(parentMeta.LaunchSystemPrompt); recovered != "" {
@@ -431,7 +431,7 @@ func writeChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHeader t
 	// or its plugins, or a provider change, makes this a new ordinary session that
 	// renders its own.
 	inherited := ""
-	inheritsPrompt := InheritsParentPrompt(parentMeta, childConfig, childMetaProfileID) &&
+	inheritsPrompt := inheritsParentPrompt(parentMeta, childConfig, childMetaProfileID) &&
 		(options.ModelOverride == nil || options.ModelOverride.ProfileID == "" || parentHeader.ProfileID == "" || childHeaderProfileID == parentHeader.ProfileID)
 	if inheritsPrompt {
 		inherited, _ = ResolveEffectiveSavedSystemPrompt(func(id string) (schema.SessionMeta, error) {
