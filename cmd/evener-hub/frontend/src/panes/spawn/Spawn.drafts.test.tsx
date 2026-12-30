@@ -77,7 +77,7 @@ test("project navigation keeps the shared prompt and isolates launch settings an
   await visitSpawnURL("/new?dir=/tmp/draft-b");
   expect(promptField().textContent).toBe("draft-a-sentinel");
   expect((effortControl() as HTMLSelectElement).value).toBe("");
-  await replacePrompt(user, "draft-b-sentinel");
+  replacePrompt("draft-b-sentinel");
   await visitSpawnURL("/new?dir=/tmp/draft-a");
   expect(promptField().textContent).toBe("draft-b-sentinel");
   expect((effortControl() as HTMLSelectElement).value).toBe("high");
@@ -109,7 +109,7 @@ test("re-entering the same /new URL after leaving /new re-applies its explicit p
   // The picker switches drafts without touching the URL, so the prefill
   // marker still names this same URL.
   await setWorkingDir(user, "/tmp/reentry-b");
-  await replacePrompt(user, "sentinel-b");
+  replacePrompt("sentinel-b");
   expectWorkingDir("/tmp/reentry-b");
   expect(window.location.search).toBe("?dir=/tmp/reentry-a");
   // Leaving /new can unmount the pane (mobile StackHost mounts only the
@@ -160,7 +160,7 @@ test.each(["unchanged", "picker", "picker return", "away", "route return", "remo
     const origin = completionDraft("/tmp/completion-a");
     if (scenario.startsWith("picker")) {
       await setWorkingDir(user, "/tmp/completion-b");
-      await replacePrompt(user, "unsent-b");
+      replacePrompt("unsent-b");
       expect(window.location.search).toBe("?dir=/tmp/completion-a");
       if (scenario === "picker return") await setWorkingDir(user, "/tmp/completion-a");
     } else if (scenario === "away" || scenario === "route return") {
@@ -209,7 +209,7 @@ test.each(["A first", "B first"])("completion ownership: concurrent launches fin
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
   await setWorkingDir(user, "/tmp/completion-b");
-  await replacePrompt(user, "submitted-b");
+  replacePrompt("submitted-b");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(2));
   expect(fake.calls.filter((call) => call.method === "thread/start").map((call) => call.params)).toMatchObject([
@@ -786,7 +786,7 @@ test("directory picker assigns the unscoped draft and restores each project's la
   await setWorkingDir(user, "/tmp/draft-b");
   expect(promptField().textContent).toBe("unscoped-sentinel");
   expect((effortControl() as HTMLSelectElement).value).toBe("");
-  await replacePrompt(user, "draft-b-sentinel");
+  replacePrompt("draft-b-sentinel");
   await setWorkingDir(user, "/tmp/draft-a");
   expect(promptField().textContent).toBe("draft-b-sentinel");
   expect((effortControl() as HTMLSelectElement).value).toBe("high");
@@ -961,7 +961,7 @@ test("late missing-directory preflight keeps Create and start with its originati
   await fillPrompt(user, "draft-a-sentinel");
   await user.click(screen.getByTestId("spawn-submit"));
   await visitSpawnURL("/new?dir=/tmp/draft-b");
-  await replacePrompt(user, "draft-b-sentinel");
+  replacePrompt("draft-b-sentinel");
   await act(async () => validation.resolve({ path: "/tmp/draft-a", valid: false }));
   expect(screen.queryByRole("dialog")).toBeNull();
   await visitSpawnURL("/new?dir=/tmp/draft-a");
@@ -1015,7 +1015,7 @@ test("late successful creation clears only the originating draft across remount 
   renderSpawn(fake);
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
   await visitSpawnURL("/new?dir=/tmp/draft-b");
-  await replacePrompt(user, "other-project-sentinel");
+  replacePrompt("other-project-sentinel");
   deliver("/new");
   expect(completionDraft("/tmp/draft-b").fields.getState().prompt).toBe("other-project-sentinel");
   act(() => pastePngInto(promptField(), "other.png"));

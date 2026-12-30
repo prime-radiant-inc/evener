@@ -26,7 +26,7 @@ import { resetThreadsStoreForTests } from "../../stores/threads";
 import { enterText } from "../../textEntryTestUtils";
 import { Toast } from "../../widgets";
 import { resetToastStoreForTests } from "../../widgets/toast/store";
-import { selectEditorText } from "../session/testing/editor";
+import { replaceEditorText } from "../session/testing/editor";
 import Spawn from "./Spawn";
 import { resetSpawnDraftsForTests, spawnDraftsStore } from "./spawnDrafts";
 
@@ -199,12 +199,9 @@ export async function fillPrompt(user: ReturnType<typeof userEvent.setup>, text:
   await enterText(user, promptField(), text);
 }
 
-/** Replaces the composer's shared prompt, as selecting all and pasting does. */
-export async function replacePrompt(user: ReturnType<typeof userEvent.setup>, text: string): Promise<void> {
-  const field = promptField();
-  await user.click(field);
-  selectEditorText(field, 0, field.textContent?.length ?? 0);
-  await user.paste(text);
+/** Replaces the composer's shared prompt through the editor's real selection and paste handlers. */
+export function replacePrompt(text: string): void {
+  replaceEditorText(promptField(), text);
 }
 
 // The pane debounces its catalog, slash-catalog and plugin-preview loads by

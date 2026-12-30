@@ -136,19 +136,19 @@ function captionAt(prompt: string, start: number | null, text: string | null): s
 
 type DraftLaunchFields = Omit<DraftFields, keyof PromptCompositionFields>;
 
-const PROMPT_COMPOSITION_KEYS = new Set<keyof DraftFields>([
-  "prompt",
-  "pendingShares",
-  "skillNames",
-  "commandNames",
-  "mentions",
-  "stagedImageRanges",
-  "promptRevision",
-  "selectionRestoreRevision",
-]);
+const PROMPT_COMPOSITION_KEYS = {
+  prompt: true,
+  pendingShares: true,
+  skillNames: true,
+  commandNames: true,
+  mentions: true,
+  stagedImageRanges: true,
+  promptRevision: true,
+  selectionRestoreRevision: true,
+} satisfies Record<keyof PromptCompositionFields, true>;
 
 function isPromptCompositionKey(key: keyof DraftFields): key is keyof PromptCompositionFields {
-  return PROMPT_COMPOSITION_KEYS.has(key);
+  return Object.hasOwn(PROMPT_COMPOSITION_KEYS, key);
 }
 
 function createPromptComposition() {
