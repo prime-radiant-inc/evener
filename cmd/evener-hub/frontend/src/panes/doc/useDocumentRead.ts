@@ -91,6 +91,7 @@ export function useDocumentRead(
           return null;
         }
       };
+      // Only a successful read with no version support passes null. Retry a missing file promptly.
       const scheduleRecheck = (baseline?: string | null) => {
         recheck = setTimeout(
           async () => {
@@ -101,7 +102,7 @@ export function useDocumentRead(
             }
             if (canPublish()) owner.refresh();
           },
-          probeVersion && !baseline ? 60000 : 3000,
+          baseline === null ? 60000 : 3000,
         );
       };
       const readRawFile = async (): Promise<RawRead> => {

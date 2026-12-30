@@ -712,7 +712,9 @@ test("an attached image upload falls back to the raw file route when /doc/image 
 test("a visible watched document rechecks changed bytes and stops when hidden", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   const file = bound("implementation.py");
-  const view = renderHook((visible: boolean) => useDocumentRead(session, file, 0, visible, port, true), {
+  const version = vi.fn(async (): Promise<string | null> => null).mockResolvedValueOnce("initial");
+  const versioned = { ...port, version };
+  const view = renderHook((visible: boolean) => useDocumentRead(session, file, 0, visible, versioned, true), {
     initialProps: true,
   });
   await readSettled(1);
