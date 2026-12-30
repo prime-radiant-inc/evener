@@ -10,10 +10,7 @@ import (
 // ForkSession, ForkSessionAtUserTurn, AsideSession, or AsideSessionWithConfig.
 type ForkOption func(*forkOptions)
 
-type forkOptions struct {
-	modelOverride *branch.ModelOverride
-	childID       string
-}
+type forkOptions branch.Options
 
 // WithForkChildID creates the child under an ID the caller chose, so that a
 // caller interrupted here can tell afterwards whether this child was finished:
@@ -21,7 +18,7 @@ type forkOptions struct {
 // under the ID are replaced; a finished child is never overwritten.
 func WithForkChildID(id string) ForkOption {
 	return func(o *forkOptions) {
-		o.childID = id
+		o.ChildID = id
 	}
 }
 
@@ -29,12 +26,11 @@ func WithForkChildID(id string) ForkOption {
 // model instead of inheriting the parent's.
 func WithForkModel(profileID, model string) ForkOption {
 	return func(o *forkOptions) {
-		o.modelOverride = &branch.ModelOverride{ProfileID: profileID, Model: model}
+		o.ModelOverride = &branch.ModelOverride{ProfileID: profileID, Model: model}
 	}
 }
 
-// forkOptionsFrom applies the options to the override shape the branch owner
-// takes, which validates them.
+// The branch owner validates the resolved overrides.
 func forkOptionsFrom(opts []ForkOption) branch.Options {
 	var resolved forkOptions
 	for _, opt := range opts {
@@ -42,7 +38,7 @@ func forkOptionsFrom(opts []ForkOption) branch.Options {
 			opt(&resolved)
 		}
 	}
-	return branch.Options{ModelOverride: resolved.modelOverride, ChildID: resolved.childID}
+	return branch.Options(resolved)
 }
 
 // ErrDivergencePositionOutOfRange indicates a divergenceTurn that names no

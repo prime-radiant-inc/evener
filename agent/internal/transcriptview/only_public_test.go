@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/schema/schematest"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -34,9 +35,9 @@ func transcriptDataOf(t *testing.T, entries []transcript.Entry) Data {
 // shows exactly what it shows without transcript-only entries, renumbered the
 // same way.
 func TestPublicTranscriptOmitsTranscriptOnlyEntries(t *testing.T) {
-	plainTurns := transcriptOnlyFixtureTurns()
-	plain := entriesOf(plainTurns)
-	interleaved := entriesOf(schematest.InterleaveTranscriptOnly(plainTurns))
+	plainTurns := schematest.TurnsWithOrphanedCall()
+	plain := transcripttest.Entries(plainTurns)
+	interleaved := transcripttest.Entries(schematest.InterleaveTranscriptOnly(plainTurns))
 	if got, want := PublicTranscriptEntries(interleaved), PublicTranscriptEntries(plain); !reflect.DeepEqual(got, want) {
 		t.Fatalf("public entries differ:\n got %d\nwant %d", len(got), len(want))
 	}

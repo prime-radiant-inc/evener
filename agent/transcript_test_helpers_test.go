@@ -113,32 +113,3 @@ func renderedToolCardLine(t *testing.T, name, argsJSON string) string {
 	t.Fatalf("no card line for %s in:\n%s", name, out)
 	return ""
 }
-
-// transcriptOnlyFixtureTurns is a session's history in file order: a finished
-// tool round, a round whose call never got a result (orphan repair inserts
-// one), and a later turn.
-func transcriptOnlyFixtureTurns() []schema.Turn {
-	call := func(id string) llm.ContentPart {
-		return llm.ContentPart{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: id, Name: "read_file", Arguments: json.RawMessage(`{}`)}}
-	}
-	result := func(id string) llm.ContentPart {
-		return llm.ContentPart{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: id, Name: "read_file", Content: "ok"}}
-	}
-	return []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.User("first")),
-		schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{call("c1")}}),
-		schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{result("c1")}}),
-		schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{call("c2")}}),
-		schema.NewTurn(schema.TurnUserInput, llm.User("second")),
-		schema.NewTurn(schema.TurnAssistant, llm.Assistant("done")),
-	}
-}
-
-// entriesOf wraps turns in transcript entries at consecutive sequence numbers.
-func entriesOf(turns []schema.Turn) []transcript.Entry {
-	entries := make([]transcript.Entry, len(turns))
-	for i, turn := range turns {
-		entries[i] = transcript.Entry{Kind: "entry", Seq: i, Turn: turn}
-	}
-	return entries
-}

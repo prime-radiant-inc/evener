@@ -6,6 +6,7 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/schema/schematest"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -17,14 +18,14 @@ func TestAttentionFoldIgnoresTranscriptOnlyEntries(t *testing.T) {
 		attention,
 		delegateAttentionResolutionTurn("delegate:d1", delegateAttentionConsumed),
 	}
-	want, err := foldDelegateAttention(entriesOf(plain))
+	want, err := foldDelegateAttention(transcripttest.Entries(plain))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(want.order) == 0 {
 		t.Fatal("the fixture folds no attention")
 	}
-	got, err := foldDelegateAttention(entriesOf(schematest.InterleaveTranscriptOnly(plain)))
+	got, err := foldDelegateAttention(transcripttest.Entries(schematest.InterleaveTranscriptOnly(plain)))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/schema/schematest"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -35,7 +36,7 @@ func TestDelegateContextKeepsFoldCopyRelation(t *testing.T) {
 	// ordinal (1): carrying the parent index over unchanged cannot pass, and an
 	// ordinal naming the marker instead would show up here too.
 	switchTurn := schema.NewTurn(schema.TurnModelSwitch, llm.System("model-marker"))
-	inherited := delegateConversationEntries(completedDelegateContext(entriesOf([]schema.Turn{switchTurn, original, marker, copied})))
+	inherited := delegateConversationEntries(completedDelegateContext(transcripttest.Entries([]schema.Turn{switchTurn, original, marker, copied})))
 	if len(inherited) != 3 {
 		t.Fatalf("child inherited %d records, want the original, the marker and its copy", len(inherited))
 	}
@@ -92,12 +93,12 @@ func TestDelegateContextKeepsFoldCopyRelation(t *testing.T) {
 // A forked delegate inherits the same conversation, cut at the same round,
 // whether or not its parent's transcript holds transcript-only entries.
 func TestDelegateContextSkipsTranscriptOnlyEntries(t *testing.T) {
-	complete := transcriptOnlyFixtureTurns()[:3] // user, call, its result
-	open := transcriptOnlyFixtureTurns()[:4]     // ... and a call with no result yet
+	complete := schematest.TurnsWithOrphanedCall()[:3] // user, call, its result
+	open := schematest.TurnsWithOrphanedCall()[:4]     // ... and a call with no result yet
 	for name, plainTurns := range map[string][]schema.Turn{"complete": complete, "open round": open} {
 		t.Run(name, func(t *testing.T) {
-			want := delegateConversationEntries(completedDelegateContext(entriesOf(plainTurns)))
-			got := delegateConversationEntries(completedDelegateContext(entriesOf(schematest.InterleaveTranscriptOnly(plainTurns))))
+			want := delegateConversationEntries(completedDelegateContext(transcripttest.Entries(plainTurns)))
+			got := delegateConversationEntries(completedDelegateContext(transcripttest.Entries(schematest.InterleaveTranscriptOnly(plainTurns))))
 			if len(got) != len(want) {
 				t.Fatalf("inherited %d entries, want %d", len(got), len(want))
 			}

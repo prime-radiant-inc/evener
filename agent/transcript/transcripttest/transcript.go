@@ -39,3 +39,12 @@ func RecordTurns(t *testing.T, tw *transcript.Writer, turns []schema.Turn) {
 		t.Fatalf("close transcript writer: %v", err)
 	}
 }
+
+// Entries wraps turns in transcript entries at consecutive sequence numbers.
+func Entries(turns []schema.Turn) []transcript.Entry {
+	entries := make([]transcript.Entry, len(turns))
+	for i, turn := range turns {
+		entries[i] = transcript.Entry{Kind: "entry", Seq: i, Turn: turn}
+	}
+	return entries
+}
