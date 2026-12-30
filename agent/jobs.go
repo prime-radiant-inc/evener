@@ -32,10 +32,11 @@ import (
 var errJobManagerClosing = errors.New("job manager is closing")
 
 type jobManager struct {
-	// retirementOwner is installed before publication and never rebound. Unlike
-	// stable-parent routing, process admission follows the Session's atomic pointer.
-	retirementOwner *Session
-	mu              locktrace.Mutex
+	// Bound once before publication. Each call consults the current retirement
+	// controller or receiver ancestry, independent of stable-parent routing.
+	admitMutation     func(category string) (func(), error)
+	emitWatchActivity func(ctx context.Context, receiver string) bool
+	mu                locktrace.Mutex
 	// liveActivityFold folds this manager's own journal for the live activity
 	// path. It lives here, not in the process-wide fold cache, so the activity
 	// read has a committed boundary (this manager's store), a lifetime tied to
@@ -957,8 +958,8 @@ func (jm *jobManager) abandonRunningJobs() {
 }
 
 func (jm *jobManager) beginRetirementMutation(category string) (func(), error) {
-	if jm.retirementOwner != nil {
-		return jm.retirementOwner.beginRetirementMutation(category)
+	if jm.admitMutation != nil {
+		return jm.admitMutation(category)
 	}
 	return func() {}, nil
 }

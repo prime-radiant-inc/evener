@@ -228,7 +228,8 @@ func (s *Session) wireJobManager(jm *jobManager) {
 	jm.clock = s.clock
 	jm.now = s.clock.Now
 	jm.delegateController = s.delegateController
-	jm.retirementOwner = s
+	jm.admitMutation = s.beginRetirementMutation
+	jm.emitWatchActivity = s.emitWatchActivity
 	s.jobManager = jm
 }
 
