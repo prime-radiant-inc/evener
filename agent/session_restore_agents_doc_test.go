@@ -2,11 +2,15 @@ package agent
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -100,5 +104,41 @@ func TestRestoredDelegateTakesTheAgentsDocPathFromTheLiveParent(t *testing.T) {
 	defer sub.sess.discardRestoredCandidate()
 	if got := sub.sess.cfg.AgentsDocPath; got != "/hub/AGENTS.md" {
 		t.Fatalf("restored delegate AgentsDocPath = %q, want the live parent's %q (the descriptor froze %q)", got, "/hub/AGENTS.md", "/old/AGENTS.md")
+	}
+}
+
+// --export-atif is json:"-" on SessionConfig, so the saved meta cannot carry it
+// into a resumed session. A restoring invocation that asks for a trajectory
+// must still get one at Close (#4672).
+func TestRestoreSessionExportsATIFWhenTheInvocationAsks(t *testing.T) {
+	stateDir := t.TempDir()
+	sessionID := "02wMz5Txv5aIxgf9yVdd0N"
+	now := time.Unix(1700000000, 0).UTC()
+	meta := schema.SessionMeta{
+		ID:        sessionID,
+		ProfileID: "openai",
+		Model:     "gpt-5.2",
+		CreatedAt: now,
+		UpdatedAt: now,
+	}
+	if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
+		t.Fatal(err)
+	}
+	transcripttest.SeedTranscript(t, stateDir, meta, schema.NewTurn(schema.TurnUserInput, llm.User("resume me")))
+
+	client := llm.NewClient()
+	client.Register(&fakeAdapter{name: "openai", liveModels: attemptRecordingLiveModels("openai", "gpt-5.2")})
+	exportPath := filepath.Join(t.TempDir(), "trajectory.json")
+	restored, err := RestoreSessionFromMetaWithConfig(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(t.TempDir()), meta, RestoreSessionConfig{
+		StateDir:       stateDir,
+		ExportATIFPath: exportPath,
+		testOnly:       testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true},
+	})
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	restored.Close()
+	if _, err := os.Stat(exportPath); err != nil {
+		t.Fatalf("restored session wrote no ATIF trajectory: %v", err)
 	}
 }

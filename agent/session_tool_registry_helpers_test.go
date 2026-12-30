@@ -27,6 +27,20 @@ func TestProfileToolRegistriesForTheSameDefinitionsAreIndependent(t *testing.T) 
 	}
 }
 
+// A malformed profile tool definition fails profile registry construction
+// rather than silently omitting the placeholder tool.
+func TestProfileToolRegistryRejectsInvalidDefinition(t *testing.T) {
+	t.Parallel()
+	_, err := newProfileToolRegistryForDefs([]llm.ToolDefinition{{
+		Name:        "invalid tool name",
+		Description: "invalid profile definition",
+		Parameters:  map[string]any{"type": "object"},
+	}})
+	if _, ok := errors.AsType[*llm.ConfigurationError](err); !ok {
+		t.Fatalf("newProfileToolRegistryForDefs error = %v, want *llm.ConfigurationError", err)
+	}
+}
+
 func TestSkippedToolResultCarriesTheReasonAndIdentity(t *testing.T) {
 	call := llm.ToolCallData{ID: "skipped", Name: "probe"}
 	reason := errors.New("injected-skip-reason")

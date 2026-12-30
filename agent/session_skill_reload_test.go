@@ -80,22 +80,6 @@ func compactContextCall(id string, reloadSkills []string) llm.ToolCallData {
 	return llm.ToolCallData{ID: id, Name: "compact_context", Arguments: args, Type: "function"}
 }
 
-// writeSkillMDRel writes a SKILL.md under <root>/<rel>/<name>/SKILL.md and
-// returns its path — the variant of writeSkillMD used for non-`skills/`
-// locations (e.g. the .agents/skills shadow copies these tests plant).
-func writeSkillMDRel(t *testing.T, root, rel, name, content string) string {
-	t.Helper()
-	dir := filepath.Join(root, rel, name)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		t.Fatalf("MkdirAll: %v", err)
-	}
-	source := filepath.Join(dir, "SKILL.md")
-	if err := os.WriteFile(source, []byte(content), 0o644); err != nil {
-		t.Fatalf("WriteFile: %v", err)
-	}
-	return source
-}
-
 // plantOrdinaryRecord seeds a typed ordinary inventory record for a real
 // fixture on disk, computing its identity through the real loader/renderer so
 // digests and controls match the file's actual bytes. Preload-only and
@@ -132,6 +116,19 @@ func plantOrdinaryRecord(t *testing.T, s *Session, root, name string, userAuthor
 	s.skillLifecycle.Inventory[name] = entry
 	s.mu.Unlock()
 	return identity
+}
+
+// Keep the source available to tests that remove it between activation and reload.
+func newOrdinaryReloadSession(t *testing.T, body, summary string) (*Session, string) {
+	t.Helper()
+	root := t.TempDir()
+	markGitRoot(t, root)
+	source := writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\n"+body)
+	s, _, _ := newReloadSession(t, root, 0, func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("unused")}
+	}, reloadSummaryResponder(summary, nil))
+	plantOrdinaryRecord(t, s, root, "opaque", true)
+	return s, source
 }
 
 // plantPreloadRecord seeds a typed frozen-preload inventory record with
@@ -399,7 +396,7 @@ func TestSkillReload_CurrentSource_MissingReplacedSource(t *testing.T) {
 		// A replacement skill with the same name appears elsewhere while the
 		// recorded source is deleted: the reload must fail on its own source,
 		// never adopt the replacement.
-		writeSkillMDRel(t, root, filepath.Join(".agents", "skills"), "opaque",
+		writeSkillMD(t, filepath.Join(root, ".agents"), "opaque",
 			"---\nname: opaque\ndescription: replacement\n---\n"+strings.Repeat("REPLACEMENT_a19f\n", 64))
 		if err := os.Remove(source); err != nil {
 			t.Fatalf("remove source: %v", err)
@@ -938,16 +935,7 @@ func TestSkillReload_Budget_RejectionExplanationCountsAgainstLaterBodies(t *test
 	seedNumberedSessionHistory(t, s, 12)
 	plantOrdinaryRecord(t, s, root, "huge", true)
 	plantOrdinaryRecord(t, s, root, "later", true)
-	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: "delivered",
-		Operation: schema.SkillCompactionOperation{
-			Generation:    1,
-			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"huge", "later"}},
-			PublicationID: "pub-explanation",
-		},
-	}}
-	s.mu.Unlock()
+	plantReloadReceipt(s, "pub-explanation", schema.SkillReloadSelection{State: "valid", Names: []string{"huge", "later"}})
 	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())
 	if err != nil {
 		t.Fatalf("prepareCompactedSkillReloads: %v", err)
@@ -1106,16 +1094,7 @@ func TestSkillReload_Budget_LaterExplanationReservedBeforeEarlierBody(t *testing
 	if reserve := skillReloadNotificationReserve("titanic"); reserve <= 0 {
 		t.Fatalf("test setup: titanic's notification reserve = %d, want a positive cost", reserve)
 	}
-	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: "delivered",
-		Operation: schema.SkillCompactionOperation{
-			Generation:    1,
-			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"big", "titanic"}},
-			PublicationID: "pub-reserve",
-		},
-	}}
-	s.mu.Unlock()
+	plantReloadReceipt(s, "pub-reserve", schema.SkillReloadSelection{State: "valid", Names: []string{"big", "titanic"}})
 
 	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())
 	if err != nil {
@@ -1327,14 +1306,7 @@ func TestSkillReloadReminder_CarriesDiscoveryDiagnostics(t *testing.T) {
 		InvocationID:   "inv-1",
 		UserAuthorized: true,
 	}}
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: "delivered",
-		Operation: schema.SkillCompactionOperation{
-			Generation:    1,
-			Selection:     schema.SkillReloadSelection{State: "absent"},
-			PublicationID: "pub-1",
-		},
-	}}
+	plantReminderReceipt(s, "pub-1")
 
 	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background()); err != nil {
 		t.Fatal(err)
@@ -1441,33 +1413,10 @@ func TestSkillReloadReminder_ConsumesReceiptOnlyAfterDurableAdmission(t *testing
 		Controls: schema.SkillInvocationControls{UserInvocable: true},
 		Route:    "user_slash",
 	}}
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: "delivered",
-		Operation: schema.SkillCompactionOperation{
-			Generation:    1,
-			Selection:     schema.SkillReloadSelection{State: "absent"},
-			PublicationID: "pub-1",
-		},
-	}}
+	plantReminderReceipt(s, "pub-1")
+	failSessionTranscript(t, s)
 
-	// A genuinely failing transcript, wired the way this package's other
-	// transcript-failure tests wire it.
-	fs := &transcriptWriteFailFS{Fs: afero.NewMemMapFs()}
-	writer, err := transcript.NewWriterWithFS(fs, "/session.jsonl", transcript.Header{SessionID: s.id})
-	if err != nil {
-		t.Fatalf("create failing transcript: %v", err)
-	}
-	t.Cleanup(func() { _ = writer.Close() })
-	fs.fail = true
-	s.mu.Lock()
-	if s.transcript != nil {
-		t.Cleanup(func() { _ = s.transcript.Close() })
-	}
-	s.transcript = writer
-	s.recorder.Attach()
-	s.mu.Unlock()
-
-	_, _, _, err = s.prepareCompactedSkillReloads(context.Background())
+	_, _, _, err := s.prepareCompactedSkillReloads(context.Background())
 	if err == nil {
 		t.Fatal("a reminder whose transcript write failed reported success")
 	}
@@ -1503,16 +1452,7 @@ func countSkillReloadReminderTurns(s *Session) int {
 func TestSkillReloadReminder_DurableReminderConsumedAtRestore(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: "delivered",
-		Operation: schema.SkillCompactionOperation{
-			Generation:    1,
-			Selection:     schema.SkillReloadSelection{State: "absent"},
-			PublicationID: "pub-durable-reminder",
-		},
-	}}
-	s.mu.Unlock()
+	plantReminderReceipt(s, "pub-durable-reminder")
 
 	reminder := &schema.SkillReloadReminder{
 		Revision:      9,
@@ -1646,23 +1586,8 @@ func TestSkillReloadReminder_FitFailureConsumesEarlierReminders(t *testing.T) {
 // no carrier at all — the code recorded it first and then claimed, in a
 // comment, that the carriers were durable "in the same save".
 func TestSkillReload_AdmittedCarrierWaitsForItsDurableObligation(t *testing.T) {
-	root := t.TempDir()
-	markGitRoot(t, root)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\nBODY_reload_carrier")
-	s, _, _ := newReloadSession(t, root, 0, func(llm.Request) llm.Response {
-		return llm.Response{Message: llm.Assistant("unused")}
-	}, reloadSummaryResponder("SUMMARY_carrier", nil))
-	plantOrdinaryRecord(t, s, root, "opaque", true)
-	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: "delivered",
-		Operation: schema.SkillCompactionOperation{
-			Generation:    1,
-			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"opaque"}},
-			PublicationID: "pub-reload-carrier",
-		},
-	}}
-	s.mu.Unlock()
+	s, _ := newOrdinaryReloadSession(t, "BODY_reload_carrier", "SUMMARY_carrier")
+	plantReloadReceipt(s, "pub-reload-carrier", opaqueReloadSelection())
 
 	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background())
 	if err != nil {
@@ -1720,23 +1645,8 @@ func failSessionTranscript(t *testing.T, s *Session) {
 // lost the only copy of the body while the lifecycle advanced as if it were
 // delivered. The already-persisted obligation keeps the body recoverable.
 func TestSkillReload_CarrierWriteFailureIsVisible(t *testing.T) {
-	root := t.TempDir()
-	markGitRoot(t, root)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\nBODY_reload_write_fail")
-	s, _, _ := newReloadSession(t, root, 0, func(llm.Request) llm.Response {
-		return llm.Response{Message: llm.Assistant("unused")}
-	}, reloadSummaryResponder("SUMMARY_write_fail", nil))
-	plantOrdinaryRecord(t, s, root, "opaque", true)
-	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: "delivered",
-		Operation: schema.SkillCompactionOperation{
-			Generation:    1,
-			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"opaque"}},
-			PublicationID: "pub-reload-write-fail",
-		},
-	}}
-	s.mu.Unlock()
+	s, _ := newOrdinaryReloadSession(t, "BODY_reload_write_fail", "SUMMARY_write_fail")
+	plantReloadReceipt(s, "pub-reload-write-fail", opaqueReloadSelection())
 
 	batch, outcomes, _, err := s.prepareCompactedSkillReloads(context.Background())
 	if err != nil {
@@ -1763,26 +1673,11 @@ func TestSkillReload_CarrierWriteFailureIsVisible(t *testing.T) {
 // failed write must fail the preparation instead of consuming the receipt
 // without ever telling the model why the reload did not happen.
 func TestSkillReload_FailedReloadNotificationWriteFailureIsVisible(t *testing.T) {
-	root := t.TempDir()
-	markGitRoot(t, root)
-	source := writeSkillMDRel(t, root, "skills", "opaque", "---\nname: opaque\ndescription: fixture\n---\nBODY_reload_notify_fail")
-	s, _, _ := newReloadSession(t, root, 0, func(llm.Request) llm.Response {
-		return llm.Response{Message: llm.Assistant("unused")}
-	}, reloadSummaryResponder("SUMMARY_notify_fail", nil))
-	plantOrdinaryRecord(t, s, root, "opaque", true)
+	s, source := newOrdinaryReloadSession(t, "BODY_reload_notify_fail", "SUMMARY_notify_fail")
 	if err := os.Remove(source); err != nil {
 		t.Fatalf("remove the planted source: %v", err)
 	}
-	s.mu.Lock()
-	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{{
-		Phase: "delivered",
-		Operation: schema.SkillCompactionOperation{
-			Generation:    1,
-			Selection:     schema.SkillReloadSelection{State: "valid", Names: []string{"opaque"}},
-			PublicationID: "pub-reload-notify-fail",
-		},
-	}}
-	s.mu.Unlock()
+	plantReloadReceipt(s, "pub-reload-notify-fail", opaqueReloadSelection())
 	failSessionTranscript(t, s)
 
 	if _, _, _, err := s.prepareCompactedSkillReloads(context.Background()); err == nil {
@@ -1799,13 +1694,7 @@ func TestSkillReload_FailedReloadNotificationWriteFailureIsVisible(t *testing.T)
 // lifecycle publishes a duplicate activation per extra handoff.
 func TestSkillReload_DuplicateSelectionsAdmitOneBody(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	markGitRoot(t, root)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\nBODY_reload_duplicate")
-	s, _, _ := newReloadSession(t, root, 0, func(llm.Request) llm.Response {
-		return llm.Response{Message: llm.Assistant("unused")}
-	}, reloadSummaryResponder("SUMMARY_duplicate", nil))
-	plantOrdinaryRecord(t, s, root, "opaque", true)
+	s, _ := newOrdinaryReloadSession(t, "BODY_reload_duplicate", "SUMMARY_duplicate")
 	s.mu.Lock()
 	s.skillLifecycle.PendingHandoffs = []schema.SkillCompactionReceipt{
 		{
@@ -1866,13 +1755,7 @@ func TestSkillReload_DuplicateSelectionsAdmitOneBody(t *testing.T) {
 // bound. The legacy record here is the shape a pre-identity activation leaves.
 func TestSkillReload_IncompleteIdentitySelectionRetiresReceipt(t *testing.T) {
 	t.Parallel()
-	root := t.TempDir()
-	markGitRoot(t, root)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\nBODY_reload_legacy")
-	s, _, _ := newReloadSession(t, root, 0, func(llm.Request) llm.Response {
-		return llm.Response{Message: llm.Assistant("unused")}
-	}, reloadSummaryResponder("SUMMARY_legacy", nil))
-	plantOrdinaryRecord(t, s, root, "opaque", true)
+	s, _ := newOrdinaryReloadSession(t, "BODY_reload_legacy", "SUMMARY_legacy")
 	s.mu.Lock()
 	// A legacy activation: an ordinary record with no recorded identity at all.
 	s.skillLifecycle.Inventory["scope:probe"] = schema.SkillInventoryEntry{
@@ -1960,9 +1843,6 @@ func plantReloadReceipt(s *Session, publicationID string, selection schema.Skill
 	s.mu.Unlock()
 }
 
-// opaqueReloadSelection selects the fixture skill "opaque" for reload.
-var opaqueReloadSelection = schema.SkillReloadSelection{State: "valid", Names: []string{"opaque"}}
-
 // TestSkillReload_FailedNoticeNotReappendedAfterSaveFailure pins the
 // idempotence of a reload-failure notice across a transient admission-save
 // failure. The explanation is durably recorded in preparation, BEFORE the
@@ -1973,18 +1853,12 @@ var opaqueReloadSelection = schema.SkillReloadSelection{State: "valid", Names: [
 // failure adds another duplicate notification turn and the count grows with
 // each retry.
 func TestSkillReload_FailedNoticeNotReappendedAfterSaveFailure(t *testing.T) {
-	root := t.TempDir()
-	markGitRoot(t, root)
-	source := writeSkillMDRel(t, root, "skills", "opaque", "---\nname: opaque\ndescription: fixture\n---\nBODY_notice_retry\n")
-	s, _, _ := newReloadSession(t, root, 0, func(llm.Request) llm.Response {
-		return llm.Response{Message: llm.Assistant("unused")}
-	}, reloadSummaryResponder("SUMMARY_notice_retry", nil))
-	plantOrdinaryRecord(t, s, root, "opaque", true)
+	s, source := newOrdinaryReloadSession(t, "BODY_notice_retry\n", "SUMMARY_notice_retry")
 	if err := os.Remove(source); err != nil {
 		t.Fatalf("remove the fixture source: %v", err)
 	}
 	const publication = "pub-notice-retry"
-	plantReloadReceipt(s, publication, opaqueReloadSelection)
+	plantReloadReceipt(s, publication, opaqueReloadSelection())
 	invocationID := publication + ":opaque"
 
 	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())
@@ -2024,15 +1898,9 @@ func TestSkillReload_FailedNoticeNotReappendedAfterSaveFailure(t *testing.T) {
 // re-runs the reuse decision. It must recognize the already-durable notice for
 // the deterministic invocation instead of appending it again.
 func TestSkillReload_ReuseNoticeNotReappendedAfterSaveFailure(t *testing.T) {
-	root := t.TempDir()
-	markGitRoot(t, root)
-	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\n---\nBODY_reuse_retry\n")
-	s, _, _ := newReloadSession(t, root, 0, func(llm.Request) llm.Response {
-		return llm.Response{Message: llm.Assistant("unused")}
-	}, reloadSummaryResponder("SUMMARY_reuse_retry", nil))
-	plantOrdinaryRecord(t, s, root, "opaque", true)
+	s, _ := newOrdinaryReloadSession(t, "BODY_reuse_retry\n", "SUMMARY_reuse_retry")
 	const publication = "pub-reuse-retry"
-	plantReloadReceipt(s, publication, opaqueReloadSelection)
+	plantReloadReceipt(s, publication, opaqueReloadSelection())
 	invocationID := publication + ":opaque"
 
 	batch, outcomes, staged, err := s.prepareCompactedSkillReloads(context.Background())
@@ -2164,9 +2032,9 @@ func TestSkillReload_FailedAdmissionSaveKeepsAConcurrentHandoff(t *testing.T) {
 	// A selection naming only a preload-only skill is consumed with no outcome
 	// at all, so an empty batch is a complete admission for it.
 	plantPreloadRecord(t, s, "opaque", "fixture description")
-	plantReloadReceipt(s, consumed, opaqueReloadSelection)
+	plantReloadReceipt(s, consumed, opaqueReloadSelection())
 	metaFS.before = func() {
-		arrived = publishReloadDuringSave(s, opaqueReloadSelection)
+		arrived = publishReloadDuringSave(s, opaqueReloadSelection())
 	}
 
 	budget := &llm.TokenBudget{}

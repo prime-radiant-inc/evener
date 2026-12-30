@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
@@ -234,6 +235,58 @@ func newHandoffSession(t *testing.T, steps ...func(req llm.Request) llm.Response
 func setObjective(t *testing.T, sess *Session, objective string) {
 	t.Helper()
 	sess.getOrCreateGoalStore().Set(objective, sess.sclock().Now())
+}
+
+// After a user turn makes progress, the drain hands off to a steering turn.
+// Completing the goal on that turn stops the loop and reports completion once.
+func TestGoalLoopRunsContinuationToComplete(t *testing.T) {
+	t.Parallel()
+	sess, _, stop := newHandoffSession(t, scriptedSteps(
+		agenttest.ToolCallResponse(writeFileCall("w1", "progress.txt", "work")),
+		agenttest.FinalResponse("did some work"),
+		agenttest.ToolCallResponse(updateGoalCall("g1", "complete")),
+		agenttest.FinalResponse("goal achieved"),
+	)...)
+
+	sess.getOrCreateGoalStore().Set("demo objective", time.Now())
+
+	ctx := tripwireCtx(t)
+	if _, err := sess.ProcessInput(ctx, "begin", nil); err != nil {
+		t.Fatalf("ProcessInput: %v", err)
+	}
+
+	// The continuation turn(s) must have entered history as steering, not as user
+	// input. Capture this before Close so the assertion reflects the loop's turns.
+	sess.mu.Lock()
+	var sawSteeringContinuation bool
+	for _, turn := range sess.history {
+		if turn.Kind == schema.TurnSteering {
+			sawSteeringContinuation = true
+			break
+		}
+	}
+	historyKinds := turnKinds(sess.history)
+	sess.mu.Unlock()
+
+	sess.Close()
+	evs := stop()
+
+	gotContinuations := countGoalContinuations(evs)
+	if gotContinuations < 1 {
+		t.Fatalf("count(EventGoalContinuation) = %d, want >= 1 (the gate must have run a continuation); history kinds=%s", gotContinuations, historyKinds)
+	}
+	if got := countGoalEnded(evs); got != 1 {
+		t.Fatalf("count(EventGoalEnded) = %d, want exactly 1", got)
+	}
+	ended := lastGoalEnded(t, evs)
+	if ended.Status != "complete" {
+		t.Fatalf("EventGoalEnded.Status = %q, want %q", ended.Status, "complete")
+	}
+	t.Logf("PROOF: count(EventGoalContinuation)=%d (>=1); EventGoalEnded{Status:%q Iterations:%d}; history kinds=%s",
+		gotContinuations, ended.Status, ended.Iterations, historyKinds)
+	if !sawSteeringContinuation {
+		t.Fatalf("continuation turn should be schema.TurnSteering, not a user turn; history kinds=%s", historyKinds)
+	}
 }
 
 // handoffCase is one in-drain wake scenario: steps drive the adapter, inject

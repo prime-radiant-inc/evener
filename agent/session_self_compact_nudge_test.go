@@ -3,36 +3,30 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
-	"sync"
 	"testing"
 
+	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
 func seedSelfCompactHistory(sess *Session, n int) []schema.Turn {
-	hist := make([]schema.Turn, 0, n)
-	for range n {
-		hist = append(hist, schema.NewTurn(schema.TurnUserInput, llm.User("turn")))
-	}
+	hist := makeSteeringSeed(n)
 	sess.mu.Lock()
 	sess.history = hist
 	sess.mu.Unlock()
 	return hist
 }
 
-// TestMaybeElicitNoteBeforeCompaction_PinsElicitedNote drives the forced-
-// note elicitation happy path, the already-pinned skip, and the elicit-error
-// warning branch.
+// An elicited note pins once and suppresses repeat elicitation for the cycle.
 func TestMaybeElicitNoteBeforeCompaction_PinsElicitedNote(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t)
-	go func() {
-		for range sess.Events() {
-		}
-	}()
+	drainSessionEvents(sess)
 	// Force "compaction imminent" and a non-empty foldable prefix.
 	sess.contextMgr.CheckpointThreshold = 0
 	sess.contextMgr.PreserveRecentTurns = 0
@@ -61,24 +55,120 @@ func TestMaybeElicitNoteBeforeCompaction_PinsElicitedNote(t *testing.T) {
 
 func TestMaybeElicitNoteBeforeCompaction_ErrorWarns(t *testing.T) {
 	t.Parallel()
-	sess := newSession(t)
-	mu := newChanCollector()
-	go mu.drain(sess)
+	warningFor := func(err error, source diagnostic.Source) string {
+		t.Helper()
+		sess := newSession(t)
+		warnings := newChanCollector()
+		go warnings.drain(sess)
+		sess.contextMgr.CheckpointThreshold = 0
+		sess.contextMgr.PreserveRecentTurns = 0
+		hist := seedSelfCompactHistory(sess, 2)
+		calls := 0
+		sess.elicitNoteFn = func(_ context.Context, foldable []schema.Turn) (string, error) {
+			calls++
+			if len(foldable) != len(hist) {
+				t.Errorf("elicited over %d turns, want %d", len(foldable), len(hist))
+			}
+			return "", err
+		}
+		sess.maybeElicitNoteBeforeCompaction(context.Background(), hist, 0)
+		if note := sess.pinnedNote(); calls != 1 || note != "" {
+			t.Errorf("elicitation calls = %d, pinned note = %q; want one failed attempt and no note", calls, note)
+		}
+		sess.Close()
+		<-warnings.done
+		got := warnings.warnings()
+		if len(got) != 1 {
+			t.Fatalf("want one %s warning, got %+v", source, got)
+		}
+		w := got[0]
+		if w.Source != string(source) || strings.TrimSpace(w.Message) == "" ||
+			strings.TrimSpace(w.Title) == "" || strings.TrimSpace(w.Hint) == "" {
+			t.Fatalf("want a structured %s warning, got %+v", source, w)
+		}
+		return w.Message
+	}
+	generic := warningFor(errors.New("boom"), diagnostic.SourceEvener)
+	timeout := warningFor(llm.NewRequestTimeoutError("fixture-note-provider", "fixture-note-timeout", nil), diagnostic.SourceProvider)
+	if generic != timeout {
+		t.Error("the bare elicitation warning changed with the error cause")
+	}
+}
 
-	sess.contextMgr.CheckpointThreshold = 0
-	sess.contextMgr.PreserveRecentTurns = 0
-	hist := seedSelfCompactHistory(sess, 2)
-	sess.elicitNoteFn = func(_ context.Context, _ []schema.Turn) (string, error) {
-		return "", errors.New("boom")
+func TestMaybeElicitNoteBeforeCompaction_FiresWhenEnabledAndHighPressure(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	// on by default (no flag needed)
+	s.elicitNoteFn = func(ctx context.Context, h []schema.Turn) (string, error) { return "STUB elicited note", nil }
+	seedSessionHistory(t, s, 10)
+	forcePressureAbove(t, s, s.contextMgr.CheckpointThreshold)
+
+	s.maybeElicitNoteBeforeCompaction(context.Background(), currentHistory(t, s), 0)
+	if got := s.pinnedNote(); got != "STUB elicited note" {
+		t.Fatalf("expected elicited note pinned, got %q", got)
 	}
-	sess.maybeElicitNoteBeforeCompaction(context.Background(), hist, 0)
-	if got := sess.pinnedNote(); got != "" {
-		t.Fatalf("PinnedNote = %q, want empty after elicit error", got)
+}
+
+func TestMaybeElicitNoteBeforeCompaction_NoopWhenLowPressure(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	s.elicitNoteFn = func(ctx context.Context, h []schema.Turn) (string, error) { return "SHOULD NOT FIRE", nil }
+	seedSessionHistory(t, s, 10)
+
+	// low pressure (below CheckpointThreshold) — no compaction imminent
+	s.contextMgr.RecordInputTokens(1, len(currentHistory(t, s)), "") // ~0 pressure
+	s.maybeElicitNoteBeforeCompaction(context.Background(), currentHistory(t, s), 0)
+	if s.pinnedNote() != "" {
+		t.Fatal("low pressure: no compaction imminent, should not elicit")
 	}
-	sess.Close()
-	<-mu.done // wait for the drain goroutine to consume every event before asserting
-	if !mu.contains("note elicitation failed") {
-		t.Fatalf("no elicitation-failed warning; warnings = %v", mu.messages())
+}
+
+func TestMaybeElicitNoteBeforeCompaction_AttentionResolutionDoesNotCreateFoldableHistory(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	called := false
+	s.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) {
+		called = true
+		return "should not be elicited", nil
+	}
+	history := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("must stay")),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant("recent answer")),
+	}
+	for i := range 6 {
+		marker := delegateAttentionResolutionTurn(fmt.Sprintf("private-%d", i), attentionfold.Consumed)
+		history = append(history, marker)
+	}
+	history = append(history, schema.NewTurn(schema.TurnUserInput, llm.User("latest")))
+	s.contextMgr.RecordInputTokens(s.contextMgr.EstimateUsage(nil, 0).Window, len(history), "")
+	s.maybeElicitNoteBeforeCompaction(context.Background(), history, 0)
+	if called {
+		t.Fatal("private resolution markers created a lossy foldable prefix")
+	}
+}
+
+// TestMaybeElicitNoteBeforeCompaction_SkipsWhenNoteAlreadySet proves the
+// don't-overwrite rule: with a note already set (e.g. the agent's compact-tool
+// note), high pressure must NOT trigger elicitation — the agent's note wins, and
+// the side LLM call is skipped (the per-compaction latch).
+func TestMaybeElicitNoteBeforeCompaction_SkipsWhenNoteAlreadySet(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	called := false
+	s.elicitNoteFn = func(ctx context.Context, h []schema.Turn) (string, error) {
+		called = true
+		return "ELICITED — SHOULD NOT REPLACE", nil
+	}
+	s.setPinnedNote("AGENT'S OWN NOTE")
+	seedSessionHistory(t, s, 10)
+	forcePressureAbove(t, s, s.contextMgr.CheckpointThreshold)
+
+	s.maybeElicitNoteBeforeCompaction(context.Background(), currentHistory(t, s), 0)
+	if called {
+		t.Fatal("elicitor must not be called when a note is already set")
+	}
+	if got := s.pinnedNote(); got != "AGENT'S OWN NOTE" {
+		t.Fatalf("agent note must be preserved, got %q", got)
 	}
 }
 
@@ -87,10 +177,7 @@ func TestMaybeElicitNoteBeforeCompaction_ErrorWarns(t *testing.T) {
 func TestMaybeNudgeSelfCompact_NudgesOnceThenLatches(t *testing.T) {
 	t.Parallel()
 	sess := newSession(t)
-	go func() {
-		for range sess.Events() {
-		}
-	}()
+	drainSessionEvents(sess)
 	sess.contextMgr.WarnThreshold = 0
 	seedSelfCompactHistory(sess, 2)
 
@@ -106,6 +193,99 @@ func TestMaybeNudgeSelfCompact_NudgesOnceThenLatches(t *testing.T) {
 	}
 }
 
+func TestNudge_FiresOnceUntilCompaction(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	forcePressureAbove(t, s, s.contextMgr.WarnThreshold)
+
+	if !s.maybeNudgeSelfCompact(0) {
+		t.Fatal("nudge should fire when pressure crosses WarnThreshold and latch is clear")
+	}
+	// The nudge must reach the model: it is queued as steering, which the round
+	// loop drains into history before the next model call.
+	if got := s.SteeringQueueSnapshot(); len(got) != 1 || !strings.Contains(got[0].Text, "compact_context") {
+		t.Fatalf("nudge did not queue a steering message naming the compact_context tool: %+v", got)
+	}
+	if s.maybeNudgeSelfCompact(0) {
+		t.Fatal("nudge must not re-fire until after a compaction")
+	}
+
+	// A compaction resets the latch.
+	if err := s.requestForceCompact(""); err != nil {
+		t.Fatal(err)
+	}
+	s.applyPendingForceCompact(context.Background())
+	forcePressureAbove(t, s, s.contextMgr.WarnThreshold)
+	if !s.maybeNudgeSelfCompact(0) {
+		t.Fatal("nudge should fire again after a compaction reset the latch")
+	}
+}
+
+// TestNudge_ResetsOnSessionCompact verifies Session.Compact (the idle/explicit
+// path, distinct from applyPendingForceCompact) also clears the latch so the
+// nudge can fire again afterward.
+func TestNudge_ResetsOnSessionCompact(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	forcePressureAbove(t, s, s.contextMgr.WarnThreshold)
+	if !s.maybeNudgeSelfCompact(0) {
+		t.Fatal("nudge should fire on first crossing")
+	}
+	if err := s.Compact(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	forcePressureAbove(t, s, s.contextMgr.WarnThreshold)
+	if !s.maybeNudgeSelfCompact(0) {
+		t.Fatal("nudge should fire again after Session.Compact reset the latch")
+	}
+}
+
+// TestNudge_ResetsOnAutomaticCompaction verifies that the nudge latch resets via
+// the shared compactionEmitFunc path — the same emit site used by ALL compaction
+// paths (auto ManageContext, content-filter recovery, and both force paths).
+// Driving the shared emit site directly is the correct test: it proves the reset
+// is wired to the mechanism that every path flows through, not just the force paths.
+func TestNudge_ResetsOnAutomaticCompaction(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+
+	// Arm the latch as if a nudge already fired.
+	s.mu.Lock()
+	s.nudgedSinceCompact = true
+	s.mu.Unlock()
+
+	// Invoke compactionEmitFunc and fire EventContextCompaction through it.
+	// This is the shared emit site that all compaction paths (auto, content-filter,
+	// and force) route through; the latch reset must live here.
+	hist := makeSteeringSeed(2)
+	_, emitFn, flush, _ := s.compactionEmitFunc(context.Background(), &hist)
+	emitFn(events.EventContextCompaction, events.ContextCompactionData{Layer: "test"})
+	flush()
+
+	s.mu.Lock()
+	stuck := s.nudgedSinceCompact
+	s.mu.Unlock()
+	if stuck {
+		t.Fatal("nudge latch must reset when EventContextCompaction flows through compactionEmitFunc (auto-compaction path)")
+	}
+}
+
+// TestNudge_SilentBelowThreshold verifies no nudge fires when pressure is below
+// WarnThreshold and the latch stays clear.
+func TestNudge_SilentBelowThreshold(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	if s.maybeNudgeSelfCompact(0) {
+		t.Fatal("nudge must not fire below WarnThreshold")
+	}
+	s.mu.Lock()
+	latched := s.nudgedSinceCompact
+	s.mu.Unlock()
+	if latched {
+		t.Fatal("latch must stay clear when pressure is below threshold")
+	}
+}
+
 // TestSelfCompactWithoutContextManagerDoesNothing covers the guard for a
 // session that has no context manager: nothing is elicited or nudged.
 func TestSelfCompactWithoutContextManagerDoesNothing(t *testing.T) {
@@ -118,61 +298,4 @@ func TestSelfCompactWithoutContextManagerDoesNothing(t *testing.T) {
 	if sess.maybeNudgeSelfCompact(0) {
 		t.Fatal("nudged a session with no context manager")
 	}
-}
-
-// chanCollector accumulates warning messages from a session's event stream.
-// done closes when drain has consumed every event (after the session's Events
-// channel closes on Close), so a test can wait for all warnings to be recorded
-// before asserting rather than racing the drain goroutine.
-type chanCollector struct {
-	mu       sync.Mutex
-	msgs     []string
-	warnData []events.WarningData
-	done     chan struct{}
-}
-
-// newChanCollector returns a collector whose done channel is ready, so a test
-// can Close the session and then wait on done for drain to finish before it
-// asserts on the accumulated warnings.
-func newChanCollector() *chanCollector {
-	return &chanCollector{done: make(chan struct{})}
-}
-
-func (c *chanCollector) drain(sess *Session) {
-	for ev := range sess.Events() {
-		if ev.Kind == events.EventWarning {
-			if w, ok := ev.Data.(events.WarningData); ok {
-				c.mu.Lock()
-				c.msgs = append(c.msgs, w.Message)
-				c.warnData = append(c.warnData, w)
-				c.mu.Unlock()
-			}
-		}
-	}
-	close(c.done)
-}
-
-func (c *chanCollector) contains(sub string) bool {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	for _, m := range c.msgs {
-		if strings.Contains(m, sub) {
-			return true
-		}
-	}
-	return false
-}
-
-func (c *chanCollector) messages() []string {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return append([]string(nil), c.msgs...)
-}
-
-// warnings returns the full WarningData payloads seen so far, for assertions
-// that need a warning's title or hint rather than its message text.
-func (c *chanCollector) warnings() []events.WarningData {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return append([]events.WarningData(nil), c.warnData...)
 }

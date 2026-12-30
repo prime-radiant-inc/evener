@@ -248,6 +248,29 @@ func TestExecutionFrontierBareSessionPublishesWithoutStart(t *testing.T) {
 	}
 }
 
+func TestExecutionFrontierWithoutEventSinkDoesNotStartEmitter(t *testing.T) {
+	t.Parallel()
+	w, err := transcript.NewWriter(filepath.Join(t.TempDir(), "transcript.jsonl"), transcript.Header{SessionID: "frontier-no-event-sink"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = w.Close() })
+	s := &Session{}
+	t.Cleanup(func() { s.announcements.Stop(); s.sendersWG.Wait() })
+	s.attachTranscript(w, nil)
+	w.BeginExecution("turn_m406", false)
+	if rec, err := w.Record(schema.Turn{Kind: schema.TurnSteering}, transcript.RecordOptions{Place: transcript.PlaceAsync}); err != nil || !rec.Recorded {
+		t.Fatalf("no-sink record = %+v, %v", rec, err)
+	}
+	if got := s.LatestExecutionTurnID(); got != "turn_m406" {
+		t.Errorf("no-sink frontier = %q", got)
+	}
+	wake, _ := s.announcements.EnableWake(false)
+	if wake != nil {
+		t.Fatal("session without an event sink started an unowned emitter")
+	}
+}
+
 // Admit the second input behind a genuinely recovered and reclaimed start, then
 // leave both failure transactions for the next real constructor to record.
 func startupFailureSession(t *testing.T) *Session {

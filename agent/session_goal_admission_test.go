@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,25 +16,149 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// --- Task 6: goal engine holds while the session awaits the user (spec §5.3, §8) ---
-//
-// Four kick paths could otherwise drive a goal continuation past an unanswered
-// ask_user question: armGoalContinuation's single call site, settleGoalOnIdle,
-// the haveDeferredCont inline-run site, and SetGoal's own idle-kick. All four
-// must arm (store/leave the goal active) rather than kick while SessionAwaiting;
-// the armed goal resumes at the first non-awaiting boundary. armGoalContinuation
-// needs no new guard of its own — its only call site (session_lifecycle.go, the
-// drain-loop gate) is already skipped while awaiting by Task 5's skipGoalGate,
-// which folds in the Awaiting flag; TestGoalHoldsAwaiting_ContinuationEndsViaAsk
-// below pins that as a regression rather than re-implementing the guard.
+// TestSetGoalIdleKicks: on an idle session with a kick callback wired, SetGoal
+// stores the goal, kicks with the rendered first continuation prompt, and reports
+// started=true.
+func TestSetGoalIdleKicks(t *testing.T) {
+	t.Parallel()
+	sess := newGoalMethodSession(t)
+	defer sess.Close()
 
-// TestGoalHoldsAwaiting_ContinuationEndsViaAsk covers the first kick path: a
-// running goal's own continuation turn ends by asking a question. The turn
-// ends SessionAwaiting; armGoalContinuation's single call site is gated by
-// Task 5's skipGoalGate (which folds in Awaiting), so it neither folds this
-// turn's progress into the no-progress breaker nor arms a further
-// continuation, and settleGoalOnIdle — reached regardless, at the same drain
-// tail, once the gate's fold is skipped — must not kick either.
+	var mu sync.Mutex
+	var kicks []string
+	sess.SetKickFunc(func(prompt string) {
+		mu.Lock()
+		kicks = append(kicks, prompt)
+		mu.Unlock()
+	})
+
+	started, err := sess.SetGoal(context.Background(), "ship the feature")
+	if err != nil {
+		t.Fatalf("SetGoal: %v", err)
+	}
+	if !started {
+		t.Fatal("SetGoal on an idle session with a kick wired should report started=true")
+	}
+
+	snap, ok := sess.getOrCreateGoalStore().Snapshot()
+	if !ok {
+		t.Fatal("SetGoal should store an active goal")
+	}
+	if snap.Objective != "ship the feature" || snap.Status != goal.StatusActive {
+		t.Fatalf("stored goal = {Objective:%q Status:%q}, want {ship the feature, active}", snap.Objective, snap.Status)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(kicks) != 1 {
+		t.Fatalf("kick count = %d, want exactly 1", len(kicks))
+	}
+	if kicks[0] != goal.Render("ship the feature") {
+		t.Fatalf("kick prompt = %q, want the rendered continuation prompt", kicks[0])
+	}
+}
+
+// TestSetGoalInTurnDefersToGate: while a turn is running (goalInTurn set), SetGoal
+// stores the goal but does NOT kick — the running drain-loop gate will pick it up
+// — and reports started=false.
+func TestSetGoalInTurnDefersToGate(t *testing.T) {
+	t.Parallel()
+	sess := newGoalMethodSession(t)
+	defer sess.Close()
+
+	var kicked bool
+	sess.SetKickFunc(func(prompt string) { kicked = true })
+
+	// Simulate an in-flight turn.
+	sess.mu.Lock()
+	sess.goalInTurn = true
+	sess.mu.Unlock()
+
+	started, err := sess.SetGoal(context.Background(), "ship the feature")
+	if err != nil {
+		t.Fatalf("SetGoal: %v", err)
+	}
+	if started {
+		t.Fatal("SetGoal during a running turn should report started=false (the gate backs it)")
+	}
+	if kicked {
+		t.Fatal("SetGoal during a running turn must NOT kick")
+	}
+	if _, ok := sess.getOrCreateGoalStore().Snapshot(); !ok {
+		t.Fatal("SetGoal should still store the goal even when deferring to the gate")
+	}
+}
+
+// TestSetGoalNoKickFuncDoesNotStart: with no kick callback wired, an idle SetGoal
+// stores the goal but reports started=false (there is no way to start it
+// immediately; a later turn's gate is the backstop).
+func TestSetGoalNoKickFuncDoesNotStart(t *testing.T) {
+	t.Parallel()
+	sess := newGoalMethodSession(t)
+	defer sess.Close()
+
+	started, err := sess.SetGoal(context.Background(), "ship the feature")
+	if err != nil {
+		t.Fatalf("SetGoal: %v", err)
+	}
+	if started {
+		t.Fatal("SetGoal with no kick callback should report started=false")
+	}
+	if _, ok := sess.getOrCreateGoalStore().Snapshot(); !ok {
+		t.Fatal("SetGoal should still store the goal")
+	}
+}
+
+// A goal set after the gate reads the store but before the turn ends must
+// start at the idle transition without waiting for the next user message.
+func TestSettleGoalOnIdleKicksWindowGoal(t *testing.T) {
+	t.Parallel()
+	sess, stop := newGateSession(t)
+	defer stop()
+
+	var kicked []string
+	sess.SetKickFunc(func(prompt string) { kicked = append(kicked, prompt) })
+
+	// Window: a turn is "in progress" and a goal was just set under it.
+	sess.mu.Lock()
+	sess.goalInTurn = true
+	sess.mu.Unlock()
+	sess.getOrCreateGoalStore().Set("window goal", time.Now())
+
+	sess.settleGoalOnIdle()
+
+	sess.mu.Lock()
+	inTurn := sess.goalInTurn
+	sess.mu.Unlock()
+	if inTurn {
+		t.Fatal("settleGoalOnIdle must clear goalInTurn")
+	}
+	if len(kicked) != 1 {
+		t.Fatalf("window goal kicked %d times, want exactly 1", len(kicked))
+	}
+}
+
+// TestSettleGoalOnIdleNoKickWhenTerminal confirms the idle settle does not kick a
+// goal that already finished (only a fresh active goal set in the window is kicked).
+func TestSettleGoalOnIdleNoKickWhenTerminal(t *testing.T) {
+	t.Parallel()
+	sess, stop := newGateSession(t)
+	defer stop()
+
+	kicked := 0
+	sess.SetKickFunc(func(string) { kicked++ })
+	store := sess.getOrCreateGoalStore()
+	store.Set("g", time.Now())
+	store.SetTerminal(goal.StatusComplete, "", time.Now())
+
+	sess.settleGoalOnIdle()
+	if kicked != 0 {
+		t.Fatalf("a terminal goal must not be kicked at idle, got %d kicks", kicked)
+	}
+}
+
+// A continuation that asks a question leaves the goal active. Neither the
+// drain-loop gate nor idle settlement may advance it past the unanswered ask.
 func TestGoalHoldsAwaiting_ContinuationEndsViaAsk(t *testing.T) {
 	t.Parallel()
 	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
@@ -70,18 +195,8 @@ func TestGoalHoldsAwaiting_ContinuationEndsViaAsk(t *testing.T) {
 	}
 }
 
-// TestGoalHoldsAwaiting_DeferredContinuationHeldPastNotificationAsk covers a
-// distinct gap flagged during Task 5's review, in the haveDeferredCont
-// inline-run site (agent/session_lifecycle.go), not the direct
-// armGoalContinuation call: a continuation turn can fold and DEFER a further
-// continuation (haveDeferredCont=true) and then, in the SAME drain-tail
-// iteration, hand off to an interleaved notification turn (spec §5.3's
-// notification-before-deferred-continuation ordering) BEFORE ever reaching
-// the inline-run check. If that notification turn itself asks a question, the
-// still-true haveDeferredCont flag survives the notification turn's own gate
-// (which only skips ITS OWN fold, via skipGoalGate) and, without a guard at
-// the inline-run site, would drive the deferred continuation past the
-// notification turn's unanswered ask on the very next check.
+// A notification may run between deferring and starting the next continuation.
+// Its unanswered question holds even the continuation already queued to run.
 func TestGoalHoldsAwaiting_DeferredContinuationHeldPastNotificationAsk(t *testing.T) {
 	t.Parallel()
 	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
@@ -124,19 +239,25 @@ func TestGoalHoldsAwaiting_DeferredContinuationHeldPastNotificationAsk(t *testin
 	}
 }
 
-// TestGoalHoldsAwaiting_SetGoalArmsWithoutKick covers the SetGoal-idle-kick
-// path: /goal issued while the session has a genuinely pending ask_user
-// question must arm (store the goal, active) rather than kick — there is no
-// in-flight turn for a drain-loop gate to back it, so without this guard
-// SetGoal's own idle-kick branch would drive a turn straight past the pending
-// question. The armed goal then kicks once the reply clears the pending set:
-// settleGoalOnIdle is the same seam TestSettleGoalOnIdleKicksWindowGoal
-// exercises directly for the turn-tail race window; here it stands in for "a
-// later drain tail runs after the reply has resolved the ask." The guard is
-// keyed on the pending-ask set, not raw state (post-merge, SessionAwaiting
-// alone would not be a real precondition — see the plain-rest regression
-// tests), so this test establishes a REAL pending ask rather than merely
-// forcing SessionAwaiting.
+// An awaiting projection alone does not hold a goal. Both newly set and
+// restored goals wait on the pending question until a reply clears it.
+func holdGoalForQuestion(sess *Session) {
+	sess.mu.Lock()
+	sess.state = SessionAwaiting
+	sess.questions.Replace([]admission.AskQuestion{{Header: "h", Question: "q"}})
+	sess.syncIdleBlockedLocked()
+	sess.mu.Unlock()
+}
+
+func settleGoalAfterReply(sess *Session) {
+	sess.mu.Lock()
+	sess.state = SessionIdle
+	sess.questions.Replace(nil)
+	sess.syncIdleBlockedLocked()
+	sess.mu.Unlock()
+	sess.settleGoalOnIdle()
+}
+
 func TestGoalHoldsAwaiting_SetGoalArmsWithoutKick(t *testing.T) {
 	t.Parallel()
 	sess := newGoalMethodSession(t)
@@ -145,11 +266,7 @@ func TestGoalHoldsAwaiting_SetGoalArmsWithoutKick(t *testing.T) {
 	var kicked []string
 	sess.SetKickFunc(func(prompt string) { kicked = append(kicked, prompt) })
 
-	sess.mu.Lock()
-	sess.state = SessionAwaiting
-	sess.questions.Replace([]admission.AskQuestion{{Header: "h", Question: "q"}})
-	sess.syncIdleBlockedLocked()
-	sess.mu.Unlock()
+	holdGoalForQuestion(sess)
 
 	started, err := sess.SetGoal(context.Background(), "ship the feature")
 	if err != nil {
@@ -166,15 +283,7 @@ func TestGoalHoldsAwaiting_SetGoalArmsWithoutKick(t *testing.T) {
 		t.Fatalf("SetGoal must still store the goal while a question is pending, got %+v ok=%v", snap, ok)
 	}
 
-	// The reply resolves the ask: the pending set clears (and the session goes
-	// idle), and the next drain-tail settle (settleGoalOnIdle) kicks the armed
-	// goal.
-	sess.mu.Lock()
-	sess.state = SessionIdle
-	sess.questions.Replace(nil)
-	sess.syncIdleBlockedLocked()
-	sess.mu.Unlock()
-	sess.settleGoalOnIdle()
+	settleGoalAfterReply(sess)
 
 	if len(kicked) != 1 {
 		t.Fatalf("kick count at the post-reply boundary = %d, want exactly 1 (the armed goal resumes)", len(kicked))
@@ -184,22 +293,8 @@ func TestGoalHoldsAwaiting_SetGoalArmsWithoutKick(t *testing.T) {
 	}
 }
 
-// TestGoalHoldsAwaiting_RestoredActiveGoalNoStartupKick covers the fourth kick
-// path: a restored active goal. RestoreSessionFromMeta loads an active goal
-// into the store "loaded but idle" (agent/session_restore.go — restore
-// itself contains no kick call at all, confirmed by inspection: the only
-// production sink for a kick is server.Server.SubmitContinuation, invoked
-// solely through the Session.kickFunc callback wired by bridgeSession AFTER
-// restore returns, in cmd/evener/serve.go). This test additionally proves that
-// even once the restored session has a genuinely pending ask_user question,
-// the same settleGoalOnIdle guard used elsewhere still refuses to kick a goal
-// that was merely loaded, not folded — so there is no distinct "startup kick"
-// site to guard beyond the settle/arm guards already covering the other three
-// paths. State-from-transcript re-derivation on restore is a separate,
-// not-yet-built seam (spec §5.4); this test forces the state and a real
-// pending ask directly to isolate the goal-hold guarantee under test here
-// (the guard is keyed on the pending-ask set, not raw state — see the
-// plain-rest regression tests).
+// Restore loads an active goal before the bridge wires the kick callback.
+// Idle settlement still respects a pending question after wiring.
 func TestGoalHoldsAwaiting_RestoredActiveGoalNoStartupKick(t *testing.T) {
 	t.Parallel()
 	c := llm.NewClient()
@@ -237,14 +332,7 @@ func TestGoalHoldsAwaiting_RestoredActiveGoalNoStartupKick(t *testing.T) {
 		t.Fatalf("kick count immediately after restore + wiring = %d, want 0 (no startup kick)", kicked)
 	}
 
-	// Force a genuinely pending ask (state-from-transcript re-derivation is a
-	// separate seam) and confirm a drain-tail settle still holds.
-	sess.mu.Lock()
-	sess.state = SessionAwaiting
-	sess.questions.Replace([]admission.AskQuestion{{Header: "h", Question: "q"}})
-	sess.syncIdleBlockedLocked()
-	sess.mu.Unlock()
-
+	holdGoalForQuestion(sess)
 	sess.settleGoalOnIdle()
 	if kicked != 0 {
 		t.Fatalf("kick count while the restored session has a pending ask = %d, want 0 (no startup kick)", kicked)
@@ -254,35 +342,18 @@ func TestGoalHoldsAwaiting_RestoredActiveGoalNoStartupKick(t *testing.T) {
 		t.Fatalf("goal must remain active while held, got %+v ok=%v", snap, ok)
 	}
 
-	// A reply resolves the ask: the pending set clears (and the session goes
-	// idle), and the next drain-tail settle kicks the restored goal.
-	sess.mu.Lock()
-	sess.state = SessionIdle
-	sess.questions.Replace(nil)
-	sess.syncIdleBlockedLocked()
-	sess.mu.Unlock()
-	sess.settleGoalOnIdle()
+	settleGoalAfterReply(sess)
 	if kicked != 1 {
 		t.Fatalf("kick count after the pending ask resolves = %d, want exactly 1 (the restored goal resumes)", kicked)
 	}
 }
 
-// TestGoalHoldsAwaiting_NoProgressBreakerUnaffected proves the awaiting span
-// itself never counts against the no-progress breaker. RecordContinuation
-// runs only from armGoalContinuation's wasContinuation branch: the asking
-// continuation never reaches it (Task 5's skipGoalGate skips the fold while
-// awaiting — see TestGoalHoldsAwaiting_ContinuationEndsViaAsk), so
-// Iterations/NoProgressStreak read right after the ask must equal their value
-// from before it started. The reply then resolves the ask and the resumed
-// continuation completes the goal via update_goal — that continuation's own
-// fold is ALSO skipped, because update_goal has already moved the goal off
-// StatusActive before the gate runs (mirroring TestArmGoalContinuation's
-// existing precedent for a model-declared terminal status) — so the counters
-// must still be unchanged after the entire ask-to-reply-to-completion cascade.
+// Neither asking nor completing the goal after the reply counts as a
+// non-progressing continuation. Both bypass the active-goal fold.
 func TestGoalHoldsAwaiting_NoProgressBreakerUnaffected(t *testing.T) {
 	t.Parallel()
 	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
-	completeGoal := llm.ToolCallData{ID: "ug1", Name: "update_goal", Arguments: json.RawMessage(`{"status":"complete"}`), Type: "function"}
+	completeGoal := updateGoalCall("ug1", "complete")
 	comm := communicateCall("c1", "goal complete")
 	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response { return agenttest.FinalResponse("thanks, going with Postgres") }, func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(completeGoal, comm) })
 	sess := newSession(t, withAdapter(f))
@@ -363,4 +434,104 @@ func TestSetGoal_KicksOnAwaitingProjectionWithoutPendingAsk(t *testing.T) {
 	if kicked[0] != goal.Render("ship it") {
 		t.Fatalf("kick prompt = %q, want the rendered continuation prompt", kicked[0])
 	}
+}
+
+// TestGoal_NoRaceSetClearVsGate hammers SetGoal/ClearGoal from several goroutines
+// while another goroutine drives ProcessInput (the real drain-loop gate) and a
+// third drives armGoalContinuation directly. It mirrors session_sync_race_test.go
+// and is meant to run under -race.
+//
+// The coordination under test is the in-turn flag: SetGoal/ClearGoal touch the
+// goal store (its own mutex) and read goalInTurn (s.mu); the gate runs
+// armGoalContinuation (goal mutex) and the drain loop clears goalInTurn (s.mu).
+// The primary correctness signal is the -race detector and test completion
+// (no panic, no deadlock); see the post-hammer drain assertion for details.
+func TestGoal_NoRaceSetClearVsGate(t *testing.T) {
+	if !raceDetectorEnabled {
+		t.Skip("race-detector stress test; run with -race")
+	}
+	t.Parallel()
+	sess := newGoalMethodSession(t)
+	defer sess.Close()
+
+	// A non-blocking kick callback: the idle-kick path must never block the
+	// hammering goroutine, so we just count invocations.
+	var kickMu sync.Mutex
+	var kicks int
+	sess.SetKickFunc(func(prompt string) {
+		kickMu.Lock()
+		kicks++
+		kickMu.Unlock()
+	})
+
+	stop := make(chan struct{})
+	var drivers sync.WaitGroup
+
+	// Driver 1: real ProcessInput turns (exercises the drain-loop gate + the
+	// goalInTurn entry/exit flag).
+	drivers.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_, _ = sess.ProcessInput(context.Background(), "go", nil)
+		}
+	})
+
+	// Driver 2: the gate's arming step, called directly to hammer the goal mutex
+	// from the turn-goroutine side independent of a full turn.
+	drivers.Go(func() {
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+			}
+			_, _ = sess.armGoalContinuation(true, true)
+		}
+	})
+
+	// Hammerers: SetGoal / ClearGoal from the appwire-goroutine side.
+	var hammer sync.WaitGroup
+	for _, fn := range []func(){
+		func() { _, _ = sess.SetGoal(context.Background(), "race objective") },
+		func() {
+			if err := sess.ClearGoal(); err != nil {
+				t.Error(err)
+			}
+		},
+	} {
+
+		hammer.Go(func() {
+			for range 300 {
+				fn()
+			}
+		})
+	}
+
+	hammer.Wait()
+	close(stop)
+	drivers.Wait()
+
+	// The test's real value is the -race detector: reaching here without panic
+	// or deadlock is the primary correctness signal. Any realistic mutation to
+	// the goal state machine still produces one of the three legal status
+	// constants, so a status-switch assertion cannot falsify any goal-logic bug.
+	// Instead, verify liveness: non-blockingly drain buffered session events to
+	// confirm the event pipeline is responsive after concurrent access.
+	for draining := true; draining; {
+		select {
+		case <-sess.Events():
+		default:
+			draining = false
+		}
+	}
+
+	// Touch the kick counter so the race detector covers the callback's shared
+	// state too; the exact value is nondeterministic and not asserted.
+	kickMu.Lock()
+	_ = kicks
+	kickMu.Unlock()
 }

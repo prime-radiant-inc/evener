@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/worktree"
+	"primeradiant.com/evener/agent/schema"
 )
 
 // These are REAL-git integration tests for the unmanaged-visibility half of
@@ -325,5 +327,151 @@ func TestWorktreeAdopt_NothingAutoAdopts(t *testing.T) {
 	}
 	if _, scErr := worktree.ReadSidecar(metaDir, "stray-lane"); scErr == nil {
 		t.Error("remove/sweep auto-adopted the unmanaged worktree")
+	}
+}
+
+// A worktree with no record stays unmanaged when a record elsewhere has its
+// name.
+func TestStraySharingARecordNameStaysUnmanaged(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	projectID := resolvedProjectID(t, r.s.currentEnv(), r.mainRoot)
+	recorded := r.createAndLeave(t, "twin")
+	custom, err := filepath.EvalSymlinks(packageFixtureTempDir(t, "worktree-dir-*"))
+	if err != nil {
+		t.Fatalf("EvalSymlinks: %v", err)
+	}
+	r.s.cfg.WorktreeDir = custom
+	stray := r.addUnmanagedWorktreeAt(t, filepath.Join(custom, projectID, "twin"), "twin-stray")
+
+	res, err := r.s.worktreeList(context.Background())
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(res.Entries) != 1 || res.Entries[0].Path != recorded || len(res.Unmanaged) != 1 || res.Unmanaged[0].Path != stray {
+		t.Fatalf("managed = %+v, unmanaged = %+v", res.Entries, res.Unmanaged)
+	}
+	if _, err := r.s.worktreeRemove(context.Background(), "twin", false, false, true); err != nil {
+		t.Fatalf("remove: %v", err)
+	}
+	if _, err := os.Stat(stray); err != nil {
+		t.Fatalf("remove touched the stray: %v", err)
+	}
+}
+
+// REAL git: with worktree_dir inside the checkout, the user's own worktrees can
+// sit in the same directory. No record names them, so no operation may treat
+// them as evener's.
+func TestUnrecordedWorktreesInTheCreationDirectoryAreNotManaged(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newWorktreeRepo(t)
+	r.s.cfg.WorktreeDir = ".worktrees"
+	mine := filepath.Join(r.canonicalMain(t), ".worktrees", "mine")
+	away := filepath.Join(r.canonicalMain(t), ".worktrees", "away")
+	wtGit(t, r.mainRoot, "worktree", "add", "-b", "mine", mine)
+	wtGit(t, r.mainRoot, "worktree", "add", "-b", "away", away)
+	if err := os.Rename(away, filepath.Join(packageFixtureTempDir(t, "worktree-away-*"), "away")); err != nil {
+		t.Fatalf("move away: %v", err)
+	}
+
+	res, err := r.s.worktreeSweep(ctx, 0)
+	if err != nil {
+		t.Fatalf("prune: %v", err)
+	}
+	if res.RegistryPruned {
+		t.Fatal("prune swept the registry over a worktree no record names")
+	}
+	r.porcelainEntry(t, away) // still registered
+
+	if _, err := r.s.worktreeRemove(ctx, "mine", true, true, false); err == nil {
+		t.Fatal("remove force deleted a worktree no record names")
+	}
+	if _, err := os.Stat(mine); err != nil {
+		t.Fatalf("remove took the user's worktree: %v", err)
+	}
+
+	for _, enter := range []func() (WorktreeSwitchResult, error){
+		func() (WorktreeSwitchResult, error) { return r.s.worktreeSwitchByName(ctx, "mine") },
+		func() (WorktreeSwitchResult, error) { return r.s.worktreeSwitchByPath(ctx, mine) },
+	} {
+		if got, err := enter(); err != nil || got.Path != mine {
+			t.Fatalf("switch = %+v, %v, want path %s", got, err, mine)
+		}
+		if r.porcelainEntry(t, mine).Locked {
+			t.Fatal("switch locked a worktree no record names")
+		}
+		if _, err := r.s.worktreeExit(ctx); err != nil {
+			t.Fatalf("exit: %v", err)
+		}
+	}
+
+	launched := r.restoreWorktreeSession(t, schema.SessionMeta{ID: r.s.id, WorktreeRestoreRoot: r.mainRoot}, mine)
+	if r.porcelainEntry(t, mine).Locked {
+		t.Fatal("starting inside a worktree no record names locked it")
+	}
+	resumed := r.restoreWorktreeSession(t, schema.SessionMeta{
+		ID: launched.id, WorktreePath: mine, WorktreeManaged: true, WorktreeRestoreRoot: r.mainRoot,
+	}, r.mainRoot)
+	if got := resumed.currentEnv().WorkingDirectory(); got == mine || r.porcelainEntry(t, mine).Locked {
+		t.Fatalf("resume took a worktree no record names (in %s)", got)
+	}
+
+	marker := worktree.FormatSessionMarker(r.s.id)
+	wtGit(t, r.mainRoot, "worktree", "lock", "--reason", marker, mine)
+	r.s.unlockOwnManagedWorktreeAtClose(ctx)
+	if !r.porcelainEntry(t, mine).Locked {
+		t.Fatal("close unlocked a worktree no record names")
+	}
+}
+
+// REAL git: the record a removed lane leaves for its branch says nothing about
+// a worktree added there since.
+func TestRemovedLanesRecordDoesNotClaimItsName(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	r := newWorktreeRepo(t)
+	lane := r.createAndLeave(t, "x")
+	dead := r.removeAndAddByHand(t, "x", lane)
+
+	if res, err := r.s.worktreeSwitchByName(ctx, "x"); err != nil || res.Path != lane {
+		t.Fatalf("switch by name = %+v, %v, want path %s", res, err, lane)
+	}
+	if r.porcelainEntry(t, lane).Locked || r.s.Meta().WorktreeManaged {
+		t.Error("switch by name took the worktree for evener's")
+	}
+	if _, err := r.s.worktreeExit(ctx); err != nil {
+		t.Fatalf("exit: %v", err)
+	}
+	if _, err := r.s.worktreeRemove(ctx, "x", true, true, true); err == nil {
+		t.Error("remove took a worktree no record names")
+	}
+	if sc, err := worktree.ReadSidecar(r.metaDir(t, r.canonicalMain(t)), "x"); err != nil || sc != dead {
+		t.Errorf("record = %+v (err %v), want it left for the branch", sc, err)
+	}
+
+	if _, err := r.s.worktreeAdopt(ctx, lane); err != nil {
+		t.Fatalf("adopt: %v", err)
+	}
+	r.assertLaneManageable(t, "x", lane)
+}
+
+// A delegate lane's record can keep a branch named otherwise. Taking the name
+// over would leave that branch with no record.
+func TestAdoptKeepsARecordOfAnotherBranch(t *testing.T) {
+	t.Parallel()
+	r := newWorktreeRepo(t)
+	metaDir := r.metaDir(t, r.canonicalMain(t))
+	lane := r.createAndLeave(t, "x")
+	r.removeAndAddByHand(t, "x", lane)
+	wtGit(t, r.mainRoot, "branch", "kept")
+	if err := worktree.UpdateSidecar(metaDir, "x", func(sc *worktree.Sidecar) { sc.Branch = "kept" }); err != nil {
+		t.Fatalf("UpdateSidecar: %v", err)
+	}
+	if res, err := r.s.worktreeAdopt(context.Background(), lane); err == nil {
+		t.Errorf("adopt = %+v, want a refusal", res)
+	}
+	if sc, err := worktree.ReadSidecar(metaDir, "x"); err != nil || sc.Branch != "kept" || !sc.WorktreeRemoved {
+		t.Errorf("record = %+v (err %v), want it unchanged", sc, err)
 	}
 }

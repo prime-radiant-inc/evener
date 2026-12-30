@@ -1,11 +1,16 @@
 package agent
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"os"
 	"reflect"
 	"testing"
+	"time"
 
+	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/agenttest/asktest"
 	"primeradiant.com/evener/agent/schema"
@@ -91,4 +96,87 @@ func requireAskFenceError(t *testing.T, err error, info appwire.ErrorInfo) {
 	if !ok || data.EvenerErrorInfo != info {
 		t.Fatalf("error data=%+v, want %s", data, info)
 	}
+}
+
+func newDurableAdmissionAskSessionWithAdapter(t *testing.T, cfg SessionConfig) (*Session, *fakeAdapter) {
+	t.Helper()
+	dir := t.TempDir()
+	c := llm.NewClient()
+	adapter := newFakeAdapter("openai", func(req llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid()))
+	})
+	c.Register(adapter)
+	cfg.StateDir = dir
+	cfg.testOnly = sharingHostProbe(cfg.testOnly)
+	sess, err := NewSession(c, withTestSessionNamer(c, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), cfg)
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	t.Cleanup(sess.Close)
+	return sess, adapter
+}
+
+func newDurableAdmissionAskSession(t *testing.T, cfg SessionConfig) *Session {
+	sess, _ := newDurableAdmissionAskSessionWithAdapter(t, cfg)
+	return sess
+}
+
+func seedDurableAdmissionAsk(t *testing.T, sess *Session) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	t.Cleanup(cancel)
+	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
+		t.Fatalf("initial ProcessInput: %v", err)
+	}
+	if got := sess.askPendingCount(); got != 1 {
+		t.Fatalf("initial ask pending count = %d, want 1", got)
+	}
+	if got := sess.State(); got != SessionAwaiting {
+		t.Fatalf("initial state = %q, want %q", got, SessionAwaiting)
+	}
+	return ctx
+}
+
+func answerLinkRecords(t *testing.T, sess *Session) []schema.Turn {
+	t.Helper()
+	data, err := os.ReadFile(sess.TranscriptPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var turns []schema.Turn
+	for line := range bytes.SplitSeq(data, []byte("\n")) {
+		var kind struct {
+			Kind string `json:"kind"`
+		}
+		if len(line) == 0 {
+			continue
+		}
+		if err := json.Unmarshal(line, &kind); err != nil {
+			t.Fatal(err)
+		}
+		if kind.Kind != "entry" {
+			continue
+		}
+		entry, err := transcript.DecodeEntry(line)
+		if err != nil {
+			t.Fatal(err)
+		}
+		turns = append(turns, entry.Turn)
+	}
+	return turns
+}
+
+func answerLinkIDs(t *testing.T, turn schema.Turn) []string {
+	t.Helper()
+	raw, err := json.Marshal(turn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var record struct {
+		AnswerToTurnIDs []string `json:"answer_to_turn_ids"`
+	}
+	if err := json.Unmarshal(raw, &record); err != nil {
+		t.Fatal(err)
+	}
+	return record.AnswerToTurnIDs
 }

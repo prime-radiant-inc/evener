@@ -142,8 +142,7 @@ func TestRetirementNonBlockingEvidenceWakeScope(t *testing.T) {
 	t.Run("closed delegate wake is quiet", func(t *testing.T) {
 		t.Parallel()
 		const attentionID = "attention-closed-wake-quiet"
-		c, _ := newDelegateControllerTestHarness(t, 1, 1)
-		seedDelegateControllerIdle(t, c, delegateID, "")
+		c, _ := newControllerWithIdleDelegate(t, delegateID)
 		closeDelegateControllerResumability(t, c, delegateID, "closure-sentinel")
 		if !c.noteDelegateAttention(delegateID, attentionID) {
 			t.Fatal("fixture did not retain the closed delegate's wake")
@@ -157,8 +156,7 @@ func TestRetirementNonBlockingEvidenceWakeScope(t *testing.T) {
 	t.Run("resumable delegate wake reports", func(t *testing.T) {
 		t.Parallel()
 		const attentionID = "attention-open-wake-reported"
-		c, _ := newDelegateControllerTestHarness(t, 1, 1)
-		seedDelegateControllerIdle(t, c, delegateID, "")
+		c, _ := newControllerWithIdleDelegate(t, delegateID)
 		if !c.noteDelegateAttention(delegateID, attentionID) {
 			t.Fatal("fixture did not note the wake")
 		}

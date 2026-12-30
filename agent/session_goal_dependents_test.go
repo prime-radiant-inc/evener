@@ -3,9 +3,7 @@ package agent
 import (
 	"bytes"
 	"context"
-	"fmt"
 	"path/filepath"
-	"strings"
 	"testing"
 	"time"
 
@@ -91,28 +89,6 @@ func attachDelegateController(t *testing.T, sess *Session) {
 	sess.delegateController = c
 }
 
-// seedRunningBackgroundJob registers one live owned background shell job in the
-// job manager. Detached processes deliberately stay out of jm.running, so any
-// background entry here carries both automatic silence reminders and a
-// guaranteed terminal notification.
-func seedRunningBackgroundJob(t *testing.T, sess *Session, jobID string) {
-	t.Helper()
-	jm := sess.jobManager
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	jm.running[jobID] = &runningJob{
-		rec: &jobstore.JobRecord{
-			JobID:          jobID,
-			Type:           jobstore.JobShell,
-			Status:         jobstore.StatusRunning,
-			Background:     true,
-			OwnerSessionID: sess.ID(),
-			StartedAt:      jm.now(),
-		},
-		done: make(chan struct{}),
-	}
-}
-
 // exhaustSilenceReminders advances a seeded running job past its automatic
 // silence-reminder cap so only a progress watch with an undelivered wake or a
 // lifecycle transition can sustain a goal hold.
@@ -133,39 +109,6 @@ func exhaustSilenceReminders(t *testing.T, sess *Session, jobID string) {
 			t.Fatalf("no reminder for %s at %v", jobID, at)
 		}
 	}
-}
-
-// seedProgressWatch installs an active progress-interval watch on a job, the
-// shape that keeps waking the session with periodic ticks even if the job
-// never exits — the supervised-job contract the goal hold counts on.
-func seedProgressWatch(t *testing.T, sess *Session, jobID string) {
-	t.Helper()
-	jm := sess.jobManager
-	jm.mu.Lock()
-	defer jm.mu.Unlock()
-	jm.watches[watchKey{VisibleSessionID: sess.ID(), Target: jobID}] = &watchConfig{
-		target:             jobID,
-		progressIntervalMS: 120000,
-	}
-}
-
-// wireKickAndNotify mirrors serve.go's bridgeSession pairing: the idle kick and
-// the notification wake are always installed together, and the goal hold
-// legitimately depends on both.
-func wireKickAndNotify(sess *Session) *int {
-	kicks := 0
-	sess.SetKickFunc(func(string) { kicks++ })
-	sess.SetNotifyFunc(func() {})
-	return &kicks
-}
-
-func goalSnapshot(t *testing.T, sess *Session) goal.Snapshot {
-	t.Helper()
-	snap, ok := sess.getOrCreateGoalStore().Snapshot()
-	if !ok {
-		t.Fatal("precondition: a goal should be set")
-	}
-	return snap
 }
 
 // TestGoalHoldRunningDelegateSkipsFoldAndRearm pins the core hold: a
@@ -637,57 +580,6 @@ func TestGoalHoldNotificationTurnRearmsGoal(t *testing.T) {
 	}
 	if snap := goalSnapshot(t, sess); snap.Status != goal.StatusActive {
 		t.Fatalf("goal status = %q, want active", snap.Status)
-	}
-}
-
-// TestGoalBreakerSystemTurnAppendedOnce pins the visibility companion: when
-// the no-progress breaker fires, one steering turn records the stall in the
-// transcript (and the live context). Before this, the block existed only in
-// meta.json and the live event stream — the transcript showed a session that
-// simply stopped. The note rides the steering channel (user-role), not a
-// system-role message, so provider adapters cannot fold it into persistent
-// system instructions and the appwire projection carries it on reload.
-func TestGoalBreakerSystemTurnAppendedOnce(t *testing.T) {
-	t.Parallel()
-	const totalTurns = goal.ProgressCheckNonMutatingTurns + 1
-	steps := make([]func(req llm.Request) llm.Response, 0, totalTurns+1)
-	for i := range totalTurns {
-		steps = append(steps, func(req llm.Request) llm.Response {
-			return agenttest.ToolCallResponse(communicateCall(fmt.Sprintf("c%d", i), "poll"))
-		})
-	}
-	steps = append(steps, func(req llm.Request) llm.Response {
-		t.Fatalf("reached a further LLM call: the blocked goal must stop driving continuations")
-		return llm.Response{}
-	})
-	sess := newSession(t, withSteps(steps...))
-	wireGoalClassifier(sess,
-		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "polling with no change", NextStep: "stop polling", ImpedimentKey: "poll_loop"},
-		goal.ProgressVerdict{Status: goal.ProgressStalled, Evidence: "sentinel_poll_impediment", ImpedimentKey: "poll_loop"},
-	)
-	wireKickAndNotify(sess)
-	sess.getOrCreateGoalStore().Set("doomed polling loop", time.Now())
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if _, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation); err != nil {
-		t.Fatalf("ProcessInputKind: %v", err)
-	}
-
-	snap := goalSnapshot(t, sess)
-	if snap.Status != goal.StatusBlocked {
-		t.Fatalf("goal status = %q, want blocked after persistent stall", snap.Status)
-	}
-	sess.mu.Lock()
-	breakerNotes := 0
-	for _, turn := range sess.history {
-		if turn.Kind == schema.TurnSteering && strings.Contains(turn.Message.Text(), "sentinel_poll_impediment") {
-			breakerNotes++
-		}
-	}
-	sess.mu.Unlock()
-	if breakerNotes != 1 {
-		t.Fatalf("block steering notes in history = %d, want exactly 1", breakerNotes)
 	}
 }
 

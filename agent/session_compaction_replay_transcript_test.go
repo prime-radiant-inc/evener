@@ -1,14 +1,8 @@
 package agent
 
-// Tests that reach the compaction replay tail through a real model round
-// rather than the compaction seam directly. session_fold_publication_test.go
-// pins the write ordering by calling Compact's ForceCompact path; these pin
-// that the production per-request path (session_model_call.go's ManageContext
-// fold, whose compaction turns fill pendingCompactionTurns only when a layer
-// actually folded) reaches publishFoldTransaction with the same inputs and
-// produces the same transcript run: the compaction marker, its publication
-// tag, and — only for a fold that landed a marker — the replay copies of the
-// turns recorded while the fold was in flight, which ResumeHistory anchors on.
+// A replay tail carries original records past a compaction marker. Real model
+// rounds exercise when those copies are needed; pending asks pin which
+// original ordinals a replay must preserve.
 
 import (
 	"context"
@@ -21,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
 
@@ -36,32 +31,23 @@ func countTurnText(turns []schema.Turn, want string) int {
 	return n
 }
 
-// turnTexts returns each turn's message text, in order, for an equality check
-// between a resumed history and the live session's history.
-func turnTexts(turns []schema.Turn) []string {
-	out := make([]string, 0, len(turns))
-	for _, t := range turns {
-		out = append(out, t.Message.Text())
-	}
-	return out
-}
-
-// forceRealRoundSummaryFold arms a real model request to run its ManageContext
-// summarize layer and park on the cheap-model call, so a test can record a
-// turn while the fold is in flight. The deterministic checkpoint layer is
-// disabled, and no pre-fold turns are kept, so the fold's own marker + replay
-// copies are the whole shape the transcript is expected to have. pressureAt
-// must clear summarizeThreshold but stay under the model's max_input budget:
-// a fold that fails to compact leaves the history (and its token estimate) at
-// the forced pressure, and the request must still dispatch.
-func forceRealRoundSummaryFold(t *testing.T, s *Session, summarizeThreshold, pressureAt float64) {
+// The original record must land after the fold takes its snapshot and before
+// it publishes a marker. Only a published marker makes a replay copy necessary.
+func recordDuringRequestFold(t *testing.T, s *Session, entered <-chan struct{}, proceed chan<- struct{}, text string) {
 	t.Helper()
-	s.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) { return "", nil }
-	seedNumberedSessionHistory(t, s, 12) // > PreserveRecentTurns(6): forces an actual fold
-	s.contextMgr.CheckpointThreshold = 2.0
-	s.contextMgr.SummarizeThreshold = summarizeThreshold
-	forcePressureAbove(t, s, pressureAt)
-	s.contextMgr.PreserveRecentTurns = 0
+	roundErr := make(chan error, 1)
+	go func() {
+		var rt events.RoundTimings
+		_, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
+		roundErr <- err
+	}()
+	<-entered
+	turn := schema.NewTurn(schema.TurnUserInput, llm.User(text))
+	s.recordTurn(turn, turn)
+	close(proceed)
+	if err := <-roundErr; err != nil {
+		t.Fatalf("prepareModelRequestWithError (fold round): %v", err)
+	}
 }
 
 // TestCompactionReplay_RealRoundWritesReplayTailAndResumes drives the fold
@@ -86,26 +72,8 @@ func TestCompactionReplay_RealRoundWritesReplayTailAndResumes(t *testing.T) {
 		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nsummary\n[END SUMMARY]")}
 	}, withConfig(SessionConfig{MaxSubagentDepth: 1, StateDir: t.TempDir()}))
 	forceRealRoundSummaryFold(t, s, 0.5, 0.85)
-
-	roundErr := make(chan error, 1)
-	go func() {
-		var rt events.RoundTimings
-		_, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
-		roundErr <- err
-	}()
-	<-entered // the fold is mid-flight; nothing is locked
-
-	// A real turn recorded through the production pair path while the fold
-	// runs: its entry lands before the compaction marker, so the replay copy
-	// the publication writes after the marker is what a restart resumes.
 	const duringFold = "recorded while the real round's fold was in flight"
-	turn := schema.NewTurn(schema.TurnUserInput, llm.User(duringFold))
-	s.recordTurn(turn, turn)
-
-	close(proceed)
-	if err := <-roundErr; err != nil {
-		t.Fatalf("prepareModelRequestWithError (fold round): %v", err)
-	}
+	recordDuringRequestFold(t, s, entered, proceed, duringFold)
 
 	// The next request continues from the folded history; nothing here should
 	// fold again, so the transcript run the first round wrote is what it is.
@@ -209,23 +177,8 @@ func TestCompactionReplay_RealRoundMarkerLessFoldWritesNoReplayTail(t *testing.T
 		withConfig(SessionConfig{MaxSubagentDepth: 1, StateDir: stateDir}),
 	)
 	forceRealRoundSummaryFold(t, s, 0.25, 0.3)
-
-	roundErr := make(chan error, 1)
-	go func() {
-		var rt events.RoundTimings
-		_, err := s.prepareModelRequestWithError(context.Background(), 1, &rt)
-		roundErr <- err
-	}()
-	<-entered // the fold is mid-flight; nothing is locked
-
 	const duringFold = "recorded while the real round's marker-less fold was in flight"
-	turn := schema.NewTurn(schema.TurnUserInput, llm.User(duringFold))
-	s.recordTurn(turn, turn)
-
-	close(proceed)
-	if err := <-roundErr; err != nil {
-		t.Fatalf("prepareModelRequestWithError: %v", err)
-	}
+	recordDuringRequestFold(t, s, entered, proceed, duringFold)
 
 	data, err := transcriptview.ReadTranscriptFull(context.Background(), transcriptPath(s.stateDir, s.id), "")
 	if err != nil {
@@ -250,5 +203,35 @@ func TestCompactionReplay_RealRoundMarkerLessFoldWritesNoReplayTail(t *testing.T
 	}
 	if copies != 0 {
 		t.Fatalf("a marker-less real-round fold wrote %d replay copies; nothing discards the originals, so each is a duplicate", copies)
+	}
+}
+
+func TestVoicePendingAsk_ReplayTailUsesOriginalRecords(t *testing.T) {
+	t.Parallel()
+	ordinal := uint64(1)
+	entries := []transcript.Entry{
+		{Turn: schema.Turn{Kind: schema.TurnAssistant, TurnID: "older"}},
+		{Turn: schema.Turn{Kind: schema.TurnAssistant, TurnID: "pending-a"}},
+		{Turn: schema.Turn{Kind: schema.TurnToolResults, TurnID: "pending-a"}},
+		{Turn: schema.Turn{Kind: schema.TurnSummary}},
+		{Turn: schema.Turn{Kind: schema.TurnAssistant, TurnID: "pending-a", OriginalOrdinal: &ordinal}},
+		{Turn: schema.Turn{Kind: schema.TurnAssistant, TurnID: "pending-b"}},
+	}
+	tail, err := pendingAskReplayTail(entries, []string{"pending-b", "pending-a", "pending-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []uint64
+	for _, turn := range tail {
+		if turn.OriginalOrdinal == nil {
+			t.Fatal("copy has no original identity")
+		}
+		got = append(got, *turn.OriginalOrdinal)
+	}
+	if !slices.Equal(got, []uint64{1, 2, 5}) {
+		t.Fatalf("replayed duplicate, marker or wrong tail: %v", got)
+	}
+	if tail, err := pendingAskReplayTail(entries, []string{"missing"}); !errors.Is(err, errPendingAskSourceMissing) || tail != nil {
+		t.Fatalf("missing source fabricated tail: %+v err=%v", tail, err)
 	}
 }

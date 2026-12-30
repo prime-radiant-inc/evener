@@ -159,14 +159,20 @@ func TestSkillReloadElicitation_Blocks(t *testing.T) {
 	}
 }
 
+func newReloadSelectionSession(t *testing.T) *Session {
+	t.Helper()
+	s := newTestSession(t)
+	s.skillLifecycle.Inventory["scope:probe"] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{Description: "opaque-probe"}}
+	return s
+}
+
 // TestSkillReloadSelection_CompactToolStoresValidSelection drives the real
 // compact_context handler: a schema-valid call with a selection pins the note,
 // schedules the compaction, and records the parsed (ordered, deduplicated)
 // selection as pending operation metadata.
 func TestSkillReloadSelection_CompactToolStoresValidSelection(t *testing.T) {
 	t.Parallel()
-	s := newTestSession(t)
-	s.skillLifecycle.Inventory["scope:probe"] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{Description: "opaque-probe"}}
+	s := newReloadSelectionSession(t)
 	rt := s.reg.Get("compact_context")
 	if rt == nil {
 		t.Fatal("compact tool not registered")
@@ -256,8 +262,7 @@ func TestSkillReloadSelection_CompactToolSelectionOnlyRequestsCompaction(t *test
 // second pending request overwrites neither the first note nor its selection.
 func TestSkillReloadSelection_CompactToolDoubleCallKeepsFirstSelection(t *testing.T) {
 	t.Parallel()
-	s := newTestSession(t)
-	s.skillLifecycle.Inventory["scope:probe"] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{Description: "opaque-probe"}}
+	s := newReloadSelectionSession(t)
 	rt := s.reg.Get("compact_context")
 	if _, err := rt.Exec(context.Background(), nil, map[string]any{
 		"note_to_self":  "first",
@@ -333,18 +338,22 @@ func TestSkillReloadSelection_CompactToolSchemaInvalidSchedulesNothing(t *testin
 	}
 }
 
+func seedSkillElicitationPressure(t *testing.T, s *Session) {
+	t.Helper()
+	seedSessionHistory(t, s, 10)
+	forcePressureAbove(t, s, s.contextMgr.CheckpointThreshold)
+}
+
 // TestSkillReloadElicitation_SessionParsesBlockAndStoresSelection runs the real
 // maybeElicitNoteBeforeCompaction path: the elicited free-text note is pinned
 // without the valid selection block, and the parsed selection is recorded.
 func TestSkillReloadElicitation_SessionParsesBlockAndStoresSelection(t *testing.T) {
 	t.Parallel()
-	s := newTestSession(t)
-	s.skillLifecycle.Inventory["scope:probe"] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{Description: "opaque-probe"}}
+	s := newReloadSelectionSession(t)
 	s.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) {
 		return "keep the token OPAQUE-77\n<skill-reload-selection>{\"reload_skills\":[\"scope:probe\"]}</skill-reload-selection>", nil
 	}
-	seedSessionHistory(t, s, 10)
-	forcePressureAbove(t, s, s.contextMgr.CheckpointThreshold)
+	seedSkillElicitationPressure(t, s)
 
 	s.maybeElicitNoteBeforeCompaction(context.Background(), currentHistory(t, s), 0)
 	if got := s.pinnedNote(); got != "keep the token OPAQUE-77" {
@@ -360,12 +369,10 @@ func TestSkillReloadElicitation_SessionParsesBlockAndStoresSelection(t *testing.
 // and records the invalid selection — it never authorizes a body load.
 func TestSkillReloadElicitation_SessionInvalidSelectionPreservesNote(t *testing.T) {
 	t.Parallel()
-	s := newTestSession(t)
-	s.skillLifecycle.Inventory["scope:probe"] = schema.SkillInventoryEntry{Ordinary: &schema.OrdinarySkillActivation{Description: "opaque-probe"}}
+	s := newReloadSelectionSession(t)
 	const raw = "keep the token OPAQUE-77\n<skill-reload-selection>{\"reload_skills\":[\"scope:missing\"]}</skill-reload-selection>"
 	s.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) { return raw, nil }
-	seedSessionHistory(t, s, 10)
-	forcePressureAbove(t, s, s.contextMgr.CheckpointThreshold)
+	seedSkillElicitationPressure(t, s)
 
 	s.maybeElicitNoteBeforeCompaction(context.Background(), currentHistory(t, s), 0)
 	if got := s.pinnedNote(); got != raw {
@@ -373,6 +380,81 @@ func TestSkillReloadElicitation_SessionInvalidSelectionPreservesNote(t *testing.
 	}
 	if sel := cycleSkillReloadSelection(s); sel.State != "invalid" || sel.ErrorCode != "unknown_skill" {
 		t.Fatalf("pending selection = %+v, want invalid/unknown_skill", sel)
+	}
+}
+
+// TestSkillCompaction_LatchNonemptyNoteSkipsElicitation pins the nonempty-note
+// latch: high pressure must not re-elicit over an already-pinned note.
+func TestSkillCompaction_LatchNonemptyNoteSkipsElicitation(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	called := false
+	s.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) {
+		called = true
+		return "ELICITED — MUST NOT REPLACE", nil
+	}
+	s.setPinnedNote("AGENT'S OWN NOTE")
+	seedSkillElicitationPressure(t, s)
+
+	s.maybeElicitNoteBeforeCompaction(context.Background(), currentHistory(t, s), 0)
+	if called {
+		t.Fatal("elicitor must not be called when a note is already set")
+	}
+	if got := s.pinnedNote(); got != "AGENT'S OWN NOTE" {
+		t.Fatalf("agent note must be preserved, got %q", got)
+	}
+}
+
+// TestSkillCompaction_LatchPendingOperationSkipsElicitation pins the
+// pending-operation latch: with an empty note but a pending compaction
+// operation, high pressure must not fire the elicitor at all.
+func TestSkillCompaction_LatchPendingOperationSkipsElicitation(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	called := false
+	s.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) {
+		called = true
+		return "ELICITED — MUST NOT FIRE", nil
+	}
+	if _, err := s.requestSkillCompaction(context.Background(), "", "",
+		schema.SkillReloadSelection{State: "valid", Names: []string{}}); err != nil {
+		t.Fatal(err)
+	}
+	seedSkillElicitationPressure(t, s)
+
+	s.maybeElicitNoteBeforeCompaction(context.Background(), currentHistory(t, s), 0)
+	if called {
+		t.Fatal("a pending compaction operation must latch elicitation")
+	}
+	if got := s.pinnedNote(); got != "" {
+		t.Fatalf("empty note must stay empty, got %q", got)
+	}
+}
+
+// A selection-only first elicitation leaves no pinned note. The pending
+// operation must prevent a later invalid selection from replacing it.
+func TestSkillCompaction_LatchFirstSelectionWins(t *testing.T) {
+	t.Parallel()
+	s := newReloadSelectionSession(t)
+	calls := 0
+	s.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) {
+		calls++
+		if calls == 1 {
+			return `<skill-reload-selection>{"reload_skills":["scope:probe"]}</skill-reload-selection>`, nil
+		}
+		return "later note\n<skill-reload-selection>{\"reload_skills\":[\"scope:missing\"]}</skill-reload-selection>", nil
+	}
+	seedSkillElicitationPressure(t, s)
+
+	s.maybeElicitNoteBeforeCompaction(context.Background(), currentHistory(t, s), 0)
+	s.maybeElicitNoteBeforeCompaction(context.Background(), currentHistory(t, s), 0)
+
+	if calls != 1 {
+		t.Fatalf("second elicitation in the same cycle must be latched, elicitor called %d times", calls)
+	}
+	sel := cycleSkillReloadSelection(s)
+	if sel.State != "valid" || !reflect.DeepEqual(sel.Names, []string{"scope:probe"}) {
+		t.Fatalf("pending selection = %+v, want the first valid selection preserved", sel)
 	}
 }
 
