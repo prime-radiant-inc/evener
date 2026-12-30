@@ -130,11 +130,15 @@ describe("hide / show", () => {
 
     const show = screen.getByRole("button", { name: /show sidebar/i });
     const chipBar = show.closest("[data-rail-chip]");
-    expect(chipBar).toBe(show.parentElement);
+    expect(chipBar?.contains(show)).toBe(true);
     expect(chipBar?.querySelectorAll("button")).toHaveLength(1);
-    expect(screen.queryByTestId("collapsed-rail-mark")).toBeNull();
+    expect(chipBar?.contains(screen.getByTestId("collapsed-rail-mark"))).toBe(true);
+    expect(show.getAttribute("aria-pressed")).toBe("false");
 
     await user.click(show);
+    expect(screen.queryByTestId("collapsed-rail-mark")).toBeNull();
+    expect(show.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByRole("button", { name: "Hide sidebar" })).toBe(show);
     expect(prefsStore.getState().sidebarHidden).toBe(false);
     expect(screen.getByTestId("rail-search")).toBeTruthy();
   });
@@ -452,9 +456,9 @@ describe("transient dual-sidebar yield for Overview", () => {
 
       // Opening Overview while focus sits inside the yielding rail (e.g. row actions menu)
       // hands focus to the selected Overview tab instead of leaving it inside the inert rail.
-      const hideSidebarBtn = screen.getByRole("button", { name: "Hide sidebar" });
-      hideSidebarBtn.focus();
-      expect(document.activeElement).toBe(hideSidebarBtn);
+      const railFilter = screen.getByTestId("rail-filter");
+      railFilter.focus();
+      expect(document.activeElement).toBe(railFilter);
       act(() => activitySidebarStore.getState().openWith("about"));
       const overview = await screen.findByTestId("activity-sidebar");
       expect(chromeStore.getState().railYieldedForOverview).toBe(true);

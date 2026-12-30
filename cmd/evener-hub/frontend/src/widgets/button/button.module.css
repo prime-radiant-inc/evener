@@ -135,7 +135,7 @@
 }
 
 .quiet[aria-current="page"],
-.quiet[data-overview-toggle][aria-pressed="true"] {
+.quiet:is([data-overview-toggle], [data-rail-toggle])[aria-pressed="true"] {
   background: var(--accent-bg);
   color: var(--accent-ink);
 }

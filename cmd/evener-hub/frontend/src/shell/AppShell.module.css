@@ -53,6 +53,10 @@
   --collapsed-rail-inset: var(--collapsed-chip-inset);
 }
 
+.content:has(> [data-rail-chip][data-collapsed]) {
+  --collapsed-rail-inset: calc(var(--collapsed-chip-inset) + var(--speaker-avatar-size) + var(--space-2));
+}
+
 .content:has(> [data-overview-chip]) {
   --collapsed-overview-inset: var(--collapsed-chip-inset);
 }

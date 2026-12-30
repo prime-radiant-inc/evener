@@ -95,7 +95,7 @@ Use the values in `src/styles/tokens.css` for both CSS and JavaScript. CSS recip
 - Preserve the current session when opening Overview, a file or a child agent. Keep the parent out of the child stack. Name a file once. Keep Copy, Reload and Download together.
 - Keep decisions inline. Hide Next waiting during a current decision. A down arrow only scrolls. With one destination, omit the picker. With several, hold the intended target through pointer, touch and keyboard interaction. Move focus to a valid choice if its row expires.
 - Respect reduced motion. Use shared motion tokens for hover and panel transitions. Opening a sidebar must preserve the reading position.
-- The Sessions logo moves with the sidebar. When closed, show only the sidebar icon. Keep the waiting count in the accessible name and inside the list.
+- Keep the Sessions and Overview toggles in the workspace header and highlight open panels in blue. The Sessions logo moves with the sidebar. Show a separate logo beside the closed toggle. Keep the waiting count in the accessible name and inside the list.
 
 ## Review before shipping
 

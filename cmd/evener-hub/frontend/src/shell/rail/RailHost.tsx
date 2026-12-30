@@ -20,6 +20,7 @@ import { requireClass } from "../../widgets/internal/requireClass";
 import { activitySidebarStore } from "../activitybar/activitySidebarStore";
 import { chromeStore, useChromeStore } from "../chromeStore";
 import { useDesktopEdges } from "../desktopEdges";
+import { EvenerMark } from "../EvenerMark";
 import { installKeybindings } from "../installKeybindings";
 import { NavigationChromeProvider, useDismissNavigationChrome } from "../navigationChrome";
 import { PaneVisibilityContext } from "../paneVisibility";
@@ -59,7 +60,7 @@ function DesktopRailFrame({
   const frame = offscreen ? `${CLASS.railFrame} ${CLASS.railFrameExiting}` : CLASS.railFrame;
   const rail = (
     <Rail
-      onHide={drawer?.close ?? (() => prefsStore.getState().setSidebarHidden(true))}
+      {...(drawer ? { onHide: drawer.close } : {})}
       width={sidebarWidth}
       {...(drawer ? {} : { onWidthChange: (width: number) => prefsStore.getState().setSidebarWidth(width) })}
       revealTarget={revealTarget}
@@ -142,9 +143,9 @@ function showDesktopSidebar(): void {
       const active = document.activeElement;
       if (active && active !== document.body && active.closest("[inert]") === null) return;
       const target = focusWasOnShowSidebar
-        ? document.querySelector<HTMLElement>('[data-sidebar-rail] [aria-label="Hide sidebar"]')
+        ? document.querySelector<HTMLElement>('[data-rail-toggle][aria-label="Hide sidebar"]')
         : (document.querySelector<HTMLElement>("[data-overview-toggle]") ??
-          document.querySelector<HTMLElement>('[data-sidebar-rail] [aria-label="Hide sidebar"]'));
+          document.querySelector<HTMLElement>('[data-rail-toggle][aria-label="Hide sidebar"]'));
       target?.focus({ preventScroll: true });
     });
   }
@@ -259,21 +260,23 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
           />
         )}
       </ReducedMotionPresence>
-      {effectiveHidden && (
-        <div className={CLASS.chipBar} data-rail-chip="">
-          {!(overlay && drawerOpen) && (
+      <div className={styles.toggleAnchor} data-rail-chip="" data-collapsed={effectiveHidden || undefined}>
+        {!(overlay && drawerOpen) && (
+          <div className={CLASS.chipBar}>
+            {effectiveHidden && <EvenerMark testId="collapsed-rail-mark" />}
             <IconButton
               data-rail-toggle=""
-              label={label}
+              label={effectiveHidden ? label : "Hide sidebar"}
               icon={<SidebarIcon />}
               variant="quiet"
               size="md"
-              onClick={show}
+              onClick={effectiveHidden ? show : () => prefsStore.getState().setSidebarHidden(true)}
+              aria-pressed={overlay ? undefined : !effectiveHidden}
               aria-expanded={overlay ? drawerOpen : undefined}
             />
-          )}
-        </div>
-      )}
+          </div>
+        )}
+      </div>
     </>
   );
 }
