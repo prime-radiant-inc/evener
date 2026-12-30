@@ -1,10 +1,9 @@
 # font-size-presets-visible: the S/M/L/XL font-size presets visibly change text size across the app
 
-**What this covers**: the font-size preset system —
-`body[data-font-size="s|m|l|xl"]` selecting a `--font-scale` multiplier for
-the `--font-size-*` ramp, set via Settings → Theme and persisted to
-`localStorage` key `evener.prefs.fontSize` (documented in
-`docs/web-ui/parity/parity-m7-settings.md` "3. Theme").
+In **Settings → Appearance → Font size**, each choice sets
+`body[data-font-size]` and the `--font-scale` multiplier for the
+`--font-size-*` variables. The browser saves the choice in
+`evener.prefs.fontSize`. See [Harbor’s type scale](../../docs/web-ui/design-system.md#reading-size-and-theme).
 
 ## Pre-state
 
@@ -34,7 +33,7 @@ the `--font-size-*` ramp, set via Settings → Theme and persisted to
    force: the designated serialized verifier slot, or the exact PID and data
    directory for a distinct run-owned browser process. In every browser eval,
    assert that the page's `location.port` equals this run's kernel-assigned
-   `$PORT`. Open Settings → Theme and record the currently indicated preset.
+   `$PORT`. Open Settings → Appearance and record the current Font size.
 2. Cycle through S, M, L, XL. After each selection, read
    `document.body.dataset.fontSize`,
    `getComputedStyle(document.body).getPropertyValue('--font-scale')`, and,
@@ -80,18 +79,7 @@ the `--font-size-*` ramp, set via Settings → Theme and persisted to
   MCP server process and does not create per-agent isolation. The measured
   authority and current coordination rule are in
   `docs/developing-evener/conventions/agent-fleets.md` under “Chrome is one shared instance.”
-- **This run's actual coverage**: the `claude-in-chrome` browser tool was not
-  connected in this session, so the visual/screenshot verification in step 3
-  was **not driven live**. Backing evidence used instead:
-  - `cmd/evener-hub/frontend/src/styles/display-gates.test.ts` checks the
-    four shipped `--font-scale` multipliers and verifies every
-    `--font-size-*` ramp member routes through it. This verifies the CSS
-    artifact that drives the visual change directly (not simulated), just
-    not through an actual browser paint.
-  - `cmd/evener-hub/frontend/src/panes/settings/sections/theme.test.tsx`
-    exercises the Font size control: choosing XL updates both the preference
-    and `document.body.dataset.fontSize`.
-  - If re-running with a working browser: first establish the run-owned hub,
-    home, results directory, and one of the two browser-ownership modes above;
-    then perform steps 1-3, retain all four captures below `$RESULTS`, and
-    replace this note with the observed visual evidence.
+- The [settings tests](../../cmd/evener-hub/frontend/src/panes/settings/sections/theme.test.tsx)
+  check the preference and the body attribute. Use the browser captures
+  to verify the rendered sizes. Editable phone controls retain a 16 px
+  minimum even at S.

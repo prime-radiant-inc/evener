@@ -159,7 +159,7 @@ beforeAll(async () => {
   // warmRoute above. Awaiting real completion, in a hook whose ceiling is a
   // tripwire, rather than spending it inside a test's assertion window.
   await warmRoute("/", (wait) => findShellLandmark("welcome", wait));
-  await warmRoute("/dev/widgets", (wait) => screen.findByText(/widget gallery/i, undefined, wait));
+  await warmRoute("/dev/widgets", (wait) => screen.findByTestId("disclosure-gallery", undefined, wait));
   await warmRoute("/dev/harness", (wait) => screen.findByText(/connection:/i, undefined, wait));
   await warmRoute("/dev/composer-responsive", (wait) => screen.findByText("Responsive composer", undefined, wait));
 });
@@ -315,12 +315,15 @@ test("does not escape a navigation request before the test fake is installed", (
   expect(escapedFetches).toHaveLength(0);
 });
 
-test("renders the dev widget gallery at /dev/widgets", async () => {
+test("renders widget examples in both themes at /dev/widgets", async () => {
   window.history.pushState({}, "", "/dev/widgets");
   render(<App />);
   // Route warmed in beforeAll, so this waits only on this render's own
   // work — no module transform, no Suspense reveal throttle.
-  expect(await screen.findByText(/widget gallery/i)).toBeTruthy();
+  const section = await screen.findByTestId("disclosure-gallery");
+  for (const theme of ["light", "dark"]) {
+    expect(section.querySelector(`[data-theme="${theme}"] details > summary`)).not.toBeNull();
+  }
 });
 
 test("switches every responsive composer frame between empty and drafted states", async () => {

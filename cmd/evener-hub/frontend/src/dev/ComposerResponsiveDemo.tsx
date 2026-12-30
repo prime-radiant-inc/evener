@@ -63,8 +63,8 @@ function ComparisonPage() {
       <header className={styles.intro}>
         <h1>Responsive composer</h1>
         <p>
-          Focus leaves an empty composer folded. Typing brings back the full writing surface. Each preview is the real
-          transcript and composer in its own viewport.
+          Focus the empty editor in each preview. The compact phone layout expands to show Model and Effort. Wider
+          layouts stay on one line until you start a draft.
         </p>
         <SegmentedControl<DraftMode>
           label="Composer content"

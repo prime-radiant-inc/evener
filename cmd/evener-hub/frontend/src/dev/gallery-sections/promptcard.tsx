@@ -25,13 +25,15 @@ function LiveCard({
     <div className={styles.case}>
       <p className={styles.caseLabel}>{label}</p>
       <PromptCard
+        folded={!ready}
         field={
           <Textarea
             value={value}
             onChange={(e) => setValue(e.target.value)}
             autoGrow
+            minLines={1}
             seamless
-            placeholder="Message the agent…"
+            placeholder="Message…"
             aria-label={`Message (${label})`}
           />
         }
