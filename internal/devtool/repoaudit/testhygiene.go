@@ -516,7 +516,7 @@ var fuzzHomeRatchet = testHygieneRule{
 // testing.md, "Copy Is Not a Test Oracle"; #6550).
 var errorTextRatchet = testHygieneRule{
 	what:   "hardcoded-string matches over error text or captured output in tests",
-	pinned: 951,
+	pinned: 946,
 	advice: "Assert a structured identity instead: errors.Is or errors.As against the sentinel or typed error, or the status code or field the message carries.",
 	count:  func(c testHygieneCounts) int { return c.errorText },
 }

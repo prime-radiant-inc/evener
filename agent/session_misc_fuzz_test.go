@@ -122,20 +122,30 @@ func FuzzSessionGoalCompactState(f *testing.F) {
 		if got := turn.NewRounds(kind.isContinuation(), configured, 0).Finish(false).Limit; got != configured {
 			t.Fatalf("reported limit=%d, want the configured %d", got, configured)
 		}
-		if wantCap >= 0 {
-			if turn.NewRounds(kind.isContinuation(), configured, wantCap).More() {
-				t.Fatalf("rounds continued at cap=%d for configured=%d", wantCap, configured)
+		checkRounds := func(spent, wantCalls int) {
+			t.Helper()
+			rounds := turn.NewRounds(kind.isContinuation(), configured, spent)
+			calls := 0
+			_, atLimit, err := rounds.Run(func() turn.RoundResult {
+				calls++
+				if calls > wantCalls {
+					t.Fatalf("extra round with cap=%d spent=%d", wantCap, spent)
+				}
+				if wantCap < 0 && calls == wantCalls {
+					return turn.End("", nil)
+				}
+				return turn.NextRound()
+			})
+			if calls != wantCalls || atLimit != (wantCap >= 0) || err != nil {
+				t.Fatalf("cap=%d spent=%d: calls=%d want=%d atLimit=%t err=%v", wantCap, spent, calls, wantCalls, atLimit, err)
 			}
-			if wantCap > 0 && !turn.NewRounds(kind.isContinuation(), configured, wantCap-1).More() {
-				t.Fatalf("no round directly below cap=%d for configured=%d", wantCap, configured)
-			}
+		}
+		if wantCap < 0 {
+			checkRounds(0, 4)
 		} else {
-			rounds := turn.NewRounds(kind.isContinuation(), configured, 0)
-			for range 3 {
-				rounds.Advance()
-			}
-			if !rounds.More() {
-				t.Fatalf("unbounded cap=%d for configured=%d ended", wantCap, configured)
+			checkRounds(wantCap, 0)
+			if wantCap > 0 {
+				checkRounds(wantCap-1, 1)
 			}
 		}
 

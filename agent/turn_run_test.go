@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/provider"
@@ -136,15 +137,25 @@ func TestTurnRunRoundTimings(t *testing.T) {
 	t.Parallel()
 	run := newTurnRun("hello", nil, EntryUserInput, nil)
 	run.rounds = turn.NewRounds(false, 3, 0)
-	run.rounds.Advance()
-	run.rounds.Advance()
-	run.startRound(time.Unix(0, 0), 0)
-	run.timings.LLMCall = 3 * time.Millisecond
-	run.timings.ToolExec = 2 * time.Millisecond
-	run.timings.Persistence = 1 * time.Millisecond
-	run.timings.AfterAction = 4 * time.Millisecond
-	run.timings.SystemPrompt = 1 * time.Millisecond
-	got := run.finishRoundTimings(20*time.Millisecond, true)
+	var got events.RoundTimings
+	calls := 0
+	_, atLimit, err := run.rounds.Run(func() turn.RoundResult {
+		run.startRound(time.Unix(0, 0), 0)
+		if calls >= 3 || run.timings.Round != calls {
+			t.Fatalf("round %d on call %d", run.timings.Round, calls)
+		}
+		calls++
+		run.timings.LLMCall = 3 * time.Millisecond
+		run.timings.ToolExec = 2 * time.Millisecond
+		run.timings.Persistence = 1 * time.Millisecond
+		run.timings.AfterAction = 4 * time.Millisecond
+		run.timings.SystemPrompt = 1 * time.Millisecond
+		got = run.finishRoundTimings(20*time.Millisecond, true)
+		return turn.NextRound()
+	})
+	if !atLimit || err != nil {
+		t.Fatalf("atLimit=%t, err=%v", atLimit, err)
+	}
 	if got.Round != 2 || got.TotalRound != 20*time.Millisecond || got.LoopOverhead != 9*time.Millisecond {
 		t.Fatalf("round timings = %+v, want round 2 with 20ms total and 9ms overhead", got)
 	}

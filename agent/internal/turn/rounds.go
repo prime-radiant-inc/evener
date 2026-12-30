@@ -100,13 +100,13 @@ func RetrySameRound() RoundResult { return RoundResult{action: retrySameRound} }
 // Run invokes one live round at a time. Only a budget cut needs the caller
 // to sample the live goal and finalize the input through Finish.
 func (r *Rounds) Run(one func() RoundResult) (text string, atLimit bool, err error) {
-	for r.More() {
+	for r.roundCap < 0 || r.round < r.roundCap {
 		result := one()
 		switch result.action {
 		case endTurn:
 			return result.text, false, result.err
 		case nextRound:
-			r.Advance()
+			r.round++
 		case retrySameRound:
 			continue
 		}
@@ -114,20 +114,9 @@ func (r *Rounds) Run(one func() RoundResult) (text string, atLimit bool, err err
 	return "", true, nil
 }
 
-// More reports whether the turn runs another round.
-func (r Rounds) More() bool {
-	return r.roundCap < 0 || r.round < r.roundCap
-}
-
 // Index is the number of the round in progress, counting from zero.
 func (r *Rounds) Index() int {
 	return r.round
-}
-
-// Advance moves to the next round. A provider-attempt retry and a completed
-// round both advance; a same-round response retry leaves the index.
-func (r *Rounds) Advance() {
-	r.round++
 }
 
 // Outcome is how a turn ends once its rounds run out. Limit is the configured

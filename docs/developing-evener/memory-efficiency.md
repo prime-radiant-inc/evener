@@ -93,7 +93,7 @@ Do not read a file or journal to answer a small question:
   step wrote instead of reading the transcript again.
 - Checkpoint a fold whose answer is a small part of a large file. A resume reads
   every delegate transcript for the attention it owes, and
-  [agent/attention_checkpoint.go](../../agent/attention_checkpoint.go) keeps the
+  the [attention checkpoint](../../agent/internal/attentionfold/checkpoint.go) keeps the
   few lines that decide it beside the transcript. A checkpoint is derived data:
   verify that it still describes its source, and read the source when in doubt.
 

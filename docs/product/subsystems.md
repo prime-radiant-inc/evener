@@ -591,6 +591,8 @@ counts it as delivered when that request goes to the provider. A turn that ends
 before dispatch leaves it owed to one more wake without writing it twice.
 Watch frames settle when written, before the call. [Delegate attention](../../agent/internal/delivery/attention.go)
 requires a successful round and credits only the messages its successful request carried.
+On restore, the [attention fold](../../agent/internal/attentionfold) reconstructs
+what the delegate still owes from its saved transcript.
 A completion that arrives while a question is open waits for the reply's turn to
 end. If that turn fails or a hook stops it, the session wakes once for it; if the
 turn that wake starts fails too, nothing wakes the session again for it. A turn
@@ -614,10 +616,12 @@ checks that an execution is still current before accepting its results.
 After each turn, S11 [chooses the next action](../../agent/internal/admission/drain.go).
 Claimed input takes priority over notifications and goal continuations.
 The loop owns queue claims and evaluates the goal when admission allows it.
-One [native run](../../agent/turn_run.go) coordinates [rounds](../../agent/turn_round.go)
-and [tool progress](../../agent/turn_tools.go) for one input. Its
-[round budget](../../agent/internal/turn/rounds.go) counts tool rounds, server
-continuations and empty or bare-text retries separately. A
+One [native run](../../agent/turn_run.go) lasts for one input. Its
+[round driver](../../agent/internal/turn/rounds.go) decides when to repeat,
+advance or end a round. The [session](../../agent/session_lifecycle.go) makes
+the model call, handles the [response](../../agent/turn_round.go) and tracks
+[tool progress](../../agent/turn_tools.go). The driver counts tool rounds,
+server continuations and empty or bare-text retries separately. A
 [provider attempt](../../agent/turn_attempt.go) uses the model selected for
 that attempt, so a quota retry can switch models within the same turn.
 The [prepared call](../../agent/prepared_model_call.go) carries that attempt's

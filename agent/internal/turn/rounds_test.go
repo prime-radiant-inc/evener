@@ -157,22 +157,19 @@ func TestRoundCapSelection(t *testing.T) {
 				checkUnboundedRounds(t, rounds)
 				return
 			}
-			if NewRounds(tc.continuation, tc.cfg, tc.wantCap).More() {
-				t.Fatalf("configured %d ran a round after %d rounds, want the cap there", tc.cfg, tc.wantCap)
-			}
-			if tc.wantCap == 0 {
-				return
-			}
-			below := NewRounds(tc.continuation, tc.cfg, tc.wantCap-1)
-			if !below.More() {
-				t.Fatalf("configured %d ended one round below its %d cap", tc.cfg, tc.wantCap)
-			}
-			below.Advance()
-			if below.More() {
-				t.Fatalf("configured %d ran past its %d cap", tc.cfg, tc.wantCap)
-			}
-			if tc.wantCap > 1 && !NewRounds(tc.continuation, tc.cfg, tc.wantCap-2).More() {
-				t.Fatalf("configured %d ended two rounds below its %d cap", tc.cfg, tc.wantCap)
+			for left := 0; left <= min(2, tc.wantCap); left++ {
+				rounds := NewRounds(tc.continuation, tc.cfg, tc.wantCap-left)
+				calls := 0
+				_, atLimit, err := rounds.Run(func() RoundResult {
+					calls++
+					if calls > left {
+						t.Fatalf("ran past the %d remaining rounds", left)
+					}
+					return NextRound()
+				})
+				if calls != left || !atLimit || err != nil {
+					t.Fatalf("%d rounds left: calls=%d atLimit=%t err=%v", left, calls, atLimit, err)
+				}
 			}
 		})
 	}
