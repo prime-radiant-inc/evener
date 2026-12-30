@@ -153,6 +153,19 @@ func TestForceStopConfirmedStoppedRechecksIdentityBeforeCancelingResume(t *testi
 	})
 }
 
+func deletedLocalSessionStore(t *testing.T, id string) *hubcore.DeletionStore {
+	t.Helper()
+	store, err := hubcore.NewDeletionStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projectID := filepath.Base(hubtest.ProjectDir(t, t.TempDir(), "deleted"))
+	if _, err := store.Begin(projectID, []hubcore.DeletionTarget{{Ref: "local:" + id, ThreadID: id}}); err != nil {
+		t.Fatal(err)
+	}
+	return store
+}
+
 // TestForceStopConfirmedStoppedValidatesDeletionBeforeCancelingResume pins the
 // same rule through the caller's deletion fence: a force stop naming a
 // deleted target must be refused before the confirmed-stopped shortcut's
@@ -160,13 +173,7 @@ func TestForceStopConfirmedStoppedRechecksIdentityBeforeCancelingResume(t *testi
 func TestForceStopConfirmedStoppedValidatesDeletionBeforeCancelingResume(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		locks, sessionID, active := confirmedStoppedResumeFixture(t)
-		store, err := hubcore.NewDeletionStore(t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := store.Begin(filepath.Base(hubtest.ProjectDir(t, t.TempDir(), "deleted")), []hubcore.DeletionTarget{{Ref: "local:" + sessionID, ThreadID: sessionID}}); err != nil {
-			t.Fatal(err)
-		}
+		store := deletedLocalSessionStore(t, sessionID)
 		cfg := hubcore.WebConfig{
 			RunDir:        t.TempDir(),
 			ResumeLocks:   locks,
@@ -219,13 +226,7 @@ func TestForceStopConfirmedStoppedValidatesSiblingDeletionBeforeCancelingResume(
 		if err != nil {
 			t.Fatal(err)
 		}
-		store, err := hubcore.NewDeletionStore(t.TempDir())
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := store.Begin(filepath.Base(hubtest.ProjectDir(t, t.TempDir(), "deleted")), []hubcore.DeletionTarget{{Ref: "local:" + current, ThreadID: current}}); err != nil {
-			t.Fatal(err)
-		}
+		store := deletedLocalSessionStore(t, current)
 		cfg := hubcore.WebConfig{
 			RunDir:        t.TempDir(),
 			ResumeLocks:   locks,
@@ -496,4 +497,130 @@ func TestConfirmedStoppedHandoffRefusedAfterUncanceledDrainRollsBackFence(t *tes
 	if slices.Contains(events, "kill") {
 		t.Fatalf("a refused force stop reached process control: %v", events)
 	}
+}
+
+// TestConfirmedStoppedShortcutChecksEveryAliasDeletionFence is the Medium
+// regression: the confirmed-stopped shortcut must recheck the deletion fence
+// for every resolved alias of the ownership group, not only for the session id
+// the request named. A deletion record for another alias in the same group was
+// bypassed and the request reported success.
+func TestConfirmedStoppedShortcutChecksEveryAliasDeletionFence(t *testing.T) {
+	stable, current := hubtest.SessionID(t), hubtest.SessionID(t)
+	store := deletedLocalSessionStore(t, current)
+	locks := hubcore.NewResumeLocks()
+	finish := beginForceStopRecoveryForTest(t, locks, []string{stable, current}, current)
+	if err := locks.ConfirmForceStop(current); err != nil {
+		t.Fatal(err)
+	}
+	finish.Finish(true)
+	cfg := hubcore.WebConfig{
+		RunDir:        t.TempDir(),
+		ResumeLocks:   locks,
+		DeletionStore: store,
+		DaemonProcesses: forceStopControllerFunc(func(daemonprocess.Target) (daemonprocess.Process, error) {
+			t.Error("confirmed-stopped Stop attempted process control")
+			return nil, errors.New("unexpected process control")
+		}),
+	}
+	err := forceStopThread(t.Context(), cfg, appwire.ThreadForceStopParams{Ref: "local:" + stable}, nil)
+	if err == nil {
+		t.Fatal("confirmed-stopped shortcut bypassed the deletion fence of another alias in the group")
+	}
+	if !isTargetDeletedError(err) {
+		t.Fatalf("force stop error = %v, want the target-deleted refusal", err)
+	}
+}
+
+// TestConfirmedStoppedShutdownHoldsReservationsAcrossFinalChecksAndSuccess
+// stages the trace the fresh RoboRev review reported at
+// app_force_stop.go:517: that the confirmed-stopped shutdown path
+// (stopResumes=false) skips the alias reservations and then invalidates
+// admission unsynchronized, so a concurrent Resume could register and launch
+// between the final checks and shutdown success. The no-op is paused inside
+// exactly that window here — blocked at the under-reservation deletion
+// recheck, after acquiring every resolved alias — and the registration must
+// not be able to land in the window: RegisterResume parks on the held
+// reservations and re-admits on the post-decision snapshot the invalidation
+// publishes while they are still held. The window is closed by the
+// !reservationsHeld reacquisition immediately before the final checks, which
+// runs for the shutdown path precisely because the tryLock above it is gated
+// on stopResumes.
+func TestConfirmedStoppedShutdownHoldsReservationsAcrossFinalChecksAndSuccess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		locks := hubcore.NewResumeLocks()
+		sessionID, workspaceID := hubtest.SessionID(t), hubtest.SessionID(t)
+		group := []string{sessionID, workspaceID}
+		slices.Sort(group)
+		finish := beginForceStopRecoveryForTest(t, locks, group, sessionID)
+		if err := locks.ConfirmForceStop(sessionID); err != nil {
+			t.Fatal(err)
+		}
+		finish.Finish(true)
+		store, err := hubcore.NewDeletionStore(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Pause the no-op at the under-reservation deletion recheck — the
+		// first final check after the resolved aliases are reserved — so the
+		// checks-to-success window is observably open while it waits.
+		entered, release := make(chan struct{}), make(chan struct{})
+		blocked := false
+		original := deletionTargetState
+		defer func() { deletionTargetState = original }()
+		deletionTargetState = func(*hubcore.DeletionStore, string, string) (hubcore.DeletionState, bool) {
+			if !blocked {
+				blocked = true
+				close(entered)
+				<-release
+			}
+			return "", false
+		}
+		cfg := hubcore.WebConfig{RunDir: t.TempDir(), ResumeLocks: locks, DeletionStore: store}
+		epochs := make(map[string]uint64, len(group))
+		for _, alias := range group {
+			epochs[alias] = locks.RecoveryState(alias).Epoch
+		}
+		type noopResult struct {
+			stopped bool
+			err     error
+		}
+		noop := make(chan noopResult, 1)
+		go func() {
+			stopped, err := confirmedStoppedWithoutClaim(t.Context(), cfg, sessionID, false, nil)
+			noop <- noopResult{stopped: stopped, err: err}
+		}()
+		<-entered // the no-op holds every resolved alias inside its final-check window
+		registered := make(chan error, 1)
+		go func() {
+			_, err := locks.RegisterResume(t.Context(), sessionID, group, epochs)
+			registered <- err
+		}()
+		synctest.Wait() // the registration is parked on the held reservations
+		close(release)
+		result := <-noop
+		if result.err != nil {
+			t.Fatalf("confirmed-stopped no-op: %v", result.err)
+		}
+		if !result.stopped {
+			t.Fatal("the parked registration leaked into the no-op's final checks; shutdown was not proven stopped")
+		}
+		if err := <-registered; !errors.Is(err, hubcore.ErrResumeInvalidated) {
+			t.Fatalf("registration attempting to land in the checks-to-success window = %v, want ErrResumeInvalidated", err)
+		}
+		// The decision was published under the reservations: a fresh
+		// admission snapshot may register and launch afterwards.
+		fresh := make(map[string]uint64, len(group))
+		for _, alias := range group {
+			fresh[alias] = locks.RecoveryState(alias).Epoch
+		}
+		active, err := locks.RegisterResume(t.Context(), sessionID, group, fresh)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := active.AcquireOwnership(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		active.ReleaseOwnership()
+		active.Complete(nil)
+	})
 }

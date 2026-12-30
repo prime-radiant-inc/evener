@@ -2,6 +2,7 @@ package hub
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -103,6 +104,78 @@ func TestDiscoveredOwnerRefusalIsNotAnsweredFromSavedHistory(t *testing.T) {
 			wire, ok := wireErrorFromError(err)
 			if !ok || !wireErrorInfoIs(wire.Data, test.want) {
 				t.Fatalf("read answered from %q with error %v, want %s", response.ServedFrom, err, test.want)
+			}
+		})
+	}
+}
+
+func TestOutlineUnsupportedIsNotAnsweredFromSavedHistory(t *testing.T) {
+	cfg, entry, _ := seedIndexedPastSession(t,
+		execution("turn", schema.NewTurn(schema.TurnUserInput, llm.User("saved"))),
+		completedExecution("turn"),
+	)
+	sources := appsource.NewRegistry()
+	source := &servingLiveSource{readErr: appwire.OutlineUnsupported()}
+	source.canceled = make(chan struct{})
+	sources.Add(source)
+	client := dialHubClientForConfig(t, cfg, sources)
+	ref := "local:" + entry.Row().ID
+
+	_, err := client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{Ref: ref, IncludeTurns: true, ItemsView: appwire.ItemsViewOutline})
+	requireOutlineUnsupported(t, err)
+
+	before := appwire.ThreadItemPosition{Entry: 1}
+	_, err = client.ThreadHistoryTurnsList(t.Context(), appwire.ThreadTurnsListParams{
+		Ref: ref, ItemsView: appwire.ItemsViewOutline, ItemLimit: 10, Before: &before,
+	})
+	requireOutlineUnsupported(t, err)
+}
+
+func TestSavedFallbackForOutlineReadIsAFullBoundedWindow(t *testing.T) {
+	const turns = 45
+	entries := make([]schema.Turn, 0, turns*2)
+	for index := range turns {
+		turnID := fmt.Sprintf("turn-%02d", index)
+		entries = append(entries,
+			execution(turnID, schema.NewTurn(schema.TurnUserInput, llm.User(fmt.Sprintf("question %d", index)))),
+			completedExecution(turnID),
+		)
+	}
+	cfg, entry, _ := seedIndexedPastSession(t, entries...)
+	for _, failed := range []bool{false, true} {
+		name := "live-read-empty"
+		if failed {
+			name = "live-read-failed"
+		}
+		t.Run(name, func(t *testing.T) {
+			sources := appsource.NewRegistry()
+			source := &servingLiveSource{read: appwire.ThreadReadResponse{
+				Thread:         appwire.Thread{ID: entry.Row().ID, Evener: appwire.EvenerThread{Ref: "local:" + entry.Row().ID, InstanceID: "new-instance"}},
+				BootGeneration: "42", Epoch: 7,
+			}}
+			source.canceled = make(chan struct{})
+			if failed {
+				source.readErr = appwire.SessionUnavailable("fixture")
+			}
+			sources.Add(source)
+			client := dialHubClientForConfig(t, cfg, sources)
+
+			response, err := client.ThreadHistoryRead(t.Context(), appwire.ThreadReadParams{
+				Ref: "local:" + entry.Row().ID, IncludeTurns: true, ItemsView: appwire.ItemsViewOutline,
+				ItemLimit: 100, RequestGeneration: 3,
+				HeldSnapshot: &appwire.SnapshotIdentity{Incarnation: "stale-held", Length: 0},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if response.DeltaOnly || response.ReplacedHeldHistory {
+				t.Fatalf("fallback outline read deltaOnly=%t replacedHeldHistory=%t", response.DeltaOnly, response.ReplacedHeldHistory)
+			}
+			if got := len(outlineItemPositions(t, response.Thread.Turns)); got != appwire.TranscriptItemPageLimit {
+				t.Fatalf("fallback outline read returned %d items, want the full-view cap %d", got, appwire.TranscriptItemPageLimit)
+			}
+			if response.ServedFrom != "saved-index" || response.FallbackReason != name {
+				t.Fatalf("fallback serving facts = %+v, want saved-index/%s", response.HistoryServingFacts, name)
 			}
 		})
 	}
