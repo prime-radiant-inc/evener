@@ -53,6 +53,7 @@ struct BoardRowList: View {
     let hub: HubScope
     let rows: [BoardRow]
     var isNested = false
+    var band: BoardBand?
 
     @Environment(AppModel.self) private var app
 
@@ -61,49 +62,27 @@ struct BoardRowList: View {
         let last = rows.last?.id
         ForEach(rows) { row in
             BoardSessionRow(
-                hub: hub, row: row, isSelected: row.ref == selected, isNested: isNested, isLast: row.id == last)
+                hub: hub, row: row, isSelected: row.ref == selected, isNested: isNested,
+                isLast: row.id == last, band: band)
         }
     }
 }
 
-/// Working or Waiting: one live band of sessions in the hub's order, the ones
-/// that may be stuck or finished last first.
+/// One live band in the hub's order. The filter strip carries the count.
 struct BoardBandSection: View {
     let hub: HubScope
-    let destination: BoardDestination
+    let band: BoardBand
     let rows: [BoardRow]
 
     var body: some View {
         if !rows.isEmpty {
-            // The jump strip carries the count.
             BoardSection(
-                name: destination.rawValue, title: destination.title,
-                isLong: false, order: rows.map(\.id)
+                name: band == .idle ? "recent" : band.filterName, title: band.title,
+                isLong: band == .idle, order: rows.map(\.id)
             ) {
-                BoardRowList(hub: hub, rows: rows)
+                BoardRowList(hub: hub, rows: rows, band: band)
             }
             .padding(.top, BoardMetrics.sectionGap)
-        }
-    }
-}
-
-/// Recent: the sessions at rest, the one that finished last first. The next
-/// page of the hub's list is read as the end of this one comes into view.
-struct BoardRecentSection: View {
-    let hub: HubScope
-
-    var body: some View {
-        let board = hub.board
-        let rows = board.bands.idle
-        if !rows.isEmpty {
-            BoardSection(name: "recent", title: "Recent", order: rows.map(\.id)) {
-                BoardRowList(hub: hub, rows: rows)
-            }
-            .padding(.top, BoardMetrics.sectionGap)
-        }
-        if board.live.remaining > 0 {
-            // The next page can hold the first recent session.
-            BoardPageEnd(progress: board.live.rows.count) { await board.loadMoreLive() }
         }
     }
 }

@@ -35,19 +35,18 @@ struct BoardView: View {
 
     var body: some View {
         let name = app.hubName ?? hub.hub.name
-        ScrollViewReader { scroll in
-            ScrollView {
-                BoardScrollContent(hub: hub, name: name, isSearching: isSearching, scroll: scroll) {
-                    searchFocused = false
-                }
+        ScrollView {
+            BoardScrollContent(hub: hub, name: name, isSearching: isSearching) {
+                searchFocused = false
             }
-            .swipeActionsContainer()
-            .scrollEdgeEffectStyle(.soft, for: .top)
-            .onScrollGeometryChange(for: Bool.self) { geometry in
-                geometry.contentOffset.y + geometry.contentInsets.top > 40
-            } action: { [masthead] _, hasScrolledAway in
-                masthead.hasScrolledAway = hasScrolledAway
-            }
+            .id(ObjectIdentifier(hub))
+        }
+        .swipeActionsContainer()
+        .scrollEdgeEffectStyle(.soft, for: .top)
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentOffset.y + geometry.contentInsets.top > 40
+        } action: { [masthead] _, hasScrolledAway in
+            masthead.hasScrolledAway = hasScrolledAway
         }
         .background(Theme.paper, ignoresSafeAreaEdges: .all)
         .searchable(
@@ -134,15 +133,14 @@ private struct BoardScrollContent: View {
     let hub: HubScope
     let name: String
     let isSearching: Bool
-    let scroll: ScrollViewProxy
     let stopEditingSearch: () -> Void
+    @State private var filter: BoardBand?
 
     var body: some View {
         if isSearching, !hub.board.search.query.isEmpty {
             BoardSearchResults(hub: hub, stopEditingSearch: stopEditingSearch)
         } else {
-            BoardContent(hub: hub, name: name, scroll: scroll)
-                .id(ObjectIdentifier(hub))
+            BoardContent(hub: hub, name: name, filter: $filter)
         }
     }
 }
@@ -174,7 +172,7 @@ private struct BoardBarTitle: View {
 
     var body: some View {
         Text(verbatim: name)
-            .font(.system(.headline, design: .serif, weight: .bold))
+            .font(.system(.headline, design: .default, weight: .bold))
             .foregroundStyle(Theme.ink)
             .lineLimit(1)
     }
@@ -189,7 +187,7 @@ private struct BoardContent: View {
 
     let hub: HubScope
     let name: String
-    let scroll: ScrollViewProxy
+    @Binding var filter: BoardBand?
     @Environment(AppModel.self) private var app
     @State private var saved: [SavedConversation] = []
 
@@ -204,7 +202,7 @@ private struct BoardContent: View {
         VStack(alignment: .leading, spacing: 0) {
             BoardMasthead(hub: hub, name: name)
                 .padding(.bottom, 8)
-            if hub.reach == .unreachable, !saved.isEmpty {
+            if filter == nil, hub.reach == .unreachable, !saved.isEmpty {
                 DisclosureGroup {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(saved) { conversation in
@@ -228,32 +226,49 @@ private struct BoardContent: View {
             // first read lands; a first load shows the name and no more.
             if board.loaded || hasLive {
                 BoardIndex(
-                    needsYou: hub.deck.cards.count, working: bands.working.count,
-                    waiting: bands.waiting.count,
-                    recent: bands.idle.count, projects: projectCount,
-                    hasMoreLiveSessions: board.live.remaining > 0, scroll: scroll)
-                // Offered the first time a session needs the person.
-                if !hub.deck.cards.isEmpty, app.offersNotifications {
-                    BoardNotificationOffer(app: app)
-                        .padding(.horizontal, Metrics.pageMargin)
-                        .padding(.top, Space.m)
+                    needsYou: hub.deck.cards.count, bands: bands,
+                    hasMoreLiveSessions: board.live.remaining > 0, selection: $filter)
+                if filter == nil || filter == .needsYou {
+                    if !hub.deck.cards.isEmpty, app.offersNotifications {
+                        BoardNotificationOffer(app: app)
+                            .padding(.horizontal, Metrics.pageMargin)
+                            .padding(.top, Space.m)
+                    }
+                    BoardDeck(hub: hub, saysWhenEmpty: hasLive || filter == .needsYou)
                 }
-                BoardDeck(hub: hub, saysWhenEmpty: hasLive)
-                    .id(BoardDestination.needsYou)
-                if !hasLive {
+                if filter == nil, !hasLive {
                     BoardInvitation(hasEarlierSessions: projectCount > 0)
                 }
-                BoardBandSection(hub: hub, destination: .working, rows: bands.working)
-                    .id(BoardDestination.working)
-                BoardBandSection(hub: hub, destination: .waiting, rows: bands.waiting)
-                    .id(BoardDestination.waiting)
-                BoardRecentSection(hub: hub)
-                    .id(BoardDestination.recent)
-                BoardPinnedSections(hub: hub)
-                if projectCount > 0 {
-                    BoardProjectsSection(hub: hub)
-                        .padding(.top, BoardMetrics.sectionGap)
-                        .id(BoardDestination.projects)
+                if filter != .needsYou {
+                    ForEach([BoardBand.working, .waiting, .idle], id: \.self) { band in
+                        if filter == nil || filter == band {
+                            BoardBandSection(hub: hub, band: band, rows: bands[band])
+                        }
+                    }
+                    // The first match can be on a later page. Keep the end
+                    // visible even when no section has anything to show yet.
+                    if board.live.remaining > 0 {
+                        BoardPageEnd(progress: board.live.rows.count) { await board.loadMoreLive() }
+                    }
+                    if let filter, bands[filter].isEmpty {
+                        if board.live.failed {
+                            BoardFirstLoadNote(board: board)
+                        } else if board.live.remaining == 0, board.live.loaded {
+                            Text("No sessions match this filter.")
+                                .textStyle(.supporting)
+                                .foregroundStyle(Theme.inkSecondary)
+                                .padding(.horizontal, Metrics.pageMargin)
+                                .padding(.top, Space.m)
+                                .accessibilityIdentifier("board.filter.empty")
+                        }
+                    }
+                }
+                if filter == nil {
+                    BoardPinnedSections(hub: hub)
+                    if projectCount > 0 {
+                        BoardProjectsSection(hub: hub)
+                            .padding(.top, BoardMetrics.sectionGap)
+                    }
                 }
             } else {
                 BoardFirstLoadNote(board: board)

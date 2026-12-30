@@ -6,9 +6,8 @@ import UIKit
 @testable import EvenerCore
 @testable import EvenerUI
 
-/// How much of a Board row each of its lines may take: the title two lines,
-/// what a session is doing one, the preview of its last reply two, and at the
-/// largest text size its age on the row's last line.
+/// Title, activity or preview, then project, remote host and age. Larger text
+/// can wrap where a single phone line would fit only a few words.
 @MainActor
 struct BoardRowLineTests {
     /// A phone's width, edge to edge, as a row is given it.
@@ -42,22 +41,51 @@ struct BoardRowLineTests {
         #expect(height(working(Self.long), size: size) == height(working("word"), size: size))
     }
 
-    @Test(arguments: [false, true])
-    func aPreviewOfTheLastReplyTakesTwoLines(atTheLargestSize: Bool) {
-        let size: DynamicTypeSize = atTheLargestSize ? .largestDrawn : .large
+    @Test func aPreviewTakesOneLineOnAPhoneAndTwoAtTheLargestSize() {
         func idle(_ message: String) -> BoardRow { row(state: "idle") { $0.lastMessage = message } }
-        let two = height(idle(Self.twoLines), size: size)
-        #expect(two > height(idle("word"), size: size))
-        #expect(height(idle(Self.long), size: size) == two)
+        #expect(height(idle(Self.long), size: .large) == height(idle("word"), size: .large))
+        let two = height(idle(Self.twoLines), size: .largestDrawn)
+        #expect(two > height(idle("word"), size: .largestDrawn))
+        #expect(height(idle(Self.long), size: .largestDrawn) == two)
     }
 
-    @Test(arguments: [false, true])
-    func aTitleStopsAtTwoLines(atTheLargestSize: Bool) {
-        let size: DynamicTypeSize = atTheLargestSize ? .largestDrawn : .large
+    @Test func aTitleTakesOneLineOnAPhoneAndTwoAtTheLargestSize() {
         func titled(_ title: String) -> BoardRow { row(state: "idle") { $0.title = title } }
-        let two = height(titled(Self.twoLines), size: size)
-        #expect(two > height(titled("word"), size: size))
-        #expect(height(titled(Self.long), size: size) == two)
+        #expect(height(titled(Self.long), size: .large) == height(titled("word"), size: .large))
+        let two = height(titled(Self.twoLines), size: .largestDrawn)
+        #expect(two > height(titled("word"), size: .largestDrawn))
+        #expect(height(titled(Self.long), size: .largestDrawn) == two)
+    }
+
+    @Test func aRemoteHostAndAnActiveSessionsAgeShareTheProjectLine() {
+        let now = Date.now.ISO8601Format()
+        let bare = row(state: "active")
+        let dated = row(state: "active") { $0.updatedAt = now }
+        let remote = row(state: "active") { $0.hostId = "remote" }
+        let all = row(state: "active") {
+            $0.project = "ab"
+            $0.hostId = "remote"
+            $0.updatedAt = now
+        }
+        let withMetadata = height(all, size: .large)
+        #expect(withMetadata > height(bare, size: .large))
+        #expect(height(remote, size: .large) == withMetadata)
+        #expect(height(dated, size: .large) == withMetadata)
+    }
+
+    @Test func searchAndTheBoardDateAWorkingSessionFromItsLatestUpdate() throws {
+        let session = row(state: "active") {
+            $0.turnEndedAt = "2026-12-01T12:00:00Z"
+            $0.updatedAt = "2026-12-01T12:30:00Z"
+        }
+        let updated = try #require(session.updatedAt)
+        #expect(session.activityDate == updated)
+        let age = BoardSearchAge(result: SearchResult(ref: session.ref), boardRow: session, isLive: true)
+        guard case .since(let date) = age else {
+            Issue.record("The live search result omitted the session's age")
+            return
+        }
+        #expect(date == updated)
     }
 
     @Test func atTheLargestSizeTheAgeSharesTheProjectsLine() {

@@ -1,5 +1,4 @@
 import EvenerCore
-import EvenerDesign
 import SwiftUI
 
 // The Board's words. The stores say what is so, as kinds, counts, instants
@@ -54,7 +53,7 @@ enum BoardWords {
 
 extension BoardReason {
     /// What a working session is doing, in one line; nil when there is no
-    /// more to say than that it is working, which its mark already says.
+    /// more to say than that it is working.
     func words(spoken: Bool = false) -> Text? {
         switch self {
         case .quotaWait(let resumesAt):
@@ -114,46 +113,29 @@ extension BoardRow {
     /// When the session last finished a turn, else when it last changed.
     var settledAt: Date? { turnEndedAt ?? updatedAt }
 
+    /// The latest activity for a live turn or decision, the last turn's end at rest.
+    var activityDate: Date? {
+        state == .working || band == .needsYou ? updatedAt : settledAt
+    }
+
     /// The line under the title, for a row in any state: what a working
     /// session is doing, why a session needs the person, or the opening of
     /// an idle session's last message. Nil when there is nothing to say.
-    func secondLine(spoken: Bool = false) -> Text? {
+    func secondLine(spoken: Bool = false, inDeck: Bool = false) -> Text? {
         if summary.offline { return Text("Host offline") }
         switch state {
         case .working:
             return reason?.words(spoken: spoken)
-        case .question, .awaitingAnswer:
-            return state.word?.fontWeight(.semibold).foregroundStyle(Signal.needsYou.ink)
-        case .failed, .approval, .warning, .restartNeeded:
-            guard let word = state.word, let signal = state.signal else { return needsYouReason }
-            return Text(
-                "\(word.fontWeight(.semibold).foregroundStyle(signal.ink))  \(needsYouReason)",
-                comment: "A row's second line for a session that needs the person: its state word, then why. Keep the order the sentence reads in.")
+        case .approval:
+            // The approval target belongs to the decision, not the deck.
+            return inDeck ? Text(StateWords.approval) : needsYouReason
+        case .question, .awaitingAnswer, .failed, .warning, .restartNeeded:
+            return needsYouReason
         case .waiting:
             return reason?.words(spoken: spoken) ?? state.word
         case .idle, .shutDown:
             return lastMessageText
         }
-    }
-
-    /// The line under a Needs-you row's title: the state word in its
-    /// signal's ink, then the project, then the age when the line carries it.
-    /// The question's words and what an approval is for stay off it: they are
-    /// read where they are answered.
-    func needsYouLine(age: Text?) -> Text? {
-        let marked = state.word.map { $0.fontWeight(.semibold).foregroundStyle(state.signal?.ink ?? Theme.inkSecondary) }
-        return BoardWords.joined([marked, project.isEmpty ? nil : Text(verbatim: project), age])
-    }
-
-    /// A Needs-you row for VoiceOver: the name, the state, the project, and
-    /// how long it has waited. Like the row, it leaves out what is asked.
-    func needsYouSpokenLabel(now: Date) -> Text {
-        var parts: [Text] = [titleText]
-        if summary.manager { parts.append(Text("Manager")) }
-        if let word = state.word { parts.append(word) }
-        if !project.isEmpty { parts.append(Text(verbatim: project)) }
-        if let updatedAt { parts.append(BoardWords.age(of: updatedAt, now: now, spoken: true)) }
-        return Self.spokenSentence(parts)
     }
 
     /// The opening of the agent's last message, as a preview's few lines
@@ -186,30 +168,23 @@ extension BoardRow {
 
     /// The whole row for VoiceOver, as one sentence-like label: the name,
     /// then its state, then what the eye reads beside it.
-    func spokenLabel(now: Date, includeProject: Bool) -> Text {
+    func spokenLabel(now: Date, includeProject: Bool, remoteHost: Text?, inDeck: Bool) -> Text {
         var parts: [Text] = [titleText]
         if summary.manager { parts.append(Text("Manager")) }
+        if let word = state.word { parts.append(word) }
         switch state {
-        case .working:
-            parts.append(Text("Working", comment: "Spoken state of a session whose agent is working."))
+        case .working, .waiting:
             if let line = reason?.words(spoken: true) { parts.append(line) }
-        case .question, .awaitingAnswer:
-            if let word = state.word { parts.append(word) }
-        case .failed, .approval, .warning, .restartNeeded:
-            if let word = state.word { parts.append(word) }
-            parts.append(needsYouReason)
-        case .waiting:
-            if let word = state.word { parts.append(word) }
-            if let line = reason?.words(spoken: true) { parts.append(line) }
-            // A row that shows the working pulse shows no age.
-            if signal != .working, let settledAt { parts.append(BoardWords.age(of: settledAt, now: now, spoken: true)) }
+        case .question, .awaitingAnswer, .failed, .approval, .warning, .restartNeeded:
+            if let line = secondLine(spoken: true, inDeck: inDeck) { parts.append(line) }
         case .idle, .shutDown:
             if unseen { parts.append(Text("Unread", comment: "Spoken mark of a session with a reply the person has not seen.")) }
             if summary.offline { parts.append(Text("Host offline")) }
             if let lastMessageText { parts.append(lastMessageText) }
-            if let settledAt { parts.append(BoardWords.age(of: settledAt, now: now, spoken: true)) }
         }
         if includeProject, !project.isEmpty { parts.append(Text(verbatim: project)) }
+        if let remoteHost { parts.append(remoteHost) }
+        if let activityDate { parts.append(BoardWords.age(of: activityDate, now: now, spoken: true)) }
         return Self.spokenSentence(parts)
     }
 
