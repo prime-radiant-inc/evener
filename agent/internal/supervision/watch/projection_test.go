@@ -1,7 +1,9 @@
 package watch
 
 import (
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -67,19 +69,20 @@ func TestWatchCadencesCarryEventEveryAndFilter(t *testing.T) {
 	t.Parallel()
 	filter := &EventFilter{ToolName: "Bash", Status: "error"}
 	s := Snapshot{Condition: Condition{Events: []string{"assistant.tool"}, TriggerEvery: 3, EventFilter: filter}}
-	got := slices.Collect(s.Cadences)
-	if len(got) != 1 || got[0].Kind != "events" || got[0].Every != 3 || !strings.Contains(got[0].Filter, filter.ToolName) || !strings.Contains(got[0].Filter, filter.Status) {
-		t.Fatalf("throttled and filtered events = %+v", got)
+	throttled := Cadence{Kind: "events", Every: 3, Filter: "tool_name=" + filter.ToolName + ", status=" + filter.Status}
+	checkCadences(t, s, throttled)
+
+	// Compare the ordered event list, count and filter without pinning the surrounding prose.
+	summary := ConditionSummary(&s.Condition)
+	fields := regexp.MustCompile(`\[[^]]*\]|\S+=.*|\S*\d\S*`).FindAllString(summary, -1)
+	want := []string{"[" + strings.Join(s.Events, ", ") + "]", strconv.Itoa(throttled.Every), throttled.Filter}
+	if !slices.Equal(fields, want) {
+		t.Fatalf("condition %q has fields %q, want %q", summary, fields, want)
 	}
-	if summary := ConditionSummary(&s.Condition); !strings.Contains(summary, got[0].Filter) || !strings.Contains(summary, "3") || !strings.Contains(summary, s.Events[0]) {
-		t.Fatalf("condition %q disagrees with %+v", summary, got)
-	}
-	for _, c := range []Condition{{Events: s.Events}, {WildcardEvents: true, EventFilter: filter}} {
-		s := Snapshot{Condition: c}
-		if got := slices.Collect(s.Cadences); !slices.Equal(got, []Cadence{{Kind: "events"}}) {
-			t.Fatalf("plain or wildcard event cadence = %+v", got)
-		}
-	}
+
+	checkCadences(t, Snapshot{Condition: Condition{Events: s.Events}}, Cadence{Kind: "events"})
+	wildcard := Condition{WildcardEvents: true, EventFilter: &EventFilter{ToolName: "Bash"}}
+	checkCadences(t, Snapshot{Condition: wildcard}, Cadence{Kind: "events"})
 }
 
 func projectionAt(seconds int) time.Time {
