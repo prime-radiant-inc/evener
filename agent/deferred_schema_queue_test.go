@@ -21,6 +21,9 @@ func TestDeferredSchemaPendingNoticeSurvivesRestart(t *testing.T) {
 	}
 	restored := restoreQueuePersistTestSession(t, dir, id)
 	defer restored.Close()
+	if items := restored.SteeringQueueSnapshot(); len(items) != 1 || items[0].Text != pending[0].Text {
+		t.Fatalf("restored %d notices, want the original notice before any new disclosure", len(items))
+	}
 	restored.steerToolRoundSchemaDisclosures(trigger)
 	items := restored.SteeringQueueSnapshot()
 	if len(items) != 1 || items[0].Text != pending[0].Text {
