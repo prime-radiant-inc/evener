@@ -1030,9 +1030,8 @@ func DefTaskList(effortLevels []string) llm.ToolDefinition {
 		// strict=true when unset and force-requires every nested property,
 		// which would force strict-mode models to emit "status": "" (enum
 		// violation) or "depends_on": [] on every update item. Opting out keeps
-		// optional fields genuinely omittable; task_list's NormalizeArgs still
-		// drops update values that mean no change (its updatePlaceholders
-		// table), since some models send them anyway.
+		// optional fields genuinely omittable. Some models send them anyway,
+		// so tasktool.NormalizeArgs drops update values that mean no change.
 		Strict: &strictFalse,
 		Parameters: map[string]any{
 			"type":                 "object",

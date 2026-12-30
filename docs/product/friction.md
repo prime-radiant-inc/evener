@@ -1433,7 +1433,7 @@ These are useful patterns and preservation checks, rather than new fix requests.
   display projection. [Transcript indexing](../../internal/transcriptindex/index.go#L797)
   quarantines one unreadable display entry and continues. Authoritative transcript
   corruption has different requirements from a broken projection.
-- [Task-tool loading](../../agent/session_tools_task.go#L340) retries after a
+- [Task-tool loading](../../agent/session_tools_task.go#L181) retries after a
   transient load failure without replacing malformed source with an empty plan.
 - [History repair](../../agent/history_repair.go#L127) records interrupted tool
   execution honestly; [lost-job reconciliation](../../agent/jobs.go) ends
