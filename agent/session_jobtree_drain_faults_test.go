@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -169,7 +170,7 @@ func TestDrainJobTreeReturnsNotificationTurnFault(t *testing.T) {
 	t.Parallel()
 	want := errors.New("turn fault")
 	s := newSession(t)
-	s.enqueueJobNotification(jobNotification{Kind: jobNotificationKindWatch, Status: jobNotificationEventWatch})
+	s.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, Status: delivery.JobNotificationEventWatch})
 	turns := 0
 	result, err := s.drainJobTreeWith(context.Background(), make(chan time.Time), func(context.Context) error { return nil },
 		func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
@@ -220,7 +221,7 @@ func TestDrainStopGatedChildIsNeitherKickedNorOutstanding(t *testing.T) {
 	root := newSession(t)
 	child := addDrainChild(t, root)
 	stopGateChild(t, root, child)
-	child.enqueueJobNotification(jobNotification{JobID: "gated-attention"})
+	child.enqueueJobNotification(delivery.JobNotification{JobID: "gated-attention"})
 
 	if err := root.kickDriveTreeWith(context.Background(), func(s *Session, _ context.Context) error {
 		if s == child {

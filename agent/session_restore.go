@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/goal"
@@ -279,7 +280,7 @@ func RestoreSessionFromMetaWithConfig(client *llm.Client, profile *provider.Prof
 		state:                    SessionIdle,
 		stream:                   newEventStream(256),
 		history:                  resumeHistory,
-		frontierStartupPending:   true,
+		announcements:            executionAnnouncements{startupPending: true},
 		turns:                    meta.AcceptedInputTurns,
 		turnBudgetWarningEmitted: meta.TurnBudgetWarningEmitted || turnBudgetWarningInHistory(resumeHistory),
 		modelResponses:           meta.TurnCount,
@@ -917,7 +918,7 @@ func (s *Session) attachRestoredJobManager(jm *jobManager) {
 	if steering, err := loadQueues(s.stateDir, s.id); err != nil {
 		s.emit(events.WarningData{Message: fmt.Sprintf("restore: queue reload failed: %v", err)})
 	} else {
-		s.inbox.steeringQueue = daemonSourcedSteering(steering)
+		s.inbox.ReplaceSteering(admission.DaemonSourced[ImageAttachment](steering))
 	}
 }
 

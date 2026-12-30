@@ -64,7 +64,12 @@ packets.
 
 ## Effective capability policy
 
-Read three sources when checking which tools a delegate can call.
+The roster and delegate creation use the same
+[`subagentToolGrant`](../../agent/subagents.go) to resolve a role's tools.
+The roster shows what the current session grants by default: one fewer
+delegation level than the parent, no isolation and no inline tool selection.
+Creation uses the child's resolved allowance, isolation and inline selection.
+Check three sources for what a child can call.
 
 1. The [`agent_type` description](../../agent/session_tool_definitions.go)
    summarizes the role for a default grant in the current session.
@@ -79,13 +84,15 @@ Read three sources when checking which tools a delegate can call.
    adds `task_list`, `compact_context`, `use_skill`, `job_list`,
    `job_status`, `job_stop`, and `job_watch` to a role's explicit list.
    The ceiling accounts for registrations, the result tool, output
-   recovery, and the granted allowance. It excludes manager-only
-   tools. In a shared workspace it can exclude CLI-only MCP tools
+   recovery, and the granted allowance. An inline caller's `tools`
+   selection narrows the grant before the session records which tools
+   are unreachable. The ceiling excludes manager-only tools. In a
+   shared workspace it can exclude CLI-only MCP tools
    when fresh evidence shows the child cannot reach them.
 3. The [child session](../../agent/session_init.go) builds its own
    registry. `effectiveChildToolCeiling` can readmit a tool excluded
-   for reachability if the child registers it. Role denials remain
-   in force. [`Registry.Restrict`](../../agent/internal/tool/registry.go)
+   for reachability if the child registers it. Role and inline caller
+   restrictions remain in force. [`Registry.Restrict`](../../agent/internal/tool/registry.go)
    preserves the result tool. A removed tool cannot run, even through
    a stale call. A tool with a deferred schema can still be callable.
 
@@ -389,7 +396,7 @@ and never register a stable delegate, create a child transcript, mutate the task
 store, run tools, or appear as a delegate item in `job_list`. Verified call
 sites:
 
-- `web_fetch` cheap-model summarization (`agent/tool_web_fetch.go` `webFetch`),
+- `web_fetch` cheap-model summarization (`agent/internal/webfetch/fetch.go` `fetch`),
 - session auto-naming (`agent/session_namer.go` `nameSession`, advisory — failure does
   not fail the session),
 - image description (`describeImage`, `agent/session_tools_vision.go` — side-channel call, no

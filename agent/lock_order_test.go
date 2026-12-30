@@ -16,6 +16,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/llm"
@@ -62,8 +63,8 @@ var lockOrderRules = []lockOrderRule{
 	{outer: "Session.attentionMu", inner: "delegateTreeController.mu"},
 	// announceSessionEnd calls onSessionEvent.
 	{outer: "Session.attentionMu", inner: "jobManager.mu"},
-	// publishFoldTransaction publishes the transcript and calls wakeFrontierPending.
-	{outer: "Session.attentionMu", inner: "Session.executionFrontierMu"},
+	// publishFoldTransaction publishes the transcript and advances the announcement leaf.
+	{outer: "Session.attentionMu", inner: "executionAnnouncements.mu"},
 	// appendDelegateAttentionMessageDurably takes mu for writing and currentProfile for reading.
 	{outer: "Session.attentionMu", inner: "Session.mu"},
 	// publishFoldTransaction reaches clearPriorReads through publishFoldedHistory.
@@ -86,14 +87,14 @@ var lockOrderRules = []lockOrderRule{
 	{outer: "Session.modelSwitchPublishMu", inner: "jobManager.mu"},
 	// applyModelSwitch calls resumeRootAttentionAfterModelSwitch.
 	{outer: "Session.modelSwitchPublishMu", inner: "Session.attentionMu"},
-	// appendTranscriptLocked publishes the switch and calls wakeFrontierPending.
-	{outer: "Session.modelSwitchPublishMu", inner: "Session.executionFrontierMu"},
+	// appendTranscriptLocked publishes the switch and advances the announcement leaf.
+	{outer: "Session.modelSwitchPublishMu", inner: "executionAnnouncements.mu"},
 	// applyModelSwitch reaches autoSaveMeta through maybeAutoSave.
 	{outer: "Session.modelSwitchPublishMu", inner: "Session.metaSaveMu"},
 	// applyModelSwitch writes under mu; emit reads activeCausalProvenance.
 	{outer: "Session.modelSwitchPublishMu", inner: "Session.mu"},
 	// LatestExecutionFrontier samples the frontier under mu.
-	{outer: "Session.mu", inner: "Session.executionFrontierMu"},
+	{outer: "Session.mu", inner: "executionAnnouncements.mu"},
 	// publishFoldedHistory calls clearPriorReads under publishFoldTransaction's mu.
 	{outer: "Session.mu", inner: "Session.readFilesMu"},
 	// closeTerminal calls drainForClose.
@@ -103,8 +104,8 @@ var lockOrderRules = []lockOrderRule{
 	{outer: "Session.notesUpdateMu", inner: "jobManager.mu"},
 	// recordTurn reaches recordTurnVia through recordTurnOn.
 	{outer: "Session.notesUpdateMu", inner: "Session.attentionMu"},
-	// appendTranscriptLocked publishes the note and calls wakeFrontierPending.
-	{outer: "Session.notesUpdateMu", inner: "Session.executionFrontierMu"},
+	// appendTranscriptLocked publishes the note and advances the announcement leaf.
+	{outer: "Session.notesUpdateMu", inner: "executionAnnouncements.mu"},
 	// mutateAgentNoteSerialized takes metaSaveMu to persist the note.
 	{outer: "Session.notesUpdateMu", inner: "Session.metaSaveMu"},
 	// stageAgentNote writes under mu; withEntryModel reads currentProfile.
@@ -124,8 +125,8 @@ var lockOrderRules = []lockOrderRule{
 	{outer: "Session.responseSideEffectsMu", inner: "Session.attentionMu"},
 	// appendToolResults calls takeDelegateDeliveryCommits.
 	{outer: "Session.responseSideEffectsMu", inner: "Session.delegateDeliveryMu"},
-	// appendTranscriptLocked publishes the turn and calls wakeFrontierPending.
-	{outer: "Session.responseSideEffectsMu", inner: "Session.executionFrontierMu"},
+	// appendTranscriptLocked publishes the turn and advances the announcement leaf.
+	{outer: "Session.responseSideEffectsMu", inner: "executionAnnouncements.mu"},
 	// appendToolResults reaches autoSaveMeta through maybeAutoSave.
 	{outer: "Session.responseSideEffectsMu", inner: "Session.metaSaveMu"},
 	// closeTerminal writes under mu in beginClosing; emit reads activeCausalProvenance.
@@ -521,7 +522,7 @@ func requireSessionLockNames(t *testing.T, s *Session) {
 		"Session.queuePersistMu":        &s.queuePersistMu.lockIdentity,
 		"Session.modelSwitchPublishMu":  &s.modelSwitchPublishMu.lockIdentity,
 		"Session.attentionMu":           &s.attentionMu.lockIdentity,
-		"Session.executionFrontierMu":   &s.executionFrontierMu.lockIdentity,
+		"executionAnnouncements.mu":     &s.announcements.mu.lockIdentity,
 		"Session.pendingJobNotifsMu":    &s.pendingJobNotifsMu.lockIdentity,
 	} {
 		if lock.rule != name || lock.tracer != s.lockTracer {
@@ -657,7 +658,7 @@ func TestLockOrderConditionWaitWitness(t *testing.T) {
 		t.Fatal("restore did not start")
 	}
 	rec := newLockRecorder().observe(t, s.lockTracer)
-	rule := lockOrderRule{"Session.mu", "Session.executionFrontierMu"}
+	rule := lockOrderRule{"Session.mu", "executionAnnouncements.mu"}
 	signal := func() {
 		go func() {
 			s.mu.Lock()
@@ -668,10 +669,10 @@ func TestLockOrderConditionWaitWitness(t *testing.T) {
 	s.mu.Lock()
 	signal()
 	s.pendingSessionStartCond.Wait()
-	s.wakeFrontierPending()
+	s.announcements.advanceReadable()
 	s.mu.Unlock()
 	snap := rec.snapshot()
-	if !slices.Contains(snap.ordered, lockOrderPair{&s.mu.lockIdentity, &s.executionFrontierMu.lockIdentity}) {
+	if !slices.Contains(snap.ordered, lockOrderPair{&s.mu.lockIdentity, &s.announcements.mu.lockIdentity}) {
 		t.Fatal("test wait did not exercise the ordered pair")
 	}
 	if snap.productionWitnesses()[rule] {
@@ -683,7 +684,7 @@ func TestLockOrderConditionWaitWitness(t *testing.T) {
 	s.pendingSessionStartWaitEntered = func() {
 		// Only the second trip through the loop holds the lock reacquired by Wait.
 		s.pendingSessionStartWaitEntered = func() {
-			s.wakeFrontierPending()
+			s.announcements.advanceReadable()
 			cancel()
 		}
 		signal()
@@ -870,7 +871,7 @@ func observeFrontier(t *testing.T, rec *lockRecorder) {
 	s := newSession(t)
 	rec.observe(t, s.lockTracer)
 	s.LatestExecutionFrontier()
-	rec.requireAcquired(t, "Session.mu", "Session.executionFrontierMu")
+	rec.requireAcquired(t, "Session.mu", "executionAnnouncements.mu")
 }
 
 func observeDelegateDrive(t *testing.T, rec *lockRecorder) {
@@ -966,8 +967,8 @@ func startWatchedShell(t *testing.T, root, owner *Session) func() {
 		t.Helper()
 		releaseHeldJobs(t, env, owner)
 		testwait.Until(t, "the root to receive the watch", func() bool {
-			return slices.ContainsFunc(queuedJobNotifications(t, root), func(n jobNotification) bool {
-				return n.isWatch() && n.JobID == job.JobID && n.OriginWatchID == watch.WatchID
+			return slices.ContainsFunc(queuedJobNotifications(t, root), func(n delivery.JobNotification) bool {
+				return n.IsWatch() && n.JobID == job.JobID && n.OriginWatchID == watch.WatchID
 			})
 		})
 	}
@@ -1321,7 +1322,7 @@ func TestLockOrderHandoffReleasesOnAnotherGoroutine(t *testing.T) {
 func TestLockOrderReleaseOfHoldBeforeObservation(t *testing.T) {
 	t.Parallel()
 	tracer := &lockTracer{}
-	lock := &tracedMutex{rule: "Session.executionFrontierMu", tracer: tracer}
+	lock := &tracedMutex{rule: "executionAnnouncements.mu", tracer: tracer}
 	lock.Lock()
 	rec := newLockRecorder().observe(t, tracer)
 	lock.Unlock()

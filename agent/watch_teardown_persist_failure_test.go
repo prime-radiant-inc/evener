@@ -4,6 +4,7 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -111,8 +112,8 @@ func TestAbandonRunningJobsPersistFailureLeavesWatchLive(t *testing.T) {
 		}
 		return nil
 	}
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	jm.abandonRunningJobs()
 

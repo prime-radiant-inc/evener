@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/installid"
 	"primeradiant.com/evener/agent/internal/modelavailability"
@@ -552,38 +553,37 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 	inheritedContext := cfg.spawn.inheritedContext
 	cfg.spawn.inheritedContext = nil
 	s := &Session{
-		id:                            sessionID,
-		lockTracer:                    &lockTracer{},
-		skillLifecycle:                schema.SkillLifecycleSnapshot{Inventory: make(map[string]schema.SkillInventoryEntry)},
-		cfg:                           cfg,
-		descendantEvent:               cfg.spawn.descendantEvent,
-		transcriptRecorded:            descendantRecordedHook(cfg.spawn.descendantRecorded, sessionID),
-		client:                        client,
-		profile:                       profile,
-		resolveProfile:                cfg.ResolveProfile,
-		depth:                         cfg.spawn.depth,
-		delegationAllowance:           delegationAllowance,
-		treeCounter:                   tc,
-		driveCounter:                  dc,
-		env:                           env,
-		clock:                         cfg.clock,
-		stateDir:                      cfg.StateDir,
-		installID:                     resolveInstallationID(cfg, cfg.StateDir),
-		state:                         SessionIdle,
-		jobActivityClock:              jobClock,
-		hubWatchSignal:                make(chan struct{}),
-		stream:                        newEventStream(256),
-		history:                       []schema.Turn{},
-		frontierStartupPending:        true,
-		responsesContinuationDisabled: map[responsesContinuationDisabledKey]bool{},
-		sessionCtx:                    sessCtx,
-		cancelFunc:                    sessCancel,
-		clientMutations:               clientMutations,
-		artifactStore:                 store,
-		ownsArtifactStore:             ownsArtifactStore,
-		codeWorkerPool:                workerPool,
-		ownsCodeWorkerPool:            ownsCodeWorkerPool,
-		subscriberCountFn:             cfg.spawn.subscriberCount,
+		id:                  sessionID,
+		lockTracer:          &lockTracer{},
+		skillLifecycle:      schema.SkillLifecycleSnapshot{Inventory: make(map[string]schema.SkillInventoryEntry)},
+		cfg:                 cfg,
+		descendantEvent:     cfg.spawn.descendantEvent,
+		transcriptRecorded:  descendantRecordedHook(cfg.spawn.descendantRecorded, sessionID),
+		client:              client,
+		profile:             profile,
+		resolveProfile:      cfg.ResolveProfile,
+		depth:               cfg.spawn.depth,
+		delegationAllowance: delegationAllowance,
+		treeCounter:         tc,
+		driveCounter:        dc,
+		env:                 env,
+		clock:               cfg.clock,
+		stateDir:            cfg.StateDir,
+		installID:           resolveInstallationID(cfg, cfg.StateDir),
+		state:               SessionIdle,
+		jobActivityClock:    jobClock,
+		hubWatchSignal:      make(chan struct{}),
+		stream:              newEventStream(256),
+		history:             []schema.Turn{},
+		announcements:       executionAnnouncements{startupPending: true},
+		sessionCtx:          sessCtx,
+		cancelFunc:          sessCancel,
+		clientMutations:     clientMutations,
+		artifactStore:       store,
+		ownsArtifactStore:   ownsArtifactStore,
+		codeWorkerPool:      workerPool,
+		ownsCodeWorkerPool:  ownsCodeWorkerPool,
+		subscriberCountFn:   cfg.spawn.subscriberCount,
 	}
 	s.codeAgents = newSessionCodeAgentHost(s)
 	s.bindDescendantTranscriptPublication()
@@ -616,7 +616,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		// that carries its bytes; the synthetic boundary follows the prefix
 		// and carries no range.
 		inheritedBoundary = schema.NewTurn(schema.TurnSteering, llm.User("The conversation above is inherited context from your parent. You are a separate delegate. Use that history as background for the assignment that follows; your own role, tools, permissions, and working directory govern this session."))
-		s.recorder.held = append(s.recorder.held, inheritedBoundary)
+		s.recorder.Hold(inheritedBoundary, false)
 	}
 	if !s.cfg.ToolsOnly {
 		s.captureModelAvailability(selectedModels)
@@ -659,7 +659,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		if steering, err := loadQueues(s.stateDir, s.id); err != nil {
 			s.emit(events.WarningData{Message: fmt.Sprintf("restore: queue reload failed: %v", err)})
 		} else {
-			s.inbox.steeringQueue = daemonSourcedSteering(steering)
+			s.inbox.ReplaceSteering(admission.DaemonSourced[ImageAttachment](steering))
 		}
 		if err := jm.reconcileLostJobs(); err != nil {
 			return nil, fmt.Errorf("job reconcile: %w", err)
@@ -752,7 +752,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 			// A served session creates it before its first turn
 			// (createMissingTranscript); an unserved one runs without a
 			// transcript, as it always has.
-			s.recorder.missing = &hdr
+			s.recorder.CreateFailed(hdr)
 		}
 	}
 	if inheritedContext != nil {
@@ -1052,7 +1052,10 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 			return nil, err
 		}
 	} else {
-		reg = newProfileToolRegistry(s.profile)
+		reg, err = newProfileToolRegistry(s.profile)
+		if err != nil {
+			return nil, err
+		}
 		s.reg = reg
 		if err := s.restoreSideEffect("register_core_tools", func() error { return registerCoreTools(reg, s) }); err != nil {
 			return nil, err
@@ -1095,7 +1098,13 @@ func (s *Session) initSessionState(sessionStartKind plugin.SessionStartKind, run
 			// (spec §P1 "Availability"). The registry serves whole tools, so the
 			// full definition is swapped for the dispose-only variant and the
 			// handler gates the other ops via worktreeDisposeOnlySurface().
-			s.serveDisposeOnlyWorktreeTool()
+			if err := s.serveDisposeOnlyWorktreeTool(); err != nil {
+				// initMCP may already have live servers; the post-init cleanup
+				// defers in NewSession and RestoreSession run only after this
+				// function returns, so close them before returning the failure.
+				s.mcpMgr.Close()
+				return nil, err
+			}
 		} else {
 			s.reg.Remove("manage_worktree")
 		}

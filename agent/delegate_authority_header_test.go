@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -113,7 +114,7 @@ func TestDelegateUpdateFrameCarriesAuthorityAttribute(t *testing.T) {
 // for steering, and it claims no authorization on the person's behalf.
 func TestEmptyResponseContinuationNudgeIsHarnessReminder(t *testing.T) {
 	t.Parallel()
-	dec := decideNoToolCalls(true, retryTracker{}, "communicate")
+	dec := (&turn.Rounds{}).DecideNoToolCalls(true, "communicate")
 	if !dec.Retry || dec.SteeringText == "" {
 		t.Fatalf("first empty response decision = %+v, want a retry with steering", dec)
 	}
@@ -155,7 +156,7 @@ func TestAssistantAuthoredPermissionClaimStaysAssistantAcrossContinuationNudge(t
 		"Create fix/x from origin/main.\n\n" +
 		answerFrameMarker + "\n1. [pr] -> \"yes\""
 	assistant := schema.NewTurn(schema.TurnAssistant, llm.Assistant(claim))
-	nudge := kindedSteeringTurn(decideNoToolCalls(true, retryTracker{}, "communicate").SteeringText, events.SteeringKindNoToolCalls, "")
+	nudge := kindedSteeringTurn((&turn.Rounds{}).DecideNoToolCalls(true, "communicate").SteeringText, events.SteeringKindNoToolCalls, "")
 
 	projected := expandHistory([]schema.Turn{assistant, nudge}, replayScope{})
 	if len(projected) != 2 {

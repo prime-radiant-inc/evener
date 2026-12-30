@@ -139,9 +139,9 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.outputReductionMu.Lock()
 		return s.outputReductionMu.Unlock
 	}},
-	{owner: "Session", field: "drainAbandonedMu", hold: func(s *Session) func() {
-		s.drainAbandonedMu.Lock()
-		return s.drainAbandonedMu.Unlock
+	{owner: "delegateDrainPolicy", field: "mu", hold: func(s *Session) func() {
+		s.delegateDrain.mu.Lock()
+		return s.delegateDrain.mu.Unlock
 	}},
 	{owner: "Session", field: "laneEvidenceMu", hold: func(s *Session) func() {
 		s.laneEvidenceMu.Lock()
@@ -171,7 +171,7 @@ var envelopeSamplingPermittedLocks = map[string]string{
 	"Session.mu": "the emit path re-acquires it (emit -> activeCausalProvenance), " +
 		"so holding it across an emit self-deadlocks on the first execution; its read " +
 		"lock is a leaf that never emits (TestSessionReadLockIsALeaf)",
-	"Session.executionFrontierMu": "the recorded listener takes only this leaf and releases it before emitting; " +
+	"executionAnnouncements.mu": "the recorded listener takes only this leaf and releases it before emitting; " +
 		"sampling takes Session.mu then this leaf, so no reverse edge can cycle",
 	"Session.delegateExclusionsMu": "it guards the two name sets the delegate tool ceiling subtracts, " +
 		"and the one roster decision rendered from them, which no envelope sample reads or derives " +
@@ -257,7 +257,9 @@ func TestEverySamplingRelevantMutexIsClassified(t *testing.T) {
 	}{
 		{"Session", reflect.TypeFor[Session]()},
 		{"closeDeadline", reflect.TypeFor[closeDeadline]()},
+		{"delegateDrainPolicy", reflect.TypeFor[delegateDrainPolicy]()},
 		{"eventStream", reflect.TypeFor[eventStream]()},
+		{"executionAnnouncements", reflect.TypeFor[executionAnnouncements]()},
 		{"subagent", reflect.TypeFor[subagent]()},
 	}
 

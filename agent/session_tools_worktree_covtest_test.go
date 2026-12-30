@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/identifier"
@@ -333,8 +334,8 @@ func TestCovForwardEvent(t *testing.T) {
 
 	// A forwarded descendant-owned notification is persisted for parent
 	// visibility but must never be enqueued on the parent's interruption rail.
-	var queued []jobNotification
-	jm.enqueue = func(n jobNotification) { queued = append(queued, n) }
+	var queued []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { queued = append(queued, n) }
 	e3 := jobstore.Event{
 		Kind:        jobstore.EventJobNotificationPending,
 		TS:          jm.now(),
@@ -409,8 +410,8 @@ func TestCovTrySteerEnqueue_Success(t *testing.T) {
 		t.Fatal("valid msg should return true")
 	}
 	s.mu.Lock()
-	if len(s.inbox.steeringQueue) != 1 || s.inbox.steeringQueue[0].Text != "hello" {
-		t.Fatalf("steering queue: %+v", s.inbox.steeringQueue)
+	if len(s.inbox.SteeringSnapshot()) != 1 || s.inbox.SteeringSnapshot()[0].Text != "hello" {
+		t.Fatalf("steering queue: %+v", s.inbox.SteeringSnapshot())
 	}
 	s.mu.Unlock()
 }
@@ -424,8 +425,8 @@ func TestCovTrySteerEnqueue_UserSource(t *testing.T) {
 	}
 	// User-sourced steering is not persisted by the snapshot; verify it's queued.
 	s.mu.Lock()
-	if len(s.inbox.steeringQueue) != 1 || s.inbox.steeringQueue[0].Text != "user msg" || s.inbox.steeringQueue[0].Source != events.SteeringSourceUser {
-		t.Fatalf("user steering queue = %+v", s.inbox.steeringQueue)
+	if len(s.inbox.SteeringSnapshot()) != 1 || s.inbox.SteeringSnapshot()[0].Text != "user msg" || s.inbox.SteeringSnapshot()[0].Source != events.SteeringSourceUser {
+		t.Fatalf("user steering queue = %+v", s.inbox.SteeringSnapshot())
 	}
 	s.mu.Unlock()
 }
@@ -446,7 +447,7 @@ func TestCovPopSteeringHead_Success(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
 	s.mu.Lock()
-	s.inbox.steeringQueue = []steeringMessage{{Text: "msg1"}}
+	s.inbox.ReplaceSteering([]steeringMessage{{Text: "msg1"}})
 	s.mu.Unlock()
 	msg, ok := s.popSteeringHead()
 	if !ok || msg.Text != "msg1" {
@@ -454,8 +455,8 @@ func TestCovPopSteeringHead_Success(t *testing.T) {
 	}
 	// Queue should now be empty.
 	s.mu.Lock()
-	if len(s.inbox.steeringQueue) != 0 {
-		t.Fatalf("queue should be empty, got %d", len(s.inbox.steeringQueue))
+	if len(s.inbox.SteeringSnapshot()) != 0 {
+		t.Fatalf("queue should be empty, got %d", len(s.inbox.SteeringSnapshot()))
 	}
 	s.mu.Unlock()
 }
@@ -468,7 +469,7 @@ func TestCovPushQueueHead_Empty(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.mu.Lock()
-	if len(s.inbox.inputQueue) != 0 {
+	if s.inbox.InputDepth() != 0 {
 		t.Fatal("empty entry should be no-op")
 	}
 	s.mu.Unlock()
@@ -483,8 +484,8 @@ func TestCovPushQueueHead_NoClientMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.mu.Lock()
-	if len(s.inbox.inputQueue) != 1 || s.inbox.inputQueue[0].Text != "hello" {
-		t.Fatalf("input queue: %+v", s.inbox.inputQueue)
+	if data := s.inbox.QueueChangedData(); data.Depth != 1 || data.Texts[0] != "hello" {
+		t.Fatalf("input queue: %+v", data)
 	}
 	s.mu.Unlock()
 }
@@ -511,16 +512,15 @@ func TestCovResetDelegateAttentionArmRetryLocked(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
 	s.attentionMu.Lock()
-	s.delegateAttentionArmRetry.active = true
-	s.delegateAttentionArmRetry.generation = 8
+	_, armed := s.delegateAttentionArmRetry.Arm()
 	s.attentionMu.Unlock()
 	s.attentionMu.Lock()
 	s.resetDelegateAttentionArmRetryLocked()
-	if s.delegateAttentionArmRetry.active {
+	if s.delegateAttentionArmRetry.Active() {
 		t.Fatal("active should be false")
 	}
-	if s.delegateAttentionArmRetry.generation != 9 {
-		t.Fatalf("generation = %d, want 9", s.delegateAttentionArmRetry.generation)
+	if s.delegateAttentionArmRetry.Fire(armed) {
+		t.Fatal("the reset must strand the firing armed before it")
 	}
 	s.attentionMu.Unlock()
 }
@@ -551,16 +551,15 @@ func TestCovResetDelegateAttentionRetry(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
 	s.attentionMu.Lock()
-	s.stableAttentionRetry.active = true
-	s.stableAttentionRetry.generation = 4
+	_, armed := s.stableAttentionRetry.Arm()
 	s.attentionMu.Unlock()
 	s.resetDelegateAttentionRetry()
 	s.attentionMu.Lock()
-	if s.stableAttentionRetry.active {
+	if s.stableAttentionRetry.Active() {
 		t.Fatal("should be inactive after reset")
 	}
-	if s.stableAttentionRetry.generation != 5 {
-		t.Fatalf("generation = %d, want 5", s.stableAttentionRetry.generation)
+	if s.stableAttentionRetry.Fire(armed) {
+		t.Fatal("the reset must strand the firing armed before it")
 	}
 	s.attentionMu.Unlock()
 }

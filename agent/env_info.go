@@ -4,8 +4,15 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/hostresources"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/workspace"
 	"primeradiant.com/evener/agent/schema"
 )
+
+// ScanWorkspace walks the working directory and returns structured context
+// about its contents: a directory tree and build system information.
+func ScanWorkspace(root string) schema.WorkspaceInfo {
+	return workspace.Scan(root)
+}
 
 // envInfoFromEnv builds a schema.EnvironmentInfo from the execution environment,
 // stamping today's date (read from clk) and the detected workspace layout.

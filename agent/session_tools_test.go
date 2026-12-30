@@ -305,6 +305,6 @@ func delegateToolsForRegisteredAgent(t *testing.T, sess *Session, name string) [
 	if !ok {
 		t.Fatalf("agent registry missing %q", name)
 	}
-	allTools, allowed, denied := baseSubagentToolPolicy(&agent, false)
-	return delegateToolNameCeiling(sess.reg, sess.resultToolName(), allTools, allowed, denied, false, "")
+	grant := newSubagentToolGrant(&agent, false, "", sess.reg.RegisteredNames(), sess.reg, sess.resultToolName())
+	return grant.ceiling(nil, nil)
 }

@@ -110,23 +110,6 @@ func TestDefaultJobPhase(t *testing.T) {
 	}
 }
 
-// TestJobTranscriptRef covers jobTranscriptRef.
-func TestJobTranscriptRef(t *testing.T) {
-	t.Parallel()
-	// Nil record.
-	if got := jobTranscriptRef(nil); got != "" {
-		t.Fatalf("nil: %q", got)
-	}
-	// Shell job.
-	if got := jobTranscriptRef(&jobstore.JobRecord{Type: jobstore.JobShell, JobID: "job_123"}); got != "job:job_123" {
-		t.Fatalf("shell: %q", got)
-	}
-	// Non-shell job.
-	if got := jobTranscriptRef(&jobstore.JobRecord{Type: jobstore.JobType("other"), JobID: "job_123"}); got != "" {
-		t.Fatalf("non-shell: %q", got)
-	}
-}
-
 // TestShortTimestamp covers shortTimestamp.
 func TestShortTimestamp(t *testing.T) {
 	t.Parallel()
@@ -341,13 +324,5 @@ func TestFormatJobList(t *testing.T) {
 	}, jobToolResultDefaultMaxChar)
 	if !strings.Contains(got, "delegation_allowance: 3") {
 		t.Fatalf("delegation allowance missing: %q", got)
-	}
-}
-
-// TestShellTranscriptRef covers shellTranscriptRef.
-func TestShellTranscriptRef(t *testing.T) {
-	t.Parallel()
-	if got := shellTranscriptRef("job_abc"); got != "job:job_abc" {
-		t.Fatalf("shellTranscriptRef = %q", got)
 	}
 }

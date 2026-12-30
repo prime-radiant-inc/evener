@@ -20,8 +20,8 @@ import (
 // serialized unit through the notesGuard mutate* helpers (notesUpdateMu from
 // store through emission), so concurrent mutations publish in store order and
 // a stale event never wins at the projector (G1).
-func registerNotesTools(reg *tool.Registry, deps *toolDeps) {
-	_ = reg.Register(tool.RegisteredTool{
+func registerNotesTools(reg *tool.Registry, deps *toolDeps) error {
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefNotesAgentSet(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = ctx
@@ -36,8 +36,10 @@ func registerNotesTools(reg *tool.Registry, deps *toolDeps) {
 				State:  map[string]any{"agentNote": stored},
 			}, nil
 		},
-	})
-	_ = reg.Register(tool.RegisteredTool{
+	}); err != nil {
+		return err
+	}
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefUrlsAdd(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = ctx
@@ -56,8 +58,10 @@ func registerNotesTools(reg *tool.Registry, deps *toolDeps) {
 				State:  entry,
 			}, nil
 		},
-	})
-	_ = reg.Register(tool.RegisteredTool{
+	}); err != nil {
+		return err
+	}
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefUrlsRemove(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = ctx
@@ -75,8 +79,10 @@ func registerNotesTools(reg *tool.Registry, deps *toolDeps) {
 				State:  map[string]any{"id": id},
 			}, nil
 		},
-	})
-	_ = reg.Register(tool.RegisteredTool{
+	}); err != nil {
+		return err
+	}
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefNotesRead(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			_ = ctx
@@ -106,7 +112,10 @@ func registerNotesTools(reg *tool.Registry, deps *toolDeps) {
 				},
 			}, nil
 		},
-	})
+	}); err != nil {
+		return err
+	}
+	return nil
 }
 
 // notesUpdatedData converts a notes snapshot into the public event payload

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 )
 
 // s2cov_ tests for small pure helpers with defensive branches that the
@@ -21,38 +22,16 @@ func TestS2Cov_WarningHookMessage(t *testing.T) {
 	}
 }
 
-func TestS2Cov_QueuedEntryPreviewLine(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		name  string
-		entry queuedInput
-		want  string
-	}{
-		{"text wins", queuedInput{Text: "hello\nworld"}, "hello"},
-		{"single image", queuedInput{Images: []ImageAttachment{{}}}, "[image]"},
-		{"multiple images", queuedInput{Images: []ImageAttachment{{}, {}, {}}}, "[3 images]"},
-		{"empty", queuedInput{}, ""},
-		{"blank text falls to image", queuedInput{Text: "   ", Images: []ImageAttachment{{}}}, "[image]"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := queuedEntryPreviewLine(tc.entry); got != tc.want {
-				t.Fatalf("queuedEntryPreviewLine = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestS2Cov_JobNotifications(t *testing.T) {
 	t.Parallel()
-	if got := jobNotifications(nil); got != nil {
+	if got := delivery.Notifications[watchSendSettlement](nil); got != nil {
 		t.Fatalf("nil input = %v, want nil", got)
 	}
 	in := []deliverableJobNotification{
-		{notification: jobNotification{JobID: "j1", Status: "done"}},
-		{notification: jobNotification{JobID: "j2", Status: "failed"}},
+		{Notification: delivery.JobNotification{JobID: "j1", Status: "done"}},
+		{Notification: delivery.JobNotification{JobID: "j2", Status: "failed"}},
 	}
-	out := jobNotifications(in)
+	out := delivery.Notifications[watchSendSettlement](in)
 	if len(out) != 2 || out[0].JobID != "j1" || out[1].JobID != "j2" {
 		t.Fatalf("out = %+v, want the two unwrapped notifications", out)
 	}

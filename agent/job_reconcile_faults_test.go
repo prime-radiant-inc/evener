@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -15,13 +16,13 @@ import (
 type lostJobFixture struct {
 	jm            *jobManager
 	jobID         string
-	notifications []jobNotification
+	notifications []delivery.JobNotification
 }
 
 func newLostJobFixture(t *testing.T, outputPath string) *lostJobFixture {
 	t.Helper()
 	f := &lostJobFixture{jm: newTestJM(t), jobID: "job_lost"}
-	f.jm.enqueue = func(n jobNotification) { f.notifications = append(f.notifications, n) }
+	f.jm.enqueue = func(n delivery.JobNotification) { f.notifications = append(f.notifications, n) }
 	started := frozenTestTime
 	if err := f.jm.appendEvent(jobstore.Event{
 		Kind:             jobstore.EventJobStarted,

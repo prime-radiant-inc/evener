@@ -3,6 +3,7 @@ package agent
 import (
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -13,7 +14,9 @@ func TestJobFinishQueuesTheWatchEndNoticeBeforeTheTerminalNotice(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	var order []bool
-	jm.enqueue = func(n jobNotification) { order = append(order, n.Status == jobNotificationEventWatch) }
+	jm.enqueue = func(n delivery.JobNotification) {
+		order = append(order, n.Status == delivery.JobNotificationEventWatch)
+	}
 	rec, err := jm.createShell(createShellOpts{Command: "go test ./..."})
 	if err != nil {
 		t.Fatal(err)

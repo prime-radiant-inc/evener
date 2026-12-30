@@ -45,11 +45,17 @@ func needsAttentionForTest(t *testing.T, c *delegateTreeController, delegateID s
 	return aggregate.NeedsAttention
 }
 
-func acceptedTriggerForTest(t *testing.T, sess *Session) string {
-	t.Helper()
+// presentAttentionIDsForTest settles one full-history request carrying all ids.
+func presentAttentionIDsForTest(sess *Session, ids ...string) {
+	turns := make([]schema.Turn, len(ids))
+	for i, id := range ids {
+		turns[i] = schema.NewTurn(schema.TurnSteering, llm.User(id))
+		turns[i].AttentionID = id
+	}
 	sess.attentionMu.Lock()
-	defer sess.attentionMu.Unlock()
-	return sess.attentionCov.acceptedID
+	sess.attentionCov.Stage(turns, nil)
+	sess.attentionMu.Unlock()
+	sess.promoteStagedAttentionCoverage(llm.Request{})
 }
 
 // presentAttentionForTest drives the exact production promotion step: the
@@ -57,19 +63,12 @@ func acceptedTriggerForTest(t *testing.T, sess *Session) string {
 // and clears the accepted latch.
 func presentAttentionForTest(t *testing.T, sess *Session, attentionID string) {
 	t.Helper()
-	sess.attentionMu.Lock()
-	sess.attentionCov.acceptedID = attentionID
-	sess.attentionCov.acceptedCause = nil
-	sess.attentionCov.staged = map[string]struct{}{attentionID: {}}
-	sess.attentionMu.Unlock()
-	sess.promoteStagedAttentionCoverage(llm.Request{})
-	sess.attentionMu.Lock()
-	_, covered := sess.attentionCov.covered[attentionID]
-	sess.attentionMu.Unlock()
-	if !covered {
+	sess.holdAcceptedTrigger(attentionID)
+	presentAttentionIDsForTest(sess, attentionID)
+	if !slices.Contains(rootCoveredAttention(sess), attentionID) {
 		t.Fatalf("attention %q was not marked covered by its settled request", attentionID)
 	}
-	if got := acceptedTriggerForTest(t, sess); got != "" {
+	if got := sess.acceptedDelegateAttentionTriggerID(); got != "" {
 		t.Fatalf("accepted latch = %q after presentation, want empty", got)
 	}
 }
@@ -197,7 +196,7 @@ func TestDelegateAttentionReserveCommitGapStopAbortsWithoutLeaking(t *testing.T)
 	if generation != 0 {
 		t.Fatalf("delegate committed generation %d, want the gap stop to launch none", generation)
 	}
-	if got := acceptedTriggerForTest(t, runtime); got != "" {
+	if got := runtime.acceptedDelegateAttentionTriggerID(); got != "" {
 		t.Fatalf("accepted latch = %q after the aborted commit, want empty", got)
 	}
 
@@ -256,7 +255,7 @@ func TestDelegateAttentionPresentedUserStopConsumesOnlyThePresentedRow(t *testin
 	if needsAttentionForTest(t, c, delegateID) {
 		t.Fatal("NeedsAttention stayed true after the last presented row was consumed")
 	}
-	if got := acceptedTriggerForTest(t, runtime); got != "" {
+	if got := runtime.acceptedDelegateAttentionTriggerID(); got != "" {
 		t.Fatalf("accepted latch = %q after the stop consumed the presented row, want empty", got)
 	}
 }

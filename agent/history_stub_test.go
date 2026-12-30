@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"io"
 	"os"
 	"reflect"
@@ -330,7 +329,7 @@ func TestHydrate_RestoresPayloadsOntoTheResidentTurn(t *testing.T) {
 	stub.Message.Content = stubParts
 	stub.BodyStub = &schema.TurnBodyStub{Parts: llm.TokenParts{Chars: 42}}
 
-	hydrated, err := s.hydrateTurn(ctx, stub)
+	hydrated, err := s.hydration.HydrateTurn(ctx, s.TranscriptPath(), s.stateDir, stub, true)
 	if err != nil {
 		t.Fatalf("hydrateTurn: %v", err)
 	}
@@ -352,19 +351,5 @@ func TestHydrate_RestoresPayloadsOntoTheResidentTurn(t *testing.T) {
 	}
 	if stub.Message.Content[1].ToolResult.Content != nil || stub.Message.Content[1].ToolResult.ToolState != nil {
 		t.Fatal("source stub's tool result was filled through the shared pointer")
-	}
-}
-
-// TestHydrate_RefusesATurnWithNoStored pins the licence rule: a turn with no
-// recorded range is never read.
-func TestHydrate_RefusesATurnWithNoStored(t *testing.T) {
-	t.Parallel()
-	s := newHistoryStubTestSession(t)
-	stub := schema.NewTurn(schema.TurnAssistant, llm.Assistant("body"))
-	stub.Message.Content[0].Text = ""
-	stub.BodyStub = &schema.TurnBodyStub{Parts: llm.TokenParts{Chars: 1}}
-
-	if _, err := s.hydrateTurn(context.Background(), stub); !errors.Is(err, errNoStoredBytes) {
-		t.Fatalf("hydrateTurn error = %v, want errNoStoredBytes", err)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -515,7 +516,7 @@ func marshalWatchResult(res watchResult, maxChars int) (any, error) {
 		Reason:             res.Reason,
 	}
 	if out.TerminalCatchup && strings.HasPrefix(out.Source, "job_") {
-		out.TranscriptRef = shellTranscriptRef(out.Source)
+		out.TranscriptRef = jobstore.ShellTranscriptRef(out.Source)
 	}
 	if res.OneShot {
 		out.AfterSeconds = res.TimerSeconds
@@ -697,7 +698,7 @@ func formatJobWatchInspect(out jobWatchInspectToolResult) string {
 // (0, false, nil); an int or an integral, finite float64 is its value; anything
 // else (a string, 1.5, NaN) is invalid_request naming the field. Providers hand
 // numbers over as float64, so silently truncating would hide a model error.
-// optionalWholeIntArg cannot stand in for it: that helper rejects negative
+// tool.OptionalWholeIntArg cannot stand in for it: that helper rejects negative
 // values and native ints, and this one hands every integer to
 // normalizeWatchArgs, which owns the per-field bounds.
 // The only numeric bound here is what int can hold; a field with a documented
@@ -752,7 +753,7 @@ func refuseJobWatchReceiverArgs(args map[string]any) error {
 }
 
 func watchArgsFromToolArgs(args map[string]any) (watchArgs, error) {
-	operation := strings.TrimSpace(stringArg(args, "operation"))
+	operation := strings.TrimSpace(tool.StringArg(args, "operation"))
 	if operation == "" {
 		return watchArgs{}, errors.New("invalid_request: operation is required")
 	}
@@ -769,15 +770,15 @@ func watchArgsFromToolArgs(args map[string]any) (watchArgs, error) {
 	// neutral source, since a create that names none and asks for a timer
 	// becomes a self timer, so coercion would build a watch on something other
 	// than what was asked for.
-	source, err := optionalStringArg(args, "source")
+	source, err := tool.OptionalStringArg(args, "source")
 	if err != nil {
 		return watchArgs{}, err
 	}
 	a := watchArgs{
 		Operation:   operation,
-		WatchID:     strings.TrimSpace(stringArg(args, "watch_id")),
+		WatchID:     strings.TrimSpace(tool.StringArg(args, "watch_id")),
 		Source:      strings.TrimSpace(source),
-		OutputMatch: stringArg(args, "output_match"),
+		OutputMatch: tool.StringArg(args, "output_match"),
 	}
 	for _, field := range []struct {
 		key string
@@ -796,7 +797,7 @@ func watchArgsFromToolArgs(args map[string]any) (watchArgs, error) {
 			*field.dst = n
 		}
 	}
-	a.Note = stringArg(args, "note")
+	a.Note = tool.StringArg(args, "note")
 	events, err := stringArrayArg(args, "events")
 	if err != nil {
 		return watchArgs{}, err

@@ -103,12 +103,28 @@ func TestSandboxFlagRestrictedEnforces(t *testing.T) {
 	if testing.Short() {
 		t.Skip("real-bwrap sandbox flag path skipped under -short")
 	}
+	t.Run("empty regular global git config", func(t *testing.T) {
+		home := t.TempDir()
+		config := filepath.Join(home, "gitconfig-empty")
+		if err := os.WriteFile(config, nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GIT_CONFIG_GLOBAL", config)
+		runRestrictedSandboxEnforces(t, home)
+	})
+	t.Run("global git config on the null device", func(t *testing.T) {
+		home := t.TempDir()
+		t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+		runRestrictedSandboxEnforces(t, home)
+	})
+}
+
+func runRestrictedSandboxEnforces(t *testing.T, home string) {
+	t.Helper()
 	facts := sandbox.RealProber{}.Probe()
 	if facts.OS != "linux" || !facts.BwrapCapable || facts.BwrapPath == "" {
 		t.Skip("bwrap not capable on this host")
 	}
-
-	home := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(home, ".ssh"), 0o700); err != nil {
 		t.Fatal(err)
 	}

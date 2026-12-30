@@ -762,3 +762,14 @@ func (s *HeadlessClientMutationStore) MutationStatus(ids []string) []appwire.Mut
 	}
 	return receipts
 }
+
+// MutationActor returns the actor recorded with a client mutation, or the
+// human actor when the journal holds none for it.
+func (s *HeadlessClientMutationStore) MutationActor(clientMutationID string) schema.SessionActor {
+	if clientMutationID != "" {
+		if record, ok := s.store.Committed().Journal[clientMutationID]; ok && record.Actor.Kind != "" {
+			return record.Actor
+		}
+	}
+	return schema.SessionActor{Kind: "human"}
+}

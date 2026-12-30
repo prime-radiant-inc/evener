@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
@@ -181,10 +182,10 @@ func TestPersistedTerminalJobStatusPreservesQueuedSelfWatchNotification(t *testi
 	watcher.await(t, "self watch and terminal notification queued", func() bool {
 		s.pendingJobNotifsMu.Lock()
 		defer s.pendingJobNotifsMu.Unlock()
-		if len(s.jobNotifs.queued) != 2 {
+		if len(pendingJobNotifications(&s.jobNotifs)) != 2 {
 			return false
 		}
-		for _, notification := range s.jobNotifs.queued {
+		for _, notification := range pendingJobNotifications(&s.jobNotifs) {
 			if notification.JobID != jobID {
 				return false
 			}
@@ -594,7 +595,7 @@ func TestFilterDeliverableJobNotificationsDropsAJobTheStoreDoesNotHold(t *testin
 	t.Cleanup(func() { _ = store.Close() })
 	s := &Session{jobManager: &jobManager{store: store}}
 
-	survivors, retry, injected := s.filterDeliverableJobNotifications([]jobNotification{{JobID: "absent"}})
+	survivors, retry, injected := s.filterDeliverableJobNotifications([]delivery.JobNotification{{JobID: "absent"}})
 	if len(survivors) != 0 || len(retry) != 0 || len(injected) != 0 {
 		t.Fatalf("absent record filtering = (%d,%d,%d), want (0,0,0)", len(survivors), len(retry), len(injected))
 	}
@@ -613,7 +614,7 @@ func TestFilterDeliverableJobNotificationsRetriesWhenTheStoreCannotBeRead(t *tes
 	}
 	s := &Session{jobManager: &jobManager{store: store}}
 
-	survivors, retry, injected := s.filterDeliverableJobNotifications([]jobNotification{{JobID: "closed"}})
+	survivors, retry, injected := s.filterDeliverableJobNotifications([]delivery.JobNotification{{JobID: "closed"}})
 	if len(survivors) != 0 || len(retry) != 1 || len(injected) != 0 {
 		t.Fatalf("closed-store filtering = (%d,%d,%d), want (0,1,0)", len(survivors), len(retry), len(injected))
 	}
@@ -624,11 +625,11 @@ func TestFilterDeliverableJobNotificationsRetriesWhenTheStoreCannotBeRead(t *tes
 func TestFilterDeliverableJobNotificationsWithoutAJobManager(t *testing.T) {
 	t.Parallel()
 	s := &Session{}
-	survivors, retry, injected := s.filterDeliverableJobNotifications([]jobNotification{{JobID: "missing"}})
+	survivors, retry, injected := s.filterDeliverableJobNotifications([]delivery.JobNotification{{JobID: "missing"}})
 	if len(survivors) != 0 || len(retry) != 1 || len(injected) != 0 {
 		t.Fatalf("nil-manager filtering = (%d,%d,%d), want (0,1,0)", len(survivors), len(retry), len(injected))
 	}
-	survivors, retry, injected = s.filterDeliverableJobNotifications([]jobNotification{{Kind: jobNotificationKindWatch, Status: jobNotificationEventWatch}})
+	survivors, retry, injected = s.filterDeliverableJobNotifications([]delivery.JobNotification{{Kind: delivery.JobNotificationKindWatch, Status: delivery.JobNotificationEventWatch}})
 	if len(survivors) != 1 || len(retry) != 0 || len(injected) != 0 {
 		t.Fatalf("watch-only filtering = (%d,%d,%d), want (1,0,0)", len(survivors), len(retry), len(injected))
 	}
@@ -682,10 +683,10 @@ func TestMarkJobNotificationsDeliveredReportsOnlyFailedAppends(t *testing.T) {
 	}
 	s := &Session{jobManager: jm}
 
-	if failed := s.markJobNotificationsDelivered([]deliverableJobNotification{{notification: jobNotification{JobID: "nonterminal"}}}); len(failed) != 0 || len(appended) != 0 {
+	if failed := s.markJobNotificationsDelivered([]deliverableJobNotification{{Notification: delivery.JobNotification{JobID: "nonterminal"}}}); len(failed) != 0 || len(appended) != 0 {
 		t.Fatalf("nonterminal mark = %d retries, appended %v, want neither", len(failed), appended)
 	}
-	terminal := []deliverableJobNotification{{notification: jobNotification{JobID: "job"}, terminalGen: "gen"}}
+	terminal := []deliverableJobNotification{{Notification: delivery.JobNotification{JobID: "job"}, TerminalGen: "gen"}}
 	if failed := s.markJobNotificationsDelivered(terminal); len(failed) != 1 || failed[0].JobID != "job" {
 		t.Fatalf("append failure returned %+v, want the one notification for retry", failed)
 	}
@@ -716,7 +717,7 @@ func TestSettleDeliveredWatchNotificationWarnsWhenTheRecordFails(t *testing.T) {
 				appendEvent: func(jobstore.Event) error { return tc.appendErr },
 				now:         func() time.Time { return time.Unix(2, 0) },
 			}
-			s.settleDeliveredWatchNotification(context.Background(), deliverableJobNotification{watchJM: jm})
+			s.settleDeliveredWatchNotification(context.Background(), deliverableJobNotification{Watch: watchSendSettlement{jm: jm}})
 			s.Close()
 			<-col.done
 			if got := len(col.warnings()); got != tc.warnings {

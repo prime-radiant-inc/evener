@@ -21,7 +21,7 @@ import (
 // tested in agent/internal/singlecall.
 func TestCheapModelRefusalIsLearnedOnceForTheWholeSession(t *testing.T) {
 	t.Setenv("XDG_CACHE_HOME", t.TempDir())
-	page := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	page := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_, _ = fmt.Fprint(w, `<html><body><h1>Cheap Model Page</h1></body></html>`)
 	}))
@@ -58,6 +58,9 @@ func TestCheapModelRefusalIsLearnedOnceForTheWholeSession(t *testing.T) {
 	}
 	t.Cleanup(sess.Close)
 
+	// Only the fixture transport trusts the page's certificate. The registered
+	// tool must use the client installed after session construction.
+	sess.httpClient = page.Client()
 	res := sess.reg.ExecuteCall(context.Background(), sess.env, llm.ToolCallData{
 		ID:        "wf1",
 		Name:      "web_fetch",

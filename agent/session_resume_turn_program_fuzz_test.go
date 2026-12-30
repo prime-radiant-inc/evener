@@ -430,7 +430,7 @@ func rttHistoryText(sess *Session) string {
 	sess.mu.Unlock()
 	// A turn past the preserve-recent tail carries a stub between turns, so the
 	// text this helper reports is the hydrated history every reader sees.
-	turns = sess.hydrateCapturedTurnsBestEffort(turns)
+	turns = sess.hydration.HydrateTurnsBestEffort(sess.TranscriptPath(), sess.stateDir, turns)
 	parts := make([]string, 0, len(turns))
 	for _, turn := range turns {
 		parts = append(parts, turn.Message.Text())

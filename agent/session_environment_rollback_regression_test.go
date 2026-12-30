@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -266,11 +268,12 @@ func historyEnvironmentTurnIDs(sess *Session) []string {
 // append/write pair log, the forms a fold publication re-appends after its
 // compaction markers. The pair log holds only refs, so the forms themselves
 // are re-read from the transcript by ordinal — the same re-read the fold
-// publication performs.
+// publication performs. The tail from position zero is every pair the log
+// still holds.
 func pairLogEnvironmentTurnIDs(t *testing.T, sess *Session) []string {
 	t.Helper()
 	sess.mu.Lock()
-	refs := append([]persistedPairRef{}, sess.recorder.pairs...)
+	refs := slices.Clone(sess.recorder.Tail(0))
 	sess.mu.Unlock()
 	var ids []string
 	if len(refs) == 0 {
@@ -281,13 +284,13 @@ func pairLogEnvironmentTurnIDs(t *testing.T, sess *Session) []string {
 		t.Fatalf("read transcript for pair log forms: %v", err)
 	}
 	for _, ref := range refs {
-		if !ref.recorded {
+		if !ref.Recorded() {
 			t.Fatalf("unrecorded pair ref in a stateful session's log: %+v", ref)
 		}
-		if ref.ordinal >= uint64(len(entries)) {
-			t.Fatalf("pair ref ordinal %d beyond the transcript's %d entries", ref.ordinal, len(entries))
+		if ref.Ordinal() >= uint64(len(entries)) {
+			t.Fatalf("pair ref ordinal %d beyond the transcript's %d entries", ref.Ordinal(), len(entries))
 		}
-		if turn := entries[ref.ordinal].Turn; turn.Kind == schema.TurnEnvironment {
+		if turn := entries[ref.Ordinal()].Turn; turn.Kind == schema.TurnEnvironment {
 			ids = append(ids, turn.StableTurnID)
 		}
 	}
@@ -846,7 +849,7 @@ func TestPoisonedWriterRefusesTheTurnBehindAPoisoningTurn(t *testing.T) {
 		armEnvironmentPartialWriteAfter(fs, 2)
 		return agenttest.FinalResponse("ok")
 	}
-	sess.enqueueJobNotification(watchNotification("job_behind_poisoning", "output_match: done"))
+	sess.enqueueJobNotification(delivery.WatchNotification("job_behind_poisoning", "output_match: done"))
 	drainPendingEvents(sess)
 
 	_, err := sess.ProcessInput(t.Context(), "poisons mid-turn", nil)

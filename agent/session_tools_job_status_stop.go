@@ -18,7 +18,7 @@ func jobStatusTool(s *Session, args map[string]any, maxChars int) (any, error) {
 	if _, hub := args["hub"]; hub {
 		return nil, errors.New("hub status requires authenticated dispatch")
 	}
-	target := strings.TrimSpace(stringArg(args, "job_id"))
+	target := strings.TrimSpace(tool.StringArg(args, "job_id"))
 	if target == "" {
 		return "", errors.New("invalid_request: job_id is required")
 	}
@@ -119,14 +119,14 @@ func consumeTerminalJobNotification(s *Session, jm *jobManager, rec *jobstore.Jo
 }
 
 func jobStopTool(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
-	target := strings.TrimSpace(stringArg(args, "job_id"))
+	target := strings.TrimSpace(tool.StringArg(args, "job_id"))
 	if target == "" {
 		return "", errors.New("invalid_request: job_id is required")
 	}
 	// max_wait_ms: 0/absent = request stop and return; positive = wait up to N;
 	// negative = invalid_request. Zero reads as unset (strict-provider safe).
 	maxWaitMS := 0
-	if n, ok := shellIntArg(args, "max_wait_ms"); ok && n != 0 {
+	if n, ok := tool.IntArg(args, "max_wait_ms"); ok && n != 0 {
 		if n < 0 {
 			return "", errors.New("invalid_request: max_wait_ms must be non-negative")
 		}
@@ -148,7 +148,7 @@ func jobStopTool(ctx context.Context, s *Session, args map[string]any, maxChars 
 		targetJM = routed
 	}
 	var childStopErr error
-	if shellBoolArg(args, "include_children") {
+	if tool.BoolArg(args, "include_children") {
 		_, childStopErr = s.stopChildren(target)
 	}
 	var previousStatus jobstore.Status
@@ -560,10 +560,6 @@ func publicJobKind(t jobstore.JobType) string {
 	return jobKindShell
 }
 
-func shellTranscriptRef(jobID string) string {
-	return "job:" + jobID
-}
-
 func defaultJobPhase(rec *jobstore.JobRecord) string {
 	if rec == nil || rec.Status.IsTerminal() {
 		return ""
@@ -577,16 +573,6 @@ func defaultJobPhase(rec *jobstore.JobRecord) string {
 	default:
 		return ""
 	}
-}
-
-func jobTranscriptRef(rec *jobstore.JobRecord) string {
-	if rec == nil {
-		return ""
-	}
-	if rec.Type == jobstore.JobShell && rec.JobID != "" {
-		return shellTranscriptRef(rec.JobID)
-	}
-	return ""
 }
 
 func projectJobStatus(now time.Time, rec *jobstore.JobRecord) jobStatusResult {
@@ -611,7 +597,7 @@ func projectJobStatus(now time.Time, rec *jobstore.JobRecord) jobStatusResult {
 		StartedAt:        rec.StartedAt.Format(time.RFC3339Nano),
 		EndedAt:          timePtrOrNil(rec.EndedAt),
 		LastEventAt:      timePtrOrNil(&last),
-		TranscriptRef:    jobTranscriptRef(rec),
+		TranscriptRef:    jobstore.JobTranscriptRef(rec),
 		ExitCode:         rec.ExitCode,
 	}
 	if rec.Status.IsTerminal() {

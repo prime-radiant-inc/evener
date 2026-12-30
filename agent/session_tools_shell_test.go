@@ -19,6 +19,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -465,8 +466,8 @@ func TestShellBackgroundCompletionRetainsUnterminatedOutput(t *testing.T) {
 	}
 	t.Parallel()
 	s := newTestSession(t)
-	notifications := make(chan jobNotification, 1)
-	s.jobManager.enqueue = func(n jobNotification) { notifications <- n }
+	notifications := make(chan delivery.JobNotification, 1)
+	s.jobManager.enqueue = func(n delivery.JobNotification) { notifications <- n }
 
 	res := s.reg.ExecuteCall(context.Background(), s.env, llm.ToolCallData{
 		ID:        "c1",
@@ -486,7 +487,7 @@ func TestShellBackgroundCompletionRetainsUnterminatedOutput(t *testing.T) {
 		t.Fatal("background shell returned no job_id")
 	}
 
-	var notification jobNotification
+	var notification delivery.JobNotification
 	select {
 	case notification = <-notifications:
 	case <-time.After(30 * time.Second):

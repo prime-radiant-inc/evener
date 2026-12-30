@@ -7,6 +7,7 @@ import (
 	"slices"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -15,14 +16,14 @@ import (
 type finalizeFixture struct {
 	jm        *jobManager
 	jobID     string
-	notices   []jobNotification
+	notices   []delivery.JobNotification
 	forwarded []jobstore.Event
 }
 
 func newFinalizeFixture(t *testing.T) *finalizeFixture {
 	t.Helper()
 	f := &finalizeFixture{jm: newTestJM(t)}
-	f.jm.enqueue = func(n jobNotification) { f.notices = append(f.notices, n) }
+	f.jm.enqueue = func(n delivery.JobNotification) { f.notices = append(f.notices, n) }
 	rec, err := f.jm.createShell(createShellOpts{Command: "sleep"})
 	if err != nil {
 		t.Fatal(err)

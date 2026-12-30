@@ -77,7 +77,7 @@ continue opening cleanly.
 
 ## Queue, steering and Stop holds
 
-The [live inbox](../../agent/inbox.go) tracks queued messages and steering,
+The [live inbox](../../agent/internal/admission/inbox.go) tracks queued messages and steering,
 including steers a turn has taken but has yet to record. The session decides
 when a turn can take that work. The mutation journal keeps accepted client
 input recoverable across restarts.

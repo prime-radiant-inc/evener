@@ -1463,7 +1463,7 @@ func TestSkillReloadReminder_ConsumesReceiptOnlyAfterDurableAdmission(t *testing
 		t.Cleanup(func() { _ = s.transcript.Close() })
 	}
 	s.transcript = writer
-	s.recorder.ready = true
+	s.recorder.Attach()
 	s.mu.Unlock()
 
 	_, _, _, err = s.prepareCompactedSkillReloads(context.Background())
@@ -1707,7 +1707,7 @@ func failSessionTranscript(t *testing.T, s *Session) {
 		t.Cleanup(func() { _ = s.transcript.Close() })
 	}
 	s.transcript = writer
-	s.recorder.ready = true
+	s.recorder.Attach()
 	s.mu.Unlock()
 }
 
@@ -2176,7 +2176,7 @@ func TestSkillReload_FailedAdmissionSaveKeepsAConcurrentHandoff(t *testing.T) {
 	plantReloadReceipt(s, consumed, opaqueReloadSelection)
 	metaFS.before = func() {
 		s.mu.Lock()
-		s.recordSkillCompactionHandoffLocked(schema.SkillCompactionReceipt{
+		skillReceipts(&s.skillLifecycle).record(schema.SkillCompactionReceipt{
 			Phase: skillCompactionReceiptDelivered,
 			Operation: schema.SkillCompactionOperation{
 				Generation:    2,
@@ -2230,7 +2230,7 @@ func TestSkillReload_FailedAdmissionSaveRestoresTheReceiptAheadOfLaterHandoffs(t
 	plantReloadReceipt(s, olderPublication, schema.SkillReloadSelection{State: "valid", Names: []string{"older"}})
 	metaFS.before = func() {
 		s.mu.Lock()
-		s.recordSkillCompactionHandoffLocked(schema.SkillCompactionReceipt{
+		skillReceipts(&s.skillLifecycle).record(schema.SkillCompactionReceipt{
 			Phase: skillCompactionReceiptDelivered,
 			Operation: schema.SkillCompactionOperation{
 				Generation:    2,

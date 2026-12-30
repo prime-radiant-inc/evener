@@ -68,11 +68,11 @@ Do not read a file or journal to answer a small question:
 
 - Decode headers or metadata before deciding whether the payload matters.
 - Stream line-oriented formats with a capped reader instead of `os.ReadFile`.
-- Keep offsets and lengths, and read the exact range on demand. The history
-  stub keeps `TurnStored` beside a `TurnBodyStub`; `hydrateTurn` restores the
-  payload only when a request needs it
-  ([agent/history_stub.go](../../agent/history_stub.go),
-  [agent/history_stub_mint.go](../../agent/history_stub_mint.go)).
+- Keep offsets and lengths, and read the exact range on demand. The
+  [history sweep](../../agent/history_stub_mint.go) keeps `TurnStored` beside
+  a `TurnBodyStub`. [Transcript hydration](../../agent/internal/transcriptview/hydration.go)
+  reuses decoded payloads across model rounds in one turn. Metadata reads and
+  manual compaction can reuse those payloads without retaining new ones.
 - When the whole answer is needed, read it once and pass it along instead of
   re-decoding it at each layer.
 - Fold a journal as it is decoded instead of collecting its events first.

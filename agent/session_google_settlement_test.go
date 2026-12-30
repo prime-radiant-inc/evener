@@ -233,7 +233,7 @@ func TestSessionGoogleSettlement_ContentFilterSuppressesToolsAndFallsThroughToNo
 		t.Fatalf("tool handler calls = %d, want 0", got)
 	}
 	if got := modelCalls.Load(); got != 2 {
-		t.Fatalf("model calls = %d, want 2 (fell through to handleNoToolCalls recovery)", got)
+		t.Fatalf("model calls = %d, want 2 (fell through to no-tool-call recovery)", got)
 	}
 	if got := refusalWarnings(captured); len(got) != 0 {
 		t.Fatalf("google content_filter emitted unexpected refusal warnings: %+v", got)

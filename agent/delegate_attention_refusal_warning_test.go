@@ -125,7 +125,7 @@ func TestDelegateAttentionDeliveryArmsTheRootRetryForANonRootReceiver(t *testing
 		t.Fatalf("receiver wake count = %d, want 1: the committed delivery wakes the receiver in its own right", got)
 	}
 	root.attentionMu.Lock()
-	armed := root.stableAttentionRetry.active
+	armed := root.stableAttentionRetry.Active()
 	root.attentionMu.Unlock()
 	if !armed {
 		t.Fatal("the delivery left the root's attention retry unarmed: a refused or lost wake now strands the lane with no durable retry")

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -66,7 +67,7 @@ func (s *Session) appendTurnAfterTranscriptWriteLocked(persisted schema.Turn, wr
 	// retained diagnostic is on the writer's warning queue, surfaced outside the
 	// lock by the caller's surfaceTranscriptWarnings.
 	s.mu.Lock()
-	s.recorder.last = recordedOrdinal{}
+	s.recorder.BeginWrite()
 	s.mu.Unlock()
 	if err := write(); err != nil && !errors.Is(err, transcript.ErrRetainedUnsynced) {
 		return err
@@ -74,10 +75,10 @@ func (s *Session) appendTurnAfterTranscriptWriteLocked(persisted schema.Turn, wr
 	s.mu.Lock()
 	appendLocked()
 	if s.stateDir != "" {
-		s.recorder.logPair(persisted)
-		s.recorder.settlePair()
+		s.recorder.LogPair(persisted)
+		s.recorder.SettlePair()
 	}
-	s.history.stampStored(len(s.history)-1, persisted.Message, s.recorder.last)
+	s.recorder.StampStored(s.history, len(s.history)-1, persisted.Message)
 	s.mu.Unlock()
 	return nil
 }
@@ -145,15 +146,15 @@ func (s *Session) recordTurnVia(bound context.Context, door transcript.Door, owe
 	index := len(s.history)
 	s.history = append(s.history, live)
 	if s.stateDir != "" {
-		s.recorder.logPair(persisted)
+		s.recorder.LogPair(persisted)
 	}
-	s.recorder.last = recordedOrdinal{}
+	s.recorder.BeginWrite()
 	s.mu.Unlock()
 	rec, err := s.recordTranscriptLocked(persisted, door, transcript.PlaceSession)
 	if err == nil {
 		s.mu.Lock()
-		s.recorder.settlePair()
-		s.history.stampStored(index, persisted.Message, s.recorder.last)
+		s.recorder.SettlePair()
+		s.recorder.StampStored(s.history, index, persisted.Message)
 		s.mu.Unlock()
 	} else if owed && !errors.Is(err, transcript.ErrUnencodable) {
 		s.oweResultsLocked(persisted)
@@ -166,7 +167,7 @@ func (s *Session) recordTurnVia(bound context.Context, door transcript.Door, owe
 		// side never settled. The live turn stays for the caller's own
 		// failure handling.
 		s.mu.Lock()
-		s.recorder.discardPair()
+		s.recorder.DiscardPair()
 		s.mu.Unlock()
 	}
 	s.attentionMu.Unlock()
@@ -186,7 +187,7 @@ func (s *Session) oweResultsLocked(persisted schema.Turn) {
 	persisted.Usage = s.recordedUsage(persisted.Usage)
 	running := s.attachedTranscript().RunningTurnID()
 	s.mu.Lock()
-	s.recorder.oweResults(persisted, running)
+	s.recorder.OweResults(persisted, running)
 	s.mu.Unlock()
 }
 
@@ -194,17 +195,19 @@ func (s *Session) oweResultsLocked(persisted schema.Turn) {
 // order. An error leaves them owed, and nothing else may be recorded before
 // them. The caller holds attentionMu.
 func (s *Session) recordOwedResultsLocked() error {
-	for len(s.recorder.owed) > 0 {
-		owed := s.recorder.owed[0]
-		rec, err := s.appendTranscriptLocked(*owed.turn, transcript.DoorDeferred, owed.place)
+	for {
+		turn, place, ok := s.recorder.Owed()
+		if !ok {
+			return nil
+		}
+		rec, err := s.appendTranscriptLocked(turn, transcript.DoorDeferred, place)
 		if err != nil && !errors.Is(err, transcript.ErrUnencodable) {
 			return err
 		}
 		s.mu.Lock()
-		s.recorder.settleOwed(rec)
+		s.recorder.SettleOwed(rec)
 		s.mu.Unlock()
 	}
-	return nil
 }
 
 // appendAssistantTurn appends an assistant turn that carries the full response
@@ -219,7 +222,7 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 		QuietYield:                      quietYield,
 		QuietCompanion:                  quietCompanion,
 		Kind:                            schema.TurnAssistant,
-		Message:                         assistantHistoryMessage(resp.Message),
+		Message:                         conversation.AssistantHistoryMessage(resp.Message),
 		Timestamp:                       s.sclock().Now().UTC(),
 		Usage:                           resp.Usage,
 		ResponseID:                      resp.ID,
@@ -253,13 +256,7 @@ func (s *Session) appendAssistantTurnWithAcceptance(resp llm.Response, finalAtte
 			// delta on the current canonical frontier under the transcript door,
 			// but keep exactly the inputs that this request actually presented.
 			s.mu.Lock()
-			p := request.provenance
-			p.FrontierID = s.conversation.frontierID
-			t.ConversationFrontier = s.conversationDeltaLocked(p.RequestID, request.inputs)
-			if t.ConversationFrontier != nil {
-				p.FrontierID = t.ConversationFrontier.ID
-			}
-			t.ConversationProvenance = &p
+			t.ConversationFrontier, t.ConversationProvenance = s.conversation.outputForRequest(request)
 			s.mu.Unlock()
 		}
 		return s.appendTurnAfterTranscriptWriteLocked(

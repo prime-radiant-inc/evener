@@ -4,11 +4,12 @@ import (
 	"fmt"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/provenance"
 )
 
-func timerTick(watchID string) jobNotification {
-	n := watchNotification("", "repeat")
+func timerTick(watchID string) delivery.JobNotification {
+	n := delivery.WatchNotification("", "repeat")
 	n.WatchID, n.Fires, n.IntervalSeconds = watchID, 1, 300
 	return n
 }
@@ -25,7 +26,7 @@ func TestEnqueueJobNotification_TimerTicksFoldIntoOnePendingEntry(t *testing.T) 
 	}
 	s.enqueueJobNotificationAndNotify(timerTick("w2"))
 	s.pendingJobNotifsMu.Lock()
-	pending := append([]jobNotification(nil), s.jobNotifs.queued...)
+	pending := pendingJobNotifications(&s.jobNotifs)
 	s.pendingJobNotifsMu.Unlock()
 	if len(pending) != 2 || pending[0].WatchID != "w1" || pending[0].Fires != 3 || pending[1].Fires != 1 {
 		t.Fatalf("pending = %+v, want w1 folded to 3 fires and w2 separate", pending)
@@ -43,9 +44,9 @@ func TestRequeueJobNotifications_FoldsIntoPendingTick(t *testing.T) {
 	s.enqueueJobNotificationAndNotify(timerTick("w1"))
 	drained := timerTick("w1")
 	drained.Fires = 2
-	s.requeueJobNotifications([]jobNotification{drained})
+	s.requeueJobNotifications([]delivery.JobNotification{drained})
 	s.pendingJobNotifsMu.Lock()
-	pending := append([]jobNotification(nil), s.jobNotifs.queued...)
+	pending := pendingJobNotifications(&s.jobNotifs)
 	s.pendingJobNotifsMu.Unlock()
 	if len(pending) != 1 || pending[0].Fires != 3 {
 		t.Fatalf("pending = %+v, want one entry with 3 fires", pending)
@@ -55,14 +56,14 @@ func TestRequeueJobNotifications_FoldsIntoPendingTick(t *testing.T) {
 func TestRequeueJobNotifications_KeepsRequeuedBatchFirst(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.enqueueJobNotificationAndNotify(jobNotification{JobID: "job_pending"})
-	requeued := []jobNotification{
+	s.enqueueJobNotificationAndNotify(delivery.JobNotification{JobID: "job_pending"})
+	requeued := []delivery.JobNotification{
 		{JobID: "job_first"},
 		{JobID: "job_second"},
 	}
 	s.requeueJobNotifications(requeued)
 	s.pendingJobNotifsMu.Lock()
-	pending := append([]jobNotification(nil), s.jobNotifs.queued...)
+	pending := pendingJobNotifications(&s.jobNotifs)
 	s.pendingJobNotifsMu.Unlock()
 	if len(pending) != 3 {
 		t.Fatalf("pending = %+v, want three entries", pending)
@@ -76,10 +77,10 @@ func TestRequeueJobNotifications_KeepsRequeuedBatchFirst(t *testing.T) {
 func TestEnqueueJobNotification_NonTimerAppendsWithoutFolding(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	s.enqueueJobNotificationAndNotify(watchNotification("", "progress_tick"))
-	s.enqueueJobNotificationAndNotify(watchNotification("", "progress_tick"))
+	s.enqueueJobNotificationAndNotify(delivery.WatchNotification("", "progress_tick"))
+	s.enqueueJobNotificationAndNotify(delivery.WatchNotification("", "progress_tick"))
 	s.pendingJobNotifsMu.Lock()
-	n := len(s.jobNotifs.queued)
+	n := len(pendingJobNotifications(&s.jobNotifs))
 	s.pendingJobNotifsMu.Unlock()
 	if n != 2 {
 		t.Fatalf("non-timer notifications must not fold: pending=%d", n)
@@ -96,12 +97,12 @@ func TestFilterDeliverableJobNotifications_DropsOrphanedTickKeepsTerminal(t *tes
 	orphan := timerTick("w-gone")
 	fired := timerTick("w-fired")
 	fired.Reason, fired.Terminal = "after", true
-	survivors, _, _ := s.filterDeliverableJobNotifications([]jobNotification{timerTick(live.WatchID), orphan, fired})
+	survivors, _, _ := s.filterDeliverableJobNotifications([]delivery.JobNotification{timerTick(live.WatchID), orphan, fired})
 	if len(survivors) != 2 {
 		t.Fatalf("survivors = %+v, want the live tick and the terminal fire", survivors)
 	}
 	for _, d := range survivors {
-		if d.notification.WatchID == "w-gone" {
+		if d.Notification.WatchID == "w-gone" {
 			t.Fatal("orphaned tick must be dropped before the batch gate")
 		}
 	}

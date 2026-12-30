@@ -496,8 +496,8 @@ func (s *Session) applyModelSwitch(target modelSwitchTarget, primedInstance stri
 	s.profile = nextProfile
 	// The namer's spent-allowance latch was learned against the profile being
 	// replaced, so it does not survive the swap (see
-	// forgetSessionNamerQuotaExhaustionLocked).
-	s.forgetSessionNamerQuotaExhaustionLocked()
+	// sessionName.clearQuotaSuppression).
+	s.naming.clearQuotaSuppression()
 	if s.contextMgr != nil {
 		s.contextMgr.SetProfile(s.profile)
 	}

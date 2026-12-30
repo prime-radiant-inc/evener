@@ -321,10 +321,10 @@ func TestIdentityReaders_NeedNoBodies(t *testing.T) {
 	if stubbedFailure.Kind != fullFailure.Kind || stubbedFailure.StableTurnID != fullFailure.StableTurnID {
 		t.Fatalf("historyTurnFailure answered %#v, want %#v", stubbedFailure, fullFailure)
 	}
-	if got, want := s.conversationInputsLocked(stubbed), s.conversationInputsLocked(full); !reflect.DeepEqual(got, want) {
-		t.Fatalf("conversationInputsLocked = %v, want %v", got, want)
+	if got, want := s.conversation.inputsForTurns(stubbed, nil), s.conversation.inputsForTurns(full, nil); !reflect.DeepEqual(got, want) {
+		t.Fatalf("conversation inputs = %v, want %v", got, want)
 	}
-	if got, want := s.snapshotConversationCoverageLocked(stubbed), s.snapshotConversationCoverageLocked(full); !reflect.DeepEqual(got, want) {
+	if got, want := s.conversation.snapshotCoverage(stubbed), s.conversation.snapshotCoverage(full); !reflect.DeepEqual(got, want) {
 		t.Fatalf("conversation coverage = %v, want %v", got, want)
 	}
 	s.attentionMu.Lock()

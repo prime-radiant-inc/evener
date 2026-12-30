@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 )
 
@@ -158,19 +159,19 @@ func (s *Session) clearStoreUnhealthyWarning() {
 // a full core.
 func (s *Session) scheduleRunningTurnNameRetry(ceiling time.Duration) {
 	s.turnNameRetryMu.Lock()
-	if s.turnNameRetry.active {
+	if s.turnNameRetry.Active() {
 		s.turnNameRetryMu.Unlock()
 		return
 	}
-	delay, generation := s.turnNameRetry.arm()
+	delay, generation := s.turnNameRetry.Arm()
 	s.turnNameRetryMu.Unlock()
 	s.sclock().AfterFunc(delay, func() {
 		s.turnNameRetryMu.Lock()
-		if !s.turnNameRetry.fire(generation) {
+		if !s.turnNameRetry.Fire(generation) {
 			s.turnNameRetryMu.Unlock()
 			return
 		}
-		s.turnNameRetry.settle(true, delay, ceiling)
+		s.turnNameRetry.Settle(true, delay, ceiling)
 		s.turnNameRetryMu.Unlock()
 		s.notify()
 	})
@@ -181,7 +182,7 @@ func (s *Session) scheduleRunningTurnNameRetry(ceiling time.Duration) {
 // timer firing a wake nothing is waiting for.
 func (s *Session) resetRunningTurnNameRetry() {
 	s.turnNameRetryMu.Lock()
-	s.turnNameRetry.reset()
+	s.turnNameRetry.Reset()
 	s.turnNameRetryMu.Unlock()
 }
 
@@ -312,13 +313,13 @@ func (s *Session) scheduleRunningTurnReleaseRetry(turnID string) {
 		return
 	}
 	s.runningTurnReleaseRetry.attempts++
-	delay, generation := s.runningTurnReleaseRetry.arm()
-	s.runningTurnReleaseRetry.settle(true, delay, jobNotificationRetryMaxDelay)
+	delay, generation := s.runningTurnReleaseRetry.Arm()
+	s.runningTurnReleaseRetry.Settle(true, delay, backoff.MaxDelay)
 	s.releaseRetryMu.Unlock()
 
 	s.sclock().AfterFunc(delay, func() {
 		s.releaseRetryMu.Lock()
-		current := s.runningTurnReleaseRetry.fire(generation)
+		current := s.runningTurnReleaseRetry.Fire(generation)
 		s.releaseRetryMu.Unlock()
 		if !current {
 			return
@@ -342,8 +343,7 @@ func (s *Session) scheduleRunningTurnReleaseRetry(turnID string) {
 // behind it.
 func (s *Session) clearRunningTurnReleaseRetry() {
 	s.releaseRetryMu.Lock()
-	s.runningTurnReleaseRetry = runningTurnReleaseRetryState{
-		generation: s.runningTurnReleaseRetry.generation + 1,
-	}
+	s.runningTurnReleaseRetry.Reset()
+	s.runningTurnReleaseRetry.attempts = 0
 	s.releaseRetryMu.Unlock()
 }

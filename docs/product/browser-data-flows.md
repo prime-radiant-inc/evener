@@ -105,6 +105,9 @@ reader had paged to. A list marked while it is being read is read once more.
 The [browser demo](../../cmd/evener-hub/frontend/src/dev/fixtureHub.ts) records
 the same activity time on a thread and its summary whenever a turn changes.
 It preserves creation time and refreshes Live and Projects together.
+The opening read and playback updates share a history identity. Each step sends
+only changed items, so the reader merges them without rereading the thread.
+A change of history identity still triggers a fresh read.
 
 The [rail](../../cmd/evener-hub/frontend/src/shell/rail/railResources.ts)
 groups loaded project pages once per projection. Each catalog keeps the first
@@ -360,6 +363,10 @@ for the background queue.
    for deltas and derives background display turns on first access. The
    [transcript](../../cmd/evener-hub/frontend/src/panes/session/transcript/useTranscript.ts)
    bounds each reader's outline before hydration, row folding and layout.
+   When a display change groups tools, the reader waits for the group's open
+   or closed state to take effect before restoring the reading position. It
+   keeps the visible tool in place if the group stays open and uses its summary
+   if the group closes. Explicit navigation supersedes a pending restore.
 4. **Save confirmed rows.** [Outline sync](../../cmd/evener-hub/frontend/src/stores/outlineTranscriptSync.ts)
    batches writes after publication, keyed by origin, ref and incarnation.
    IndexedDB stores outline, turn and body records. Unfinished streams stay
@@ -369,6 +376,9 @@ for the background queue.
    live tail takes the tail's recorded rows before they roll off, including rows
    another tab saved first. On remount, a live pane
    can show the current tail immediately; a detached pane restores its anchor.
+   On iOS WebKit, an absolute restore waits for touch and momentum to settle;
+   that placement supersedes a deferred crossing correction, and new navigation
+   or reader intent cancels the pending restore.
    Each pane can page into the prefix at the oldest cached row. If a write fails or
    storage evicts the copy, readers keep the rows they show. Until the cache
    recovers, requests for the older rows go to the hub by position, as they do

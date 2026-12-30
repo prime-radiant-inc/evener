@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -51,8 +52,8 @@ func TestWatchEventFilterMatchesOnlyReadableToolCallEnds(t *testing.T) {
 func TestFeedJobOutputIgnoresAnEmptyChunk(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 	rec, err := jm.createShell(createShellOpts{Command: "x"})
 	if err != nil {
 		t.Fatal(err)
@@ -76,7 +77,7 @@ func TestFeedJobOutputIgnoresAnEmptyChunk(t *testing.T) {
 func TestRouteWatchNotificationsDeliversNothingWhileClosing(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	notice := []jobNotification{{JobID: "job_closing", Reason: "output_match: ready"}}
+	notice := []delivery.JobNotification{{JobID: "job_closing", Reason: "output_match: ready"}}
 	if got := jm.routeWatchNotifications(notice); len(got) != 1 {
 		t.Fatalf("control: routed = %d notices, want the caller's own notice returned", len(got))
 	}
@@ -128,7 +129,7 @@ func TestHasPendingWatchSendsCountsAWatchWhoseFinalFramesAreFlushing(t *testing.
 func TestConfigureWatchDropsResidueOfAnEarlierWatchAndInstalls(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.enqueue = func(jobNotification) {}
+	jm.enqueue = func(delivery.JobNotification) {}
 	w2watch_seedDetachedPending(t, jm, "w_old", runtimeMessageAliasCaller, runtimeMessageAliasCaller)
 
 	res, err := jm.configureWatch(watchArgs{Target: runtimeMessageAliasCaller, Events: []string{"job.notification"}})
@@ -151,7 +152,7 @@ func TestConfigureWatchDropsResidueOfAnEarlierWatchAndInstalls(t *testing.T) {
 func TestJobFinishKeepsAFiredWatchesUndeliveredFramePending(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	jm.enqueue = func(jobNotification) {}
+	jm.enqueue = func(delivery.JobNotification) {}
 	rec, err := jm.createShell(createShellOpts{Command: "x"})
 	if err != nil {
 		t.Fatal(err)

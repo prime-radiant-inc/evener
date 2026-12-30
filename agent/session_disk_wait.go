@@ -1,6 +1,10 @@
 package agent
 
-import "sync"
+import (
+	"sync"
+
+	"primeradiant.com/evener/agent/internal/backoff"
+)
 
 // A disk that refuses a write may take it later. The session keeps what the
 // disk refused and tries again with backoff, for as long as it is open. One
@@ -16,7 +20,7 @@ type diskWait struct {
 	mu sync.Mutex
 	// retry stays active from the arming of a retry until that retry has
 	// returned, so no two run at once.
-	retry backoffTimer
+	retry backoff.Timer
 	// refused is whether the disk refused something since the last retry began.
 	// The next one is owed for it, whatever the last one found.
 	refused bool
@@ -38,11 +42,11 @@ func (s *Session) waitForDisk() {
 // runs. The delay doubles from retry to retry until the transcript syncs an
 // entry. The caller holds disk.mu.
 func (s *Session) armDiskRetryLocked() {
-	if !s.disk.refused || s.disk.retry.active {
+	if !s.disk.refused || s.disk.retry.Active() {
 		return
 	}
-	delay, generation := s.disk.retry.arm()
-	s.disk.retry.settle(true, delay, jobNotificationRetryMaxDelay)
+	delay, generation := s.disk.retry.Arm()
+	s.disk.retry.Settle(true, delay, backoff.MaxDelay)
 	s.sclock().AfterFunc(delay, func() {
 		s.disk.mu.Lock()
 		s.disk.refused = false
@@ -50,7 +54,7 @@ func (s *Session) armDiskRetryLocked() {
 		again := s.retryDisk()
 		s.disk.mu.Lock()
 		defer s.disk.mu.Unlock()
-		s.disk.retry.fire(generation)
+		s.disk.retry.Fire(generation)
 		s.disk.refused = s.disk.refused || again
 		s.armDiskRetryLocked()
 	})
@@ -61,7 +65,8 @@ func (s *Session) armDiskRetryLocked() {
 // the session closes, since Close makes the last attempt.
 func (s *Session) retryDisk() (again bool) {
 	s.mu.Lock()
-	if s.closingOrClosedLocked() || s.transcript == nil && s.recorder.missing == nil {
+	_, missing := s.recorder.MissingHeader()
+	if s.closingOrClosedLocked() || s.transcript == nil && !missing {
 		s.mu.Unlock()
 		return false
 	}
@@ -126,5 +131,5 @@ func (s *Session) diskTookEntry() {
 	s.disk.mu.Lock()
 	defer s.disk.mu.Unlock()
 	s.disk.inputRefusals = 0
-	s.disk.retry.settle(false, 0, 0)
+	s.disk.retry.Settle(false, 0, 0)
 }

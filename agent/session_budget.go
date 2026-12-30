@@ -86,6 +86,6 @@ func (s *Session) queueTurnBudgetWarning() {
 	if s.cfg.spawn.parentSessionID != "" || s.restoredMetaIsSubagent {
 		text = childTurnBudgetWarning
 	}
-	s.inbox.appendSteering(steeringMessage{Text: text})
+	s.inbox.AppendSteering(steeringMessage{Text: text})
 	s.turnBudgetWarningEmitted = true
 }

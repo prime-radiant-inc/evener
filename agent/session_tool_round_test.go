@@ -16,8 +16,10 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/agent/transcript"
@@ -39,7 +41,7 @@ import (
 func TestApplyNoToolCallsDecision_PersistsNoToolCallsKind(t *testing.T) {
 	t.Parallel()
 	s := newTestSession(t)
-	retry, err := s.applyNoToolCallsDecision(noToolCallsDecision{Retry: true, SteeringText: "go on"})
+	retry, err := s.applyNoToolCallsDecision(turn.NoToolCallsDecision{Retry: true, SteeringText: "go on"})
 	if !retry || err != nil {
 		t.Fatalf("applyNoToolCallsDecision = retry %v err %v, want retry=true err=nil", retry, err)
 	}
@@ -100,7 +102,7 @@ func TestInjectPostToolSteering_LoopDetectionKeepsVisionCleanupOwnedUntilDrainCo
 	s.cfg.EnableLoopDetection = &enableLoopDetection
 	s.cfg.LoopDetectionWindow = 2
 	s.Steer("unrelated")
-	owner := &struct{ _ byte }{}
+	owner := admission.NewTurnOwner()
 	if !s.trySteerTurnOwnedMessage(steeringMessage{Text: "vision unavailable"}, owner) {
 		t.Fatal("failed to queue turn-owned steering")
 	}

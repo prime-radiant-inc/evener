@@ -14,6 +14,8 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
@@ -764,7 +766,7 @@ func TestReleaseRetryWakesTheSteerBehindAStaleSlot(t *testing.T) {
 
 	// The release retry lands on virtual time; Drain returns once its
 	// callback has run.
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	if got := s.clientMutations.Snapshot().ActiveTurnID; got != "" {
 		t.Fatalf("ActiveTurnID = %q after the release retry, want released; this test is not in the state it means to be", got)
@@ -819,7 +821,7 @@ func TestInjectDrainedSteeringStopsAtTheFirstFailedAppend(t *testing.T) {
 		}
 	}
 	s.mu.Lock()
-	queued := len(s.inbox.steeringQueue)
+	queued := len(s.inbox.SteeringSnapshot())
 	s.mu.Unlock()
 	if queued != 2 {
 		t.Fatalf("steering queue holds %d after the drain, want both steers still queued", queued)
@@ -940,7 +942,7 @@ func TestFailedSteeringSelectionWhoseRecordFailsStopsTheDrain(t *testing.T) {
 	}
 	s.mu.Lock()
 	var queued []string
-	for _, entry := range s.inbox.steeringQueue {
+	for _, entry := range s.inbox.SteeringSnapshot() {
 		queued = append(queued, entry.ClientMutationID)
 	}
 	s.mu.Unlock()
@@ -1453,7 +1455,7 @@ func TestRefusedLadderClaimRunsNoAutonomousTurnBehindIt(t *testing.T) {
 	s.cfg.testOnly.steeringCarrierClaimed = func(string) { claimed = true }
 
 	carrier, done := drainMidHeldLeg(context.Background(), t, s, adapter)
-	s.enqueueJobNotification(jobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
 	// After the leg completes: popQueueHead writes (1), the carrier claim
 	// writes (2). Refuse the claim alone.
 	var writes atomic.Int32
@@ -1648,7 +1650,7 @@ func TestRefusedLadderClaimHoldsADeferredContinuation(t *testing.T) {
 	}
 	kicks := make(chan string, 8)
 	s.SetKickFunc(func(prompt string) { kicks <- prompt })
-	s.enqueueJobNotification(jobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
 	refuseTheNextCarrierClaimWrite(s)
 
 	// Leg 1 answers at once; tail 1 folds the goal gate and runs the
@@ -1699,7 +1701,7 @@ func TestParkedSteeringRefusesADaemonNotificationTurn(t *testing.T) {
 	if _, ran, err := s.ProcessPendingUserInput(context.Background(), nil); err != nil || ran {
 		t.Fatalf("the wake with the claim refused: ran=%v err=%v, want a stand-down", ran, err)
 	}
-	s.enqueueJobNotification(jobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
+	s.enqueueJobNotification(delivery.JobNotification{JobID: "job_X", JobType: "shell", Status: "completed", OutputBytes: 42})
 
 	// The daemon's own notification wake.
 	if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {

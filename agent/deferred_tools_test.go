@@ -781,7 +781,8 @@ func TestToolSearchSchemasStaticToolsAndOmission(t *testing.T) {
 					t.Fatalf("%s: tool %q was deferred instead of full schema: %+v", label, name, td)
 				}
 			}
-			ceiling := delegateToolNameCeilingFromRegistered(s.reg.RegisteredNames(), s.reg, s.resultToolName(), true, nil, nil, true, "")
+			grant := newSubagentToolGrant(&plugin.Agent{AllTools: true}, true, "", s.reg.RegisteredNames(), s.reg, s.resultToolName())
+			ceiling := grant.ceiling(nil, nil)
 			if !slices.Contains(ceiling, "tool_search") {
 				t.Fatalf("%s: delegate ceiling dropped result alias tool_search: %v", label, ceiling)
 			}

@@ -11,7 +11,16 @@ import {
   normalizeConfig,
   type TranscriptDisplayConfigV1,
 } from "@evener/appwire-client";
-import { createContext, type ReactNode, use, useContext, useLayoutEffect, useMemo, useRef } from "react";
+import {
+  createContext,
+  type ReactNode,
+  use,
+  useContext,
+  useInsertionEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+} from "react";
 import { beginDisclosureBaseline } from "../widgets/disclosure/disclosureStore";
 import { EntityViewsProvider, type ObserveJobStatus } from "./entityViews";
 
@@ -153,6 +162,10 @@ export interface TranscriptRenderProviderProps extends Partial<Omit<TranscriptRe
   children: ReactNode;
   config?: TranscriptDisplayConfigV1;
   value?: TranscriptRenderContextValue;
+  /** Reports whether a disclosure baseline update awaits the commit that renders it. */
+  baselinePendingRef?: { current: boolean };
+  /** Requests the followup commit that renders an applied disclosure baseline. */
+  onBaselineCommit?: () => void;
   /** Shared entity index supplied by the owning transcript, republished to
    * EntityRef through the dedicated entity-views provider rather than carried
    * on the render context (which EntityRef no longer reads). */
@@ -164,6 +177,53 @@ export interface TranscriptRenderProviderProps extends Partial<Omit<TranscriptRe
 
 function isFullConfig(config: TranscriptDisplayConfigV1): boolean {
   return config.content.kind === "preset" && config.content.level === "full";
+}
+
+interface BaselinePrior {
+  scope: string;
+  full: boolean;
+  generation: number;
+  eligible: string;
+  openOnly: string;
+}
+
+interface BaselinePlan {
+  reset: boolean;
+  open: boolean;
+  ids: readonly string[];
+}
+
+function planDisclosureBaseline(
+  context: TranscriptRenderContextValue,
+  prior: BaselinePrior | undefined,
+  full: boolean,
+  eligibleFingerprint: string,
+  fullBaselineFingerprint: string,
+  openBaselineIds: readonly string[],
+): BaselinePlan | undefined {
+  const sameScope = prior?.scope === context.disclosureScope;
+  const enteringFull =
+    full && (!sameScope || prior?.full !== true || prior.generation !== context.fullBaselineGeneration);
+  if (enteringFull)
+    return {
+      reset: sameScope && prior?.full === true && prior.generation !== context.fullBaselineGeneration,
+      open: true,
+      ids: openBaselineIds,
+    };
+  if (
+    full &&
+    sameScope &&
+    prior?.full === true &&
+    prior.generation === context.fullBaselineGeneration &&
+    (prior.eligible !== eligibleFingerprint || prior.openOnly !== fullBaselineFingerprint)
+  )
+    // Keep the active Full baseline's inventory current. The disclosure store
+    // removes only stale pre-baseline closes; choices made after the baseline
+    // remain authoritative.
+    return { reset: false, open: true, ids: openBaselineIds };
+  if (!full && (!sameScope || prior?.full === true || prior?.generation !== context.fullBaselineGeneration))
+    return { reset: false, open: false, ids: context.eligibleDisclosureIds };
+  return undefined;
 }
 
 /**
@@ -185,6 +245,8 @@ export function TranscriptRenderProvider({
   eligibleDisclosureIds,
   fullBaselineDisclosureIds,
   fullBaselineGeneration,
+  baselinePendingRef,
+  onBaselineCommit,
   thread,
   sourcePaneId,
   entities,
@@ -237,9 +299,7 @@ export function TranscriptRenderProvider({
     return next;
   }, [semanticKey, sourcePaneId, thread, value]);
   const full = isFullConfig(context.config);
-  const previous = useRef<
-    { scope: string; full: boolean; generation: number; eligible: string; openOnly: string } | undefined
-  >(undefined);
+  const previous = useRef<BaselinePrior | undefined>(undefined);
   const eligibleFingerprint = eligibleDisclosureFingerprint(context.eligibleDisclosureIds);
   const fullBaselineFingerprint = eligibleDisclosureFingerprint(context.fullBaselineDisclosureIds);
   // The open baseline adds the members a quiet-yield group owns; the closed
@@ -249,32 +309,30 @@ export function TranscriptRenderProvider({
     () => [...context.eligibleDisclosureIds, ...context.fullBaselineDisclosureIds],
     [context],
   );
+  const plannedBaselineRef = useRef<BaselinePlan | undefined>(undefined);
+  const pendingBaselineRef = useRef(false);
+  useInsertionEffect(() => {
+    const plan = planDisclosureBaseline(
+      context,
+      previous.current,
+      full,
+      eligibleFingerprint,
+      fullBaselineFingerprint,
+      openBaselineIds,
+    );
+    plannedBaselineRef.current = plan;
+    pendingBaselineRef.current = previous.current !== undefined && plan !== undefined;
+    if (baselinePendingRef) baselinePendingRef.current = pendingBaselineRef.current;
+  });
 
   useLayoutEffect(() => {
-    const prior = previous.current;
-    const sameScope = prior?.scope === context.disclosureScope;
-    const enteringFull =
-      full && (!sameScope || prior?.full !== true || prior.generation !== context.fullBaselineGeneration);
-    if (enteringFull) {
+    const plannedBaseline = plannedBaselineRef.current;
+    if (plannedBaseline) {
       // A generation change while already Full is an explicit new baseline.
       // Force the store through a closed boundary without touching choices in
       // unrelated scopes, then establish the open baseline for this scope.
-      if (sameScope && prior?.full === true && prior.generation !== context.fullBaselineGeneration)
-        beginDisclosureBaseline(context.disclosureScope, [], false);
-      beginDisclosureBaseline(context.disclosureScope, openBaselineIds, true);
-    } else if (
-      full &&
-      sameScope &&
-      prior?.full === true &&
-      prior.generation === context.fullBaselineGeneration &&
-      (prior.eligible !== eligibleFingerprint || prior.openOnly !== fullBaselineFingerprint)
-    ) {
-      // Keep the active Full baseline's inventory current. The disclosure
-      // store removes only stale pre-baseline closes; choices made after the
-      // baseline remain authoritative.
-      beginDisclosureBaseline(context.disclosureScope, openBaselineIds, true);
-    } else if (!full && (!sameScope || prior?.full === true || prior?.generation !== context.fullBaselineGeneration)) {
-      beginDisclosureBaseline(context.disclosureScope, context.eligibleDisclosureIds, false);
+      if (plannedBaseline.reset) beginDisclosureBaseline(context.disclosureScope, [], false);
+      beginDisclosureBaseline(context.disclosureScope, plannedBaseline.ids, plannedBaseline.open);
     }
     previous.current = {
       scope: context.disclosureScope,
@@ -283,6 +341,7 @@ export function TranscriptRenderProvider({
       eligible: eligibleFingerprint,
       openOnly: fullBaselineFingerprint,
     };
+    if (plannedBaseline && pendingBaselineRef.current) onBaselineCommit?.();
   }, [
     context,
     context.disclosureScope,
@@ -290,7 +349,7 @@ export function TranscriptRenderProvider({
     eligibleFingerprint,
     fullBaselineFingerprint,
     full,
-    openBaselineIds,
+    onBaselineCommit,
   ]);
 
   return (

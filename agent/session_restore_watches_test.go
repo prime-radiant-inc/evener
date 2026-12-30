@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -55,7 +56,7 @@ func TestRestoreHistoricalWatchesNormalizesCallerToSelf(t *testing.T) {
 	_ = store.Close()
 
 	// Reopen job manager from disk
-	jm, err := newJobManager(stateDir, sid, func(jobNotification) {})
+	jm, err := newJobManager(stateDir, sid, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -119,7 +120,7 @@ func TestRestoreHistoricalWatchesEndedSeqAndTimestamp(t *testing.T) {
 	_ = store.Close()
 
 	// Reopen job manager from disk
-	jm, err := newJobManager(stateDir, sid, func(jobNotification) {})
+	jm, err := newJobManager(stateDir, sid, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}

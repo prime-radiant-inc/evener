@@ -296,7 +296,7 @@ func (s *Session) presentedDelegateUpdateAttentionIDs() []string {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
 	var updates []string
-	for _, id := range s.attentionCov.coveredIDs() {
+	for _, id := range s.attentionCov.CoveredIDs() {
 		if keepAll || isDelegateUpdateAttentionID(id) {
 			updates = append(updates, id)
 		}

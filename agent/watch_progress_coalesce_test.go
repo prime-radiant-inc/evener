@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -28,7 +29,7 @@ type coalesceHarness struct {
 	cfg      *watchConfig
 	jobID    string
 	output   *jobstore.OutputStore
-	notified []jobNotification
+	notified []delivery.JobNotification
 	start    time.Time
 }
 
@@ -41,7 +42,7 @@ func newCoalesceHarness(t *testing.T) *coalesceHarness {
 	// tick below does exactly the work that goroutine would do.
 	jm.clock = agenttest.NewFakeClockAt(h.start)
 	freezeClockAt(jm, h.start)
-	jm.enqueue = func(n jobNotification) { h.notified = append(h.notified, n) }
+	jm.enqueue = func(n delivery.JobNotification) { h.notified = append(h.notified, n) }
 
 	rec, err := jm.createShell(createShellOpts{Command: "x"})
 	if err != nil {
@@ -357,7 +358,7 @@ func TestCoalescedProgressTickStillEndsWithTheJob(t *testing.T) {
 		t.Fatalf("notifications after finalize = %d, want %d: the terminal transition must reach the model",
 			len(h.notified), before+1)
 	}
-	if last := h.notified[len(h.notified)-1]; last.Kind == jobNotificationKindWatch {
+	if last := h.notified[len(h.notified)-1]; last.Kind == delivery.JobNotificationKindWatch {
 		t.Fatalf("last notification = %+v, want the job terminal notification, not a watch tick", last)
 	}
 }

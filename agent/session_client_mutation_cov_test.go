@@ -48,28 +48,3 @@ func TestNormalizeClientMutationError(t *testing.T) {
 		t.Fatalf("client mutation ID = %q, want id_1", data.ClientMutationID)
 	}
 }
-
-// TestSessionIsQuiesced covers sessionIsQuiesced.
-func TestSessionIsQuiesced(t *testing.T) {
-	t.Parallel()
-	// Not running and no claimed turn -> quiesced.
-	if !sessionIsQuiesced(false, "") {
-		t.Fatal("not running with no turn should be quiesced")
-	}
-	// Running -> not quiesced.
-	if sessionIsQuiesced(true, "") {
-		t.Fatal("running should not be quiesced")
-	}
-	// Not running but has claimed turn -> not quiesced.
-	if sessionIsQuiesced(false, "turn_1") {
-		t.Fatal("has claimed turn should not be quiesced")
-	}
-	// Running with claimed turn -> not quiesced.
-	if sessionIsQuiesced(true, "turn_1") {
-		t.Fatal("running with turn should not be quiesced")
-	}
-	// Whitespace-only turn ID counts as empty.
-	if !sessionIsQuiesced(false, "  ") {
-		t.Fatal("whitespace-only turn ID should count as quiesced")
-	}
-}

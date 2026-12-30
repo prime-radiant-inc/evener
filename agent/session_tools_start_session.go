@@ -48,7 +48,7 @@ func (s *Session) startSession(ctx context.Context, args map[string]any) (any, e
 	if !s.cfg.SessionSpawning || s.isSubagentSession() || s.hubToolDenied(startSessionToolName) {
 		return nil, appwire.InvalidRequest("start_session unavailable")
 	}
-	task := stringArg(args, "task")
+	task := tool.StringArg(args, "task")
 	if strings.TrimSpace(task) == "" {
 		return nil, appwire.InvalidParams("task is required")
 	}

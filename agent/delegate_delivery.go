@@ -11,7 +11,9 @@ import (
 	"sync"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/transcript"
 )
 
@@ -750,19 +752,7 @@ func deliverDelegatePacket(plan delegateDeliveryPlan, receiver delegateDeliveryR
 		return delegateMutationPlans{}, err
 	}
 	if plan.waiter != nil {
-		packet := cloneDelegateTerminalPacket(plan.packet)
-		resolution := delegateInlineResolution{
-			packet: &packet,
-			commit: &delegateToolResultCommit{controller: plan.controller, token: token, deliveryID: plan.deliveryID, delegateID: plan.delegateID},
-		}
-		for _, earlier := range plan.carried {
-			earlierToken := plan.controller.admittedDeliveryToken(earlier.DeliveryID)
-			resolution.earlier = append(resolution.earlier, delegateInlineEarlier{
-				packet: cloneDelegateTerminalPacket(earlier.Packet),
-				commit: &delegateToolResultCommit{controller: plan.controller, token: earlierToken, deliveryID: earlierToken.deliveryID, delegateID: plan.delegateID},
-			})
-		}
-		resolveDelegateInlineClaim(plan.waiter, resolution)
+		resolveDelegateInlineClaim(plan.waiter, plan.controller.inlineDeliveryResolution(plan, token))
 		return delegateMutationPlans{}, nil
 	}
 	if plan.controller.deliveryReceiptIsInline(token) {
@@ -793,6 +783,25 @@ func deliverDelegatePacket(plan delegateDeliveryPlan, receiver delegateDeliveryR
 	return plans, plan.controller.wakeDeliveryReceiverAt(receiver, []string{attentionID})
 }
 
+// inlineDeliveryResolution builds the waiter-facing packet and receipt
+// commits for one admitted inline delivery. carried results precede the
+// reply's own commit so their acknowledgments drain in order.
+func (c *delegateTreeController) inlineDeliveryResolution(plan delegateDeliveryPlan, token delegateDeliveryToken) delegateInlineResolution {
+	packet := cloneDelegateTerminalPacket(plan.packet)
+	resolution := delegateInlineResolution{
+		packet: &packet,
+		commit: &delegateToolResultCommit{controller: c, token: token, deliveryID: plan.deliveryID, delegateID: plan.delegateID},
+	}
+	for _, earlier := range plan.carried {
+		earlierToken := c.admittedDeliveryToken(earlier.DeliveryID)
+		resolution.earlier = append(resolution.earlier, delegateInlineEarlier{
+			packet: cloneDelegateTerminalPacket(earlier.Packet),
+			commit: &delegateToolResultCommit{controller: c, token: earlierToken, deliveryID: earlierToken.deliveryID, delegateID: plan.delegateID},
+		})
+	}
+	return resolution
+}
+
 // replanStaleDelivery re-plans a delivery whose claim is gone but whose durable
 // head is still this delivery. It reports nil when the durable state has moved
 // on (the head was settled, replaced, or stopped), which is a permanent refusal.
@@ -817,7 +826,7 @@ func (c *delegateTreeController) replanStaleDelivery(plan delegateDeliveryPlan) 
 	return c.newHeadDeliveryPlanLocked(plan.delegateID, plan.deliveryID)
 }
 
-func delegateAttentionID(deliveryID string) string { return "delegate:" + deliveryID }
+func delegateAttentionID(deliveryID string) string { return delivery.DelegateAttentionID(deliveryID) }
 
 // delegateAttentionDeliveryBacked reports whether attentionID names a
 // delegate delivery, either a generation's report or an update. The
@@ -1379,7 +1388,7 @@ func (s *Session) enqueueDelegateDeliveryLocked(plan delegateDeliveryPlan) (shou
 		s.scheduleDelegateDeliveryRetryLocked()
 		return false
 	}
-	if s.delegateDeliveryWake || s.delegateDeliveryRetry.active {
+	if s.delegateDeliveryWake || s.delegateDeliveryRetry.Active() {
 		return false
 	}
 	s.delegateDeliveryWake = true
@@ -1405,17 +1414,17 @@ func (s *Session) enqueueDelegateDelivery(plan delegateDeliveryPlan) {
 func (s *Session) delegateDeliveryResiduePending() bool {
 	s.delegateDeliveryMu.Lock()
 	defer s.delegateDeliveryMu.Unlock()
-	return len(s.pendingDelegateDeliveries) != 0 || s.delegateDeliveryPumping || s.delegateDeliveryWake || s.delegateDeliveryRetry.active
+	return len(s.pendingDelegateDeliveries) != 0 || s.delegateDeliveryPumping || s.delegateDeliveryWake || s.delegateDeliveryRetry.Active()
 }
 
 func (s *Session) scheduleDelegateDeliveryRetryLocked() {
-	if s.delegateDeliveryRetry.active || s.delegateDeliveryWake || len(s.pendingDelegateDeliveries) == 0 {
+	if s.delegateDeliveryRetry.Active() || s.delegateDeliveryWake || len(s.pendingDelegateDeliveries) == 0 {
 		return
 	}
-	delay, generation := s.delegateDeliveryRetry.arm()
+	delay, generation := s.delegateDeliveryRetry.Arm()
 	s.sclock().AfterFunc(delay, func() {
 		s.delegateDeliveryMu.Lock()
-		if !s.delegateDeliveryRetry.fire(generation) {
+		if !s.delegateDeliveryRetry.Fire(generation) {
 			s.delegateDeliveryMu.Unlock()
 			return
 		}
@@ -1424,7 +1433,7 @@ func (s *Session) scheduleDelegateDeliveryRetryLocked() {
 		if shouldWake {
 			s.delegateDeliveryWake = true
 		}
-		s.delegateDeliveryRetry.settle(pending, delay, jobNotificationRetryMaxDelay)
+		s.delegateDeliveryRetry.Settle(pending, delay, backoff.MaxDelay)
 		s.delegateDeliveryMu.Unlock()
 		if shouldWake {
 			s.notify()
@@ -1433,7 +1442,7 @@ func (s *Session) scheduleDelegateDeliveryRetryLocked() {
 }
 
 func (s *Session) resetDelegateDeliveryRetryLocked() {
-	s.delegateDeliveryRetry.reset()
+	s.delegateDeliveryRetry.Reset()
 }
 
 func (s *Session) hasPendingDelegateDeliveries() bool {
@@ -1494,7 +1503,7 @@ func (s *Session) takeDeferredDelegateDeliveries() {
 	closing := s.closingOrClosedLocked()
 	s.mu.Unlock()
 	s.delegateDeliveryMu.Lock()
-	deferred := len(s.pendingDelegateDeliveries) != 0 && !s.delegateDeliveryRetry.active
+	deferred := len(s.pendingDelegateDeliveries) != 0 && !s.delegateDeliveryRetry.Active()
 	s.delegateDeliveryMu.Unlock()
 	if closing || !deferred || s.failedClosedRefusal() != nil {
 		return
@@ -1527,7 +1536,7 @@ func (s *Session) flushPendingDelegateDeliveries() error {
 	}
 	s.delegateDeliveryPumping = true
 	s.delegateDeliveryWake = false
-	s.delegateDeliveryRetry.disarmIfArmed()
+	s.delegateDeliveryRetry.DisarmIfArmed()
 	s.delegateDeliveryMu.Unlock()
 	defer func() {
 		s.delegateDeliveryMu.Lock()
@@ -1704,13 +1713,21 @@ func (c *delegateTreeController) dropStoppedDelegateWaiter(lease delegateLease) 
 	return c.claimDelegateWaiterLocked(lease.delegateID, lease.generation) != nil
 }
 
+// resolveDelegateInlineClaim delivers the waiter's single resolution or, when
+// another resolution already won, aborts the losing producer's receipts.
 func resolveDelegateInlineClaim(waiter *delegateInlineWaiter, resolution delegateInlineResolution) {
 	if waiter == nil {
+		abortResolutionCommits(resolution)
 		return
 	}
+	sent := false
 	waiter.resolveOnce.Do(func() {
 		waiter.resolution <- resolution
+		sent = true
 	})
+	if !sent {
+		abortResolutionCommits(resolution)
+	}
 }
 
 // delegateUpdateMessage decodes the delegate's own words from an update

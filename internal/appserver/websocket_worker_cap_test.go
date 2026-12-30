@@ -510,9 +510,8 @@ func TestServeWebSocketSlowReadCapComposedSaturationKeepsOrderedActionsMoving(t 
 	}
 
 	releases <- struct{}{}
-	if id := waitFor(t, "the blocked read to start once a slot freed", started); id != "read-beyond-cap" {
-		t.Fatalf("started read = %q, want the cap-blocked one", id)
-	}
+	// The waiting reads compete for the slot, so any of them may take it.
+	waitFor(t, "a waiting read to start once a slot freed", started)
 	for range slowReadDispatchCap - 1 {
 		releases <- struct{}{}
 	}

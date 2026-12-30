@@ -227,7 +227,7 @@ func parseToolSearchNames(args map[string]any) []string {
 
 func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 	reqNames := parseToolSearchNames(args)
-	query := strings.TrimSpace(stringArg(args, "query"))
+	query := strings.TrimSpace(tool.StringArg(args, "query"))
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -406,8 +406,8 @@ func schemaKeysForPart(keys []string) *[]string {
 // disclosure of canonical in retained model context or the pending steering
 // queue is exactly key. Caller holds s.mu.
 func (s *Session) schemaKeyVisibleOrPendingLocked(canonical, key string) bool {
-	for i := range slices.Backward(s.inbox.steeringQueue) {
-		if queued, ok := latestSchemaKeyForName(s.inbox.steeringQueue[i].SchemaDisclosureKeys, canonical); ok {
+	for keys := range s.inbox.PendingSchemaKeys() {
+		if queued, ok := latestSchemaKeyForName(keys, canonical); ok {
 			return queued == key
 		}
 	}

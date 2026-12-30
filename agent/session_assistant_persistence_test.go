@@ -294,7 +294,8 @@ func TestSession_TranscriptAppendFailureEmitsOneWarning(t *testing.T) {
 			}
 			t.Cleanup(func() { _ = writer.Close() })
 			fs.fail = true
-			s := &Session{transcript: writer, recorder: turnRecorder{ready: true}, stream: newEventStream(8), clock: agenttest.NewFakeClock()}
+			s := &Session{transcript: writer, stream: newEventStream(8), clock: agenttest.NewFakeClock()}
+			s.recorder.Attach()
 
 			err = tc.run(s)
 			if tc.returnsErr && !errors.Is(err, errInjectedTranscriptWrite) {

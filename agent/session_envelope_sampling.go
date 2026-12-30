@@ -23,7 +23,7 @@ import (
 //
 // THE RULE, and it is a deadlock rule rather than a style one:
 //
-//	A method on this interface may take Session.mu, then executionFrontierMu.
+//	A method on this interface may take Session.mu, then executionAnnouncements.mu.
 //	It may take no other lock that lives in package agent.
 //
 // Since the feed became lossless, an emitter whose buffer is full WAITS
@@ -45,9 +45,10 @@ import (
 // holders must not emit: a read lock is a leaf that touches only guarded fields,
 // takes nothing else, and never emits. TestSessionReadLockIsALeaf pins it. No
 // other lock in
-// this package has anything equivalent. The frontier leaf is the other allowed
-// lock: its recorded listener never takes Session.mu and releases the leaf
-// before emitting. A sampler taking mu then the leaf cannot cycle with it.
+// this package has anything equivalent. The execution announcement leaf is the
+// other allowed lock: its recorded listener never takes Session.mu and releases
+// the leaf before emitting. A sampler taking mu then the leaf cannot cycle with
+// it.
 // LatestExecutionTurnID projects the atomic pair read by LatestExecutionFrontier;
 // the descendant route uses that pair accessor outside all server/projection locks
 // and is covered by the same forbidden-lock proof without widening this interface.

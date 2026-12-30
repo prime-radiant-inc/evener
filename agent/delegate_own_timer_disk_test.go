@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/testwait"
@@ -28,7 +30,7 @@ func refuseWatchEnds(runtime *Session) (refusing *atomic.Bool, notices *atomic.I
 		}
 		return appendEvents(batch)
 	}
-	jm.enqueue = func(n jobNotification) {
+	jm.enqueue = func(n delivery.JobNotification) {
 		notices.Add(1)
 		enqueue(n)
 	}
@@ -107,10 +109,10 @@ func TestDelegateOwnTimer_StopHoldsWhileTheDiskRefuses(t *testing.T) {
 				}
 
 				refusing.Store(false)
-				f.clock.Advance(jobNotificationRetryMaxDelay)
+				f.clock.Advance(backoff.MaxDelay)
 				testwait.Until(t, "the end to be recorded", func() bool { return recordedWatchEnds(t, runtime) > 0 })
 				for range 3 {
-					f.clock.Advance(jobNotificationRetryMaxDelay)
+					f.clock.Advance(backoff.MaxDelay)
 					f.clock.Drain()
 				}
 				if got := recordedWatchEnds(t, runtime); got != 1 {
@@ -226,7 +228,7 @@ func TestDelegateOwnTimer_OwedEndLeavesTheIdleIntervalRunning(t *testing.T) {
 	before, tried := idleSince(), attempts.Load()
 
 	for range 5 {
-		f.clock.Advance(jobNotificationRetryMaxDelay)
+		f.clock.Advance(backoff.MaxDelay)
 		f.clock.Drain()
 	}
 

@@ -190,11 +190,11 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 		return nil, errors.New("code must be a non-empty string")
 	}
 	timeoutMS := 0
-	if v := optionalIntArg(args, "timeout_ms"); v != nil {
+	if v := tool.OptionalIntArg(args, "timeout_ms"); v != nil {
 		timeoutMS = *v
 	}
 	maxOutputTokens := 0
-	if v := optionalIntArg(args, "max_output_tokens"); v != nil {
+	if v := tool.OptionalIntArg(args, "max_output_tokens"); v != nil {
 		maxOutputTokens = *v
 	}
 	var toolLimit schema.ToolOutputLimit
@@ -551,7 +551,7 @@ func (h *sessionCodeBridgeHost) ArtifactOp(ctx context.Context, req codemode.Bri
 		req.IgnoreCase = false
 	}
 	dispatchCtx := nestedDispatchContext(ctx, h.outerTurnCtx, h.outerCallID, innerCallID)
-	var preResolved *outerToolResult
+	var preResolved *codemode.ResultEntry
 	var backingRef string
 	var resolveErr error
 	if req.Op == "last" || (req.Op != "list" && isSelectorArtifactsRef(req.Ref)) {
@@ -822,7 +822,7 @@ func formatArtifactSearchResult(env retainedSearchEnvelope, baseLine int) map[st
 	return res
 }
 
-func (s *Session) openResolvedArtifactsSource(deps *toolDeps, preResolved *outerToolResult, effectiveRef string) (artifactsSource, int64, error) {
+func (s *Session) openResolvedArtifactsSource(deps *toolDeps, preResolved *codemode.ResultEntry, effectiveRef string) (artifactsSource, int64, error) {
 	if effectiveRef == "" && preResolved != nil {
 		return closeWrapReaderAt{strings.NewReader(preResolved.Output)}, int64(len(preResolved.Output)), nil
 	}
@@ -832,7 +832,7 @@ func (s *Session) openResolvedArtifactsSource(deps *toolDeps, preResolved *outer
 func (s *Session) readResolvedArtifactPage(
 	ctx context.Context,
 	deps *toolDeps,
-	preResolved *outerToolResult,
+	preResolved *codemode.ResultEntry,
 	effectiveRef string,
 	req codemode.BridgeArtifactRequest,
 	maxBytes int,
@@ -878,7 +878,7 @@ func (s *Session) readResolvedArtifactPage(
 func (s *Session) searchResolvedArtifact(
 	ctx context.Context,
 	deps *toolDeps,
-	preResolved *outerToolResult,
+	preResolved *codemode.ResultEntry,
 	effectiveRef string,
 	req codemode.BridgeArtifactRequest,
 ) (map[string]any, error) {
@@ -972,7 +972,7 @@ func (s *Session) searchResolvedArtifact(
 	return formatArtifactSearchResult(env, baseLine), nil
 }
 
-func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemode.BridgeArtifactRequest, preResolved *outerToolResult, backingRef string) (any, error) {
+func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemode.BridgeArtifactRequest, preResolved *codemode.ResultEntry, backingRef string) (any, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -1002,7 +1002,7 @@ func (s *Session) execArtifactReadOp(ctx context.Context, ref string, req codemo
 		}
 		out := outerToolResultLastValue(*preResolved)
 		if effectiveRef != "" || req.OffsetSet || req.OffsetBytes > 0 {
-			page, totalBytes, err := s.readResolvedArtifactPage(ctx, deps, preResolved, effectiveRef, req, outerToolResultEntryInlineCap)
+			page, totalBytes, err := s.readResolvedArtifactPage(ctx, deps, preResolved, effectiveRef, req, codemode.ResultEntryInlineCap)
 			if err != nil {
 				return nil, err
 			}

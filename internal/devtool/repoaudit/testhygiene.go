@@ -485,7 +485,7 @@ func testHygieneRatchets(a *audit) {
 // call the count cannot follow, so a real wait in it is counted like any other.
 var realSleepRatchet = testHygieneRule{
 	what:   "waits on the wall clock in tests outside a synctest bubble",
-	pinned: 222,
+	pinned: 220,
 	advice: "Run the wait on testing/synctest's virtual clock, in a synctest.Test body, or wait on the event the code under test produces.",
 	count:  func(c testHygieneCounts) int { return c.realSleep },
 }

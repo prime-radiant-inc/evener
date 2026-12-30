@@ -79,7 +79,7 @@ func (s *Session) skillInventorySummary(ctx context.Context) ([]schema.SkillInve
 	// The availability answer reads the carriers' skill content, which a stub
 	// drops, and an unread carrier would report a skill this session still holds
 	// as unavailable.
-	history = s.hydrateCapturedTurnsBestEffort(history)
+	history = s.hydration.HydrateTurnsBestEffort(s.TranscriptPath(), s.stateDir, history)
 	slices.Sort(names)
 	summaries := make([]schema.SkillInventorySummary, 0, len(names))
 	var diagnostics []skill.Diagnostic
@@ -201,11 +201,7 @@ func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillActiv
 	// request.
 	s.retireSkillCompactionCancellations()
 	s.mu.Lock()
-	handoffs := make([]schema.SkillCompactionReceipt, len(s.skillLifecycle.PendingHandoffs))
-	for i, handoff := range s.skillLifecycle.PendingHandoffs {
-		handoff.Operation.Selection.Names = slices.Clone(handoff.Operation.Selection.Names)
-		handoffs[i] = handoff
-	}
+	handoffs := skillReceipts(&s.skillLifecycle).snapshot()
 	s.mu.Unlock()
 	if len(handoffs) == 0 {
 		return nil, nil, 0, nil
@@ -378,7 +374,7 @@ func (s *Session) prepareCompactedSkillReloads(ctx context.Context) (*skillActiv
 // admitted (or needed no turn), so neither a retry nor a restart can deliver
 // the same inventory notification twice. Callers hold s.mu.
 func (s *Session) consumeSkillReloadReminderLocked(publicationID string) {
-	if len(s.removeSkillCompactionHandoffsLocked(map[string]bool{publicationID: true})) > 0 {
+	if len(skillReceipts(&s.skillLifecycle).consume(map[string]bool{publicationID: true})) > 0 {
 		s.skillLifecycle.Revision++
 	}
 }
@@ -533,8 +529,9 @@ func (s *Session) admitCompactedSkillReloads(ctx context.Context, profile *provi
 		s.metaSaveMu.Lock()
 		defer s.metaSaveMu.Unlock()
 		s.mu.Lock()
-		publications := s.consumedReloadPublicationsLocked(outcomes)
-		removed := s.removeSkillCompactionHandoffsLocked(publications)
+		receipts := skillReceipts(&s.skillLifecycle)
+		publications := receipts.consumedPublications(outcomes, s.skillLifecycle.Inventory)
+		removed := receipts.consume(publications)
 		if len(obligations) > 0 {
 			s.skillLifecycle.Obligations = append(s.skillLifecycle.Obligations, obligations...)
 		}
@@ -549,7 +546,7 @@ func (s *Session) admitCompactedSkillReloads(ctx context.Context, profile *provi
 		err := s.autoSaveMetaLocked()
 		if err != nil {
 			s.mu.Lock()
-			s.restoreSkillCompactionHandoffsLocked(removed)
+			receipts.restore(removed)
 			s.skillLifecycle.Obligations = withoutObligationsByInvocationID(s.skillLifecycle.Obligations, obligations)
 			s.skillLifecycle.Revision++
 			s.mu.Unlock()
@@ -568,46 +565,6 @@ func (s *Session) admitCompactedSkillReloads(ctx context.Context, profile *provi
 		}
 	}
 	return nil
-}
-
-// consumedReloadPublicationsLocked derives the publication identities whose
-// valid-selection receipts this preparation fully processed: every selected
-// name either has no ordinary record (a preload-only no-op) or produced a
-// typed outcome under the publication's invocation identity — including the
-// typed invalid_metadata outcome a legacy record with no complete identity now
-// produces. A name with no outcome at all would leave the receipt pending for a
-// later round. Receipts that appeared after the preparation snapshot stay for
-// the next round, and absent/invalid receipts were already consumed with their
-// reminders.
-// Callers hold s.mu.
-func (s *Session) consumedReloadPublicationsLocked(outcomes []schema.SkillActivationOutcome) map[string]bool {
-	seen := make(map[string]bool, len(outcomes))
-	for _, outcome := range outcomes {
-		seen[outcome.InvocationID] = true
-	}
-	publications := map[string]bool{}
-	for _, handoff := range s.skillLifecycle.PendingHandoffs {
-		if handoff.Operation.PublicationID == "" || handoff.Phase == skillCompactionReceiptCancelled {
-			continue
-		}
-		if handoff.Operation.Selection.State != "valid" {
-			continue // reminder receipts were consumed with their recorded notification
-		}
-		consumed := true
-		for _, name := range handoff.Operation.Selection.Names {
-			if s.skillLifecycle.Inventory[name].Ordinary == nil {
-				continue // preload-only names are no-ops
-			}
-			if !seen[handoff.Operation.PublicationID+":"+name] {
-				consumed = false
-				break
-			}
-		}
-		if consumed {
-			publications[handoff.Operation.PublicationID] = true
-		}
-	}
-	return publications
 }
 
 // skillContentInLiveHistory reports whether the live history carries the

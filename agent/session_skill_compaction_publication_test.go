@@ -81,12 +81,7 @@ func loadSkillsSnapshot(t *testing.T, stateDir, id string) *schema.SkillLifecycl
 func pendingHandoffsSnapshot(s *Session) []schema.SkillCompactionReceipt {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	out := make([]schema.SkillCompactionReceipt, len(s.skillLifecycle.PendingHandoffs))
-	for i, handoff := range s.skillLifecycle.PendingHandoffs {
-		handoff.Operation.Selection.Names = slices.Clone(handoff.Operation.Selection.Names)
-		out[i] = handoff
-	}
-	return out
+	return s.skillLifecycle.Clone().PendingHandoffs
 }
 
 // cycleSkillReloadSelection reports the current compaction cycle's reload

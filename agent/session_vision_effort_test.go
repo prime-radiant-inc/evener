@@ -490,9 +490,9 @@ func TestPersistToolResults_VisionFailureCanceledBeforeInjectionRemovesOnlyOwned
 		t.Fatalf("persistToolResults: %v", err)
 	}
 	sess.mu.Lock()
-	if len(sess.inbox.visionTurnOwners) != 1 || len(sess.inbox.steeringQueue) != 2 {
+	if len(sess.inbox.SteeringSnapshot()) != 2 {
 		sess.mu.Unlock()
-		t.Fatalf("published queue/owners = %d/%d, want 2/1", len(sess.inbox.steeringQueue), len(sess.inbox.visionTurnOwners))
+		t.Fatalf("published queue = %d, want the unrelated steer and the vision steer", len(sess.inbox.SteeringSnapshot()))
 	}
 	sess.mu.Unlock()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -516,11 +516,13 @@ func TestPersistToolResults_VisionFailureCanceledBeforeInjectionRemovesOnlyOwned
 		t.Fatalf("injectPostToolSteering error = %v, want context.Canceled", err)
 	}
 	sess.mu.Lock()
-	if len(sess.inbox.visionTurnOwners) != 0 {
+	// A canceled injection must not leave its turn owning any steering: a
+	// later remove on the turn's behalf must find nothing to take back.
+	if sess.inbox.RemoveTurnOwnedSteering() {
 		sess.mu.Unlock()
-		t.Fatalf("owners after canceled injection = %d, want 0", len(sess.inbox.visionTurnOwners))
+		t.Fatal("canceled injection still owns steering")
 	}
-	after := append([]steeringMessage(nil), sess.inbox.steeringQueue...)
+	after := sess.inbox.SteeringSnapshot()
 	sess.mu.Unlock()
 	if len(after) != 1 || after[0].Text != "unrelated" {
 		t.Fatalf("queue after canceled injection = %#v, want only unrelated entry", after)
@@ -546,8 +548,8 @@ func TestPersistToolResults_VisionFailureInjectsOnceAndDoesNotReappearNextBounda
 	}
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
-	if len(sess.inbox.steeringQueue) != 0 || len(sess.inbox.visionTurnOwners) != 0 {
-		t.Fatalf("subsequent boundary resurrected queue/owners: %d/%d", len(sess.inbox.steeringQueue), len(sess.inbox.visionTurnOwners))
+	if len(sess.inbox.SteeringSnapshot()) != 0 || sess.inbox.RemoveTurnOwnedSteering() {
+		t.Fatalf("subsequent boundary resurrected queue or owners: %d", len(sess.inbox.SteeringSnapshot()))
 	}
 	var steeringTurns int
 	for _, turn := range sess.history {

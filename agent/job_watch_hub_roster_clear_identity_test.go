@@ -39,7 +39,7 @@ func testHubRosterWatchRebindClearSameRef(t *testing.T, before, after appwire.Ro
 	if len(initial) != 1 {
 		t.Fatalf("initial delivered=%d, want one", len(initial))
 	}
-	if err := jm.settleWatchSendDelivered(initial[0].watchCfg, initial[0].watchState); err != nil {
+	if err := jm.settleWatchSendDelivered(initial[0].Watch.cfg, initial[0].Watch.state); err != nil {
 		t.Fatal(err)
 	}
 	jm.resetHubRosterRevision(result.WatchID)
@@ -58,7 +58,7 @@ func testHubRosterWatchRebindClearSameRef(t *testing.T, before, after appwire.Ro
 	if len(delivered) != 1 {
 		t.Fatalf("rebind delivered=%d, want one delta", len(delivered))
 	}
-	frame := delivered[0].notification.watchSendFrame
+	frame := delivered[0].Notification.WatchSendFrame
 	entries := rosterFrameEntries(t, frame)
 	if len(entries) != 1 || entries[0].Ref != after.Ref || entries[0].Level != "idle" || entries[0].Kind != "new" {
 		t.Errorf("rebind Clear entries=%+v, want only the replacement as new", entries)

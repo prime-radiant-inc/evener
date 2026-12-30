@@ -706,6 +706,14 @@ processes bounds its wall time. A shard's `-test.run` arrives through
 binary as a helper keeps its explicit `-test.run`. `AGENT_SHARDS=0`,
 `HUB_SHARDS=0` and `CLI_SHARDS=0` fall back to one `go test`.
 
+For a full local run of `./agent` without sharding or `-short`, the mostly
+serial tests together can exceed Go's default ten-minute package timeout.
+Give that invocation an explicit deadline:
+
+```sh
+GOMAXPROCS=4 go test -p 2 ./agent -count=1 -parallel 3 -timeout 30m
+```
+
 A lane's parts are toggles on the same runner. `HUB_SHARDS`, `CLI_SHARDS` and
 `AGENT_SHARDS` set to `elsewhere` leave that package out of the run because
 another job runs it. `ROOT_REST` says which packages the root `go test` runs

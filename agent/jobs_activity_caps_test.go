@@ -94,9 +94,7 @@ func TestProjectBoundedActivityTree_CapsOutcomeReasonAndOriginIDs(t *testing.T) 
 	t.Parallel()
 	huge := strings.Repeat("\x01", 1<<20)
 	child := &activitySessionSnapshot{SessionID: "child", Ref: "local:child"}
-	child.Jobs = newActivityJobList([]*jobstore.JobRecord{{
-		JobID: "job_child", Type: jobstore.JobShell, OwnerSessionID: "child", Status: jobstore.StatusRunning,
-	}})
+	child.Jobs = activityJobListFromEvents(t, jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "job_child", Type: jobstore.JobShell, OwnerSessionID: "child"})
 	row := stableActivitySnapshot("dlg_0", "root", "child", "brief")
 	row.descriptor.OriginToolCallID = strings.Repeat("t", 4096)
 	row.descriptor.OriginItemID = strings.Repeat("i", 4096)
@@ -271,11 +269,11 @@ func TestProjectActivitySession_CapsDelegateProse(t *testing.T) {
 // unsupported type, so they do not leave the branch with a permanent error.
 func TestProjectActivitySession_RetiredDelegateRecordsAreNotBranchErrors(t *testing.T) {
 	t.Parallel()
-	records := []*jobstore.JobRecord{
-		{JobID: "job_legacy_delegate", Type: jobstore.JobType(delegateResourceType), OwnerSessionID: "root", Status: jobstore.StatusStopped},
-		{JobID: "job_shell", Type: jobstore.JobShell, OwnerSessionID: "root", Status: jobstore.StatusRunning},
-	}
-	snap := activitySessionSnapshot{SessionID: "root", Ref: "local:root", Jobs: newActivityJobList(records)}
+	snap := activitySessionSnapshot{SessionID: "root", Ref: "local:root", Jobs: activityJobListFromEvents(t,
+		jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "job_legacy_delegate", Type: jobstore.JobType(delegateResourceType), OwnerSessionID: "root"},
+		jobstore.Event{Kind: jobstore.EventJobFinished, JobID: "job_legacy_delegate", Status: jobstore.StatusStopped},
+		jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "job_shell", Type: jobstore.JobShell, OwnerSessionID: "root"},
+	)}
 	got := projectActivitySession(snap, newActivityBudget())
 	if got.Branch.Error != "" {
 		t.Fatalf("branch error = %q, want none for a retired delegate record", got.Branch.Error)
@@ -292,16 +290,11 @@ func TestProjectActivitySession_RetiredDelegateRecordsAreNotBranchErrors(t *test
 func TestProjectActivitySession_CollapsesUnsupportedTypeErrors(t *testing.T) {
 	t.Parallel()
 	const n = 64
-	records := make([]*jobstore.JobRecord, 0, n)
+	events := make([]jobstore.Event, 0, n)
 	for i := range n {
-		records = append(records, &jobstore.JobRecord{
-			JobID:          fmt.Sprintf("job_%d", i),
-			Type:           jobstore.JobType("unknown"),
-			OwnerSessionID: "root",
-			Status:         jobstore.StatusRunning,
-		})
+		events = append(events, jobstore.Event{Kind: jobstore.EventJobStarted, JobID: fmt.Sprintf("job_%d", i), Type: jobstore.JobType("unknown"), OwnerSessionID: "root"})
 	}
-	snap := activitySessionSnapshot{SessionID: "root", Ref: "local:root", Jobs: newActivityJobList(records)}
+	snap := activitySessionSnapshot{SessionID: "root", Ref: "local:root", Jobs: activityJobListFromEvents(t, events...)}
 	got := projectActivitySession(snap, newActivityBudget())
 	if c := strings.Count(got.Branch.Error, `job "`); c != 1 {
 		t.Fatalf("branch error = %q, want it to name exactly one offender, got %d", got.Branch.Error, c)
@@ -421,10 +414,7 @@ func TestProjectActivitySession_BoundsTheCollapsedOffenderIdentifier(t *testing.
 	t.Parallel()
 	snap := activitySessionSnapshot{
 		SessionID: "root", Ref: "local:root",
-		Jobs: newActivityJobList([]*jobstore.JobRecord{{
-			JobID: strings.Repeat("j", 4<<10), Type: jobstore.JobType("unknown"),
-			OwnerSessionID: "root", Status: jobstore.StatusRunning,
-		}}),
+		Jobs: activityJobListFromEvents(t, jobstore.Event{Kind: jobstore.EventJobStarted, JobID: strings.Repeat("j", 4<<10), Type: jobstore.JobType("unknown"), OwnerSessionID: "root"}),
 	}
 	got := projectActivitySession(snap, newActivityBudget())
 	if !strings.Contains(got.Branch.Error, "…") {
@@ -505,7 +495,7 @@ func TestProjectActivitySession_SingleUnsupportedTypeKeepsOriginalWording(t *tes
 	t.Parallel()
 	snap := activitySessionSnapshot{
 		SessionID: "root", Ref: "local:root",
-		Jobs: newActivityJobList([]*jobstore.JobRecord{{JobID: "j1", Type: jobstore.JobType("unknown"), OwnerSessionID: "root", Status: jobstore.StatusRunning}}),
+		Jobs: activityJobListFromEvents(t, jobstore.Event{Kind: jobstore.EventJobStarted, JobID: "j1", Type: jobstore.JobType("unknown"), OwnerSessionID: "root"}),
 	}
 	got := projectActivitySession(snap, newActivityBudget())
 	want := fmt.Sprintf("job %q has unsupported type %q", "j1", jobstore.JobType("unknown"))

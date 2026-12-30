@@ -55,13 +55,9 @@ func clampJobBlockTimeout(ms int) time.Duration {
 var rootOnlyJobControlTools = []string{"delegate"}
 
 func registerJobTools(reg *tool.Registry, s *Session, deps *toolDeps) error {
-	register := reg.Register
-	if deps != nil && deps.registerTool != nil {
-		register = func(registered tool.RegisteredTool) error {
-			return deps.registerTool(reg, registered)
-		}
-	}
-	return registerJobToolsWith(reg, register, s)
+	return registerJobToolsWith(reg, func(registered tool.RegisteredTool) error {
+		return deps.register(reg, registered)
+	}, s)
 }
 
 // registerJobToolsWith takes the registration step as a function so tests can
@@ -76,7 +72,7 @@ func registerJobToolsWith(reg *tool.Registry, register func(tool.RegisteredTool)
 			}
 			_ = env
 			value, err := jobStatusTool(s, args, jobToolResultMaxChars(reg, "job_status"))
-			return s.refuseRepeatedJobStatus(strings.TrimSpace(stringArg(args, "job_id")), value, err)
+			return s.refuseRepeatedJobStatus(strings.TrimSpace(tool.StringArg(args, "job_id")), value, err)
 		},
 	}); err != nil {
 		return err
@@ -147,20 +143,20 @@ func validateDelegateLabel(name string) error {
 // tri-state sandbox_net (nil = inherit, never a silent false) — is unit-testable
 // without minting a delegate.
 func decodeDelegateArgs(args map[string]any) (delegateArgs, error) {
-	if strings.TrimSpace(stringArg(args, "prompt")) == "" {
+	if strings.TrimSpace(tool.StringArg(args, "prompt")) == "" {
 		return delegateArgs{}, errors.New("invalid_request: prompt is required")
 	}
 	a := delegateArgs{
-		Task:            stringArg(args, "prompt"),
-		AgentType:       stringArg(args, "agent_type"),
-		Model:           stringArg(args, "model"),
-		ReasoningEffort: stringArg(args, "reasoning_effort"),
-		WatchParent:     shellBoolArg(args, "watch_parent"),
+		Task:            tool.StringArg(args, "prompt"),
+		AgentType:       tool.StringArg(args, "agent_type"),
+		Model:           tool.StringArg(args, "model"),
+		ReasoningEffort: tool.StringArg(args, "reasoning_effort"),
+		WatchParent:     tool.BoolArg(args, "watch_parent"),
 		// Isolation is normalized here so every downstream consumer —
 		// create, describe — sees one shape; a padded value must not
 		// behave differently at exactly one of them.
-		Isolation: strings.TrimSpace(stringArg(args, "isolation")),
-		Sandbox:   stringArg(args, "sandbox"), // may carry "+nonet" suffix or be "nonet" alone
+		Isolation: strings.TrimSpace(tool.StringArg(args, "isolation")),
+		Sandbox:   tool.StringArg(args, "sandbox"), // may carry "+nonet" suffix or be "nonet" alone
 	}
 	if raw, exists := args["fork_context"]; exists {
 		var ok bool
@@ -206,7 +202,7 @@ func decodeDelegateArgs(args map[string]any) (delegateArgs, error) {
 	// use — a branch-safe alphabet is also a good label alphabet — before any
 	// capacity is reserved; the worktree create core re-checks with git's own
 	// ref rules and refuses a branch that already exists.
-	if name := stringArg(args, "name"); name != "" {
+	if name := tool.StringArg(args, "name"); name != "" {
 		if err := validateDelegateLabel(name); err != nil {
 			return delegateArgs{}, err
 		}
@@ -216,7 +212,7 @@ func decodeDelegateArgs(args map[string]any) (delegateArgs, error) {
 	// creator, resolved by createDelegate); 0 = leaf delegate; positive =
 	// grant; negative = invalid_request. createDelegate enforces the grant
 	// rule (strictly less than own allowance).
-	if n, ok := shellIntArg(args, "delegation_allowance"); ok {
+	if n, ok := tool.IntArg(args, "delegation_allowance"); ok {
 		if n < 0 {
 			return delegateArgs{}, errors.New("invalid_request: delegation_allowance must be non-negative")
 		}
@@ -353,14 +349,14 @@ func delegateTaskListArg(args map[string]any) ([]taskpkg.TaskTemplate, error) {
 		if !ok {
 			return nil, fmt.Errorf("invalid_request: task_list[%d] must be an object", i)
 		}
-		title := strings.TrimSpace(stringArg(fields, "title"))
+		title := strings.TrimSpace(tool.StringArg(fields, "title"))
 		if title == "" {
-			title = strings.TrimSpace(stringArg(fields, "description"))
+			title = strings.TrimSpace(tool.StringArg(fields, "description"))
 		}
 		if title == "" {
 			return nil, fmt.Errorf("invalid_request: task_list[%d].title is required", i)
 		}
-		prompt := strings.TrimSpace(stringArg(fields, "prompt"))
+		prompt := strings.TrimSpace(tool.StringArg(fields, "prompt"))
 		if prompt == "" {
 			return nil, fmt.Errorf("invalid_request: task_list[%d].prompt is required", i)
 		}
@@ -368,11 +364,11 @@ func delegateTaskListArg(args map[string]any) ([]taskpkg.TaskTemplate, error) {
 		// task_list tool accepts, including the "inherit" sentinel (stored as
 		// no override) and the disable aliases, canonicalized so the request
 		// path reads one form.
-		effort, err := validateTaskEffort(stringArg(fields, "reasoning_effort"))
+		effort, err := validateTaskEffort(tool.StringArg(fields, "reasoning_effort"))
 		if err != nil {
 			return nil, fmt.Errorf("invalid_request: task_list[%d].reasoning_effort: %w", i, err)
 		}
-		kind := strings.TrimSpace(stringArg(fields, "type"))
+		kind := strings.TrimSpace(tool.StringArg(fields, "type"))
 		switch taskpkg.TaskType(kind) {
 		case "", taskpkg.TaskTypeResearch, taskpkg.TaskTypeImplement, taskpkg.TaskTypeVerify, taskpkg.TaskTypeFix:
 		default:
@@ -474,11 +470,11 @@ func stringArrayArg(args map[string]any, key string) ([]string, error) {
 	if args[key] == nil {
 		return nil, nil
 	}
-	return stringListArg(args, key, func(s string) (string, error) { return s, nil })
+	return tool.StringListArg(args, key, func(s string) (string, error) { return s, nil })
 }
 
 func jobTypeArrayArg(args map[string]any, key string) ([]jobstore.JobType, error) {
-	return stringListArg(args, key, func(s string) (jobstore.JobType, error) {
+	return tool.StringListArg(args, key, func(s string) (jobstore.JobType, error) {
 		jobType := jobstore.JobType(s)
 		switch jobType {
 		case jobstore.JobShell, jobstore.JobType(delegateResourceType):

@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/delivery"
 )
 
 func (jm *jobManager) startProgressTimer(key watchKey, cfg *watchConfig, stop <-chan struct{}) {
@@ -159,7 +161,7 @@ func (jm *jobManager) fireProgressTick(key watchKey, cfg *watchConfig) bool {
 		return true
 	}
 	defer release()
-	var notifications []jobNotification
+	var notifications []delivery.JobNotification
 	var deliveries []watchSendDelivery
 
 	root := events.SessionEvent{SessionID: jm.sessionID, Provenance: jobProvenanceForWatch(jm, cfg.target)}
@@ -367,7 +369,7 @@ func (jm *jobManager) recordOwedTimerEnds() error {
 	defer jm.mu.Unlock()
 	if err == nil {
 		if len(jm.owedTimerEnds) == 0 {
-			jm.owedTimerEndRetry.reset()
+			jm.owedTimerEndRetry.Reset()
 		}
 		return nil
 	}
@@ -375,11 +377,11 @@ func (jm *jobManager) recordOwedTimerEnds() error {
 	if jm.closing {
 		return err
 	}
-	delay, generation := jm.owedTimerEndRetry.arm()
-	jm.owedTimerEndRetry.settle(true, delay, jobNotificationRetryMaxDelay)
+	delay, generation := jm.owedTimerEndRetry.Arm()
+	jm.owedTimerEndRetry.Settle(true, delay, backoff.MaxDelay)
 	jm.clock.AfterFunc(delay, func() {
 		jm.mu.Lock()
-		current := !jm.closing && jm.owedTimerEndRetry.fire(generation)
+		current := !jm.closing && jm.owedTimerEndRetry.Fire(generation)
 		jm.mu.Unlock()
 		if current {
 			_ = jm.recordOwedTimerEnds()

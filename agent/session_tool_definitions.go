@@ -26,7 +26,8 @@ func (s *Session) ToolDefinitions() []llm.ToolDefinition {
 // isolation: the ceiling the spawn applies, so the roster cannot advertise a
 // capability the grant withholds.
 func (s *Session) canonicalToolsForAgent(registered map[string]bool, agent plugin.Agent) []string {
-	canonical := s.subagentToolNameCeilingFromRegistered(registered, &agent, canGrantDelegation(s.delegationAllowance), "")
+	grant := newSubagentToolGrant(&agent, canGrantDelegation(s.delegationAllowance), "", registered, s.reg, s.resultToolName())
+	canonical := s.removeChildUnreachableTools(grant.ceiling(nil, nil), "", s.rosterExclusion())
 	return ensureRecoveryReader(canonical, s.reg)
 }
 

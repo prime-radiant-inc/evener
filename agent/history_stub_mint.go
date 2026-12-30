@@ -91,7 +91,7 @@ func (s *Session) stubResidentHistoryLocked(res registry.Resolved) int {
 	// The turn that just finished is over, so its decoded payloads go before
 	// the next turn's stubs arrive: what stays resident between turns is the
 	// stubs, and hydration re-decodes each stub once for the turn that asks.
-	s.hydrationReset()
+	s.hydration.Reset()
 	if s.contextMgr == nil {
 		return 0
 	}

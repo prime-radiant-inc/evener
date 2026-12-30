@@ -708,11 +708,10 @@ func TestExecToolCapturesOuterToolResults(t *testing.T) {
 		sess.noteOuterToolResult(transparentResultsCall("c-close", "shell", `{}`), nil, transparentResultsExecResult("shell", "c-close", "retained bytes", false), "")
 		sess.Close()
 		sess.mu.Lock()
-		n := len(sess.outerToolResults)
-		b := sess.outerToolResultsBytes
+		entries, visible := sess.outerToolResultHistory.List(codemode.ResultHistoryEntryCap)
 		sess.mu.Unlock()
-		if n != 0 || b != 0 {
-			t.Fatalf("after Close outerToolResults len=%d bytes=%d, want 0/0", n, b)
+		if len(entries) != 0 || visible != 0 {
+			t.Fatalf("after Close result history len=%d visible=%d, want 0/0", len(entries), visible)
 		}
 	})
 }
@@ -818,13 +817,14 @@ func TestOuterToolResultRingBounds(t *testing.T) {
 			t.Fatal("the oldest entry outlived the inline budget")
 		}
 		sess.mu.Lock()
-		defer sess.mu.Unlock()
+		entries, _ := sess.outerToolResultHistory.List(codemode.ResultHistoryEntryCap)
+		sess.mu.Unlock()
 		held := 0
-		for _, entry := range sess.outerToolResults {
+		for _, entry := range entries {
 			held += len(entry.Output)
 		}
-		if held > outerToolResultsInlineBytes || held+len(chunk) <= outerToolResultsInlineBytes {
-			t.Fatalf("%d entries hold %d bytes, want as many as the %d-byte budget allows", len(sess.outerToolResults), held, outerToolResultsInlineBytes)
+		if held > codemode.ResultHistoryInlineBytes || held+len(chunk) <= codemode.ResultHistoryInlineBytes {
+			t.Fatalf("%d entries hold %d bytes, want as many as the %d-byte budget allows", len(entries), held, codemode.ResultHistoryInlineBytes)
 		}
 	})
 }
@@ -1282,10 +1282,10 @@ func TestOuterToolResultRingOnlyCapturesInCodeMode(t *testing.T) {
 		sess.Close()
 		record(sess)
 		sess.mu.Lock()
-		n := len(sess.outerToolResults)
+		entries, _ := sess.outerToolResultHistory.List(codemode.ResultHistoryEntryCap)
 		sess.mu.Unlock()
-		if n != 0 {
-			t.Fatalf("closing session accepted late outer tool result: len=%d, want 0", n)
+		if len(entries) != 0 {
+			t.Fatalf("closing session accepted late outer tool result: len=%d, want 0", len(entries))
 		}
 	})
 }
@@ -1856,7 +1856,7 @@ func TestArtifactsLastUTF8BinaryAndCancellation(t *testing.T) {
 	t.Run("split multibyte rune at 256KiB stays valid UTF-8", func(t *testing.T) {
 		t.Parallel()
 		sess, host := transparentResultsSession(t)
-		payload := strings.Repeat("a", outerToolResultEntryInlineCap-1) + "😀tail"
+		payload := strings.Repeat("a", codemode.ResultEntryInlineCap-1) + "😀tail"
 		ref, err := sess.artifactStore.Put([]byte(payload))
 		if err != nil {
 			t.Fatal(err)
@@ -1870,7 +1870,7 @@ func TestArtifactsLastUTF8BinaryAndCancellation(t *testing.T) {
 			t.Fatalf("last:shell utf8: %v", err)
 		}
 		data, _ := last["data"].(string)
-		if last["encoding"] != "utf8" || !utf8.ValidString(data) || len(data) != outerToolResultEntryInlineCap-1 || last["truncated"] != true {
+		if last["encoding"] != "utf8" || !utf8.ValidString(data) || len(data) != codemode.ResultEntryInlineCap-1 || last["truncated"] != true {
 			t.Fatalf("last:shell utf8 = encoding=%v len=%d valid=%v truncated=%v", last["encoding"], len(data), utf8.ValidString(data), last["truncated"])
 		}
 	})

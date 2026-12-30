@@ -959,16 +959,23 @@ func (h *sessionCodeAgentHost) withdrawAndAbortHandle(handle *InlineDelegateHand
 			// Resolve the withdrawn waiter through the fallback path without
 			// draining it so any concurrent waitForDelegateInline unblocks
 			// instead of hanging forever on <-waiter.resolution.
-			select {
-			case waiter.resolution <- delegateInlineResolution{fallback: true}:
-			default:
-			}
+			resolveDelegateInlineClaim(waiter, delegateInlineResolution{fallback: true})
 		} else if !waiting {
 			// Delivery already claimed the waiter and no concurrent Wait is
-			// draining it; abort any buffered delivery receipt before stop runs.
+			// draining it. Seal the single resolution slot with a fallback
+			// before draining it: a publication already in flight completes
+			// and is aborted here, while a later publication loses the
+			// resolveOnce and aborts its own receipt.
+			fallback := delegateInlineResolution{fallback: true}
+			resolveDelegateInlineClaim(waiter, fallback)
 			select {
 			case res := <-waiter.resolution:
 				abortResolutionCommits(res)
+				// An agents.send wait does not register on the handle, so
+				// leave the fallback signal for one that starts after teardown.
+				// The drain freed the single slot and resolveOnce is spent, so
+				// no other producer can refill it before this send.
+				waiter.resolution <- fallback
 			default:
 			}
 		}

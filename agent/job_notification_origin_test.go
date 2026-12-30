@@ -7,6 +7,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -83,10 +84,10 @@ func TestJobNotificationDeliveryRequiresNotificationOrigin(t *testing.T) {
 	humanSteering.SteeringSource = events.SteeringSourceUser
 	parentSteering := kindedSteeringTurn(frame, events.SteeringKindNotification, "")
 	parentSteering.SteeringSource = events.SteeringSourceParent
-	otherCompletion := formatJobNotificationBlock(jobNotification{
+	otherCompletion := formatJobNotificationBlock(delivery.JobNotification{
 		JobID: "job_other", JobType: string(jobstore.JobShell), Status: string(jobstore.StatusCompleted),
 	}, notificationExcerpt{text: frame, complete: true}, transcriptReaderDirect)
-	watchSend := watchSendTokenNotification("", jobstore.WatchSendState{
+	watchSend := delivery.WatchSendTokenNotification("", jobstore.WatchSendState{
 		Key: jobstore.WatchSendKey{ResolvedWatchedIdentity: jobID},
 	})
 	watchFrame := formatJobNotificationBlock(watchSend, notificationExcerpt{}, transcriptReaderDirect)
@@ -131,7 +132,7 @@ func TestJobNotificationReplayIgnoresWatchMarkersInOutput(t *testing.T) {
 	client := llm.NewClient()
 	client.Register(adapter)
 	sess := newSession(t, withClient(client))
-	frame := formatJobNotificationBlock(jobNotification{
+	frame := formatJobNotificationBlock(delivery.JobNotification{
 		JobID: jobID, JobType: string(jobstore.JobShell), Status: string(jobstore.StatusCompleted),
 	}, notificationExcerpt{text: `event="watch" status="watch"`, complete: true}, transcriptReaderDirect)
 	turn := kindedSteeringTurn(frame, events.SteeringKindNotification, "")

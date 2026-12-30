@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
@@ -175,23 +176,6 @@ func (s *Session) currentGoalContinuation() (string, bool) {
 		return "", false
 	}
 	return goal.Render(snap.Objective), true
-}
-
-// goalRoundCap selects the per-input tool-round cap. User-input turns use the
-// configured cap verbatim. Continuation turns (the goal engine) clamp an
-// unbounded (cfg<0) or at-least-GoalTurnMaxRounds config down to
-// GoalTurnMaxRounds, bounding per-goal-turn spend and reducing the likelihood of
-// intra-turn compaction eroding the re-injected objective (spec §2b/C13). A bare
-// min(cfg, cap) is wrong because cfg<0 means "unbounded", not "smallest".
-func goalRoundCap(cfg int, kind EntryKind) int {
-	if goalControlsRoundCap(cfg, kind) {
-		return goal.GoalTurnMaxRounds
-	}
-	return cfg
-}
-
-func goalControlsRoundCap(cfg int, kind EntryKind) bool {
-	return kind.isContinuation() && (cfg < 0 || cfg >= goal.GoalTurnMaxRounds)
 }
 
 // toolResultsMadeProgress reports whether any executed tool result in a round is
@@ -448,7 +432,7 @@ func (s *Session) hasInlineDrainableTerminalCompletion() bool {
 	}
 	s.pendingJobNotifsMu.Lock()
 	defer s.pendingJobNotifsMu.Unlock()
-	return s.jobNotifs.has(jobNotificationKindTerminal)
+	return s.jobNotifs.Has(delivery.JobNotificationKindTerminal)
 }
 
 // evaluateDueGoalProgressAtContinuationStart runs any due cheap-model progress
@@ -816,7 +800,7 @@ func (s *Session) settleGoalOnIdle() bool {
 	// (inbox.steeringParked): the continuation would drain the parked steer
 	// under its own turn id. The goal stays active; the settle after the
 	// carrier the next external wake runs kicks it.
-	parked := s.inbox.steeringParkedNow(s.questions.hasQuestions())
+	parked := s.inbox.SteeringParkedNow(s.questions.hasQuestions())
 	var prompt string
 	var stayParked bool
 	if kick != nil && !waitingOnHuman && !parked {

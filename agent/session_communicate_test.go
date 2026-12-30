@@ -41,7 +41,7 @@ func communicateCallArgs(id string, args map[string]any) llm.ToolCallData {
 // no finish_reason, against 3/3 clean single-call responses under "auto").
 //
 // The result-tool contract is enforced in software instead, by
-// decideNoToolCalls' bare-text steering and the delegate communicate nudge; see
+// bare-text steering and the delegate communicate nudge; see
 // TestBareText_RedirectsToCommunicate.
 func TestCommunicate_ToolChoiceNotForced_OnEveryRequest(t *testing.T) {
 	t.Parallel()

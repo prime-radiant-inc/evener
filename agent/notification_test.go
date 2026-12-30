@@ -15,6 +15,8 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -64,7 +66,7 @@ func enqueueCompletedJobNotification(t *testing.T, sess *Session, jobID string) 
 	}); err != nil {
 		t.Fatalf("append delegate notification pending: %v", err)
 	}
-	sess.enqueueJobNotification(jobNotification{JobID: jobID})
+	sess.enqueueJobNotification(delivery.JobNotification{JobID: jobID})
 }
 
 // TestNotificationTurn_DrivesModelRequestWithReminder proves that a notification
@@ -607,7 +609,7 @@ func TestAcceptNotificationInput_PersistsNotificationKind(t *testing.T) {
 	s := newTestSession(t)
 	s.stream.queue = make(chan events.SessionEvent, 4)
 	appendPendingJobNotificationRecordWithProvenance(t, s.jobManager, s.ID(), "job_A", nil)
-	s.enqueueJobNotification(jobNotification{
+	s.enqueueJobNotification(delivery.JobNotification{
 		JobID:   "job_A",
 		JobType: string(jobstore.JobShell),
 		Status:  string(jobstore.StatusCompleted),
@@ -1128,7 +1130,7 @@ func TestNotificationNoOpDroppedDeferredGoalContinuationDoesNotSuppressSessionEn
 	}
 	sess.jobManager = jm
 	appendPendingJobNotificationRecord(t, jm, sess.ID())
-	sess.appendTurn(schema.TurnSteering, llm.User(formatJobNotificationBlock(jobNotification{JobID: "job_X"}, notificationExcerpt{}, transcriptReaderDirect)))
+	sess.appendTurn(schema.TurnSteering, llm.User(formatJobNotificationBlock(delivery.JobNotification{JobID: "job_X"}, notificationExcerpt{}, transcriptReaderDirect)))
 
 	origAppend := jm.appendEvent
 	jm.appendEvent = func(e jobstore.Event) error {
@@ -1141,7 +1143,7 @@ func TestNotificationNoOpDroppedDeferredGoalContinuationDoesNotSuppressSessionEn
 	}
 	base1 := adapter.stepAt(1)
 	adapter.setStepAt(1, func(req llm.Request) llm.Response {
-		sess.enqueueJobNotification(jobNotification{JobID: "job_X"})
+		sess.enqueueJobNotification(delivery.JobNotification{JobID: "job_X"})
 		return base1(req)
 	})
 
@@ -1536,7 +1538,7 @@ func TestNotificationTurnLateArrivalSurvivesLocalAdmissionFailureOnFinalRound(t 
 		t.Fatal("job B is not owed to the next wake")
 	}
 	wakesBefore := wakes.Load()
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	clk.Drain()
 	if wakes.Load() == wakesBefore {
 		t.Fatal("nothing woke the session to deliver job B")
@@ -1730,7 +1732,7 @@ func TestNotificationOwedThroughRepeatedAdmissionRefusalStopsWaking(t *testing.T
 	for ; turns < 5; turns++ {
 		_, _ = sess.ProcessInputKind(ctx, "", nil, EntryNotification)
 		before := wakes.Load()
-		clk.Advance(jobNotificationRetryMaxDelay)
+		clk.Advance(backoff.MaxDelay)
 		clk.Drain()
 		if wakes.Load() == before {
 			turns++

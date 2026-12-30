@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -165,8 +166,8 @@ func TestEnqueueOwnCallerWatchSendTokensQueuesOnlyCallerSends(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
 	jm := s.jobManager
-	var tokens []jobNotification
-	jm.enqueue = func(n jobNotification) { tokens = append(tokens, n) }
+	var tokens []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { tokens = append(tokens, n) }
 	appendForwardedChildCallerWatchSend(t, jm, jm.sessionID, "job_caller_watch")
 	for _, event := range restoredWatchSendPendingEvents(jm.sessionID, "job_delegate_watch", "dlg_observer", jm.now()) {
 		event.WatchSend.DeliveryID = "delivery_to_delegate"

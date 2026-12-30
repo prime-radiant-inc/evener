@@ -20,7 +20,25 @@ func TestScratchBaseOfANestedSessionOutlivesTheOuterOne(t *testing.T) {
 	previous := sessionScratchTempDir
 	sessionScratchTempDir = func() string { return outer }
 	t.Cleanup(func() { sessionScratchTempDir = previous })
-	lasting := worldDirUnder(t, canonicalTempDir(t), "world", 0o755)
+	parent := canonicalTempDir(t)
+	if IsSessionScopedPath(parent) {
+		// Only the lasting control must escape the inherited session tree.
+		// Seatbelt can allow the checkout but deny writes to the host /tmp.
+		dir, err := os.MkdirTemp("/tmp", "evener-lasting-")
+		if err != nil {
+			dir, err = os.MkdirTemp(".", ".evener-lasting-")
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		parent = CanonicalPath(dir)
+		t.Cleanup(func() {
+			if err := os.RemoveAll(parent); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	lasting := worldDirUnder(t, parent, "world", 0o755)
 	var unsandboxed *ResolvedPolicy
 	for _, tc := range []struct {
 		name  string

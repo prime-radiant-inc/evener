@@ -314,6 +314,96 @@ func capturedMeasurementLen(t *testing.T, sess *Session) int {
 	return sess.requestMeasurement.length
 }
 
+// TestRequestMeasurementOwnerPinsTheDispatchedPrefix pins the owner's
+// decision without a Session: an append during dispatch keeps the captured
+// prefix so the reader prices the appended turns as a delta, while a history
+// rewrite or a request-shape change invalidates the count.
+func TestRequestMeasurementOwnerPinsTheDispatchedPrefix(t *testing.T) {
+	t.Parallel()
+	history := pricedTurns(3, 40)
+	const (
+		revision     = 4
+		systemPrompt = "system"
+		toolDefsGen  = 9
+	)
+	anchor := contextmgr.PrefixAnchor(history, len(history))
+	appended := append(append([]schema.Turn{}, history...), pricedTurns(2, 40)...)
+	rewritten := append([]schema.Turn{}, history...)
+	rewritten[0] = schema.NewTurn(schema.TurnUserInput, llm.User(strings.Repeat("y", 40)))
+
+	t.Run("append keeps the captured prefix", func(t *testing.T) {
+		var m requestMeasurement
+		m.capture(history, revision, systemPrompt, toolDefsGen)
+		length, gotAnchor, ok := m.settle(appended, revision, systemPrompt, toolDefsGen)
+		if !ok {
+			t.Fatal("settle dropped the count after an ordinary append")
+		}
+		if length != len(history) || gotAnchor != anchor {
+			t.Fatalf("settle returned prefix %d anchor %q, want %d %q: the count moved off the dispatched prefix", length, gotAnchor, len(history), anchor)
+		}
+		if m.ok {
+			t.Fatal("settle left the capture pending")
+		}
+	})
+
+	t.Run("advance follows an append and refuses a rewrite", func(t *testing.T) {
+		var m requestMeasurement
+		m.capture(history, revision, systemPrompt, toolDefsGen)
+		m.advance(appended, revision, len(appended))
+		if m.length != len(appended) || m.anchor != contextmgr.PrefixAnchor(appended, len(appended)) {
+			t.Fatalf("advance left prefix %d anchor %q, want %d %q", m.length, m.anchor, len(appended), contextmgr.PrefixAnchor(appended, len(appended)))
+		}
+		var stale requestMeasurement
+		stale.capture(history, revision, systemPrompt, toolDefsGen)
+		stale.advance(appended, revision+1, len(appended))
+		if stale.length != len(history) || stale.anchor != anchor {
+			t.Fatalf("advance moved a capture across a rewrite: prefix %d anchor %q, want %d %q", stale.length, stale.anchor, len(history), anchor)
+		}
+	})
+
+	for _, tc := range []struct {
+		name         string
+		history      []schema.Turn
+		revision     int
+		systemPrompt string
+		toolDefsGen  int
+	}{
+		{
+			name:         "rewrite invalidates",
+			history:      rewritten,
+			revision:     revision + 1,
+			systemPrompt: systemPrompt,
+			toolDefsGen:  toolDefsGen,
+		},
+		{
+			name:         "system prompt change invalidates",
+			history:      appended,
+			revision:     revision,
+			systemPrompt: systemPrompt + " changed",
+			toolDefsGen:  toolDefsGen,
+		},
+		{
+			name:         "tool definitions change invalidates",
+			history:      appended,
+			revision:     revision,
+			systemPrompt: systemPrompt,
+			toolDefsGen:  toolDefsGen + 1,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var m requestMeasurement
+			m.capture(history, revision, systemPrompt, toolDefsGen)
+			length, gotAnchor, ok := m.settle(tc.history, tc.revision, tc.systemPrompt, tc.toolDefsGen)
+			if ok {
+				t.Fatalf("settle accepted a count against changed dispatch facts: prefix %d anchor %q", length, gotAnchor)
+			}
+			if m.ok {
+				t.Fatal("settle left the capture pending after invalidation")
+			}
+		})
+	}
+}
+
 // TestRequestMeasurementFollowsTheDelegateSnapshot pins the delegate half of the
 // advance: a leased round projects the controller's own later snapshot, which
 // can hold a turn that landed after the round's history copy. The reply's count

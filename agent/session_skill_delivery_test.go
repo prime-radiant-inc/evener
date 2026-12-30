@@ -1051,7 +1051,7 @@ func recordedSkillEnvelopes(t *testing.T, s *Session) []skillEnvelope {
 	s.mu.Unlock()
 	// A turn past the preserve tail carries a stub between turns, so the
 	// envelope scan reads the history hydrated.
-	turns = s.hydrateCapturedTurnsBestEffort(turns)
+	turns = s.hydration.HydrateTurnsBestEffort(s.TranscriptPath(), s.stateDir, turns)
 	var envelopes []skillEnvelope
 	for _, turn := range turns {
 		envelopes = append(envelopes, messageSkillEnvelopes(t, turn.Message)...)

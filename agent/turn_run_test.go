@@ -5,62 +5,18 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/llm"
 )
 
-func TestTurnRunRoundProgression(t *testing.T) {
-	t.Parallel()
-	t.Run("user rounds subtract spent execution rounds", func(t *testing.T) {
-		run := newTurnRun("hello", nil, EntryUserInput, nil)
-		run.configureRounds(3, 1)
-		if got := run.round; got != 0 {
-			t.Fatalf("starting round = %d, want 0", got)
-		}
-		for want := range 2 {
-			if !run.moreRounds() {
-				t.Fatalf("round %d: rounds ended early", want)
-			}
-			if got := run.round; got != want {
-				t.Fatalf("round index = %d, want %d", got, want)
-			}
-			run.afterRound()
-		}
-		if run.moreRounds() {
-			t.Fatal("rounds continued past the configured cap minus spent rounds")
-		}
-	})
-
-	t.Run("spent rounds clamp the cap at zero", func(t *testing.T) {
-		run := newTurnRun("hello", nil, EntryUserInput, nil)
-		run.configureRounds(2, 5)
-		if run.moreRounds() {
-			t.Fatal("a cap exhausted by earlier rounds still ran a round")
-		}
-	})
-
-	t.Run("an unbounded user cap keeps running", func(t *testing.T) {
-		run := newTurnRun("hello", nil, EntryUserInput, nil)
-		run.configureRounds(-1, 0)
-		for range 100 {
-			if !run.moreRounds() {
-				t.Fatal("unbounded user rounds ended")
-			}
-			run.afterRound()
-		}
-		if got := run.round; got != 100 {
-			t.Fatalf("round index = %d, want 100", got)
-		}
-	})
-
-}
-
 func TestTurnRunRoundLimitOutcome(t *testing.T) {
 	t.Parallel()
 	run := newTurnRun("hello", nil, EntryUserInput, nil)
-	run.configureRounds(4, 4)
-	boundary, err := run.finishRounds(false)
-	if boundary {
+	run.rounds = turn.NewRounds(false, 4, 4)
+	finished, err := run.finishRounds(false)
+	if finished.GoalBoundary {
 		t.Fatal("user round exhaustion resumed a goal")
 	}
 	exhausted, ok := budgetExhaustionFromError(err)
@@ -69,44 +25,11 @@ func TestTurnRunRoundLimitOutcome(t *testing.T) {
 	}
 }
 
-func TestTurnRunNoToolCallsRetryBudget(t *testing.T) {
-	t.Parallel()
-	run := newTurnRun("hello", nil, EntryUserInput, nil)
-	for i := 1; i <= maxEmptyRetries; i++ {
-		dec := run.decideNoToolCalls(true, "communicate")
-		if !dec.Retry {
-			t.Fatalf("empty response %d was not retried", i)
-		}
-	}
-	dec := run.decideNoToolCalls(true, "communicate")
-	if dec.Retry || dec.TerminalKind != noToolTerminalEmptyExhausted {
-		t.Fatalf("empty response past budget = %+v, want the empty terminal", dec)
-	}
-
-	bare := newTurnRun("hello", nil, EntryUserInput, nil)
-	for i := 1; i <= maxBareTextRetries; i++ {
-		dec := bare.decideNoToolCalls(false, "communicate")
-		if !dec.Retry {
-			t.Fatalf("bare text %d was not retried", i)
-		}
-	}
-	bare.noteToolCallRound()
-	for i := 1; i <= maxBareTextRetries; i++ {
-		if dec := bare.decideNoToolCalls(false, "communicate"); !dec.Retry {
-			t.Fatalf("bare text %d after a tool call was not retried: %+v", i, dec)
-		}
-	}
-	dec = bare.decideNoToolCalls(false, "communicate")
-	if dec.Retry || dec.TerminalKind != noToolTerminalBareTextExhausted {
-		t.Fatalf("bare text past budget = %+v, want the bare-text terminal", dec)
-	}
-}
-
 func TestTurnRunDelegateAttentionWithPendingWork(t *testing.T) {
 	t.Parallel()
 	var s *Session
 	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-		s.enqueueJobNotification(jobNotification{JobID: "finished-during-attention"})
+		s.enqueueJobNotification(delivery.JobNotification{JobID: "finished-during-attention"})
 		return bareTextResponse("Attention prose", llm.FinishReasonStop)
 	})
 	s, _, lease := newAttentionDelegateTestSession(t, t.TempDir(), adapter)
@@ -212,9 +135,9 @@ func TestTurnRunAttemptResultKeepsAttemptModel(t *testing.T) {
 func TestTurnRunRoundTimings(t *testing.T) {
 	t.Parallel()
 	run := newTurnRun("hello", nil, EntryUserInput, nil)
-	run.configureRounds(3, 0)
-	run.afterRound()
-	run.afterRound()
+	run.rounds = turn.NewRounds(false, 3, 0)
+	run.rounds.Advance()
+	run.rounds.Advance()
 	run.startRound(time.Unix(0, 0), 0)
 	run.timings.LLMCall = 3 * time.Millisecond
 	run.timings.ToolExec = 2 * time.Millisecond

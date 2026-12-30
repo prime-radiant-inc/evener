@@ -19,14 +19,8 @@ import (
 var errPagesOnNonPDF = errors.New("read_file: pages parameter is only supported for PDF files")
 
 func registerFileTools(reg *tool.Registry, deps *toolDeps) error {
-	register := reg.Register
-	if deps != nil && deps.registerTool != nil {
-		register = func(registered tool.RegisteredTool) error {
-			return deps.registerTool(reg, registered)
-		}
-	}
 	// read_file
-	if err := register(tool.RegisteredTool{
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefReadFile(), ReadOnly: true,
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			// The launch prompt may point a delegate at a bundled file by its
@@ -46,7 +40,7 @@ func registerFileTools(reg *tool.Registry, deps *toolDeps) error {
 	}
 
 	// write_file
-	if err := register(tool.RegisteredTool{
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefWriteFile(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			return execFileWrite(ctx, env, args, deps.readGuard)
@@ -56,12 +50,14 @@ func registerFileTools(reg *tool.Registry, deps *toolDeps) error {
 	}
 
 	// edit_file
-	_ = register(tool.RegisteredTool{
+	if err := deps.register(reg, tool.RegisteredTool{
 		Definition: tool.DefEditFile(),
 		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 			return execFileEdit(ctx, env, args, deps.readGuard)
 		},
-	})
+	}); err != nil {
+		return err
+	}
 
 	return nil
 }
@@ -124,8 +120,8 @@ func execFileReadWith(ctx context.Context, args map[string]any, guard readGuard,
 
 func execFileReadWithMeta(ctx context.Context, args map[string]any, guard readGuard, richMeta bool, read func(path string, offset, limit *int) (string, execenv.ReadFileMeta, error)) (any, error) {
 	path := fmt.Sprint(args["file_path"])
-	offset := optionalIntArg(args, "offset")
-	limit := optionalIntArg(args, "limit")
+	offset := tool.OptionalIntArg(args, "offset")
+	limit := tool.OptionalIntArg(args, "limit")
 	visionAsk, _ := args["vision_prompt"].(string)
 	pages, _ := args["pages"].(string)
 	hasPages := strings.TrimSpace(pages) != ""

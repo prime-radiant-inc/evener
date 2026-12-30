@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -213,7 +214,7 @@ func TestJobProvenanceForWatch(t *testing.T) {
 func TestJobManagerForTokenWithAChildThatHasNoSession(t *testing.T) {
 	parent := &Session{jobManager: newOutputWatchManager(t), subagents: newSubagentManager(0, nil)}
 	parent.subagents.track(&subagent{id: "child-empty"})
-	if got := parent.jobManagerForToken(&watchSendToken{ChildSessionID: "child-empty"}); got != nil {
+	if got := parent.jobManagerForToken(&delivery.WatchSendToken{ChildSessionID: "child-empty"}); got != nil {
 		t.Fatalf("manager for a child without a session = %p, want none", got)
 	}
 }
@@ -224,7 +225,7 @@ func TestWatchSendTokenNotificationCopiesProvenance(t *testing.T) {
 		Key:        jobstore.WatchSendKey{ResolvedWatchedIdentity: "job_token"},
 		Provenance: provenance.WithWatch(nil, "watch_parent", "generation", "delivery", "S1", "job_token"),
 	}
-	note := watchSendTokenNotification("child", state)
+	note := delivery.WatchSendTokenNotification("child", state)
 	if note.Provenance == nil || note.Provenance == state.Provenance {
 		t.Fatalf("notification provenance = %p, want a distinct copy of %p", note.Provenance, state.Provenance)
 	}

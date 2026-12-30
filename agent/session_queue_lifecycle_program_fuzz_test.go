@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/llm"
 )
 
@@ -105,9 +106,10 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 			}
 			if err == nil && len(images) > 0 {
 				images[0] = ImageAttachment{Name: "replacement"}
-				s.mu.Lock()
-				copied := s.inbox.inputQueue[len(s.inbox.inputQueue)-1].Images[0].Name
-				s.mu.Unlock()
+				// The inbox queue is rebuilt from the committed store, so the
+				// store's image is what a drain reads.
+				committed := s.clientMutations.Committed()
+				copied := queuedInputFromClientMutation(committed.InputQueue[len(committed.InputQueue)-1]).Images[0].Name
 				if copied == images[0].Name {
 					t.Fatal("EnqueueWithImages retained caller image storage")
 				}
@@ -167,14 +169,15 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 			}
 			fmt.Fprintf(&trace, "v:%q;", preview)
 		case 7:
-			n := jobNotification{JobID: fmt.Sprintf("job-%d", variant%4), Reason: text}
+			n := delivery.JobNotification{JobID: fmt.Sprintf("job-%d", variant%4), Reason: text}
 			s.enqueueJobNotificationAndNotify(n)
 			fmt.Fprintf(&trace, "n:%d:%d;", s.peekNotifications(), notifyCount)
 		case 8:
-			n := jobNotification{JobID: fmt.Sprintf("retry-%d", variant%4), Reason: text}
-			s.requeueJobNotifications([]jobNotification{n})
+			n := delivery.JobNotification{JobID: fmt.Sprintf("retry-%d", variant%4), Reason: text}
+			s.requeueJobNotifications([]delivery.JobNotification{n})
 			s.pendingJobNotifsMu.Lock()
-			active := s.jobNotifs.retry.active
+			retry := s.jobNotifs.RetryState()
+			active := retry.Active()
 			s.pendingJobNotifsMu.Unlock()
 			fmt.Fprintf(&trace, "r:%d:%v;", s.peekNotifications(), active)
 		case 9:
@@ -187,8 +190,9 @@ func qlifRunProgram(t *testing.T, data []byte) string {
 		case 10:
 			s.resetJobNotificationRetry()
 			s.pendingJobNotifsMu.Lock()
-			active := s.jobNotifs.retry.active
-			delay := s.jobNotifs.retry.delay
+			retry := s.jobNotifs.RetryState()
+			active := retry.Active()
+			delay := retry.Delay()
 			s.pendingJobNotifsMu.Unlock()
 			fmt.Fprintf(&trace, "x:%v:%s;", active, delay)
 		case 11:
@@ -225,9 +229,10 @@ type qlifQueueEntry struct{ ID, Text string }
 func qlifQueueSnapshot(s *Session) []qlifQueueEntry {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	got := make([]qlifQueueEntry, 0, len(s.inbox.inputQueue))
-	for _, entry := range s.inbox.inputQueue {
-		got = append(got, qlifQueueEntry{ID: entry.ID, Text: entry.Text})
+	data := s.inbox.QueueChangedData()
+	got := make([]qlifQueueEntry, 0, data.Depth)
+	for i, id := range data.IDs {
+		got = append(got, qlifQueueEntry{ID: id, Text: data.Texts[i]})
 	}
 	return got
 }

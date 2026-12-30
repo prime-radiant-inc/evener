@@ -3,7 +3,7 @@ import { makeTranscriptDisplayConfig, scopedDisclosureId } from "@evener/appwire
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { createRef } from "react";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { useStore } from "zustand";
 import { ClientProvider } from "../../../shell/clientContext";
 import { conversationPaneLifetime } from "../../../shell/paneLifetime";
@@ -12,6 +12,7 @@ import { connectionStore, resetConnectionStoreForTests } from "../../../stores/c
 import { activityThread, answerActivityRead } from "../../../stores/sessionActivityTestUtils";
 import { resetThreadsStoreForTests } from "../../../stores/threads";
 import { resetTranscriptDisplayStoreForTests, transcriptDisplayStore } from "../../../stores/transcriptDisplay";
+import { installIosUserAgent } from "../../../testing/iosUserAgent";
 import { makeTranscriptPreviewModel } from "../../../transcriptDisplay/previewFixture";
 import type { VirtualListHandle } from "../../../widgets";
 import { resetDisclosureStoreForTests, setDisclosureOpen } from "../../../widgets/disclosure/disclosureStore";
@@ -63,6 +64,7 @@ async function mountReadingBodyTracked(options: MountReadingBodyOptions) {
 
 /** Disposes every reading body the tests mounted, in mount order, then empties the list. */
 afterEach(() => {
+  vi.useRealTimers();
   for (const body of mountedReadingBodies.splice(0)) body.dispose();
 });
 
@@ -1030,6 +1032,99 @@ test("an expanded system notice group keeps the first notice when an older page 
   const readingNotice = () => port.querySelector<HTMLElement>('[data-view-anchor-id="system-group-member:s2"]');
   expect(readingNotice()).not.toBeNull();
   expect(readingNotice()?.getBoundingClientRect().top).toBe(-20);
+});
+
+test("an iOS momentum fling defers a notice group's regroup restore until it settles", async () => {
+  const restoreUserAgent = installIosUserAgent();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const geometry: TranscriptTestGeometry = {
+      width: 500,
+      viewportHeight: 400,
+      rowHeights: [200, 640],
+      entryBoxes: {
+        '[data-view-anchor-id="s2"]': { top: -100, height: 40 },
+        '[data-view-anchor-id="system-group-member:s2"]': { top: -100, height: 40 },
+        '[data-view-anchor-id="system-group-member:s3"]': { top: 40, height: 40 },
+        '[data-view-anchor-id="system-group-member:s4"]': { top: 140, height: 40 },
+      },
+    };
+    const mounted = await mountReadingBodyTracked({
+      geometry,
+      turns: [headTurn(), turnWithItems(["s2", "s3", "s4"], noticeItem)],
+      config: makeTranscriptDisplayConfig({ kind: "preset", level: "full" }, { systemEvents: true }),
+      disclosureScope: "notice-momentum",
+      viewId: "notice-momentum",
+    });
+    await act(async () => mounted.notify());
+    const group = screen.getByTestId("system-notice-group") as HTMLDetailsElement;
+    if (!group.open) {
+      const summary = group.querySelector(":scope > summary");
+      if (summary === null) throw new Error("the notice group rendered no summary");
+      fireEvent.click(summary);
+      await act(async () => mounted.notify());
+    }
+    const port = mounted.port();
+    await act(async () => {
+      port.scrollTop = 260;
+      fireEvent.scroll(port);
+    });
+    fireEvent.touchStart(port);
+    fireEvent.touchEnd(port);
+    await act(async () => {
+      port.scrollTop = 300;
+      fireEvent.scroll(port);
+    });
+
+    // The older page inserts a notice ahead of the group's leader while the
+    // finger's momentum is still carrying the reader forward.
+    geometry.entryBoxes = {
+      '[data-view-anchor-id="system-group-member:s2"]': { top: 40, height: 40 },
+      '[data-view-anchor-id="system-group-member:s3"]': { top: 140, height: 40 },
+      '[data-view-anchor-id="system-group-member:s4"]': { top: 240, height: 40 },
+    };
+    geometry.rowHeights = [200, 740];
+    mounted.rerender({ turns: [headTurn(), turnWithItems(["s1", "s2", "s3", "s4"], noticeItem)] });
+    await act(async () => mounted.notify());
+    await act(async () => mounted.notify());
+    expect(port.scrollTop).toBe(300);
+
+    await act(async () => vi.advanceTimersByTime(200));
+    expect(port.scrollTop).toBe(400);
+    expect(
+      port.querySelector<HTMLElement>('[data-view-anchor-id="system-group-member:s3"]')?.getBoundingClientRect().top,
+    ).toBe(-60);
+  } finally {
+    vi.useRealTimers();
+    restoreUserAgent();
+  }
+});
+
+test("an explicit index navigation supersedes a buffered iOS placement", async () => {
+  const restoreUserAgent = installIosUserAgent();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const scene = mountReaderScene("ios-index-navigation", [1600, 1000], { estimate: 96, viewportHeight: 400 });
+  try {
+    await scene.start(500);
+    const port = scene.port();
+    fireEvent.touchStart(port);
+    fireEvent.touchEnd(port);
+    await act(async () => {
+      port.scrollTop = 520;
+      fireEvent.scroll(port);
+    });
+    await act(async () => scene.layout().scrollToOffset(1400));
+    expect(port.scrollTop).toBe(520);
+
+    await act(async () => scene.flow().jumpToRow(0));
+    expect(port.scrollTop).toBe(0);
+    await act(async () => vi.advanceTimersByTime(200));
+    expect(port.scrollTop).toBe(0);
+  } finally {
+    scene.dispose();
+    vi.useRealTimers();
+    restoreUserAgent();
+  }
 });
 
 test("a separate older system notice group keeps the reading group mounted and its notice in place", async () => {
@@ -2295,13 +2390,18 @@ test("width-only reflow mounts its known source after shrink removes it from the
   }
 });
 
-test.each(["tools", "intent"] as const)(
-  "width-only reflow aligns a closed %s alias without opening or focusing it",
-  async (level) => {
+test.each([
+  { level: "tools", order: "old width" },
+  { level: "tools", order: "new width" },
+  { level: "intent", order: "old width" },
+  { level: "intent", order: "new width" },
+] as const)(
+  "width-only reflow aligns a closed $level alias in $order observer order without opening or focusing it",
+  async ({ level, order }) => {
     const geometry = {
       width: 152,
       viewportHeight: 400,
-      rowHeights: [1600, 0, 1000, 0, 0],
+      rowHeights: [1600, 2000, 100],
       entryBoxes: { summary: { top: 0, height: 40 } },
     };
     const mounted = await mountReadingBodyTracked({
@@ -2320,6 +2420,7 @@ test.each(["tools", "intent"] as const)(
       before: <button type="button">Outside reader</button>,
     });
     const port = mounted.port();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     await act(async () => {
       mounted.notify();
       port.scrollTop = 1000;
@@ -2355,11 +2456,23 @@ test.each(["tools", "intent"] as const)(
     // attach in a microtask, which a browser finishes before it delivers the
     // next observation. Flush that before the reflow arrives.
     await act(async () => {});
-    // The width reflow arrives after the mode switch, as a browser's
-    // observer delivers it, so the new row set is measured at the new width.
-    geometry.width = 352;
-    geometry.rowHeights = [80, 0, 1000, 0, 0];
-    await act(async () => mounted.notify());
+    await act(async () => {
+      vi.advanceTimersByTime(150);
+    });
+    vi.useRealTimers();
+    if (order === "old width") {
+      // A browser can deliver the closed row's resize at the old width before
+      // the width reflow follows.
+      geometry.rowHeights = [80, 2000, 100];
+      await act(async () => mounted.notify());
+      geometry.width = 352;
+      await act(async () => mounted.notify());
+    } else {
+      // Or it delivers the width reflow and the closed row's resize together.
+      geometry.width = 352;
+      geometry.rowHeights = [80, 2000, 100];
+      await act(async () => mounted.notify());
+    }
     await waitFor(() => expect(port.scrollTop).toBe(0));
     const closed = port.querySelector<HTMLDetailsElement>('details[data-testid="intent-group"]');
     expect(closed?.open).toBe(false);
@@ -2372,6 +2485,194 @@ test.each(["tools", "intent"] as const)(
     );
   },
 );
+
+test.each([
+  { intoRun: 10, intoGroup: 10 },
+  { intoRun: 25, intoGroup: 0 },
+])(
+  "Chat keeps a closed run visible when the reader is $intoRun pixels into its summary",
+  async ({ intoRun, intoGroup }) => {
+    const geometry = {
+      width: 1100,
+      viewportHeight: 400,
+      rowHeights: [100, 30, 2000, 100],
+      entryBoxes: {
+        '[data-testid="tool-run"] > summary': { top: 0, height: 26 },
+        '[data-testid="intent-group"] > summary': { top: 0, height: 25 },
+      },
+    };
+    const mounted = await mountReadingBodyTracked({
+      geometry,
+      turns: [
+        {
+          id: "t1",
+          status: "completed",
+          items: [
+            toolItem("lead", "use_skill"),
+            toolItem("a", "read_file"),
+            toolItem("b", "read_file"),
+            toolItem("c", "glob"),
+          ],
+        },
+        readingRow("tail"),
+      ],
+      config: makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }),
+      disclosureScope: "summary-change",
+      viewId: "summary-change",
+    });
+    const port = mounted.port();
+    await act(async () => {
+      mounted.notify();
+      port.scrollTop = 200;
+      fireEvent.scroll(port);
+    });
+    await act(async () => {
+      port.scrollTop = 100 + intoRun;
+      fireEvent.scroll(port);
+    });
+    await act(async () => mounted.notify(() => false));
+    expect(captureTranscriptView("summary-change")).toMatchObject({
+      anchorId: "run:a",
+      anchorOffset: -intoRun,
+      followingBottom: false,
+    });
+    transitionTranscriptViews(() => {
+      mounted.rerender({ config: makeTranscriptDisplayConfig({ kind: "preset", level: "chat" }) });
+    }, "Transcript display chat");
+    await act(async () => {});
+    geometry.rowHeights = [30, 2000, 100];
+    await act(async () => mounted.notify());
+    expect(port.querySelector<HTMLDetailsElement>('[data-view-anchor-id="intent:lead"] > details')?.open).toBe(false);
+    await waitFor(() => expect(port.scrollTop).toBe(intoGroup));
+    await waitFor(() =>
+      expect(captureTranscriptView("summary-change")).toMatchObject({
+        anchorId: "intent:lead",
+        anchorOffset: 0 - intoGroup,
+      }),
+    );
+  },
+);
+
+test("a display change that keeps an expanded run open clears the restore", async () => {
+  const geometry = {
+    width: 152,
+    viewportHeight: 400,
+    rowHeights: [1600, 2000, 100],
+    entryBoxes: { summary: { top: 0, height: 40 } },
+  };
+  const mounted = await mountReadingBodyTracked({
+    geometry,
+    turns: [
+      {
+        id: "t1",
+        status: "completed",
+        items: [toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "glob")],
+      },
+      readingRow("tail"),
+    ],
+    config: makeTranscriptDisplayConfig({ kind: "preset", level: "full" }),
+    disclosureScope: "open-change",
+    viewId: "open-change",
+  });
+  const port = mounted.port();
+  await act(async () => {
+    mounted.notify();
+    port.scrollTop = 1000;
+    fireEvent.scroll(port);
+  });
+  await act(async () => {
+    port.scrollTop = 900;
+    fireEvent.scroll(port);
+  });
+  await act(async () => mounted.notify(() => false));
+  expect(captureTranscriptView("open-change")).toMatchObject({ anchorId: "run:a", anchorOffset: -900 });
+  setDisclosureOpen(scopedDisclosureId("open-change", "run:a"), true);
+  // Publish and arm the restore in one React update, before the new layout commits.
+  await act(async () => {
+    transitionTranscriptViews(() => {
+      mounted.rerender({ config: makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }) });
+    }, "Transcript display tools");
+  });
+  await act(async () => mounted.notify());
+  expect(port.querySelector<HTMLDetailsElement>('[data-view-anchor-id="run:a"] > details')?.open).toBe(true);
+  expect(port.scrollTop).toBe(900);
+  await act(async () => {
+    port.scrollTop = 1200;
+    fireEvent.scroll(port);
+  });
+  expect(captureTranscriptView("open-change")).toMatchObject({ anchorId: "run:a", anchorOffset: -1200 });
+});
+
+test.each(["tools", "chat"] as const)("display store reveals the %s summary before reflow", async (level) => {
+  resetTranscriptDisplayStoreForTests();
+  const full = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
+  const target = makeTranscriptDisplayConfig({ kind: "preset", level });
+  const anchorId = level === "tools" ? "run:a" : "intent:a";
+  transcriptDisplayStore.getState().setLocal("desktop", full);
+  function useDisplayConfig() {
+    return useStore(transcriptDisplayStore, (state) => state.local.desktop ?? full);
+  }
+  const geometry = {
+    width: 152,
+    viewportHeight: 400,
+    rowHeights: [1600, 2000, 100],
+    entryBoxes: { summary: { top: 0, height: 40 } },
+  };
+  const mounted = await mountReadingBodyTracked({
+    geometry,
+    turns: [
+      {
+        id: "t1",
+        status: "completed",
+        items: [toolItem("a", "read_file"), toolItem("b", "read_file"), toolItem("c", "glob")],
+      },
+      readingRow("tail"),
+    ],
+    config: useDisplayConfig,
+    disclosureScope: "store-reflow",
+    viewId: "store-reflow",
+  });
+  try {
+    const port = mounted.port();
+    await act(async () => {
+      mounted.notify();
+      port.scrollTop = 1000;
+      fireEvent.scroll(port);
+    });
+    await act(async () => {
+      port.scrollTop = 900;
+      fireEvent.scroll(port);
+    });
+    expect(captureTranscriptView("store-reflow")).toMatchObject({ anchorId: "run:a", anchorOffset: -900 });
+    await act(async () => {
+      transcriptDisplayStore.getState().setLocal("desktop", target);
+    });
+    geometry.rowHeights = [80, 2000, 100];
+    await act(async () => mounted.notify());
+    const closed = port.querySelector<HTMLDetailsElement>(`[data-view-anchor-id="${anchorId}"] > details`);
+    expect(closed?.open).toBe(false);
+    await waitFor(() => expect(port.scrollTop).toBe(0));
+    expect(closed?.querySelector("summary")?.getBoundingClientRect().top).toBe(0);
+    await waitFor(() => expect(captureTranscriptView("store-reflow")).toMatchObject({ anchorId, anchorOffset: 0 }));
+    geometry.width = 352;
+    await act(async () => mounted.notify());
+    await act(async () => mounted.notify());
+    await waitFor(() => expect(port.scrollTop).toBe(0));
+    await waitFor(() => expect(captureTranscriptView("store-reflow")).toMatchObject({ anchorId, anchorOffset: 0 }));
+    await act(async () => {
+      port.scrollTop = 900;
+      fireEvent.scroll(port);
+    });
+    await act(async () => mounted.notify());
+    expect(port.scrollTop).toBe(900);
+    await waitFor(() =>
+      expect(captureTranscriptView("store-reflow")).toMatchObject({ anchorId: "tail-entry", anchorOffset: -820 }),
+    );
+  } finally {
+    mounted.dispose();
+    resetTranscriptDisplayStoreForTests();
+  }
+});
 
 test.each([
   { earlierHeight: 200, want: 0, wantOffset: 0 },

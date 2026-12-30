@@ -539,7 +539,7 @@ func TestRetirementTimerRefusalRearmsIdleInterval(t *testing.T) {
 	// A queued input is an evidence obligation the root reports without being
 	// an admission lease, so TryClaim takes the full evidence path and refuses.
 	root.mu.Lock()
-	root.inbox.inputQueue = []queuedInput{{ID: "held", Text: "held input"}}
+	root.inbox.ReflectClientInput([]queuedInput{{ID: "held", Text: "held input"}})
 	root.mu.Unlock()
 
 	claim, state, err := h.ctrl.TryClaim(true)

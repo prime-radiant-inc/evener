@@ -46,6 +46,8 @@ export interface UseTranscriptViewRegistrationOptions {
   announce?: (summary: string) => void;
   /** Reads the owning reader's live following-bottom intent for reflow captures. */
   followingBottom?: () => boolean;
+  /** Reports whether a disclosure baseline update awaits the commit that renders it. */
+  disclosureBaselinePending?: { current: boolean };
 }
 
 export interface UseTranscriptViewRegistrationResult {
@@ -188,6 +190,7 @@ export function useTranscriptViewRegistration(
       return;
     }
     if (!currentOptions.enabled || !el || !committed?.isCurrent() || committed.virtualizer.scrollElement !== el) return;
+    if (currentOptions.disclosureBaselinePending?.current === true) return;
     if (currentOptions.logicalRef !== undefined && isEntryTranscriptLocalOpening(currentOptions.logicalRef)) {
       // An opening delays the restore by design; once it settles, an empty
       // plan is the answer the reader gets, not a plan still to come.
@@ -254,11 +257,18 @@ export function useTranscriptViewRegistration(
       // mounted.
       const capturedAnchorId =
         anchor === undefined ? undefined : (currentOptions.settlement?.resolveAnchorId(anchor.id) ?? anchor.id);
+      const capturedOnSummary = anchor?.closedSummary === true || anchor?.members?.includes(anchor.id) === true;
+      // A closed summary keeps the captured run's id: it is the group row, not
+      // a mounted call, unless the capture was already taken on that summary.
       const mountedMember =
         capturedAnchorId === undefined
           ? undefined
           : measured.find(
-              (position) => position.id === capturedAnchorId && position.height !== undefined && position.height > 0,
+              (position) =>
+                position.id === capturedAnchorId &&
+                position.height !== undefined &&
+                position.height > 0 &&
+                (position.closedSummary !== true || capturedOnSummary),
             );
       const restored =
         mountedMember !== undefined
@@ -291,8 +301,8 @@ export function useTranscriptViewRegistration(
         // stands in for every member. A prepend that replaces the leader makes
         // the capture's old leader id exist only in that summary's member
         // aliases. Its own id is one of the members, so a capture taken on the
-        // summary keeps its exact offset, while a capture taken on a now-hidden
-        // member lands at the summary's visible edge.
+        // summary keeps its offset while the replacement is still visible. A
+        // capture taken on a now-hidden member lands at the summary's edge.
         const current =
           measured.find((position) => position.id === restored.id) ??
           measured.find((position) => position.members?.includes(restored.id) === true);
@@ -307,8 +317,7 @@ export function useTranscriptViewRegistration(
           // keep the captured offset whenever the member itself is mounted.
           const resolvedAnchor =
             anchor === undefined ? undefined : positionForAnchor(anchor, candidates, currentOptions.settlement);
-          const mountedSummary = current.id !== restored.id;
-          const capturedOnSummary = anchor?.members?.includes(anchor.id) === true;
+          const mountedSummary = current.closedSummary === true || current.id !== restored.id;
           const fellBackToGroup =
             mountedMember === undefined &&
             !capturedOnSummary &&
@@ -320,7 +329,7 @@ export function useTranscriptViewRegistration(
               positionForAnchor(anchor, candidates, currentOptions.settlement)?.id === restored.id);
           let desired: number;
           if (!pending.viewportReflow && !fellBackToGroup) {
-            desired = restored.offset;
+            desired = current.closedSummary && restored.offset + current.height <= 0 ? 0 : restored.offset;
           } else if (sameSource) {
             desired = readingPointOffset(pending.captured, current.height, el.clientHeight, el.clientWidth);
           } else {

@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -84,11 +85,11 @@ func TestWatchSendTokenResolvesAndSettlesByDurableKey(t *testing.T) {
 	_, key, deliveryID := installCallerSendWatchWithCurrentFrame(t, jm, "frame-v2")
 	s := &Session{id: jm.sessionID, jobManager: jm, subagents: newSubagentManager(0, nil)}
 
-	resolvedJM, cfg, state, ok := s.resolveWatchSendToken(&watchSendToken{Key: key, UpdateSeq: 2, DeliveryID: deliveryID})
+	resolvedJM, cfg, state, ok := s.resolveWatchSendToken(&delivery.WatchSendToken{Key: key, UpdateSeq: 2, DeliveryID: deliveryID})
 	if !ok || state.Frame != "frame-v2" || resolvedJM != jm {
 		t.Fatalf("resolved token = manager:%t state:%#v ok:%t", resolvedJM == jm, state, ok)
 	}
-	if _, _, _, ok := s.resolveWatchSendToken(&watchSendToken{Key: key, UpdateSeq: 1, DeliveryID: deliveryID}); ok {
+	if _, _, _, ok := s.resolveWatchSendToken(&delivery.WatchSendToken{Key: key, UpdateSeq: 1, DeliveryID: deliveryID}); ok {
 		t.Fatal("stale update token resolved")
 	}
 	if err := resolvedJM.settleWatchSendDelivered(cfg, state); err != nil {

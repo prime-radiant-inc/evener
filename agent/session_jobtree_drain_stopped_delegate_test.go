@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/llm"
 )
@@ -444,9 +445,15 @@ func TestDrainNeverStoppedDelegateNeedsTwoContinuousWindows(t *testing.T) {
 func TestDrainOldStopRequestStillGetsAFullSecondWindow(t *testing.T) {
 	f := newWedgedDelegateFixture(t, "dlg_old_stop")
 	f.requestStop(t)
-	// Window one may complete before the root reaches its terminal communicate;
-	// that historical time never consumes window two, which begins only when a
-	// drain pass observes the eligible still-open generation.
+	// An earlier pass through the live tree already armed a second window.
+	// The old Stop still qualifies on entry, so only clearing that window
+	// gives this drain its full second window.
+	priorStart := f.clk.Now()
+	f.clk.Advance(DrainStallTimeout)
+	f.root.markDrainAbandonedDelegates(f.clk.Now(), priorStart)
+	if !f.root.childDrainGracePending(f.child.ID()) {
+		t.Fatal("precondition: old Stop did not arm the second window")
+	}
 	f.clk.Advance(DrainStallTimeout * 10)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -523,7 +530,7 @@ func TestDrainProgressRestartsSecondContinuousWindow(t *testing.T) {
 	}
 
 	f.clk.Advance(DrainStallTimeout - time.Nanosecond)
-	f.root.enqueueJobNotificationAndNotify(jobNotification{JobID: "job_progress", Status: "completed"})
+	f.root.enqueueJobNotificationAndNotify(delivery.JobNotification{JobID: "job_progress", Status: "completed"})
 	d.releaseKick(t)
 	<-progressed
 	// The successful notification turn continues directly into the next pass;
@@ -704,7 +711,7 @@ func TestDrainNeverAbandonsADelegateWhoseRunFinished(t *testing.T) {
 		t.Fatal("precondition: the run must be open before the finish")
 	}
 	f.clk.Advance(DrainStallTimeout * 10)
-	if !delegateAbandonedByDrain(open, f.clk.Now(), drainStartedAt) {
+	if !delegateFirstGraceWindowComplete(open, f.clk.Now(), drainStartedAt) {
 		t.Fatal("precondition: an open run under a long-unanswered stop completed window one, or this test proves nothing")
 	}
 
@@ -713,7 +720,7 @@ func TestDrainNeverAbandonsADelegateWhoseRunFinished(t *testing.T) {
 	if finished.currentRunOpen {
 		t.Fatal("the finish did not close the run")
 	}
-	if delegateAbandonedByDrain(finished, f.clk.Now(), drainStartedAt) {
+	if delegateFirstGraceWindowComplete(finished, f.clk.Now(), drainStartedAt) {
 		t.Fatal("a delegate whose run has FINISHED was abandoned: its terminal packet is deliverable work, not a wedge")
 	}
 }
@@ -735,7 +742,7 @@ func TestDrainDoesNotDriveAChildItHasAbandoned(t *testing.T) {
 	// drive is not blocked by the row's busy flags and the gate is what decides.
 	f.setSubagentRunning(false)
 	seedForwardedChildPending(t, f.root.jobManager, "job_child_tail", f.child.ID())
-	f.child.enqueueJobNotification(jobNotification{JobID: "job_child_tail", Status: "completed"})
+	f.child.enqueueJobNotification(delivery.JobNotification{JobID: "job_child_tail", Status: "completed"})
 
 	drainStartedAt := f.clk.Now()
 	f.clk.Advance(DrainStallTimeout)
@@ -942,8 +949,8 @@ func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
 	// stands in for that turn: it consumes the notification and accepts the
 	// terminal communicate the model's reply would have accepted.
 	f.root.pendingJobNotifsMu.Lock()
-	f.root.jobNotifs.queued = append(f.root.jobNotifs.queued, jobNotification{
-		Kind:   jobNotificationKindTerminal,
+	f.root.jobNotifs.Enqueue(delivery.JobNotification{
+		Kind:   delivery.JobNotificationKindTerminal,
 		JobID:  "job_quiet_terminal",
 		Status: "completed",
 	})
@@ -951,7 +958,7 @@ func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
 	turnRan := make(chan struct{}, 1)
 	process := func(context.Context, string, []ImageAttachment, EntryKind) (string, error) {
 		f.root.pendingJobNotifsMu.Lock()
-		f.root.jobNotifs.queued = nil
+		f.root.jobNotifs.Drain()
 		f.root.pendingJobNotifsMu.Unlock()
 		f.root.acceptTerminalCommunicate()
 		select {
@@ -1024,15 +1031,15 @@ func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
 
 func TestDelegateAbandonedByDrainExplicitStopStillWorksWithoutDrainReference(t *testing.T) {
 	base := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
-	open := delegateSnapshot{currentRunOpen: true, pendingStopAt: base}
-	if !delegateAbandonedByDrain(open, base.Add(DrainStallTimeout), time.Time{}) {
+	open := delegateSnapshot{currentRunOpen: true, pendingStopSeq: 1, pendingStopAt: base}
+	if !delegateFirstGraceWindowComplete(open, base.Add(DrainStallTimeout), time.Time{}) {
 		t.Fatal("explicit stop did not abandon after the stall window without a drain reference")
 	}
-	if delegateAbandonedByDrain(open, base.Add(DrainStallTimeout-time.Nanosecond), time.Time{}) {
+	if delegateFirstGraceWindowComplete(open, base.Add(DrainStallTimeout-time.Nanosecond), time.Time{}) {
 		t.Fatal("explicit stop abandoned before the stall window")
 	}
 	unstopped := delegateSnapshot{currentRunOpen: true, latestProductiveActivityAt: base}
-	if delegateAbandonedByDrain(unstopped, base.Add(DrainStallTimeout*10), time.Time{}) {
+	if delegateFirstGraceWindowComplete(unstopped, base.Add(DrainStallTimeout*10), time.Time{}) {
 		t.Fatal("unstopped delegate abandoned without a terminal drain reference")
 	}
 }

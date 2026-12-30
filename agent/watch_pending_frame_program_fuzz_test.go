@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -188,12 +189,12 @@ func wpfpRenderFrames(t *testing.T, r *wpfpReader) {
 
 	unicodeText := "a\u03b2\u4e16\u754c"
 	for _, max := range []int{-1, 0, 1, 3, utf8.RuneCountInString(unicodeText), 100} {
-		got := limitWatchText(unicodeText, max)
+		got := delivery.LimitWatchText(unicodeText, max)
 		if !utf8.ValidString(got) {
-			t.Fatalf("limitWatchText split UTF-8 at max %d: %q", max, got)
+			t.Fatalf("delivery.LimitWatchText split UTF-8 at max %d: %q", max, got)
 		}
 		if max > 0 && utf8.RuneCountInString(got) > max {
-			t.Fatalf("limitWatchText returned %d runes for max %d", utf8.RuneCountInString(got), max)
+			t.Fatalf("delivery.LimitWatchText returned %d runes for max %d", utf8.RuneCountInString(got), max)
 		}
 	}
 }

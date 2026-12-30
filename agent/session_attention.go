@@ -19,6 +19,8 @@ import (
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/foldcache"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -599,7 +601,7 @@ func (s *Session) appendDelegateAttentionMessageDurably(attentionID string, mess
 	}
 
 	s.mu.Lock()
-	ready := s.recorder.ready
+	ready := s.recorder.Ready()
 	writer := s.transcript
 	sessionID := s.id
 	stateDir := s.stateDir
@@ -919,7 +921,7 @@ func (s *Session) pendingDelegateAttentionIDsLocked() ([]string, error) {
 		return nil, nil
 	}
 	if s.owningDelegateID != "" && s.delegateController != nil {
-		return s.attentionCov.dropAwaitingResolution(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID)), nil
+		return s.attentionCov.DropAwaitingResolution(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID)), nil
 	}
 	fold, err := s.delegateAttentionFoldLocked()
 	if err != nil {
@@ -954,7 +956,7 @@ func (s *Session) automaticDelegateAttentionIDs() ([]string, error) {
 	}
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	ids := s.attentionCov.dropAwaitingResolution(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID))
+	ids := s.attentionCov.DropAwaitingResolution(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID))
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -981,7 +983,7 @@ func (s *Session) automaticDelegateAttentionIDs() ([]string, error) {
 // attentionMu.
 func (s *Session) retainPendingAttentionTurnsLocked(fold delegateAttentionFold, ids []string) error {
 	resident := s.residentAttentionTurnIDsLocked()
-	return s.restoreAttentionTurns(fold.turnsForArriving(s.attentionCov.uncovered(ids)), resident)
+	return s.restoreAttentionTurns(fold.turnsForArriving(s.attentionCov.Uncovered(ids)), resident)
 }
 
 // restorePendingDelegateAttentionTurns puts back the turns of the delegate's
@@ -1069,7 +1071,7 @@ func (s *Session) delegateAttentionFoldLocked() (delegateAttentionFold, error) {
 		return delegateAttentionFold{}, nil
 	}
 	s.mu.Lock()
-	ready := s.recorder.ready
+	ready := s.recorder.Ready()
 	sessionID := s.id
 	stateDir := s.stateDir
 	s.mu.Unlock()
@@ -1088,14 +1090,13 @@ func (s *Session) pendingAttentionTurnsLocked() ([]schema.Turn, error) {
 		return nil, err
 	}
 	if s.owningDelegateID == "" || s.delegateController == nil {
-		trigger, _ := s.attentionCov.acceptedTrigger()
-		return fold.pendingTurns(trigger), nil
+		return fold.pendingTurns(s.attentionCov.AcceptedTrigger()), nil
 	}
 	// A presented row whose resolution is still awaiting retry stays out: the
 	// model already read it, and re-injecting it would replay a message the
 	// next request must not present again.
-	ids := s.attentionCov.dropAwaitingResolution(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID))
-	if trigger, _ := s.attentionCov.acceptedTrigger(); trigger != "" {
+	ids := s.attentionCov.DropAwaitingResolution(s.delegateController.unheldDelegateAttentionIDs(s.owningDelegateID))
+	if trigger := s.attentionCov.AcceptedTrigger(); trigger != "" {
 		ids = appendUniqueStrings(ids, trigger)
 	}
 	return fold.turnsForArriving(ids), nil
@@ -1110,19 +1111,6 @@ func attentionTurns(history []schema.Turn) []schema.Turn {
 		}
 	}
 	return turns
-}
-
-// insertAttentionTurn puts turn before the first held turn of a later-arriving
-// item (later, in arrival order), or at the end when none is held, and returns
-// the position it took.
-func insertAttentionTurn(history []schema.Turn, turn schema.Turn, later []schema.Turn) ([]schema.Turn, int) {
-	at := slices.IndexFunc(history, func(held schema.Turn) bool {
-		return slices.ContainsFunc(later, func(next schema.Turn) bool { return next.AttentionID == held.AttentionID })
-	})
-	if at < 0 {
-		at = len(history)
-	}
-	return slices.Insert(history, at, turn), at
 }
 
 // holdAcceptedTrigger latches an accepted generation's trigger so a fold keeps
@@ -1141,7 +1129,7 @@ func (s *Session) holdAcceptedTrigger(attentionID string) {
 		cause = s.delegateController.attentionCauses.union([]string{attentionID})
 	}
 	s.attentionMu.Lock()
-	s.attentionCov.holdAccepted(attentionID, cause)
+	s.attentionCov.HoldAccepted(attentionID, cause)
 	s.attentionMu.Unlock()
 }
 
@@ -1162,7 +1150,7 @@ func (s *Session) clearAcceptedDelegateTrigger() {
 		return
 	}
 	s.attentionMu.Lock()
-	s.attentionCov.clearAccepted()
+	s.attentionCov.ClearAccepted()
 	s.attentionMu.Unlock()
 }
 
@@ -1244,7 +1232,7 @@ func (s *Session) pendingRootDelegateAttention() bool {
 		return false
 	}
 	s.attentionMu.Lock()
-	deferred := s.rootAttentionPaused && !s.rootAttentionWake && !s.rootAttentionRetry.active
+	deferred := s.rootAttentionPaused && !s.rootAttentionWake && !s.rootAttentionRetry.Active()
 	pending := len(s.rootAttentionWakeIDs) != 0 && !deferred
 	s.attentionMu.Unlock()
 	return pending && !s.rootAttentionRailParked()
@@ -1264,7 +1252,7 @@ func (s *Session) beginRootDelegateAttentionTurn() []string {
 		return nil
 	}
 	s.rootAttentionWake = false
-	s.rootAttentionRetry.disarmIfArmed()
+	s.rootAttentionRetry.DisarmIfArmed()
 	s.attentionMu.Unlock()
 	slices.Sort(ids)
 	return ids
@@ -1299,7 +1287,7 @@ func (s *Session) finishAttentionTurn(ids []string, turnErr error) error {
 		// The trigger's latch is spent by a successful turn even when a delta
 		// request settled it; a presented trigger already rides
 		// the covered set.
-		s.attentionCov.clearAccepted()
+		s.attentionCov.ClearAccepted()
 	}
 	s.attentionMu.Unlock()
 	covered := s.unionCoveredAttention(ids)
@@ -1334,7 +1322,7 @@ func (s *Session) noteAttentionAwaitingResolution(ids []string) {
 	}
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	s.attentionCov.noteAwaitingResolution(ids)
+	s.attentionCov.NoteAwaitingResolution(ids)
 }
 
 // clearAttentionAwaitingResolution ends the retry episode for ids whose
@@ -1345,7 +1333,7 @@ func (s *Session) clearAttentionAwaitingResolution(ids []string) {
 	}
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	s.attentionCov.clearAwaitingResolution(ids)
+	s.attentionCov.ClearAwaitingResolution(ids)
 }
 
 // flushAwaitingDelegateAttentionResolutions retries the journal resolution of
@@ -1359,7 +1347,7 @@ func (s *Session) flushAwaitingDelegateAttentionResolutions() error {
 		return nil
 	}
 	s.attentionMu.Lock()
-	awaiting := s.attentionCov.awaitingResolutionIDs()
+	awaiting := s.attentionCov.AwaitingResolutionIDs()
 	if len(awaiting) == 0 {
 		s.attentionMu.Unlock()
 		return nil
@@ -1391,12 +1379,12 @@ func (s *Session) settleUnpresentedDelegateTrigger(quietAt uint64, holdAttention
 		return
 	}
 	s.attentionMu.Lock()
-	trigger, _ := s.attentionCov.acceptedTrigger()
+	trigger := s.attentionCov.AcceptedTrigger()
 	if trigger != "" && holdAttentionID != "" && !finishBatchLanded {
 		s.attentionMu.Unlock()
 		return
 	}
-	s.attentionCov.clearAccepted()
+	s.attentionCov.ClearAccepted()
 	s.attentionMu.Unlock()
 	if trigger == "" || quietAt == 0 || holdAttentionID != "" {
 		return
@@ -1415,8 +1403,7 @@ func (s *Session) acceptedDelegateAttentionTriggerID() string {
 	}
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	trigger, _ := s.attentionCov.acceptedTrigger()
-	return trigger
+	return s.attentionCov.AcceptedTrigger()
 }
 
 // finishRootDelegateAttentionTurn consumes the exact selected IDs only after a
@@ -1613,10 +1600,10 @@ func (s *Session) stagePresentedAttentionCoverage(ctx context.Context, presented
 	if !s.coversPresentedAttention(ctx) {
 		return
 	}
-	deltaInline := deltaInlineDeliveryIDs(deltaTurns)
+	deltaInline := delivery.DeltaInlineDeliveryIDs(deltaTurns)
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	s.attentionCov.stage(presentedTurns, deltaInline)
+	s.attentionCov.Stage(presentedTurns, deltaInline)
 }
 
 // promoteStagedAttentionCoverage credits the staged set of a round whose
@@ -1641,19 +1628,19 @@ func (s *Session) promoteStagedAttentionCoverage(settled llm.Request) {
 		// cause would credit something the model never saw and forget the cause
 		// for good.
 		s.attentionMu.Lock()
-		inlineInDelta := s.attentionCov.takeDeltaInline()
+		inlineInDelta := s.attentionCov.TakeDeltaInline()
 		s.attentionMu.Unlock()
 		if len(inlineInDelta) == 0 {
 			return
 		}
 		s.attentionMu.Lock()
-		credit := s.attentionCov.adoptInline(inlineInDelta)
+		credit := s.attentionCov.AdoptInline(inlineInDelta)
 		s.attentionMu.Unlock()
 		s.publishAttentionCredit(credit)
 		return
 	}
 	s.attentionMu.Lock()
-	credit := s.attentionCov.promote()
+	credit := s.attentionCov.Promote()
 	s.attentionMu.Unlock()
 	s.publishAttentionCredit(credit)
 }
@@ -1661,27 +1648,27 @@ func (s *Session) promoteStagedAttentionCoverage(settled llm.Request) {
 // publishAttentionCredit joins the presented items' causes to the running
 // turn's lineage once the caller has released attentionMu: the provenance
 // union takes mu, and the controller's cause registry is its own.
-func (s *Session) publishAttentionCredit(credit attentionCredit) {
+func (s *Session) publishAttentionCredit(credit delivery.AttentionCredit) {
 	// The model has now seen these items, so what the turn does next descends
 	// from what caused them. This is where every attention item's cause joins
 	// a turn once: a trigger the accept already resolved, an item presented
 	// at turn start, and one that arrived mid-turn or inline alike.
-	s.unionActiveProvenance(credit.acceptedCause)
-	if s.delegateController != nil && len(credit.fresh) > 0 {
-		s.unionActiveProvenance(s.delegateController.attentionCauses.union(credit.fresh))
-		s.delegateController.attentionCauses.forget(credit.spent...)
+	s.unionActiveProvenance(credit.AcceptedCause)
+	if s.delegateController != nil && len(credit.Fresh) > 0 {
+		s.unionActiveProvenance(s.delegateController.attentionCauses.union(credit.Fresh))
+		s.delegateController.attentionCauses.forget(credit.Spent...)
 	}
 }
 
 func (s *Session) beginAttentionCoverageRounds() {
 	s.attentionMu.Lock()
-	s.attentionCov.beginRounds()
+	s.attentionCov.BeginRounds()
 	s.attentionMu.Unlock()
 }
 
 func (s *Session) endAttentionCoverageRounds() {
 	s.attentionMu.Lock()
-	s.attentionCov.endRounds()
+	s.attentionCov.EndRounds()
 	s.attentionMu.Unlock()
 }
 
@@ -1691,7 +1678,7 @@ func (s *Session) hasPresentedAttentionInActiveTurn(attentionID string) bool {
 	}
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	return s.attentionCov.hasPresented(attentionID)
+	return s.attentionCov.HasPresented(attentionID)
 }
 
 // resetAttentionCoverage clears the per-turn coverage at turn start. It runs
@@ -1699,7 +1686,7 @@ func (s *Session) hasPresentedAttentionInActiveTurn(attentionID string) bool {
 // turn's coverage.
 func (s *Session) resetAttentionCoverage() {
 	s.attentionMu.Lock()
-	s.attentionCov.reset()
+	s.attentionCov.Reset()
 	s.attentionMu.Unlock()
 }
 
@@ -1712,8 +1699,8 @@ func (s *Session) resetAttentionCoverage() {
 func (s *Session) settleFoldedCoveredAttention(resolvedIDs *[]string) {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	settlement := s.attentionCov.settleFolded(*resolvedIDs)
-	if settlement.empty() {
+	settlement := s.attentionCov.SettleFolded(*resolvedIDs)
+	if settlement.Empty() {
 		return
 	}
 	pendingTurns, err := s.pendingAttentionTurnsLocked()
@@ -1721,13 +1708,13 @@ func (s *Session) settleFoldedCoveredAttention(resolvedIDs *[]string) {
 		s.mu.Lock()
 		resident := attentionTurns(s.history)
 		s.mu.Unlock()
-		for _, restore := range settlement.restoresBehind(resident) {
-			_ = s.retainDelegateAttentionTurn(restore.turn, restore.later...)
+		for _, restore := range settlement.RestoresBehind(resident) {
+			_ = s.retainDelegateAttentionTurn(restore.Turn, restore.Later...)
 		}
 		return
 	}
 	for i, durable := range pendingTurns {
-		if !settlement.owed(durable.AttentionID) {
+		if !settlement.Owed(durable.AttentionID) {
 			continue
 		}
 		_ = s.retainDelegateAttentionTurn(durable, pendingTurns[i+1:]...)
@@ -1749,14 +1736,14 @@ func (s *Session) settleFoldedCoveredAttention(resolvedIDs *[]string) {
 func (s *Session) unionCoveredAttention(ids []string) []string {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
-	if !s.attentionCov.hasCoverage() {
+	if !s.attentionCov.HasCoverage() {
 		return ids
 	}
 	pending, err := s.pendingDelegateAttentionIDsLocked()
 	if err != nil {
 		return ids
 	}
-	return appendUniqueStrings(slices.Clone(ids), s.attentionCov.coveredAmong(pending)...)
+	return appendUniqueStrings(slices.Clone(ids), s.attentionCov.CoveredAmong(pending)...)
 }
 
 // beginAttentionCallback retains local ownership even when the process
@@ -1779,10 +1766,10 @@ func (s *Session) beginAttentionCallback() (func(), error) {
 }
 
 func (s *Session) scheduleRootAttentionRetryLocked() {
-	if s.rootAttentionRetry.active || s.rootAttentionWake || len(s.rootAttentionWakeIDs) == 0 {
+	if s.rootAttentionRetry.Active() || s.rootAttentionWake || len(s.rootAttentionWakeIDs) == 0 {
 		return
 	}
-	delay, generation := s.rootAttentionRetry.arm()
+	delay, generation := s.rootAttentionRetry.Arm()
 	s.sclock().AfterFunc(delay, func() {
 		// The rail parks with the durable holds, so read them before any
 		// lock: a firing under a standing hold disarms without a wake, and
@@ -1799,8 +1786,7 @@ func (s *Session) scheduleRootAttentionRetryLocked() {
 			// resetRootAttentionRetryLocked or a newer schedule, and re-arming
 			// it would resurrect a stale wake the owner already settled.
 			s.attentionMu.Lock()
-			if !s.rootAttentionRetry.superseded(generation) {
-				s.rootAttentionRetry.active = false
+			if s.rootAttentionRetry.Fire(generation) {
 				s.scheduleRootAttentionRetryLocked()
 			}
 			s.attentionMu.Unlock()
@@ -1808,7 +1794,7 @@ func (s *Session) scheduleRootAttentionRetryLocked() {
 		}
 		defer release()
 		s.attentionMu.Lock()
-		if !s.rootAttentionRetry.fire(generation) {
+		if !s.rootAttentionRetry.Fire(generation) {
 			s.attentionMu.Unlock()
 			return
 		}
@@ -1821,7 +1807,7 @@ func (s *Session) scheduleRootAttentionRetryLocked() {
 		if shouldWake {
 			s.rootAttentionWake = true
 		}
-		s.rootAttentionRetry.settle(pending, delay, jobNotificationRetryMaxDelay)
+		s.rootAttentionRetry.Settle(pending, delay, backoff.MaxDelay)
 		s.attentionMu.Unlock()
 		// The seam fires for a callback that passed every early return above --
 		// live generation, rail not parked -- whether or not it then notifies. It
@@ -1838,7 +1824,7 @@ func (s *Session) scheduleRootAttentionRetryLocked() {
 }
 
 func (s *Session) resetRootAttentionRetryLocked() {
-	s.rootAttentionRetry.reset()
+	s.rootAttentionRetry.Reset()
 }
 
 // parkRootDelegateAttention silences the root attention rail when a Stop is
@@ -1898,13 +1884,13 @@ func (s *Session) rootAttentionRailParked() bool {
 }
 
 func (s *Session) scheduleDelegateAttentionArmRetryLocked() {
-	if s.delegateAttentionArmRetry.active || len(s.delegateAttentionArmIDs) == 0 {
+	if s.delegateAttentionArmRetry.Active() || len(s.delegateAttentionArmIDs) == 0 {
 		return
 	}
-	delay, generation := s.delegateAttentionArmRetry.arm()
+	delay, generation := s.delegateAttentionArmRetry.Arm()
 	s.sclock().AfterFunc(delay, func() {
 		s.attentionMu.Lock()
-		if !s.delegateAttentionArmRetry.fire(generation) {
+		if !s.delegateAttentionArmRetry.Fire(generation) {
 			s.attentionMu.Unlock()
 			return
 		}
@@ -1928,7 +1914,7 @@ func (s *Session) scheduleDelegateAttentionArmRetryLocked() {
 		if len(s.delegateAttentionArmIDs) == 0 {
 			s.resetDelegateAttentionArmRetryLocked()
 		} else {
-			s.delegateAttentionArmRetry.settle(true, delay, jobNotificationRetryMaxDelay)
+			s.delegateAttentionArmRetry.Settle(true, delay, backoff.MaxDelay)
 			s.scheduleDelegateAttentionArmRetryLocked()
 		}
 		s.attentionMu.Unlock()
@@ -1936,7 +1922,7 @@ func (s *Session) scheduleDelegateAttentionArmRetryLocked() {
 }
 
 func (s *Session) resetDelegateAttentionArmRetryLocked() {
-	s.delegateAttentionArmRetry.reset()
+	s.delegateAttentionArmRetry.Reset()
 }
 
 func (s *Session) scheduleDelegateAttentionRetry() {
@@ -1944,16 +1930,15 @@ func (s *Session) scheduleDelegateAttentionRetry() {
 		return
 	}
 	s.attentionMu.Lock()
-	if s.stableAttentionRetry.active {
+	if s.stableAttentionRetry.Active() {
 		s.attentionMu.Unlock()
 		return
 	}
-	delay, generation := s.stableAttentionRetry.arm()
-	s.stableAttentionRetry.delay = delay
+	delay, generation := s.stableAttentionRetry.Arm()
 	s.attentionMu.Unlock()
 	s.sclock().AfterFunc(delay, func() {
 		s.attentionMu.Lock()
-		if !s.stableAttentionRetry.fire(generation) {
+		if !s.stableAttentionRetry.Fire(generation) {
 			s.attentionMu.Unlock()
 			return
 		}
@@ -1974,7 +1959,7 @@ func (s *Session) scheduleDelegateAttentionRetry() {
 		// initial delay forever. The backoff doubles the current delay, not
 		// the one this retry was armed with, so a reset that landed while it
 		// was armed holds.
-		s.stableAttentionRetry.settle(pending || runnable, s.stableAttentionRetry.delay, jobNotificationRetryMaxDelay)
+		s.stableAttentionRetry.Settle(pending || runnable, s.stableAttentionRetry.Delay(), backoff.MaxDelay)
 		s.attentionMu.Unlock()
 		if pending {
 			s.scheduleDelegateAttentionRetry()
@@ -1987,7 +1972,7 @@ func (s *Session) resetDelegateAttentionRetry() {
 		return
 	}
 	s.attentionMu.Lock()
-	s.stableAttentionRetry.reset()
+	s.stableAttentionRetry.Reset()
 	s.attentionMu.Unlock()
 }
 
@@ -1998,7 +1983,7 @@ func (s *Session) resetDelegateAttentionRetry() {
 // delay.
 func (s *Session) resetDelegateAttentionRetryDelay() {
 	s.attentionMu.Lock()
-	s.stableAttentionRetry.delay = jobNotificationRetryInitialDelay
+	s.stableAttentionRetry.ResetDelay()
 	s.attentionMu.Unlock()
 }
 
@@ -2031,7 +2016,7 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries *transcript.E
 		(s.clientMutations.Committed().QueueHeld || s.clientMutations.Committed().SteeringHeld)
 	s.attentionMu.Lock()
 	s.mu.Lock()
-	ready := s.recorder.ready
+	ready := s.recorder.Ready()
 	writer := s.transcript
 	sessionID := s.id
 	stateDir := s.stateDir
@@ -2139,7 +2124,7 @@ func (s *Session) retainDelegateAttentionTurn(turn schema.Turn, later ...schema.
 		return nil
 	}
 	var at int
-	s.history, at = insertAttentionTurn(s.history, turn, later)
+	s.history, at = delivery.InsertAttentionTurn(s.history, turn, later)
 	s.turnBoundaries.grow([]int{at}, false)
 	if at < len(s.history)-1 {
 		s.bumpHistoryRevisionLocked()
@@ -2338,7 +2323,7 @@ func (s *Session) resolveAttentionDurablyForGeneration(ids []string, disposition
 	defer s.attentionMu.Unlock()
 
 	s.mu.Lock()
-	ready := s.recorder.ready
+	ready := s.recorder.Ready()
 	writer := s.transcript
 	sessionID := s.id
 	stateDir := s.stateDir
@@ -2447,7 +2432,7 @@ func (s *Session) stabilizeAttentionForStop(attentionID string) error {
 	defer s.attentionMu.Unlock()
 
 	s.mu.Lock()
-	ready := s.recorder.ready
+	ready := s.recorder.Ready()
 	writer := s.transcript
 	sessionID := s.id
 	stateDir := s.stateDir

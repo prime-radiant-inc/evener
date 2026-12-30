@@ -245,6 +245,24 @@ func (f *voiceCorrectionStack) connect(t *testing.T) map[string]any {
 	return voiceJourneyEvent(t, f.device, "ready")
 }
 
+// hangUp ends the device's connection and returns once its bridge can no longer
+// touch the journal. A bridge recovers the journal's intents in the background
+// after it reports ready, and a device that merely closes its socket cannot tell
+// when that work has stopped. A control the bridge refuses makes the bridge
+// itself hang up, and it cancels its work before it closes the socket.
+func (f *voiceCorrectionStack) hangUp(t *testing.T) {
+	t.Helper()
+	f.device.send("not a control")
+	for {
+		if _, _, err := f.device.conn.Read(f.ctx); err != nil {
+			if f.ctx.Err() != nil {
+				t.Fatal("the bridge kept the connection after a refused control")
+			}
+			return
+		}
+	}
+}
+
 func (f *voiceCorrectionStack) read(t *testing.T) appwire.ThreadReadResponse {
 	t.Helper()
 	read, err := f.readThread()

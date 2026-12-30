@@ -2,14 +2,13 @@ package agent
 
 import (
 	"context"
-	"errors"
-	"os"
 	"slices"
 	"sync"
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -736,7 +735,7 @@ func TestStopOnACarrierParksItsUnrecordedSteerAndTheHoldNamesIt(t *testing.T) {
 		t.Fatalf("the Stop cancelled turn %q, want the carrier turn %q; the exclusion this test names would not apply", response.Receipt.TurnID, carrier)
 	}
 	// No append ever landed here, so the steer is still accepted in the
-	// store at finalization: the Stop parks it (reconcileClientSteering rule
+	// store at finalization: the Stop parks it (ReconcileSteering rule
 	// 2). The hold names that steer -- it is not the hold naming nothing
 	// that #710 forbids.
 	snapshot := sess.clientMutations.Snapshot()
@@ -746,7 +745,7 @@ func TestStopOnACarrierParksItsUnrecordedSteerAndTheHoldNamesIt(t *testing.T) {
 	if !snapshot.SteeringHeld {
 		t.Fatal("the Stop finalized without parking the steer the carrier never recorded: the next wake would deliver what the user just stopped")
 	}
-	if !snapshotHasPendingUserSteering(&snapshot) {
+	if !slices.Contains(snapshot.SteeringOrder, "steer-with-no-turn") {
 		t.Fatal("the hold names nothing: exactly the hold #710 forbids")
 	}
 }
@@ -815,7 +814,7 @@ func requireSteerParked(t *testing.T, s *Session) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	queued := 0
-	for _, msg := range s.inbox.steeringQueue {
+	for _, msg := range s.inbox.SteeringSnapshot() {
 		if msg.ClientMutationID == "steer-parked" {
 			queued++
 		}
@@ -879,7 +878,7 @@ func TestNoticeBesideAParkedSteerCostsOneRequest(t *testing.T) {
 	runNoticeTurn(t, s)
 	for range 3 {
 		// The notice of a job no record names has nothing to deliver.
-		s.enqueueJobNotification(jobNotification{JobID: "job_unknown", JobType: "shell", Status: "completed"})
+		s.enqueueJobNotification(delivery.JobNotification{JobID: "job_unknown", JobType: "shell", Status: "completed"})
 		if _, err := s.ProcessInputKind(context.Background(), "", nil, EntryNotification); err != nil {
 			t.Fatalf("wake without news: %v", err)
 		}
@@ -957,11 +956,13 @@ func TestUnparkedSteeringPassesAParkedSteer(t *testing.T) {
 		t.Fatalf("SetHumanNote: %v", err)
 	}
 	s.mu.Lock()
-	for i := range s.inbox.steeringQueue {
-		if s.inbox.steeringQueue[i].ClientMutationID == "steer-parked" {
-			s.inbox.steeringQueue[i].Provenance = provenance.WithSessionMessage(nil, "local:other", "lineage")
+	queued := s.inbox.SteeringSnapshot()
+	for i := range queued {
+		if queued[i].ClientMutationID == "steer-parked" {
+			queued[i].Provenance = provenance.WithSessionMessage(nil, "local:other", "lineage")
 		}
 	}
+	s.inbox.ReplaceSteering(queued)
 	s.mu.Unlock()
 	if err := s.steerKind("a task changed", events.SteeringKindNotification); err != nil {
 		t.Fatalf("daemon steering: %v", err)
@@ -989,18 +990,17 @@ func TestAParkedSteerSurvivesACrashDuringANoticeTurn(t *testing.T) {
 	t.Parallel()
 	crashed := t.TempDir()
 	var s *Session
-	var copied error
 	adapter := newFakeAdapter("openai", func(llm.Request) llm.Response {
-		copied = errors.Join(s.autoSaveMeta(), os.CopyFS(crashed, os.DirFS(s.stateDir)))
+		if err := s.autoSaveMeta(); err != nil {
+			t.Errorf("save the metadata of the running turn: %v", err)
+		}
+		copyCrashImage(t, s.stateDir, crashed)
 		return agenttest.FinalResponse("read the notice")
 	})
 	s = newTestSessionForEnvctx(t, withAdapter(adapter))
 	serveSessionWithMutationStore(t, s)
 	steerThenStop(t, s)
 	runNoticeTurn(t, s)
-	if copied != nil {
-		t.Fatalf("copy the state of the running turn: %v", copied)
-	}
 
 	restored := restoreWithScriptedModel(t, crashed, s.ID())
 	requireSteerParked(t, restored)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -66,8 +67,8 @@ func TestAbandonRunningJobsReleasesWaitersAndReportsCleanupFault(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			jm := newTestJM(t)
-			var notices []jobNotification
-			jm.enqueue = func(n jobNotification) { notices = append(notices, n) }
+			var notices []delivery.JobNotification
+			jm.enqueue = func(n delivery.JobNotification) { notices = append(notices, n) }
 			if tc.fault != nil {
 				jm.appendAbandonSnapshots = func([]watchSendTerminalSnapshot) ([]watchSendTerminalSnapshot, error) { return nil, tc.fault }
 			}
@@ -90,7 +91,7 @@ func TestAbandonRunningJobsReleasesWaitersAndReportsCleanupFault(t *testing.T) {
 			if len(jm.running) != 0 {
 				t.Fatalf("running set = %d jobs, want none", len(jm.running))
 			}
-			if len(notices) != tc.wantNotices || (len(notices) == 1 && !notices[0].isWatch()) {
+			if len(notices) != tc.wantNotices || (len(notices) == 1 && !notices[0].IsWatch()) {
 				t.Fatalf("notices = %+v, want %d watch notices", notices, tc.wantNotices)
 			}
 		})

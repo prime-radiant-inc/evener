@@ -1176,13 +1176,19 @@ so a running job can append after an empty read.
 The log uses byte offsets. The two inventories have separate cursors.
 
 - `evener/thread/jobs/list` lists background jobs in the chosen
-  scope. Pass `page.nextCursor` back as `cursor` with the same
+  scope. Its [thread index](../../agent/session_activity_jobs.go) reads bounded
+  journal pages with `jobstore.ReadPage`. Pass `page.nextCursor` back as `cursor` with the same
   selection when present, even if the page has no jobs.
 - `evener/jobs/list` can include foreground records for diagnostics.
   It reads one bounded tree page. Look for `branch.continuation`
   on `data.root` and on nested sessions. Send each token back as
   `continuation` with the original root ref. If the revision changes
   or the server rejects a stale token, start again at the root.
+  The [historical job cache](../../agent/internal/jobview/fold.go) folds new
+  records onto the last snapshot when the journal grows. The job manager's
+  [live reader](../../agent/internal/jobview/live.go) stops at the last committed
+  byte. It rebuilds the snapshot if the journal generation changes and cancels
+  a shared read only when its last waiter leaves.
 
 ### Browser output reading
 

@@ -30,11 +30,11 @@ func AsideSession(stateDir, parentID string, opts ...ForkOption) (string, error)
 // AsideSessionWithConfig creates a full-tip child with config already selected
 // for that child. The final snapshot is supplied to the child writer before its
 // transcript and metadata are published, so a restart cannot observe a stale
-// source selection.
-func AsideSessionWithConfig(stateDir, parentID string, config schema.ConfigSnapshot) (string, error) {
+// source selection. Options configure the child ID and model like other forks.
+func AsideSessionWithConfig(stateDir, parentID string, config schema.ConfigSnapshot, opts ...ForkOption) (string, error) {
 	// Snapshot inheritance requires an absolute state root, so a relative --state-dir resolves here.
 	stateDir = canonicalStateDir(stateDir)
-	return asideSessionFSWithConfig(afero.NewOsFs(), stateDir, parentID, &config)
+	return asideSessionFSWithConfig(afero.NewOsFs(), stateDir, parentID, &config, opts...)
 }
 
 func asideSessionFSWithConfig(fs afero.Fs, stateDir, parentID string, config *schema.ConfigSnapshot, opts ...ForkOption) (string, error) {

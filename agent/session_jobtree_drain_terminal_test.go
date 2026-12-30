@@ -12,6 +12,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
@@ -30,7 +31,7 @@ func enqueueLeftoverNotification(t *testing.T, sess *Session, jobID string) {
 	if rec == nil {
 		t.Fatalf("job %s not in store", jobID)
 	}
-	sess.enqueueJobNotification(jobNotificationFromRecord(rec))
+	sess.enqueueJobNotification(delivery.FromRecord(rec))
 }
 
 // seedWatchSendResidue leaves the job manager in the wedged-settlement state

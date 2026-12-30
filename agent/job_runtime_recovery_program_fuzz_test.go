@@ -15,6 +15,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 )
@@ -234,8 +235,8 @@ func jrrpRunRuntimeTimeout(t *testing.T, p jrrpProgram) jrrpRuntimeSummary {
 		}
 	}()
 
-	var notifications []jobNotification
-	jm.enqueue = func(n jobNotification) { notifications = append(notifications, n) }
+	var notifications []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
 	exec := &jrrpRuntimeExecutor{
 		output:   []byte(p.runtimeOutput),
 		exitCode: p.exitCode,
@@ -402,8 +403,8 @@ func jrrpAssertFinalizationRetries(t *testing.T, p jrrpProgram) {
 		}
 	}()
 
-	var notifications []jobNotification
-	jm.enqueue = func(n jobNotification) { notifications = append(notifications, n) }
+	var notifications []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
 	origAppend := jm.appendEvent
 	const retryFailures = shellFinalizeAttempts - 1
 	installFinishedFailures := func(n int) *int {
@@ -851,8 +852,8 @@ func jrrpAssertRestartReconciliation(t *testing.T, p jrrpProgram) {
 		t.Fatalf("close original job store: %v", err)
 	}
 
-	var notifications []jobNotification
-	restarted, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(n jobNotification) {
+	var notifications []delivery.JobNotification
+	restarted, err := newJobManagerNoSync(stateDir, testOwnerSessionID, func(n delivery.JobNotification) {
 		notifications = append(notifications, n)
 	})
 	if err != nil {

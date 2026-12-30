@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
-	"primeradiant.com/evener/agent/internal/foldcache"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -406,7 +406,7 @@ func TestLoadSessionJobActivityTree_OutOfOrderAppendWithUnchangedMTimeRefusesCon
 // alongside the epoch state.
 func TestLoadSessionJobActivityTree_OutOfOrderAppendAfterEvictionRefusesContinuation(t *testing.T) {
 	originalCache := historicalJobFoldCache
-	historicalJobFoldCache = foldcache.New[historicalJobFold](1)
+	historicalJobFoldCache = jobview.NewCache(1)
 	t.Cleanup(func() { historicalJobFoldCache = originalCache })
 
 	stateDir, rootID, jobsPath, continuation := outOfOrderJobsFixture(t)
@@ -415,7 +415,7 @@ func TestLoadSessionJobActivityTree_OutOfOrderAppendAfterEvictionRefusesContinua
 		Kind: jobstore.EventJobStarted, TS: started, JobID: "job_evictor",
 		Type: jobstore.JobShell, OwnerSessionID: "outoforder-evictor", VisibleToSession: "outoforder-evictor", StartedAt: &started,
 	})
-	if _, err := historicalJobFoldCache.Get(context.Background(), otherPath, extendHistoricalJobFold); err != nil {
+	if _, _, _, err := historicalJobFoldCache.Load(context.Background(), otherPath, scanJobJournal); err != nil {
 		t.Fatalf("evict the target fold: %v", err)
 	}
 	appendOutOfOrderJob(t, jobsPath, rootID)
@@ -1661,7 +1661,7 @@ func TestLoadSessionJobActivityTree_NestedContinuationSurvivesNonzeroFoldEpochs(
 	// A session load stats a missing jobs.jsonl and skips it without asking
 	// the fold cache, so that cache has to observe the absence itself.
 	bumpFoldGeneration(t, childJobsPath, func() {
-		if _, err := historicalJobFoldCache.Get(context.Background(), childJobsPath, extendHistoricalJobFold); err != nil {
+		if _, _, _, err := historicalJobFoldCache.Load(context.Background(), childJobsPath, scanJobJournal); err != nil {
 			t.Fatalf("observe the child jobs journal gone: %v", err)
 		}
 	})

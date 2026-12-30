@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/singlecall"
@@ -91,7 +92,7 @@ func (s *Session) goalProgressRuntimeSnapshot() goalProgressRuntimeState {
 		if len(shells) > 0 {
 			rt.RunningBackgroundShells = make([]string, 0, len(shells))
 			for _, sh := range shells {
-				cmd := limitWatchText(strings.Join(strings.Fields(sh.Command), " "), goalProgressMaxShellCommandRunes)
+				cmd := delivery.LimitWatchText(strings.Join(strings.Fields(sh.Command), " "), goalProgressMaxShellCommandRunes)
 				rt.RunningBackgroundShells = append(rt.RunningBackgroundShells, sh.ID+": "+cmd)
 			}
 		}
@@ -123,7 +124,7 @@ func (s *Session) evaluateGoalProgress(ctx context.Context, eval goal.EvalState,
 	// Older resident turns may carry stubbed bodies on sessions with a durable
 	// transcript; hydrate the bounded tail outside s.mu so the evaluator sees
 	// real tool outputs and steering turns.
-	hist = s.hydrateCapturedTurnsBestEffort(hist)
+	hist = s.hydration.HydrateTurnsBestEffort(s.TranscriptPath(), s.stateDir, hist)
 
 	rt := s.goalProgressRuntimeSnapshot()
 	userPrompt := buildGoalProgressPrompt(eval, rt, hist, loopDetected)

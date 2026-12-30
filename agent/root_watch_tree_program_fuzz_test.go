@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/transcript"
@@ -102,8 +103,8 @@ func rwlpRunManagerProgram(t *testing.T, r *rwlpReader) {
 		_ = jm.close()
 	})
 
-	var notifications []jobNotification
-	jm.enqueue = func(n jobNotification) { notifications = append(notifications, n) }
+	var notifications []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notifications = append(notifications, n) }
 
 	live, err := jm.createShell(createShellOpts{Command: "rwlp live"})
 	if err != nil {
@@ -573,7 +574,7 @@ func rwlpDeliverPending(t *testing.T, jm *jobManager, r *rwlpReader) {
 	}
 }
 
-func rwlpAssertWatchLedger(t *testing.T, jm *jobManager, notifications []jobNotification) {
+func rwlpAssertWatchLedger(t *testing.T, jm *jobManager, notifications []delivery.JobNotification) {
 	t.Helper()
 	record, err := jm.store.LoadWatchSends()
 	if err != nil {
@@ -623,12 +624,12 @@ func FuzzRootParentObserverLifecycleProgram(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		r := &rwlpReader{data: data}
 		controller, _ := newDelegateControllerTestHarness(t, 2, 1)
-		parentJM, err := newJobManager(controller.stateDir, "root-session", func(jobNotification) {})
+		parentJM, err := newJobManager(controller.stateDir, "root-session", func(delivery.JobNotification) {})
 		if err != nil {
 			t.Fatalf("new parent observer manager: %v", err)
 		}
 		childID := "child-dlg_observer"
-		childJM, err := newJobManager(controller.stateDir, childID, func(jobNotification) {})
+		childJM, err := newJobManager(controller.stateDir, childID, func(delivery.JobNotification) {})
 		if err != nil {
 			_ = parentJM.closeStoreOnly()
 			t.Fatalf("new child observer manager: %v", err)

@@ -149,7 +149,7 @@ func lcycRunDrain(t *testing.T, sess *Session, ops []lcycDrainOp) string {
 	for idx, op := range ops {
 		switch op.code {
 		case 0:
-			// Enqueue through the client-mutation store (sess.inbox.inputQueue is now
+			// Enqueue through the client-mutation store (the inbox input queue is now
 			// only a read projection of it, rebuilt by reflectDurableInputQueue;
 			// DrainAsSteerWithInput reads the store directly, so a direct append
 			// to the legacy field is invisible to it). This goes around
@@ -202,16 +202,12 @@ func lcycCheckDrain(t *testing.T, sess *Session, op lcycDrainOp, idx int, sb *st
 
 	sess.mu.Lock()
 	closed := sess.closingOrClosedLocked()
-	queueSnap := append([]queuedInput{}, sess.inbox.inputQueue...)
-	preSteer := len(sess.inbox.steeringQueue)
+	queueSnap := sess.inbox.QueueChangedData()
+	preSteer := len(sess.inbox.SteeringSnapshot())
 	sess.mu.Unlock()
 
 	// The drive payload is appended to the queue only when it carries real content.
 	driveAdded := strings.TrimSpace(op.text) != "" || len(images) > 0
-	effective := append([]queuedInput{}, queueSnap...)
-	if driveAdded {
-		effective = append(effective, queuedInput{Text: op.text, Images: images})
-	}
 
 	// Whether a closed session should refuse input is the handler's to decide,
 	// so the oracle does not drain one.
@@ -221,15 +217,21 @@ func lcycCheckDrain(t *testing.T, sess *Session, op lcycDrainOp, idx int, sb *st
 	}
 	// A drain with nothing to take is the only refusal; it applies whether or
 	// not a turn is running.
-	refused := len(effective) == 0
+	refused := queueSnap.Depth == 0 && !driveAdded
 
-	texts := make([]string, 0, len(effective))
+	texts := make([]string, 0, len(queueSnap.Texts)+1)
 	imgCount := 0
-	for _, e := range effective {
-		if strings.TrimSpace(e.Text) != "" {
-			texts = append(texts, e.Text)
+	for i, text := range queueSnap.Texts {
+		if strings.TrimSpace(text) != "" {
+			texts = append(texts, text)
 		}
-		imgCount += len(e.Images)
+		imgCount += queueSnap.ImageCounts[i]
+	}
+	if driveAdded {
+		if strings.TrimSpace(op.text) != "" {
+			texts = append(texts, op.text)
+		}
+		imgCount += len(images)
 	}
 	combined := strings.Join(texts, "\n\n")
 	// A steering message is injected only when the drained payload is non-blank
@@ -243,11 +245,11 @@ func lcycCheckDrain(t *testing.T, sess *Session, op lcycDrainOp, idx int, sb *st
 			t.Fatalf("drain op %d: unexpected error %v", idx, err)
 		}
 		sess.mu.Lock()
-		queueLen := len(sess.inbox.inputQueue)
-		postSteer := len(sess.inbox.steeringQueue)
+		queueLen := sess.inbox.InputDepth()
+		postSteer := len(sess.inbox.SteeringSnapshot())
 		var last steeringMessage
 		if postSteer > 0 {
-			last = sess.inbox.steeringQueue[postSteer-1]
+			last = sess.inbox.SteeringSnapshot()[postSteer-1]
 		}
 		sess.mu.Unlock()
 		if queueLen != 0 {
@@ -273,10 +275,10 @@ func lcycCheckDrain(t *testing.T, sess *Session, op lcycDrainOp, idx int, sb *st
 			t.Fatalf("drain op %d: err %v, want an empty-queue conflict", idx, err)
 		}
 		sess.mu.Lock()
-		queueLen := len(sess.inbox.inputQueue)
+		queueLen := sess.inbox.InputDepth()
 		sess.mu.Unlock()
-		if queueLen != len(queueSnap) {
-			t.Fatalf("drain op %d: error path mutated queue %d -> %d", idx, len(queueSnap), queueLen)
+		if queueLen != queueSnap.Depth {
+			t.Fatalf("drain op %d: error path mutated queue %d -> %d", idx, queueSnap.Depth, queueLen)
 		}
 		fmt.Fprintf(sb, "d%d:refused;", idx)
 	}

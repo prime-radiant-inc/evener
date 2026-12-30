@@ -268,7 +268,10 @@ func TestProviderProfile_NewToolRegistry_ContainsProfileTools(t *testing.T) {
 	}
 	for _, p := range profiles {
 		t.Run(p.ID(), func(t *testing.T) {
-			reg := newProfileToolRegistry(p)
+			reg, err := newProfileToolRegistry(p)
+			if err != nil {
+				t.Fatal(err)
+			}
 			if reg == nil {
 				t.Fatal("tool.NewRegistry() returned nil")
 			}
@@ -311,12 +314,15 @@ func TestProviderProfile_NewToolRegistry_ContainsProfileTools(t *testing.T) {
 func TestProviderProfile_NewToolRegistry_PlaceholderExecReturnsError(t *testing.T) {
 	t.Parallel()
 	p := newAnthropicProfile("claude-test")
-	reg := newProfileToolRegistry(p)
+	reg, err := newProfileToolRegistry(p)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tool := reg.Get("read_file")
 	if tool == nil {
 		t.Fatal("read_file not found")
 	}
-	_, err := tool.Exec(nil, nil, map[string]any{})
+	_, err = tool.Exec(nil, nil, map[string]any{})
 	if err == nil {
 		t.Fatal("placeholder Exec should return an error")
 	}
@@ -328,13 +334,19 @@ func TestProviderProfile_NewToolRegistry_PlaceholderExecReturnsError(t *testing.
 func TestProviderProfile_NewToolRegistry_CacheReturnsIndependentRegistry(t *testing.T) {
 	t.Parallel()
 	p := newAnthropicProfile("claude-test")
-	first := newProfileToolRegistry(p)
+	first, err := newProfileToolRegistry(p)
+	if err != nil {
+		t.Fatal(err)
+	}
 	first.Remove("read_file")
 	if first.Get("read_file") != nil {
 		t.Fatal("read_file survived removal from first registry")
 	}
 
-	second := newProfileToolRegistry(p)
+	second, err := newProfileToolRegistry(p)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if second.Get("read_file") == nil {
 		t.Fatal("cached profile registry shared mutable tool map with caller")
 	}

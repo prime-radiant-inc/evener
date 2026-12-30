@@ -14,6 +14,7 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -139,15 +140,15 @@ func TestInputTheTranscriptRefusesWaitsForTheDisk(t *testing.T) {
 			const limit = 100
 			tries := serveAcceptedInput(s, limit)
 			const outage = 3 * time.Second
-			for range outage / jobNotificationRetryInitialDelay {
+			for range outage / backoff.InitialDelay {
 				if !tc.visible(s) {
 					t.Fatal("the refused message is not shown as waiting")
 				}
-				clk.Advance(jobNotificationRetryInitialDelay)
+				clk.Advance(backoff.InitialDelay)
 				clk.Drain()
 				tries += serveAcceptedInput(s, limit)
 			}
-			if most := int(outage / jobNotificationRetryInitialDelay); tries > most {
+			if most := int(outage / backoff.InitialDelay); tries > most {
 				t.Errorf("%d tries in %v, want at most %d", tries, outage, most)
 			}
 			if calls != 0 {
@@ -156,7 +157,7 @@ func TestInputTheTranscriptRefusesWaitsForTheDisk(t *testing.T) {
 
 			bad.Store(false)
 			wakes.sent.Store(0)
-			clk.Advance(jobNotificationRetryMaxDelay)
+			clk.Advance(backoff.MaxDelay)
 			clk.Drain()
 			if wakes.sent.Load() == 0 {
 				t.Error("nothing woke the waiting message")
@@ -234,7 +235,7 @@ func TestInputTheStoreCannotSaveRunsOnce(t *testing.T) {
 				healed.Store(true)
 				storeFull.Store(false)
 				wakes.sent.Store(0)
-				clk.Advance(jobNotificationRetryMaxDelay)
+				clk.Advance(backoff.MaxDelay)
 				clk.Drain()
 				if calls == 0 && wakes.sent.Load() == 0 {
 					t.Error("nothing woke the waiting message")
@@ -323,7 +324,7 @@ func TestARetryOfASlowDiskRunsAlone(t *testing.T) {
 
 	slow.Store(true)
 	_ = s.failClosed(syscall.EIO)
-	clk.Advance(jobNotificationRetryInitialDelay)
+	clk.Advance(backoff.InitialDelay)
 	<-syncing
 	armed := clk.PendingCallbacks()
 	storeFull.Store(true)
@@ -334,14 +335,14 @@ func TestARetryOfASlowDiskRunsAlone(t *testing.T) {
 	if beside := clk.PendingCallbacks() - armed; beside != 0 {
 		t.Fatalf("%d more retries armed while one runs, want none", beside)
 	}
-	clk.Advance(jobNotificationRetryMaxDelay)
+	clk.Advance(backoff.MaxDelay)
 	endSync()
 	clk.Drain()
 	if refusal := s.failedClosedRefusal(); refusal != nil {
 		t.Errorf("the disk took everything, but the session stays stopped: %v", refusal)
 	}
 
-	clk.Advance(jobNotificationRetryMaxDelay)
+	clk.Advance(backoff.MaxDelay)
 	clk.Drain()
 	if state := messagesOnDisk(t, s).PendingExecutions["message"].ExecutionState; state != "accepted" {
 		t.Errorf("the message is %q on disk, want the claim returned by the next retry", state)
@@ -392,7 +393,7 @@ func TestAMessageIsTriedOnceOnTheWakeOfARetry(t *testing.T) {
 	for _, refuses := range []bool{true, true, false} {
 		bad.Store(refuses)
 		serves, tries = true, 0
-		clk.Advance(jobNotificationRetryMaxDelay)
+		clk.Advance(backoff.MaxDelay)
 		clk.Drain()
 		if tries != 1 {
 			t.Fatalf("%d tries on the wake of a retry (disk refuses: %v), want one", tries, refuses)

@@ -10,7 +10,6 @@ import (
 
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/memoryview"
-	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -179,11 +178,4 @@ func (s *Session) defaultToolNamesForAgent(agent plugin.Agent) []string {
 		registered = s.reg.RegisteredNames()
 	}
 	return s.providerVisibleToolNames(s.canonicalToolsForAgent(registered, agent))
-}
-
-func delegateToolNameCeiling(reg *tool.Registry, resultToolName string, allTools bool, allowed, denied []string, canDelegate bool, isolation string) []string {
-	if reg == nil {
-		return nil
-	}
-	return delegateToolNameCeilingFromRegistered(reg.RegisteredNames(), reg, resultToolName, allTools, allowed, denied, canDelegate, isolation)
 }

@@ -135,17 +135,22 @@ func (w *acpWorker) knownMutationLocked(id string) bool {
 	return false
 }
 
+// shutdownFenceLocked keeps the shutdown contract: a mutation admitted before
+// the shutdown replays its receipt; a new one is refused, so the drain never
+// races a fresh prompt.
+func (w *acpWorker) shutdownFenceLocked(clientMutationID string) error {
+	if w.shuttingDown.Load() && !w.knownMutationLocked(clientMutationID) {
+		return acpShuttingDownRefusal()
+	}
+	return nil
+}
+
 // inputGateLocked keeps the existing shutdown and unavailable admission
 // contract: a mutation admitted before the gate closed still replays its
 // receipt, while a new one is refused.
 func (w *acpWorker) inputGateLocked(clientMutationID string) error {
-	if w.shuttingDown.Load() {
-		// A mutation admitted before the shutdown replays its receipt; a new
-		// one is refused, so the drain never races a fresh prompt.
-		if !w.knownMutationLocked(clientMutationID) {
-			return acpShuttingDownRefusal()
-		}
-		return nil
+	if err := w.shutdownFenceLocked(clientMutationID); err != nil {
+		return err
 	}
 	if w.unavailableLocked() && !w.knownMutationLocked(clientMutationID) {
 		return appwire.Unavailable("the ACP harness is unavailable; saved history is readable").NotAccepted(clientMutationID)
@@ -331,7 +336,9 @@ func (w *acpWorker) promoteAs(p appwire.TurnPromoteQueuedAsSteerParams, actor sc
 func (w *acpWorker) cancelQueued(p appwire.TurnCancelQueuedParams) (appwire.TurnCancelQueuedResponse, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if err := w.inputGateLocked(p.ClientMutationID); err != nil {
+	// Removing an unsent queue entry needs only the input journal, so the
+	// shutdown fence alone gates it; new work still requires a live harness.
+	if err := w.shutdownFenceLocked(p.ClientMutationID); err != nil {
 		return appwire.TurnCancelQueuedResponse{}, err
 	}
 	journal, err := w.ensureInputLocked()
@@ -727,7 +734,10 @@ func (w *acpWorker) recoverInputs() error {
 			if err := w.store.BeginPromptTurn(outcome.TurnID); err != nil {
 				return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
 			}
-			row := agent.HeadlessUserInputTurn(outcome.ClientMutationID, outcome.TurnID, outcome.WriteUserText, acpHumanActor())
+			// The journal keeps the original actor, so a recovered Manager
+			// prompt keeps its sender link.
+			actor := w.input.MutationActor(outcome.ClientMutationID)
+			row := agent.HeadlessUserInputTurn(outcome.ClientMutationID, outcome.TurnID, outcome.WriteUserText, actor)
 			if err := w.store.RecordPromptTurn(row); err != nil {
 				return fmt.Errorf("recover ACP prompt turn %s: %w", outcome.TurnID, err)
 			}

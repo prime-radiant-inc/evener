@@ -15,7 +15,10 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -856,21 +859,21 @@ func (jm *jobManager) endHubWatch(watchID, reason string, completion *watchSendD
 	// current. Cleared again on every completion and rollback path.
 	cfg.terminalDeliveryPending = true
 	jm.rememberDetachedPendingLocked(cfg)
-	var delivery watchSendDelivery
+	var ended watchSendDelivery
 	if completion != nil {
-		delivery = *completion
+		ended = *completion
 	} else {
-		delivery = jm.watchSendSnapshot(cfg, cfg.hubRef+"#ended", "watch ended: "+strings.TrimSpace(reason)+"; re-register if observation is still needed", events.SessionEvent{SessionID: jm.sessionID})
-		delivery.endNotice = true
+		ended = jm.watchSendSnapshot(cfg, cfg.hubRef+"#ended", "watch ended: "+strings.TrimSpace(reason)+"; re-register if observation is still needed", events.SessionEvent{SessionID: jm.sessionID})
+		ended.endNotice = true
 	}
-	delivery.allowAfterTerminalExpiry = true
+	ended.allowAfterTerminalExpiry = true
 	deliveries := cfg.deliveries
 	jm.mu.Unlock()
 	if jm.testOnlyBeforeTerminalWatchSend != nil {
 		jm.testOnlyBeforeTerminalWatchSend()
 	}
-	delivery = jm.snapshotWatchSendFrame(delivery)
-	state, _, recorded, err := jm.recordWatchSend(delivery, []jobstore.Event{watchClearedEvent(jm, cfg, reason, deliveries)})
+	ended = jm.snapshotWatchSendFrame(ended)
+	state, _, recorded, err := jm.recordWatchSend(ended, []jobstore.Event{watchClearedEvent(jm, cfg, reason, deliveries)})
 	committed := state.DeliveryID != ""
 	if !committed {
 		jm.mu.Lock()
@@ -893,7 +896,7 @@ func (jm *jobManager) endHubWatch(watchID, reason string, completion *watchSendD
 	// after, so it is never orphaned by the detach.
 	if recorded {
 		if state.Key.ResolvedSendTo == runtimeMessageAliasCaller {
-			if !jm.enqueueNotifications([]jobNotification{watchSendTokenNotification("", state)}) {
+			if !jm.enqueueNotifications([]delivery.JobNotification{delivery.WatchSendTokenNotification("", state)}) {
 				jm.kick()
 			}
 		} else {
@@ -994,7 +997,7 @@ func (jm *jobManager) lockHubRosterReplacement(ctx context.Context) (func(), err
 // in sorted order so a call with several inapplicable arguments always
 // reports the same one first.
 func hubWatchOrdinaryArgs(args map[string]any) (watchArgs, error) {
-	a := watchArgs{Note: stringArg(args, "note")}
+	a := watchArgs{Note: tool.StringArg(args, "note")}
 	for _, field := range []struct {
 		key string
 		dst *int
@@ -1012,7 +1015,7 @@ func hubWatchOrdinaryArgs(args map[string]any) (watchArgs, error) {
 			*field.dst = n
 		}
 	}
-	a.OutputMatch = stringArg(args, "output_match")
+	a.OutputMatch = tool.StringArg(args, "output_match")
 	events, err := stringArrayArg(args, "events")
 	if err != nil {
 		return watchArgs{}, err
@@ -1641,7 +1644,7 @@ func (s *Session) hubWatchStateRetryDelay(failures int) time.Duration {
 	if s.cfg.testOnly.hubWatchRetryDelay > 0 {
 		base = s.cfg.testOnly.hubWatchRetryDelay
 	}
-	return backoffDelay(max(failures-1, 0), min(base, hubWatchStateRetryCeiling), hubWatchStateRetryCeiling)
+	return backoff.Delay(max(failures-1, 0), min(base, hubWatchStateRetryCeiling), hubWatchStateRetryCeiling)
 }
 
 // hubWatchStateOutageBudget bounds how long the rebind loop keeps a watch

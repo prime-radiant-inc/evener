@@ -21,7 +21,7 @@ import (
 )
 
 // ForkOption configures optional overrides when branching a session via
-// ForkSession, ForkSessionAtUserTurn, or AsideSession.
+// ForkSession, ForkSessionAtUserTurn, AsideSession, or AsideSessionWithConfig.
 type ForkOption func(*forkOptions)
 
 type forkModelOverride struct {

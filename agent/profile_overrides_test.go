@@ -38,7 +38,10 @@ func TestWithAllowedDecisions_RegistryPreservesDecisionSchema(t *testing.T) {
 	// WithAllowedDecisions) via its reg.Get guard, rather than overwriting it
 	// with the plain DefCommunicateNamed base definition.
 	p := WithAllowedDecisions(NewOpenAIProfile("gpt-5.2"), []string{"approved", "rejected"})
-	reg := newProfileToolRegistry(p)
+	reg, err := newProfileToolRegistry(p)
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Call the real production function. If its reg.Get guard is removed, it
 	// will overwrite the profile's decision-bearing definition with the plain

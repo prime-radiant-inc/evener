@@ -302,31 +302,3 @@ func TestTerminateGoalOnErrorDoesNotAnnounceATurn(t *testing.T) {
 		t.Fatalf("goal snapshot = %+v ok=%v, want still active: the classification itself must be unchanged", snap, ok)
 	}
 }
-
-// TestRoundCapSelection verifies the per-goal-turn round-cap selection (C13):
-// continuation turns clamp an unbounded or >GoalTurnMaxRounds config down to
-// GoalTurnMaxRounds; a config already <= the cap is left untouched; user-input
-// turns are never clamped.
-func TestRoundCapSelection(t *testing.T) {
-	t.Parallel()
-	tests := []struct {
-		name string
-		cfg  int
-		kind EntryKind
-		want int
-	}{
-		{"unbounded continuation clamps", -1, EntryContinuation, goal.GoalTurnMaxRounds},
-		{"over-cap continuation clamps", 200, EntryContinuation, goal.GoalTurnMaxRounds},
-		{"under-cap continuation untouched", 10, EntryContinuation, 10},
-		{"user input never clamped", goal.GoalTurnMaxRounds, EntryUserInput, goal.GoalTurnMaxRounds},
-		{"unbounded user input stays unbounded", -1, EntryUserInput, -1},
-		{"over-cap user input stays", 200, EntryUserInput, 200},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := goalRoundCap(tc.cfg, tc.kind); got != tc.want {
-				t.Fatalf("goalRoundCap(%d, %v) = %d, want %d", tc.cfg, tc.kind, got, tc.want)
-			}
-		})
-	}
-}

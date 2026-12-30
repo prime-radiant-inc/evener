@@ -477,80 +477,6 @@ func TestCovStringArrayArg2(t *testing.T) {
 
 // ---- session_queue.go pure functions ----
 
-// TestCovFirstQueueLine covers firstQueueLine.
-func TestCovFirstQueueLine(t *testing.T) {
-	t.Parallel()
-	// No newline — returns full string with trailing CR trimmed.
-	if got := firstQueueLine("hello"); got != "hello" {
-		t.Fatalf("no newline: got %q", got)
-	}
-
-	// With newline — returns first line.
-	if got := firstQueueLine("line1\nline2\nline3"); got != "line1" {
-		t.Fatalf("with newline: got %q", got)
-	}
-
-	// Trailing CR trimmed.
-	if got := firstQueueLine("hello\r"); got != "hello" {
-		t.Fatalf("trailing CR: got %q", got)
-	}
-
-	// Newline + trailing CR on first line.
-	if got := firstQueueLine("hello\r\nworld"); got != "hello" {
-		t.Fatalf("CR+newline: got %q", got)
-	}
-
-	// Empty string.
-	if got := firstQueueLine(""); got != "" {
-		t.Fatalf("empty: got %q", got)
-	}
-
-	// Only newline.
-	if got := firstQueueLine("\nrest"); got != "" {
-		t.Fatalf("only newline: got %q", got)
-	}
-}
-
-// TestCovQueuedEntryPreviewLine covers queuedEntryPreviewLine.
-func TestCovQueuedEntryPreviewLine(t *testing.T) {
-	t.Parallel()
-	// Text present — returns first line.
-	got := queuedEntryPreviewLine(queuedInput{Text: "hello world"})
-	if got != "hello world" {
-		t.Fatalf("text present: got %q", got)
-	}
-
-	// Text with newline — first line only.
-	got = queuedEntryPreviewLine(queuedInput{Text: "line1\nline2"})
-	if got != "line1" {
-		t.Fatalf("multiline text: got %q", got)
-	}
-
-	// Empty text, one image — [image].
-	got = queuedEntryPreviewLine(queuedInput{Images: []ImageAttachment{{}}})
-	if got != "[image]" {
-		t.Fatalf("one image: got %q", got)
-	}
-
-	// Empty text, multiple images — [N images].
-	got = queuedEntryPreviewLine(queuedInput{Images: []ImageAttachment{{}, {}, {}}})
-	if got != "[3 images]" {
-		t.Fatalf("3 images: got %q", got)
-	}
-
-	// Empty text, no images — empty.
-	got = queuedEntryPreviewLine(queuedInput{})
-	if got != "" {
-		t.Fatalf("empty entry: got %q", got)
-	}
-
-	// Whitespace-only text, one image — [image].
-	got = queuedEntryPreviewLine(queuedInput{Text: "  \n  ", Images: []ImageAttachment{{}}})
-	if got != "[image]" {
-		t.Fatalf("whitespace text + image: got %q", got)
-	}
-}
-
 // TestCovSteeringMessageToLLM covers steeringMessageToLLM.
 func TestCovSteeringMessageToLLM(t *testing.T) {
 	t.Parallel()
@@ -722,7 +648,7 @@ func TestCovHasPendingSteering(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.inbox.steeringQueue = []steeringMessage{{Text: "msg"}}
+	s.inbox.ReplaceSteering([]steeringMessage{{Text: "msg"}})
 	s.mu.Unlock()
 
 	if !s.hasPendingSteering() {
@@ -741,7 +667,7 @@ func TestCovHasPendingUserSteering(t *testing.T) {
 
 	// Only daemon steering — false.
 	s.mu.Lock()
-	s.inbox.steeringQueue = []steeringMessage{{Text: "daemon msg"}}
+	s.inbox.ReplaceSteering([]steeringMessage{{Text: "daemon msg"}})
 	s.mu.Unlock()
 	if s.hasPendingUserSteering() {
 		t.Fatal("daemon-only steering should be false")
@@ -749,7 +675,7 @@ func TestCovHasPendingUserSteering(t *testing.T) {
 
 	// With user steering — true.
 	s.mu.Lock()
-	s.inbox.steeringQueue = append(s.inbox.steeringQueue, steeringMessage{Text: "user msg", Source: events.SteeringSourceUser})
+	s.inbox.AppendSteering(steeringMessage{Text: "user msg", Source: events.SteeringSourceUser})
 	s.mu.Unlock()
 	if !s.hasPendingUserSteering() {
 		t.Fatal("user steering should be true")
@@ -770,11 +696,11 @@ func TestCovPrependSteering(t *testing.T) {
 	entries := []steeringMessage{{Text: "first"}, {Text: "second"}}
 	s.prependSteering(entries)
 	s.mu.Lock()
-	if len(s.inbox.steeringQueue) != 2 {
-		t.Fatalf("want 2 entries, got %d", len(s.inbox.steeringQueue))
+	if len(s.inbox.SteeringSnapshot()) != 2 {
+		t.Fatalf("want 2 entries, got %d", len(s.inbox.SteeringSnapshot()))
 	}
-	if s.inbox.steeringQueue[0].Text != "first" || s.inbox.steeringQueue[1].Text != "second" {
-		t.Fatalf("order mismatch: %+v", s.inbox.steeringQueue)
+	if s.inbox.SteeringSnapshot()[0].Text != "first" || s.inbox.SteeringSnapshot()[1].Text != "second" {
+		t.Fatalf("order mismatch: %+v", s.inbox.SteeringSnapshot())
 	}
 	s.mu.Unlock()
 }
@@ -790,10 +716,7 @@ func TestCovSteeringQueueSnapshot(t *testing.T) {
 
 	// With entries.
 	s.mu.Lock()
-	s.inbox.steeringQueue = []steeringMessage{
-		{Text: "msg1", Images: []ImageAttachment{{MediaType: "image/png"}}},
-		{Text: "msg2"},
-	}
+	s.inbox.ReplaceSteering([]steeringMessage{{Text: "msg1", Images: []ImageAttachment{{MediaType: "image/png"}}}, {Text: "msg2"}})
 	s.mu.Unlock()
 
 	entries := s.SteeringQueueSnapshot()
@@ -810,7 +733,7 @@ func TestCovSteeringQueueSnapshot(t *testing.T) {
 	// Verify it's a copy — mutating should not affect original.
 	entries[0].Text = "modified"
 	s.mu.Lock()
-	if s.inbox.steeringQueue[0].Text == "modified" {
+	if s.inbox.SteeringSnapshot()[0].Text == "modified" {
 		t.Fatal("snapshot should be a copy")
 	}
 	s.mu.Unlock()
@@ -827,7 +750,7 @@ func TestCovPendingQueueDepth(t *testing.T) {
 
 	// With input queue but no held queue.
 	s.mu.Lock()
-	s.inbox.inputQueue = []queuedInput{{ID: "q1", Text: "msg1"}}
+	s.inbox.ReflectClientInput([]queuedInput{{ID: "q1", Text: "msg1"}})
 	s.mu.Unlock()
 	if got := s.pendingQueueDepth(); got != 1 {
 		t.Fatalf("with queue: got %d, want 1", got)
@@ -843,7 +766,7 @@ func TestCovQueueDepth(t *testing.T) {
 	}
 
 	s.mu.Lock()
-	s.inbox.inputQueue = []queuedInput{{ID: "q1"}, {ID: "q2"}}
+	s.inbox.ReflectClientInput([]queuedInput{{ID: "q1"}, {ID: "q2"}})
 	s.mu.Unlock()
 	if got := s.queueDepth(); got != 2 {
 		t.Fatalf("with 2: got %d", got)
@@ -1139,11 +1062,11 @@ func TestCovDeliverHookContext(t *testing.T) {
 	// with no mu set will work since sync.Mutex zero value is usable).
 	s.deliverHookContext("additional model context")
 	s.mu.Lock()
-	if len(s.inbox.steeringQueue) != 1 {
-		t.Fatalf("should have 1 steering entry, got %d", len(s.inbox.steeringQueue))
+	if len(s.inbox.SteeringSnapshot()) != 1 {
+		t.Fatalf("should have 1 steering entry, got %d", len(s.inbox.SteeringSnapshot()))
 	}
-	if s.inbox.steeringQueue[0].Kind != events.SteeringKindHookContext {
-		t.Fatalf("kind = %q, want %q", s.inbox.steeringQueue[0].Kind, events.SteeringKindHookContext)
+	if s.inbox.SteeringSnapshot()[0].Kind != events.SteeringKindHookContext {
+		t.Fatalf("kind = %q, want %q", s.inbox.SteeringSnapshot()[0].Kind, events.SteeringKindHookContext)
 	}
 	s.mu.Unlock()
 }
@@ -1156,8 +1079,11 @@ func TestCovAppendSteeringTurn(t *testing.T) {
 	if len(s.history) != 1 || s.history[0].Kind != schema.TurnSteering || s.history[0].SteeringKind != events.SteeringKindHookContext || s.history[0].Message.Text() != "steer now" {
 		t.Fatalf("steering history = %+v", s.history)
 	}
-	if len(s.recorder.held) != 1 || s.recorder.held[0].SteeringKind != events.SteeringKindHookContext || s.recorder.held[0].Message.Text() != "steer now" {
-		t.Fatalf("persisted steering queue = %+v", s.recorder.held)
+	// The turns recorded before the transcript attaches are the ones Attach
+	// releases.
+	held := s.recorder.Attach()
+	if len(held) != 1 || held[0].SteeringKind != events.SteeringKindHookContext || held[0].Message.Text() != "steer now" {
+		t.Fatalf("persisted steering queue = %+v", held)
 	}
 	event := <-s.Events()
 	data, ok := event.Data.(events.SteeringInjectedData)
@@ -1175,7 +1101,8 @@ func TestCovAppendSteeringTurnDurablyForOwner(t *testing.T) {
 			t.Fatalf("NewWriter: %v", err)
 		}
 		t.Cleanup(func() { _ = writer.Close() })
-		s := &Session{id: "session_1", transcript: writer, recorder: turnRecorder{ready: true}, stream: newEventStream(1)}
+		s := &Session{id: "session_1", transcript: writer, stream: newEventStream(1)}
+		s.recorder.Attach()
 		if err := s.appendSteeringTurnDurablyForOwner("durable steer", events.SteeringKindNotification, "turn_owner"); err != nil {
 			t.Fatalf("appendSteeringTurnDurablyForOwner: %v", err)
 		}
@@ -1204,7 +1131,8 @@ func TestCovAppendSteeringTurnDurablyForOwner(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = writer.Close() })
 		fs.failNextSync()
-		s := &Session{id: "session_fail", transcript: writer, recorder: turnRecorder{ready: true}, stream: newEventStream(1)}
+		s := &Session{id: "session_fail", transcript: writer, stream: newEventStream(1)}
+		s.recorder.Attach()
 		err = s.appendSteeringTurnDurablyForOwner("must not enter history", events.SteeringKindNotification, "turn_owner")
 		if err == nil || !strings.Contains(err.Error(), "injected attention resolution sync failure") {
 			t.Fatalf("durable append error = %v", err)

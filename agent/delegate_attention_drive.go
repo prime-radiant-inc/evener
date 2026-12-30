@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -240,7 +241,7 @@ func (s *Session) driveDelegateAttention(sub *subagent) bool {
 		// latch and leave the row durably queued for the next drive.
 		sub.sess.clearAcceptedDelegateTrigger()
 		if s.delegateController.finalizationRetryOwed(started.lease, finishErr) {
-			sub.scheduleFinalizationRetry(failed, jobNotificationRetryInitialDelay)
+			sub.scheduleFinalizationRetry(failed, backoff.InitialDelay)
 		}
 		s.delegateController.retryDelegateAttentionLater()
 	}

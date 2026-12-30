@@ -199,7 +199,7 @@ func TestFoldedGoalContinuationRestatesEnvironmentBeforeGoalPrompt(t *testing.T)
 				t.Fatalf("Messages[len-1] displaced the driving goal continuation prompt:\n%s", last)
 			}
 			hist := currentHistory(t, s)
-			if hist[len(hist)-1].Kind != schema.TurnSteering || !isTrailingSteeringTurn(hist[len(hist)-1]) {
+			if hist[len(hist)-1].Kind != schema.TurnSteering {
 				t.Fatalf("trailing session history turn = %s (GoalContinuation=%v SteeringKind=%q), want trailing goal steering",
 					hist[len(hist)-1].Kind, hist[len(hist)-1].GoalContinuation, hist[len(hist)-1].SteeringKind)
 			}

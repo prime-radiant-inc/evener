@@ -40,11 +40,11 @@ func registerMemoryTools(reg *tool.Registry, s *Session) error {
 
 // memoryFileArgs changes only path authority; shared executors own file semantics.
 func (s *Session) memoryFileArgs(args map[string]any, key, operation string) (*execenv.LocalExecutionEnvironment, map[string]any, func(), error) {
-	scope := stringArg(args, "scope")
+	scope := tool.StringArg(args, "scope")
 	if _, err := s.memoryScopeBinding(scope); err != nil {
 		return nil, nil, nil, err
 	}
-	path := stringArg(args, key)
+	path := tool.StringArg(args, key)
 	if key == "path" && path == "" {
 		path = "."
 	}
@@ -147,7 +147,7 @@ func (s *Session) scopeRelativeMemoryErrors(exec func(context.Context, execenv.E
 		if err == nil {
 			return out, nil
 		}
-		root := s.memoryScopeRoot(stringArg(args, "scope"))
+		root := s.memoryScopeRoot(tool.StringArg(args, "scope"))
 		if text, ok := out.(string); ok {
 			out = scopeRelativeText(root, text)
 		}
@@ -236,7 +236,7 @@ func MemoryReadIsMedia(path, content string) bool {
 // into its index baseline, and a page it read gets its new record, so
 // neither is echoed back.
 func (s *Session) execOwnMemoryWrite(args map[string]any, operation string, write func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, stamp func([]byte) []byte) (any, error)) (any, error) {
-	scope, file := stringArg(args, "scope"), filepath.Clean(stringArg(args, "file_path"))
+	scope, file := tool.StringArg(args, "scope"), filepath.Clean(tool.StringArg(args, "file_path"))
 	if memorypages.IsIndexPath(file) {
 		return nil, ErrMemoryIndexGenerated
 	}
@@ -284,7 +284,7 @@ func (s *Session) execOwnMemoryWrite(args map[string]any, operation string, writ
 }
 
 func (s *Session) execMemoryWrite(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-	page, err := memorypages.PageFromFields(stringArg(args, "when"), stringArg(args, "content"))
+	page, err := memorypages.PageFromFields(tool.StringArg(args, "when"), tool.StringArg(args, "content"))
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +366,7 @@ func (s *Session) memoryGardeningSkillAvailable() bool {
 }
 
 func (s *Session) execMemoryRead(ctx context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-	scope, file := stringArg(args, "scope"), filepath.Clean(stringArg(args, "file_path"))
+	scope, file := tool.StringArg(args, "scope"), filepath.Clean(tool.StringArg(args, "file_path"))
 	env, forwarded, release, err := s.memoryFileArgs(args, "file_path", "read")
 	if err != nil {
 		return nil, err
@@ -381,7 +381,7 @@ func (s *Session) execMemoryRead(ctx context.Context, _ execenv.ExecutionEnviron
 			return "This scope has no pages yet.", nil
 		}
 		body := strings.TrimSuffix(rendered.Index, "\n")
-		offset, limit := optionalIntArg(args, "offset"), optionalIntArg(args, "limit")
+		offset, limit := tool.OptionalIntArg(args, "offset"), tool.OptionalIntArg(args, "limit")
 		out := execenv.NumberLines(body, offset, limit)
 		return out + MemoryIndexSliceFooter(body, out, scope, s.providerVisibleToolName("memory_read")), nil
 	}
@@ -444,7 +444,7 @@ func (s *Session) execMemorySearch(ctx context.Context, _ execenv.ExecutionEnvir
 		return nil, err
 	}
 	defer release()
-	return MemorySearch(ctx, env, filepath.Clean(stringArg(args, "path")), forwarded)
+	return MemorySearch(ctx, env, filepath.Clean(tool.StringArg(args, "path")), forwarded)
 }
 
 // MemorySearch runs the shared memory_search semantics over env's scope.
@@ -476,7 +476,7 @@ func DecodeMemoryEdits(args map[string]any) ([]execenv.FileEdit, error) {
 
 func (s *Session) execMemoryDelete(_ context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 	return s.execOwnMemoryWrite(args, "delete", func(env *execenv.LocalExecutionEnvironment, forwarded map[string]any, _ func([]byte) []byte) (any, error) {
-		path := stringArg(forwarded, "file_path")
+		path := tool.StringArg(forwarded, "file_path")
 		guard := s.fileReadGuard(env)
 		warn := guard.ReadBeforeWriteWarning(path)
 		// Only a removal can leave a directory empty; deleting a missing

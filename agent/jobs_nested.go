@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 )
@@ -675,7 +676,7 @@ func (jm *jobManager) recoverForwardedPendingNotifications() error {
 			TS:          jm.recoveredEventTime(rec),
 			JobID:       rec.JobID,
 			TerminalGen: rec.TerminalGen,
-			Provenance:  provenance.Clone(recordNotificationProvenance(rec)),
+			Provenance:  provenance.Clone(delivery.RecordNotificationProvenance(rec)),
 		}); err != nil {
 			return err
 		}
@@ -756,6 +757,6 @@ func (jm *jobManager) forwardEvent(e jobstore.Event) error {
 	if rec.OwnerSessionID != "" && rec.OwnerSessionID != jm.sessionID {
 		return nil
 	}
-	jm.enqueue(jobNotificationFromRecord(rec))
+	jm.enqueue(delivery.FromRecord(rec))
 	return nil
 }

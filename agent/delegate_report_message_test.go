@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -281,7 +282,7 @@ func TestDelegateReportMessageReusedRuntime(t *testing.T) {
 	})
 	// Exhaust the input and its one delegate nudge's bare-text retries without
 	// reporting, then fail the following generation at the provider boundary.
-	for range 2 * (maxBareTextRetries + 1) {
+	for range 2 * (turn.MaxBareTextRetries + 1) {
 		fixture.adapter.appendSteps(func(llm.Request) llm.Response {
 			return llm.Response{Message: llm.Assistant("Unreported generation")}
 		})

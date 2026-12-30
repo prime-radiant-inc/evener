@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -107,8 +108,8 @@ func TestWatchSettleIsIdempotentAcrossRetry(t *testing.T) {
 func TestNoSendSelfWatchLoopStopsAtTheRunawayDepth(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var queued []jobNotification
-	jm.enqueue = func(n jobNotification) { queued = append(queued, n) }
+	var queued []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { queued = append(queued, n) }
 	installWatchBelowValidation(t, jm, watchArgs{Target: runtimeMessageAliasCaller, Events: []string{"communicate"}})
 	communicate := func(p *provenance.Causal) {
 		jm.onSessionEvent(events.SessionEvent{Kind: events.EventCommunicate, SessionID: jm.sessionID, Data: events.CommunicateData{Message: "reply"}, Provenance: p})
@@ -217,10 +218,10 @@ func TestReplacedTranscribedFrameStillCountsAsDelivered(t *testing.T) {
 
 // noSendCommunicateWatch arms a no-send caller watch on communicate and
 // returns its config and the notifications it queues, in order.
-func noSendCommunicateWatch(t *testing.T, jm *jobManager) (*watchConfig, *[]jobNotification) {
+func noSendCommunicateWatch(t *testing.T, jm *jobManager) (*watchConfig, *[]delivery.JobNotification) {
 	t.Helper()
-	queued := &[]jobNotification{}
-	jm.enqueue = func(n jobNotification) { *queued = append(*queued, n) }
+	queued := &[]delivery.JobNotification{}
+	jm.enqueue = func(n delivery.JobNotification) { *queued = append(*queued, n) }
 	installWatchBelowValidation(t, jm, watchArgs{Target: runtimeMessageAliasCaller, Events: []string{"communicate"}})
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
@@ -301,7 +302,7 @@ func TestWatchBackstopNoticeRidesTheDeliveryPastTheHourlyThreshold(t *testing.T)
 	now := frozenTestTime
 	jm.now = func() time.Time { return now }
 	_, queued := noSendCommunicateWatch(t, jm)
-	fire := func() jobNotification {
+	fire := func() delivery.JobNotification {
 		t.Helper()
 		before := len(*queued)
 		communicateWith(jm, nil)
@@ -313,19 +314,19 @@ func TestWatchBackstopNoticeRidesTheDeliveryPastTheHourlyThreshold(t *testing.T)
 	}
 
 	for i := range watchBackstopFires {
-		if n := fire(); n.backstopFires != 0 {
+		if n := fire(); n.BackstopFires != 0 {
 			t.Fatalf("delivery %d carried the backstop notice, want none before the threshold", i+1)
 		}
 	}
 	crossing := fire()
-	if crossing.backstopFires != watchBackstopFires+1 {
-		t.Fatalf("delivery %d carried backstop count %d, want %d", watchBackstopFires+1, crossing.backstopFires, watchBackstopFires+1)
+	if crossing.BackstopFires != watchBackstopFires+1 {
+		t.Fatalf("delivery %d carried backstop count %d, want %d", watchBackstopFires+1, crossing.BackstopFires, watchBackstopFires+1)
 	}
 	if block := formatJobNotificationBlock(crossing, notificationExcerpt{}, transcriptReaderAbsent); !strings.Contains(block, llm.SystemNotificationOpenTag) {
 		t.Fatal("the rendered delivery does not carry a system notification")
 	}
 	for i := range 20 {
-		if n := fire(); n.backstopFires != 0 {
+		if n := fire(); n.BackstopFires != 0 {
 			t.Fatalf("delivery %d after the notice repeated it within the hour", i+1)
 		}
 	}
@@ -334,8 +335,8 @@ func TestWatchBackstopNoticeRidesTheDeliveryPastTheHourlyThreshold(t *testing.T)
 	for range watchBackstopFires {
 		fire()
 	}
-	if again := fire(); again.backstopFires != watchBackstopFires+1 {
-		t.Fatalf("an hour later, the delivery past the threshold carried count %d, want %d", again.backstopFires, watchBackstopFires+1)
+	if again := fire(); again.BackstopFires != watchBackstopFires+1 {
+		t.Fatalf("an hour later, the delivery past the threshold carried count %d, want %d", again.BackstopFires, watchBackstopFires+1)
 	}
 }
 
@@ -437,8 +438,8 @@ func TestSendWatchBackstopExpiresDeliveriesOutsideTheWindow(t *testing.T) {
 func TestSendRunawayDiagnosticCarriesTheLineageAndTheChainStaysStopped(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var diagnostics []jobNotification
-	jm.enqueue = func(n jobNotification) { diagnostics = append(diagnostics, n) }
+	var diagnostics []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { diagnostics = append(diagnostics, n) }
 	installWatchBelowValidation(t, jm, watchArgs{
 		Target: runtimeMessageAliasCaller,
 		Events: []string{"communicate"},

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -27,7 +28,7 @@ func init() {
 
 func newTestJM(t *testing.T) *jobManager {
 	t.Helper()
-	jm, err := newJobManagerNoSync(t.TempDir(), testOwnerSessionID, func(jobNotification) {})
+	jm, err := newJobManagerNoSync(t.TempDir(), testOwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -42,8 +43,8 @@ func newTestJM(t *testing.T) *jobManager {
 func TestLateFeedsAfterJobExitDoNotResurrectOffsetGuard(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
-	var notified []jobNotification
-	jm.enqueue = func(n jobNotification) { notified = append(notified, n) }
+	var notified []delivery.JobNotification
+	jm.enqueue = func(n delivery.JobNotification) { notified = append(notified, n) }
 
 	rec, _ := jm.createShell(createShellOpts{Command: "x"})
 	runningJobByID(t, jm, rec.JobID)
@@ -358,7 +359,7 @@ func TestFinalizeEnqueuesNotificationBeforeDoneCloses(t *testing.T) {
 	}
 
 	var enqueued, doneClosedAtEnqueue atomic.Bool
-	jm.enqueue = func(jobNotification) {
+	jm.enqueue = func(delivery.JobNotification) {
 		enqueued.Store(true)
 		select {
 		case <-done:
@@ -889,8 +890,8 @@ func TestJobManagerListWithErrorSurfacesLoadFailure(t *testing.T) {
 
 func TestJobManagerFinalize(t *testing.T) {
 	t.Parallel()
-	var queued []jobNotification
-	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(n jobNotification) {
+	var queued []delivery.JobNotification
+	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {
@@ -935,8 +936,8 @@ func TestJobManagerFinalize(t *testing.T) {
 
 func TestJobManagerFinalizeFinishAppendFailureKeepsRuntime(t *testing.T) {
 	t.Parallel()
-	var queued []jobNotification
-	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(n jobNotification) {
+	var queued []delivery.JobNotification
+	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {
@@ -988,8 +989,8 @@ func TestJobManagerFinalizeFinishAppendFailureKeepsRuntime(t *testing.T) {
 
 func TestJobManagerFinalizePendingAppendFailureCanRetryWithSameGeneration(t *testing.T) {
 	t.Parallel()
-	var queued []jobNotification
-	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(n jobNotification) {
+	var queued []delivery.JobNotification
+	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {
@@ -1075,7 +1076,7 @@ func TestJobManagerFinalizePendingAppendFailureCanRetryWithSameGeneration(t *tes
 func TestJobManagerFinalizeConcurrentArmDoesNotDoubleNotify(t *testing.T) {
 	t.Parallel()
 	var queued atomic.Int32
-	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(jobNotification) {
+	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(delivery.JobNotification) {
 		queued.Add(1)
 	})
 	if err != nil {
@@ -1168,7 +1169,7 @@ func TestJobManagerFinalizeConcurrentArmDoesNotDoubleNotify(t *testing.T) {
 func TestJobManagerFinalizeConcurrentArmWaitsForPendingFailure(t *testing.T) {
 	t.Parallel()
 	var queued atomic.Int32
-	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(jobNotification) {
+	jm, err := newJobManager(t.TempDir(), testOwnerSessionID, func(delivery.JobNotification) {
 		queued.Add(1)
 	})
 	if err != nil {
@@ -1253,7 +1254,7 @@ func TestJobManagerFinalizeConcurrentArmWaitsForPendingFailure(t *testing.T) {
 func TestJobManagerArmPendingTerminalNotificationsRecoversAfterRestart(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	jm, err := newJobManager(stateDir, testOwnerSessionID, func(jobNotification) {})
+	jm, err := newJobManager(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -1283,8 +1284,8 @@ func TestJobManagerArmPendingTerminalNotificationsRecoversAfterRestart(t *testin
 		t.Fatalf("record before recovery = %+v", recs[rec.JobID])
 	}
 
-	var queued []jobNotification
-	restarted, err := newJobManager(stateDir, testOwnerSessionID, func(n jobNotification) {
+	var queued []delivery.JobNotification
+	restarted, err := newJobManager(stateDir, testOwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {
@@ -1314,7 +1315,7 @@ func TestJobManagerArmPendingTerminalNotificationsRecoversAfterRestart(t *testin
 func TestJobManagerArmPendingTerminalNotificationsEnqueuesAlreadyPending(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	jm, err := newJobManager(stateDir, testOwnerSessionID, func(jobNotification) {})
+	jm, err := newJobManager(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -1334,8 +1335,8 @@ func TestJobManagerArmPendingTerminalNotificationsEnqueuesAlreadyPending(t *test
 		t.Fatalf("notify state before restart = %q, want pending", recs[rec.JobID].NotifyState)
 	}
 
-	var queued []jobNotification
-	restarted, err := newJobManager(stateDir, testOwnerSessionID, func(n jobNotification) {
+	var queued []delivery.JobNotification
+	restarted, err := newJobManager(stateDir, testOwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {
@@ -1359,7 +1360,7 @@ func TestJobManagerArmPendingTerminalNotificationsEnqueuesAlreadyPending(t *test
 func TestJobManagerArmPendingTerminalNotificationsSkipsDelivered(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	jm, err := newJobManager(stateDir, testOwnerSessionID, func(jobNotification) {})
+	jm, err := newJobManager(stateDir, testOwnerSessionID, func(delivery.JobNotification) {})
 	if err != nil {
 		t.Fatalf("newJobManager: %v", err)
 	}
@@ -1384,8 +1385,8 @@ func TestJobManagerArmPendingTerminalNotificationsSkipsDelivered(t *testing.T) {
 		t.Fatalf("append delivered: %v", err)
 	}
 
-	var queued []jobNotification
-	restarted, err := newJobManager(stateDir, testOwnerSessionID, func(n jobNotification) {
+	var queued []delivery.JobNotification
+	restarted, err := newJobManager(stateDir, testOwnerSessionID, func(n delivery.JobNotification) {
 		queued = append(queued, n)
 	})
 	if err != nil {

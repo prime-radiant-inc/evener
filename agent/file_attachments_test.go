@@ -377,28 +377,28 @@ func TestFileAttachmentsSteeringManifestPairsMarkers(t *testing.T) {
 // placeholder.
 func TestFileAttachmentsQueuedPreviewNamesFiles(t *testing.T) {
 	t.Parallel()
-	single := queuedEntryPreviewLine(queuedInput{Files: []schema.AttachedFile{{Name: "one.csv"}}})
+	single := queuedInput{Files: []schema.AttachedFile{{Name: "one.csv"}}}.PreviewLine()
 	if single == "" {
 		t.Fatal("a file-only queued entry rendered a blank preview")
 	}
-	multiple := queuedEntryPreviewLine(queuedInput{Files: []schema.AttachedFile{{Name: "one.csv"}, {Name: "two.csv"}}})
+	multiple := queuedInput{Files: []schema.AttachedFile{{Name: "one.csv"}, {Name: "two.csv"}}}.PreviewLine()
 	if multiple == "" {
 		t.Fatal("a two-file queued entry rendered a blank preview")
 	}
 	if single == multiple {
 		t.Errorf("single-file preview %q and two-file preview %q are identical, want distinct previews", single, multiple)
 	}
-	if got := queuedEntryPreviewLine(queuedInput{
+	if got := (queuedInput{
 		Text:   "please review",
 		Images: []ImageAttachment{{MediaType: "image/png"}},
 		Files:  []schema.AttachedFile{{Name: "one.csv"}},
-	}); got != "please review" {
+	}).PreviewLine(); got != "please review" {
 		t.Errorf("text-plus-attachments preview = %q, want the text to win", got)
 	}
-	if got := queuedEntryPreviewLine(queuedInput{
+	if got := (queuedInput{
 		Images: []ImageAttachment{{MediaType: "image/png"}},
 		Files:  []schema.AttachedFile{{Name: "one.csv"}},
-	}); got == "" {
+	}).PreviewLine(); got == "" {
 		t.Error("an image-plus-file queued entry rendered a blank preview")
 	}
 }

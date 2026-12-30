@@ -35,12 +35,20 @@ type conversationState struct {
 	// marker references it for the folded inputs' coverage — but the frontier
 	// ID and covered inputs did not advance, so no later record chains onto it.
 	// The next node a record actually carries takes its place in the chain and
-	// inherits its live references (replaceRetractedFrontierLocked). Empty on
+	// inherits its live references (replaceRetractedFrontier). Empty on
 	// every durable rebuild: a resume replays the pre-compaction transcript,
 	// where the node never existed.
 	retractedFrontierID string
 	revision            uint64
 	snapshot            *appwire.ConversationProvenanceState
+}
+
+// frontierReplacement names the retracted live-only frontier node a durable
+// node superseded and the durable node that inherits its references. Session
+// rewrites retained history turns whose coverage references still name it.
+type frontierReplacement struct {
+	retracted string
+	durable   string
 }
 
 // restoreConversation replays canonical records, not their fold copies. The
@@ -55,10 +63,7 @@ func (s *Session) restoreConversation(entries iter.Seq2[int, transcript.Entry]) 
 		s.noteConversationTurnLocked(t)
 	}
 	if s.conversation.frontierID != "" && !s.conversation.unknown {
-		if _, ok := appwire.ResolveConversationFrontier(s.conversationSnapshot(mutationstore.Snapshot{}), s.conversation.frontierID); !ok {
-			s.conversation.unknown = true
-			s.conversation.revision++
-		}
+		s.conversation.verifyRestoredFrontier(s.conversationSnapshot(mutationstore.Snapshot{}))
 	}
 	s.stageConversationInputs(s.history)
 }
@@ -70,97 +75,122 @@ func ConversationTurnAffectsProvenance(turn schema.Turn) bool {
 	return turn.OriginalOrdinal == nil && (len(turn.ConversationInputIDs) != 0 || turn.Kind == schema.TurnUserInput || turn.ConversationProvenance != nil || turn.ConversationCoverageRef != "")
 }
 
+// noteConversationTurnLocked adopts one recorded turn and rewrites retained
+// history references when it settles a retracted live frontier. Callers hold
+// s.mu, except exclusive pre-publication restore in restoreConversation.
 func (s *Session) noteConversationTurnLocked(turn schema.Turn) {
-	if !ConversationTurnAffectsProvenance(turn) {
+	s.rewriteRetractedFrontierLocked(s.conversation.noteTurn(turn, s.id))
+}
+
+func (s *Session) rewriteRetractedFrontierLocked(replacement frontierReplacement) {
+	if replacement.retracted == "" {
 		return
 	}
-	s.conversation.revision++
-	if s.conversation.admitted == nil {
-		s.conversation.admitted = make(map[string]bool)
+	for j := range s.history {
+		if s.history[j].ConversationCoverageRef == replacement.retracted {
+			s.history[j].ConversationCoverageRef = replacement.durable
+		}
+	}
+}
+
+// noteTurn adopts one canonical recorded turn for sessionID. A record carrying
+// a frontier node extends the chain and may settle a live-only retracted node.
+func (c *conversationState) noteTurn(turn schema.Turn, sessionID string) frontierReplacement {
+	if !ConversationTurnAffectsProvenance(turn) {
+		return frontierReplacement{}
+	}
+	c.revision++
+	if c.admitted == nil {
+		c.admitted = make(map[string]bool)
 	}
 	for _, id := range turn.ConversationInputIDs {
-		s.conversation.admitted[id] = true
+		c.admitted[id] = true
 	}
 	if turn.Kind == schema.TurnUserInput && len(turn.ConversationInputIDs) == 0 {
-		s.conversation.unknown = true
+		c.unknown = true
 	}
 	if turn.Kind == schema.TurnAssistant && turn.ConversationProvenance != nil {
-		s.conversation.consumedFrontierID = turn.ConversationProvenance.FrontierID
+		c.consumedFrontierID = turn.ConversationProvenance.FrontierID
 	}
 	p := turn.ConversationProvenance
 	frontierID := turn.ConversationCoverageRef
-	if p != nil && p.Version == 1 && p.InstanceID == s.id {
-		s.conversation.generation = max(s.conversation.generation, p.RunGeneration)
+	if p != nil && p.Version == 1 && p.InstanceID == sessionID {
+		c.generation = max(c.generation, p.RunGeneration)
 		frontierID = p.FrontierID
 		if turn.Kind == schema.TurnAssistant {
 			provenance := *p
-			s.conversation.active = &provenance
+			c.active = &provenance
 		}
 	}
 	if frontierID == "" || (turn.Kind != schema.TurnAssistant && turn.Kind != schema.TurnSummary && turn.Kind != schema.TurnCheckpoint) {
-		return
+		return frontierReplacement{}
 	}
-	if node := turn.ConversationFrontier; node != nil {
-		if node.BaseID != s.conversation.frontierID || node.ID != frontierID {
-			s.conversation.unknown = true
-			return
+	node := turn.ConversationFrontier
+	if node == nil {
+		if frontierID != c.frontierID {
+			c.unknown = true
 		}
-		for _, id := range node.RemovedInputs {
-			if i, ok := slices.BinarySearch(s.conversation.inputs, id); ok {
-				s.conversation.inputs = slices.Delete(s.conversation.inputs, i, i+1)
-			}
-		}
-		s.conversation.inputs = append(s.conversation.inputs, node.AddedInputs...)
-		slices.Sort(s.conversation.inputs)
-		s.conversation.inputs = slices.Compact(s.conversation.inputs)
-		s.conversation.frontiers = append(s.conversation.frontiers, *node)
-		s.conversation.frontierID = node.ID
-		s.replaceRetractedFrontierLocked(node.ID)
-	} else if frontierID != s.conversation.frontierID {
-		s.conversation.unknown = true
+		return frontierReplacement{}
 	}
+	if node.BaseID != c.frontierID || node.ID != frontierID {
+		c.unknown = true
+		return frontierReplacement{}
+	}
+	for _, id := range node.RemovedInputs {
+		if i, ok := slices.BinarySearch(c.inputs, id); ok {
+			c.inputs = slices.Delete(c.inputs, i, i+1)
+		}
+	}
+	c.inputs = append(c.inputs, node.AddedInputs...)
+	slices.Sort(c.inputs)
+	c.inputs = slices.Compact(c.inputs)
+	c.frontiers = append(c.frontiers, *node)
+	c.frontierID = node.ID
+	return c.replaceRetractedFrontier(node.ID)
 }
 
-// replaceRetractedFrontierLocked settles a retracted fold's live-only frontier
-// node once a record carrying its own node lands: the incoming node extends
-// the same predecessor and IS durably carried, so it takes the retracted
-// node's place in the chain — which must stay strictly linear — and inherits
-// the live turns that referenced the retracted one, whose claimed coverage
-// resolves through the incoming node instead. Callers hold s.mu.
-func (s *Session) replaceRetractedFrontierLocked(newID string) {
-	retracted := s.conversation.retractedFrontierID
+// replaceRetractedFrontier settles a retracted fold's live-only frontier node
+// once a record carrying its own node lands: the incoming node extends the
+// same predecessor and IS durably carried, so it takes the retracted node's
+// place in the chain — which must stay strictly linear — and inherits the live
+// turns that referenced the retracted one, whose claimed coverage resolves
+// through the incoming node instead.
+func (c *conversationState) replaceRetractedFrontier(newID string) frontierReplacement {
+	retracted := c.retractedFrontierID
 	if retracted == "" || retracted == newID {
-		return
+		return frontierReplacement{}
 	}
-	i := len(s.conversation.frontiers) - 2
-	if i < 0 || s.conversation.frontiers[i].ID != retracted ||
-		s.conversation.frontiers[i].BaseID != s.conversation.frontiers[len(s.conversation.frontiers)-1].BaseID {
-		return
+	i := len(c.frontiers) - 2
+	if i < 0 || c.frontiers[i].ID != retracted ||
+		c.frontiers[i].BaseID != c.frontiers[len(c.frontiers)-1].BaseID {
+		return frontierReplacement{}
 	}
-	s.conversation.frontiers = slices.Delete(s.conversation.frontiers, i, i+1)
-	s.conversation.retractedFrontierID = ""
-	for j := range s.history {
-		if s.history[j].ConversationCoverageRef == retracted {
-			s.history[j].ConversationCoverageRef = newID
-		}
-	}
+	c.frontiers = slices.Delete(c.frontiers, i, i+1)
+	c.retractedFrontierID = ""
+	return frontierReplacement{retracted: retracted, durable: newID}
 }
 
-// retainRetractedFrontierLocked keeps node, the frontier node of a fold whose
+// retainRetractedFrontier keeps node, the frontier node of a fold whose
 // transcript commit was not recorded, as a live-only head of the chain. The
 // frontier ID and the covered inputs stay as they were, so no later record
 // chains onto a node a resume never finds, but the fold stands in memory and its
 // live marker references the node for the folded inputs' coverage. A nil node
-// changes nothing: a head an earlier fold retained is still referenced. Callers
-// hold s.mu.
-func (s *Session) retainRetractedFrontierLocked(node *schema.ConversationFrontier) {
+// changes nothing: a head an earlier fold retained is still referenced.
+func (c *conversationState) retainRetractedFrontier(node *schema.ConversationFrontier) frontierReplacement {
 	if node == nil {
-		return
+		return frontierReplacement{}
 	}
-	s.conversation.revision++
-	s.conversation.frontiers = append(s.conversation.frontiers, *node)
-	s.replaceRetractedFrontierLocked(node.ID)
-	s.conversation.retractedFrontierID = node.ID
+	c.revision++
+	c.frontiers = append(c.frontiers, *node)
+	replacement := c.replaceRetractedFrontier(node.ID)
+	c.retractedFrontierID = node.ID
+	return replacement
+}
+
+// retainRetractedFrontierLocked keeps node as a live-only frontier head and
+// applies its reference replacement to retained history. Callers hold s.mu.
+func (s *Session) retainRetractedFrontierLocked(node *schema.ConversationFrontier) {
+	s.rewriteRetractedFrontierLocked(s.conversation.retainRetractedFrontier(node))
 }
 
 // ConversationProvenance samples only in-memory published state. A revision
@@ -185,15 +215,21 @@ func (s *Session) ConversationProvenance() *appwire.ConversationProvenanceState 
 func (s *Session) conversationSnapshot(journal mutationstore.Snapshot) *appwire.ConversationProvenanceState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if cached := s.conversation.snapshot; cached != nil && cached.Revision == s.conversation.revision+journal.ConversationRevision {
+	return s.conversation.snapshotState(s.id, journal)
+}
+
+// snapshotState materializes the authoritative snapshot for sessionID from the
+// in-memory state and immutable journal facts. Callers hold s.mu.
+func (c *conversationState) snapshotState(sessionID string, journal mutationstore.Snapshot) *appwire.ConversationProvenanceState {
+	if cached := c.snapshot; cached != nil && cached.Revision == c.revision+journal.ConversationRevision {
 		return cached
 	}
-	state := &appwire.ConversationProvenanceState{Version: 1, Authoritative: !s.conversation.unknown, InstanceID: s.id,
-		Revision: s.conversation.revision + journal.ConversationRevision, ConsumedFrontierID: s.conversation.consumedFrontierID,
+	state := &appwire.ConversationProvenanceState{Version: 1, Authoritative: !c.unknown, InstanceID: sessionID,
+		Revision: c.revision + journal.ConversationRevision, ConsumedFrontierID: c.consumedFrontierID,
 		AdmittedInputs: []string{}, RetiredInputs: []string{}, Frontiers: []appwire.ConversationFrontier{}}
-	admitted := make(map[string]bool, len(s.conversation.admitted))
+	admitted := make(map[string]bool, len(c.admitted))
 	retired := make(map[string]bool)
-	for id := range s.conversation.admitted {
+	for id := range c.admitted {
 		admitted[id] = true
 	}
 	for _, entry := range journal.InputQueue {
@@ -216,7 +252,7 @@ func (s *Session) conversationSnapshot(journal mutationstore.Snapshot) *appwire.
 			// reaches canonical history. Only those terminal journal-only IDs
 			// can no longer be consumed; recorded inputs still fence stale replies.
 			unrecordedTerminal := record.OperationState == mutationstore.OperationTerminal &&
-				(record.ExecutionState == "interrupted" || record.ExecutionState == "failed") && !s.conversation.admitted[id]
+				(record.ExecutionState == "interrupted" || record.ExecutionState == "failed") && !c.admitted[id]
 			if record.ExecutionState == "canceled" || unrecordedTerminal {
 				retired[id] = true
 			}
@@ -230,11 +266,21 @@ func (s *Session) conversationSnapshot(journal mutationstore.Snapshot) *appwire.
 	}
 	slices.Sort(state.AdmittedInputs)
 	slices.Sort(state.RetiredInputs)
-	for _, node := range s.conversation.frontiers {
+	for _, node := range c.frontiers {
 		state.Frontiers = append(state.Frontiers, appwire.ConversationFrontier{ID: node.ID, BaseID: node.BaseID, AddedInputs: slices.Clone(node.AddedInputs), RemovedInputs: slices.Clone(node.RemovedInputs)})
 	}
-	s.conversation.snapshot = state
+	c.snapshot = state
 	return state
+}
+
+// verifyRestoredFrontier marks the restored frontier unknown when snapshot,
+// taken by conversationSnapshot, cannot resolve it. Restore runs exclusively
+// before publication, so this verification holds no lock.
+func (c *conversationState) verifyRestoredFrontier(snapshot *appwire.ConversationProvenanceState) {
+	if _, ok := appwire.ResolveConversationFrontier(snapshot, c.frontierID); !ok {
+		c.unknown = true
+		c.revision++
+	}
 }
 
 // SetTranscriptPublishedFunc installs the completed-publication handoff and
@@ -259,7 +305,9 @@ func (s *Session) publishTranscriptLocked(length int64) {
 	}
 	// The readable boundary now covers what was just recorded, so the recorded
 	// executions may be announced (#6816).
-	s.wakeFrontierPending()
+	if wake, turnID, ok := s.announcements.advanceReadable(); ok {
+		s.announceFrontier(wake, turnID)
+	}
 }
 
 // TranscriptPublicationHooks binds publication and frontier registration to one
@@ -302,26 +350,29 @@ func (s *Session) stageConversationInputs(turns []schema.Turn) {
 func (s *Session) stageConversationInputsWithCoverage(turns []schema.Turn, coverage map[string][]string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	wasUnknown := s.conversation.unknown
+	s.conversation.stageInputs(turns, coverage)
+}
+
+// stageInputs records the inputs the next provider attempt presents. Resolving
+// a coverage reference from the live chain can mark the conversation unknown,
+// which advances the snapshot revision once.
+func (c *conversationState) stageInputs(turns []schema.Turn, coverage map[string][]string) {
+	wasUnknown := c.unknown
 	for _, turn := range turns {
 		if turn.Kind.IsCompaction() && turn.ConversationCoverageRef == "" {
-			s.conversation.unknown = true
+			c.unknown = true
 		}
 	}
-	s.conversation.preparedInputs = s.conversationInputsWithCoverageLocked(turns, coverage)
-	if s.conversation.unknown && !wasUnknown {
-		s.conversation.revision++
+	c.preparedInputs = c.inputsForTurns(turns, coverage)
+	if c.unknown && !wasUnknown {
+		c.revision++
 	}
 }
 
-func (s *Session) conversationInputsLocked(turns []schema.Turn) []string {
-	return s.conversationInputsWithCoverageLocked(turns, nil)
-}
-
-// snapshotConversationCoverageLocked pairs coverage with the copied history
-// while both are protected by s.mu. A later fold can retire a frontier ID
-// without changing what this request's copied turn presented.
-func (s *Session) snapshotConversationCoverageLocked(turns []schema.Turn) map[string][]string {
+// snapshotCoverage pairs coverage with the copied history while both are
+// protected by s.mu. A later fold can retire a frontier ID without changing
+// what this request's copied turn presented.
+func (c *conversationState) snapshotCoverage(turns []schema.Turn) map[string][]string {
 	coverage := make(map[string][]string)
 	for _, turn := range turns {
 		id := turn.ConversationCoverageRef
@@ -329,20 +380,20 @@ func (s *Session) snapshotConversationCoverageLocked(turns []schema.Turn) map[st
 			continue
 		}
 		if _, ok := coverage[id]; !ok {
-			coverage[id] = s.resolveConversationFrontierLocked(id)
+			coverage[id] = c.resolveFrontier(id)
 		}
 	}
 	return coverage
 }
 
-func (s *Session) conversationInputsWithCoverageLocked(turns []schema.Turn, coverage map[string][]string) []string {
+func (c *conversationState) inputsForTurns(turns []schema.Turn, coverage map[string][]string) []string {
 	var ids []string
 	for _, turn := range turns {
 		ids = append(ids, turn.ConversationInputIDs...)
 		if turn.ConversationCoverageRef != "" {
 			covered, ok := coverage[turn.ConversationCoverageRef]
 			if !ok {
-				covered = s.resolveConversationFrontierLocked(turn.ConversationCoverageRef)
+				covered = c.resolveFrontier(turn.ConversationCoverageRef)
 			}
 			ids = append(ids, covered...)
 		}
@@ -351,17 +402,17 @@ func (s *Session) conversationInputsWithCoverageLocked(turns []schema.Turn, cove
 	return slices.Compact(ids)
 }
 
-func (s *Session) resolveConversationFrontierLocked(id string) []string {
+func (c *conversationState) resolveFrontier(id string) []string {
 	var chain []schema.ConversationFrontier
-	for i := len(s.conversation.frontiers) - 1; i >= 0 && id != ""; i-- {
-		node := s.conversation.frontiers[i]
+	for i := len(c.frontiers) - 1; i >= 0 && id != ""; i-- {
+		node := c.frontiers[i]
 		if node.ID == id {
 			chain = append(chain, node)
 			id = node.BaseID
 		}
 	}
 	if id != "" {
-		s.conversation.unknown = true
+		c.unknown = true
 		return nil
 	}
 	set := make(map[string]bool)
@@ -384,21 +435,25 @@ func (s *Session) resolveConversationFrontierLocked(id string) []string {
 func (s *Session) freezeConversationRequest() *conversationRequest {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return &conversationRequest{inputs: slices.Clone(s.conversation.preparedInputs), provenance: schema.ConversationOutputProvenance{
-		Version: 1, InstanceID: s.id, RunGeneration: s.conversation.generation,
+	return s.conversation.freezeRequest(s.id)
+}
+
+func (c *conversationState) freezeRequest(sessionID string) *conversationRequest {
+	return &conversationRequest{inputs: slices.Clone(c.preparedInputs), provenance: schema.ConversationOutputProvenance{
+		Version: 1, InstanceID: sessionID, RunGeneration: c.generation,
 		RequestID: identifier.MustNewTurnID(),
 	}}
 }
 
-func (s *Session) conversationDeltaLocked(id string, ids []string) *schema.ConversationFrontier {
-	if s.conversation.frontierID == "" || !slices.Equal(ids, s.conversation.inputs) {
-		node := &schema.ConversationFrontier{ID: id, BaseID: s.conversation.frontierID}
+func (c *conversationState) delta(id string, ids []string) *schema.ConversationFrontier {
+	if c.frontierID == "" || !slices.Equal(ids, c.inputs) {
+		node := &schema.ConversationFrontier{ID: id, BaseID: c.frontierID}
 		for _, id := range ids {
-			if _, found := slices.BinarySearch(s.conversation.inputs, id); !found {
+			if _, found := slices.BinarySearch(c.inputs, id); !found {
 				node.AddedInputs = append(node.AddedInputs, id)
 			}
 		}
-		for _, id := range s.conversation.inputs {
+		for _, id := range c.inputs {
 			if _, found := slices.BinarySearch(ids, id); !found {
 				node.RemovedInputs = append(node.RemovedInputs, id)
 			}
@@ -406,6 +461,60 @@ func (s *Session) conversationDeltaLocked(id string, ids []string) *schema.Conve
 		return node
 	}
 	return nil
+}
+
+// outputForRequest pairs a completed provider attempt with the current
+// canonical frontier. Compaction may publish while the provider runs, so the
+// delta is based on the current frontier but keeps exactly the inputs that
+// attempt actually presented.
+func (c *conversationState) outputForRequest(request *conversationRequest) (*schema.ConversationFrontier, *schema.ConversationOutputProvenance) {
+	provenance := request.provenance
+	provenance.FrontierID = c.frontierID
+	node := c.delta(provenance.RequestID, request.inputs)
+	if node != nil {
+		provenance.FrontierID = node.ID
+	}
+	return node, &provenance
+}
+
+// foldTransition computes the frontier node and coverage reference a fold
+// marker records for inputs no published turn still carries. It returns a nil
+// node when the folded inputs already match the current canonical coverage, so
+// the marker reuses the current frontier ID.
+func (c *conversationState) foldTransition(before []string, published []schema.Turn) (*schema.ConversationFrontier, string) {
+	retained := c.inputsForTurns(published, nil)
+	var folded []string
+	for _, id := range before {
+		if _, ok := slices.BinarySearch(retained, id); !ok {
+			folded = append(folded, id)
+		}
+	}
+	node := c.delta(identifier.MustNewTurnID(), folded)
+	if node != nil {
+		return node, node.ID
+	}
+	return nil, c.frontierID
+}
+
+// beginRun starts a new execution's provenance generation and clears the
+// previous execution's output provenance. Callers hold s.mu.
+func (c *conversationState) beginRun() {
+	c.generation++
+	c.active = nil
+}
+
+func (s *Session) activeConversationProvenance() *schema.ConversationOutputProvenance {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conversation.activeOutput()
+}
+
+func (c *conversationState) activeOutput() *schema.ConversationOutputProvenance {
+	if c.active == nil {
+		return nil
+	}
+	provenance := *c.active
+	return &provenance
 }
 
 func (s *Session) conversationInputIDs(mutationID string) []string {
@@ -416,14 +525,4 @@ func (s *Session) conversationInputIDs(mutationID string) []string {
 		return s.clientMutations.ConversationInputIDs(mutationID)
 	}
 	return []string{identifier.MustNewTurnID()}
-}
-
-func (s *Session) activeConversationProvenance() *schema.ConversationOutputProvenance {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.conversation.active == nil {
-		return nil
-	}
-	provenance := *s.conversation.active
-	return &provenance
 }

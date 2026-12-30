@@ -205,7 +205,7 @@ func collectCheckpointData(history []schema.Turn, cutoff int, resultToolName str
 				// Capture assistant analytical text as working notes.
 				note := text
 				if len(note) > 500 {
-					note = note[:500] + "..."
+					note = runetrim.Cut(note, 500) + "..."
 				}
 				data.workingNotes = append(data.workingNotes, note)
 			}

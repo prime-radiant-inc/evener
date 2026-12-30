@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // Path 4 of #6734: a Responses full-history request planned before /compact
@@ -664,12 +665,12 @@ func TestResponsesContinuationDisableIgnoresRequestsWithIncompleteIdentity(t *te
 		if _, planned := planContinuationWithAnchor(t, sess, false); planned.HistoryMode != llm.HistoryModeResponsesDelta {
 			t.Fatalf("%s: plan mode = %q after disabling an unkeyable request, want the delta untouched", name, planned.HistoryMode)
 		}
-		if got := len(sess.responsesContinuationDisabled); got != 0 {
+		if got := len(sess.responsesContinuation.disabled); got != 0 {
 			t.Fatalf("%s: %d disabled entries recorded for an unkeyable request, want none", name, got)
 		}
 	}
 	sess.disableResponsesContinuationForRequest(delta, false)
-	if got := len(sess.responsesContinuationDisabled); got != 1 {
+	if got := len(sess.responsesContinuation.disabled); got != 1 {
 		t.Fatalf("disabled entries = %d after disabling a keyable request, want 1", got)
 	}
 }
@@ -763,8 +764,7 @@ func TestResponsesContinuationFullHistoryRequestForPlanCarriesPlanIdentity(t *te
 		Messages:           []llm.Message{llm.User("one"), llm.User("two")},
 	}
 	plan := phase4DIContinuationPlan(req)
-	sess := newContinuationPlanningSession(t)
-	got := responsesContinuationFullHistoryRequestForPlan(sess.priceRoundRoute(sess.currentProfile(), req), req, plan, contextBoundaryNone)
+	got := responsesContinuationFullHistoryRequestForPlan(req, plan, contextBoundaryNone)
 	if got.HistoryMode != llm.HistoryModeFullHistory || len(got.Messages) != 2 {
 		t.Fatalf("request = mode %q with %d messages, want full history with both messages", got.HistoryMode, len(got.Messages))
 	}
@@ -773,5 +773,167 @@ func TestResponsesContinuationFullHistoryRequestForPlanCarriesPlanIdentity(t *te
 		meta.StorageScopeFingerprint != plan.StorageScopeFingerprint || meta.StoragePolicyLabel != plan.StoragePolicyLabel ||
 		meta.ContextMarker != responseContextMarkerV2 || meta.ContextBoundary != contextBoundaryNone {
 		t.Fatalf("continuation = %+v, want the plan's identity under the current context marker", meta)
+	}
+}
+
+// A route's rejected continuation stays scoped to that session, route and
+// stream; a different model, storage scope, stream, or session keeps its own
+// eligibility.
+func TestResponsesContinuationStateScopesRejectionToRouteAndSession(t *testing.T) {
+	t.Parallel()
+	req := llm.Request{
+		Provider:           "openai",
+		Model:              "gpt-5.4",
+		HistoryMode:        llm.HistoryModeResponsesDelta,
+		PreviousResponseID: "resp_anchor",
+		Continuation: &llm.ContinuationMetadata{
+			EndpointFamily:          string(llm.ResponsesEndpointFamilyOpenAIPublic),
+			StorageScopeFingerprint: "cont-scope-v1:phase4d",
+			StoragePolicyLabel:      llm.ResponsesStoragePolicyPublicOpenAIStore,
+		},
+	}
+	plan := phase4DIContinuationPlan(req)
+	state := &responsesContinuationState{}
+	key, ok := responsesContinuationDisabledKeyForRequest(req, false)
+	if !ok {
+		t.Fatal("a completed continuation identity produced no rejection key")
+	}
+	state.reject(key)
+
+	rejected := func(req llm.Request, plan llm.ResponsesContinuationPlan, stream bool) bool {
+		return state.rejected(responsesContinuationDisabledKeyForPlan(req, plan, stream))
+	}
+	if !rejected(req, plan, false) {
+		t.Fatal("the rejected route and stream must use full history")
+	}
+	if rejected(req, plan, true) {
+		t.Fatal("a different stream mode was disabled by the rejection")
+	}
+	otherModel := req
+	otherModel.Model = "gpt-5.4-mini"
+	if rejected(otherModel, plan, false) {
+		t.Fatal("a different model route was disabled by the rejection")
+	}
+	otherScope := plan
+	otherScope.StorageScopeFingerprint = "cont-scope-v1:another-scope"
+	if rejected(req, otherScope, false) {
+		t.Fatal("a different storage scope was disabled by the rejection")
+	}
+	fresh := &responsesContinuationState{}
+	if fresh.rejected(responsesContinuationDisabledKeyForPlan(req, plan, false)) {
+		t.Fatal("a new session inherited another session's rejection")
+	}
+	unkeyable := req
+	unkeyable.Continuation = nil
+	if _, ok := responsesContinuationDisabledKeyForRequest(unkeyable, false); ok {
+		t.Fatal("a request without continuation identity produced a rejection key")
+	}
+}
+
+// A rejected delta asks for a full-history retry and both retry and model
+// fallback rebuilds drop the anchor; a model fallback without retained full
+// history cannot rebuild a delta.
+func TestResponsesContinuationStateRetriesRejectedAnchorAsFullHistory(t *testing.T) {
+	t.Parallel()
+	anchorMissing := llm.ErrorFromHTTPStatus("openai", 404, "Previous response not found", map[string]any{
+		"error": map[string]any{
+			"code":    "previous_response_not_found",
+			"message": "Previous response not found",
+			"type":    "invalid_request_error",
+		},
+	}, nil)
+	delta := continuationRecoveryRequest()
+	if !shouldRetryResponsesContinuationAsFullHistory(delta, anchorMissing) {
+		t.Fatal("a rejected delta anchor must earn a full-history retry")
+	}
+	fullHistory := phase8FullHistory()
+	retry := responsesContinuationFullHistoryFallbackRequest(
+		routeForRow(registry.Resolved{Instance: "openai", ModelID: "primary"}, delta, false),
+		delta,
+		fullHistory,
+	)
+	if retry.HistoryMode != llm.HistoryModeFullHistoryFallback || retry.PreviousResponseID != "" ||
+		retry.ConversationID != "" || retry.Continuation != nil {
+		t.Fatalf("retry = mode %q previous %q conversation %q continuation %+v, want unanchored full-history fallback",
+			retry.HistoryMode, retry.PreviousResponseID, retry.ConversationID, retry.Continuation)
+	}
+	if len(retry.Messages) != len(fullHistory) || retry.Messages[0].Text() != fullHistory[0].Text() {
+		t.Fatalf("retry messages = %+v, want the retained full history", retry.Messages)
+	}
+	fallback, ok := responsesContinuationModelFallbackRequest(registry.Resolved{Instance: "openai", ModelID: "fallback"}, delta, fullHistory)
+	if !ok || fallback.HistoryMode != llm.HistoryModeFullHistory || fallback.PreviousResponseID != "" || fallback.Continuation != nil {
+		t.Fatalf("model fallback = %+v ok=%v, want unanchored full history", fallback, ok)
+	}
+	if _, ok := responsesContinuationModelFallbackRequest(registry.Resolved{Instance: "openai", ModelID: "fallback"}, delta, nil); ok {
+		t.Fatal("a delta without retained full history must refuse a model fallback rebuild")
+	}
+}
+
+// A matching plan builds the delta request from the anchor while preserving
+// the full history and shared plan identity; a mismatched plan builds full
+// history with every message intact and the same plan identity.
+func TestResponsesContinuationRequestForPlanChoosesDeltaOrFullHistory(t *testing.T) {
+	t.Parallel()
+	anchor := phase9MatchingAnchor("resp_plan_anchor")
+	history := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("before")),
+		anchor,
+		schema.NewTurn(schema.TurnUserInput, llm.User("next")),
+	}
+	req := llm.Request{
+		Provider: "openai",
+		Model:    "gpt-5.4",
+		Messages: []llm.Message{
+			llm.System("system"),
+			llm.User("before"),
+			llm.Assistant("assistant"),
+			llm.User("next"),
+		},
+	}
+	plan := phase4DIContinuationPlan(req)
+
+	delta, fullHistory, deltaTurns := responsesContinuationRequestForPlan(SessionConfig{}, req, plan, history, contextBoundaryNone)
+	if delta.HistoryMode != llm.HistoryModeResponsesDelta || delta.PreviousResponseID != "resp_plan_anchor" {
+		t.Fatalf("delta = mode %q previous %q, want the anchor's delta", delta.HistoryMode, delta.PreviousResponseID)
+	}
+	if len(delta.Messages) != 2 || delta.Messages[0].Text() != "system" || delta.Messages[1].Text() != "next" {
+		t.Fatalf("delta messages = %+v, want leading system prompt and the turn after the anchor", delta.Messages)
+	}
+	if len(fullHistory) != len(req.Messages) || fullHistory[3].Text() != "next" {
+		t.Fatalf("fullHistory = %+v, want the original request messages", fullHistory)
+	}
+	if len(deltaTurns) != 1 || deltaTurns[0].Message.Text() != "next" {
+		t.Fatalf("deltaTurns = %+v, want the turn after the anchor", deltaTurns)
+	}
+	meta := delta.Continuation
+	if meta == nil || meta.EndpointFamily != string(plan.EndpointFamily) || meta.RequestFingerprint != plan.RequestFingerprint ||
+		meta.StorageScopeFingerprint != plan.StorageScopeFingerprint || meta.StoragePolicyLabel != plan.StoragePolicyLabel ||
+		meta.ContextMarker != responseContextMarkerV2 || meta.ContextBoundary != contextBoundaryNone ||
+		meta.PreviousResponseIDHash != anchor.ResponseIDHash || meta.AnchorTurnIndex != 1 ||
+		meta.DeltaTurnCount != 1 || len(meta.DeltaTurnKinds) != 1 || meta.DeltaTurnKinds[0] != string(schema.TurnUserInput) {
+		t.Fatalf("delta continuation = %+v, want shared plan identity and anchor metadata", meta)
+	}
+
+	mismatchedPlan := phase4DIContinuationPlan(req)
+	mismatchedPlan.RequestFingerprint = "cont-req-v1:other"
+	full, fullReplay, fullTurns := responsesContinuationRequestForPlan(SessionConfig{}, req, mismatchedPlan, history, contextBoundaryNone)
+	if full.HistoryMode != llm.HistoryModeFullHistory || full.PreviousResponseID != "" {
+		t.Fatalf("full = mode %q previous %q, want full history without an anchor", full.HistoryMode, full.PreviousResponseID)
+	}
+	if len(full.Messages) != len(req.Messages) || full.Messages[3].Text() != "next" {
+		t.Fatalf("full messages = %+v, want all original messages", full.Messages)
+	}
+	if fullReplay != nil || fullTurns != nil {
+		t.Fatalf("full replay = history %v turns %v, want no delta replay", fullReplay, fullTurns)
+	}
+	fullMeta := full.Continuation
+	if fullMeta == nil || fullMeta.EndpointFamily != string(mismatchedPlan.EndpointFamily) ||
+		fullMeta.RequestFingerprint != mismatchedPlan.RequestFingerprint ||
+		fullMeta.StorageScopeFingerprint != mismatchedPlan.StorageScopeFingerprint ||
+		fullMeta.StoragePolicyLabel != mismatchedPlan.StoragePolicyLabel ||
+		fullMeta.ContextMarker != responseContextMarkerV2 || fullMeta.ContextBoundary != contextBoundaryNone ||
+		fullMeta.PreviousResponseIDHash != "" || fullMeta.AnchorTurnIndex != 0 ||
+		fullMeta.DeltaTurnCount != 0 || len(fullMeta.DeltaTurnKinds) != 0 {
+		t.Fatalf("full continuation = %+v, want shared plan identity without anchor metadata", fullMeta)
 	}
 }

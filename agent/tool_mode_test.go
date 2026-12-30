@@ -125,6 +125,9 @@ func TestToolMode_HybridDisclosesRunCodeAndGuideAtLaunchWhileDirectMatchesBase(t
 		ToolMode:       ToolModeDirect,
 		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
 	})
+	// The prompt names the day its session started, and midnight may pass
+	// between the two starts.
+	directSess.envInfo.Today = baseSess.envInfo.Today
 	basePrompt, _, _ := baseSess.renderSystemPrompt(baseSess.currentEnv())
 	directPrompt, _, _ := directSess.renderSystemPrompt(directSess.currentEnv())
 	if stripScratchLine(basePrompt) != stripScratchLine(directPrompt) {

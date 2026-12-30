@@ -14,6 +14,7 @@ import (
 	"unicode/utf16"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -117,7 +118,7 @@ func clientMutationProjection(snapshot mutationstore.Snapshot) (appwire.QueueSta
 	}
 	for i, entry := range snapshot.InputQueue {
 		queued := queuedInputFromClientMutation(entry)
-		queue.Preview[i] = queuedEntryPreviewLine(queued)
+		queue.Preview[i] = queued.PreviewLine()
 		queue.IDs[i] = entry.ID
 		queue.ClientMutationIDs[i] = entry.ClientMutationID
 		queue.Texts[i] = queued.Text
@@ -142,7 +143,7 @@ func clientMutationProjection(snapshot mutationstore.Snapshot) (appwire.QueueSta
 			ProjectionState:  record.ProjectionState,
 		}
 	}
-	queue.FileCounts = nonZeroFileCounts(queue.FileCounts)
+	queue.FileCounts = admission.NonZeroFileCounts(queue.FileCounts)
 	pending := make([]appwire.PendingMutation, 0, len(pendingByID))
 	for _, mutation := range pendingByID {
 		pending = append(pending, mutation)
@@ -587,7 +588,7 @@ func (s *Session) carrierSteerOutcome(identity queuedClientMutationIdentity) car
 	}
 	snapshot := s.clientMutations.Committed()
 	s.mu.Lock()
-	recorded, inFlight := s.inbox.steeringInFlight[identity.ClientMutationID]
+	recorded, inFlight := s.inbox.InFlightState(identity.ClientMutationID)
 	s.mu.Unlock()
 	if recorded == "failed" || snapshot.Journal[identity.ClientMutationID].ExecutionState == "failed" {
 		return carrierSteerFailed
@@ -726,8 +727,8 @@ func (s *Session) reflectDurableInputQueue(consumedClientMutationIDs ...string) 
 		queue = append(queue, queuedInputFromClientMutation(entry))
 	}
 	s.mu.Lock()
-	s.inbox.inputQueue = queue
-	data := s.inbox.queueChangedData()
+	s.inbox.ReflectClientInput(queue)
+	data := s.inbox.QueueChangedData()
 	data.Revision = snapshot.QueueRevision
 	data.ClientMutationIDs = clientMutationQueueClientMutationIDs(snapshot.InputQueue)
 	s.mu.Unlock()
@@ -1413,30 +1414,8 @@ func (s *Session) reflectDurableClientSteering() {
 	snapshot := s.clientMutations.Committed()
 	client := clientSteeringFromSnapshot(snapshot)
 	s.mu.Lock()
-	s.inbox.reflectClientSteering(client)
+	s.inbox.ReflectClientSteering(client)
 	s.mu.Unlock()
-}
-
-// snapshotHasPendingUserSteering reports whether the durable store holds user
-// steering that could still be delivered -- the steering a Stop has something
-// to park. It reads the durable store rather than the in-memory steering
-// queue because a steer is recorded there first (AcceptClientMutationSteer
-// commits, then reflects) and stays there across a restart, which is the
-// delivery this answer governs.
-// A steer is pending from its acceptance until its transcript append is
-// recorded (finalizeIncorporatedSteering), a turn appending it included: if
-// that append fails the steer is still deliverable and still needs parking,
-// and if it lands the steer is gone and rule H releases a hold that named it.
-func snapshotHasPendingUserSteering(snapshot *mutationstore.Snapshot) bool {
-	if len(snapshot.DaemonSteering) > 0 {
-		return true
-	}
-	for _, id := range snapshot.SteeringOrder {
-		if pending, ok := snapshot.PendingExecutions[id]; ok && pending.ExecutionState == "accepted" {
-			return true
-		}
-	}
-	return false
 }
 
 // pendingSteeringActor names who wrote a pending steer. Another session's
@@ -1526,12 +1505,15 @@ func (s *Session) restoreDurableClientMutationQueues() {
 		s.emit(events.WarningData{Message: fmt.Sprintf("restore client mutations failed: %v", err)})
 	}
 	snapshot := s.clientMutations.Committed()
-	s.inbox.inputQueue = make([]queuedInput, 0, len(snapshot.InputQueue))
+	inputs := make([]queuedInput, 0, len(snapshot.InputQueue))
 	for _, entry := range snapshot.InputQueue {
-		s.inbox.inputQueue = append(s.inbox.inputQueue, queuedInputFromClientMutation(entry))
+		inputs = append(inputs, queuedInputFromClientMutation(entry))
 	}
 	s.publishedQueueRevision = snapshot.QueueRevision
-	s.inbox.steeringQueue = append(s.inbox.steeringQueue, clientSteeringFromSnapshot(snapshot)...)
+	s.inbox.ReflectClientInput(inputs)
+	for _, entry := range clientSteeringFromSnapshot(snapshot) {
+		s.inbox.AppendSteering(entry)
+	}
 }
 
 // reconcileClientMutationsWithTranscript settles a snapshot whose process is
@@ -1566,7 +1548,7 @@ func reconcileClientMutationsWithTranscript(snapshot *mutationstore.Snapshot, in
 			continue
 		}
 		if pending.Method == mutationstore.MethodQueue {
-			if err := returnClaimedQueuedMutation(snapshot, id, pending, &record); err != nil {
+			if err := admission.ReturnClaimedQueued(snapshot, id, pending, &record); err != nil {
 				return err
 			}
 		} else {
@@ -1605,7 +1587,7 @@ func reconcileClientMutationsWithTranscript(snapshot *mutationstore.Snapshot, in
 	// the finalization can retire the last steer a Stop parked) is released
 	// by rule H; release only, never arm, since restore is not a Stop
 	// (TestRestoredSteeringWakesWhenTheDaemonAttaches).
-	reconcileClientSteering(snapshot, func(id string) string {
+	admission.ReconcileSteering(snapshot, func(id string) string {
 		if stableTurnID, ok := incorporated[id]; !ok || stableTurnID != snapshot.PendingExecutions[id].TurnID {
 			return ""
 		}
@@ -1925,26 +1907,9 @@ func (s *Session) finalizeIncorporatedSteering(clientMutationID string) error {
 		if pending.Method == mutationstore.MethodQueue {
 			return fmt.Errorf("queued input %q cannot finalize at transcript append", clientMutationID)
 		}
-		finalizeSteeringInSnapshot(snapshot, clientMutationID, "incorporated")
+		admission.FinalizeSteering(snapshot, clientMutationID, "incorporated")
 		return nil
 	})
-}
-
-// finalizeSteeringInSnapshot retires a steer the transcript holds to its
-// terminal state -- "incorporated" for a steering turn, "failed" for a
-// recorded selection failure. finalizeIncorporatedSteering's write, shared
-// with the steering table, which marks from the transcript the steers whose
-// own write the store refused or a dead process never made.
-func finalizeSteeringInSnapshot(snapshot *mutationstore.Snapshot, clientMutationID, terminalState string) {
-	record := snapshot.Journal[clientMutationID]
-	record.OperationState = mutationstore.OperationTerminal
-	record.ExecutionState = terminalState
-	record.ProjectionState = appwire.MutationProjectionReflected
-	mutationstore.SettlePeerMessagePayloadHash(&record)
-	record.Payload = nil
-	snapshot.Journal[clientMutationID] = record
-	delete(snapshot.PendingExecutions, clientMutationID)
-	removeClientMutationSteeringOrder(snapshot, clientMutationID)
 }
 
 // completeClientMutationTurn is the lifecycle completion hook for Task 4.
@@ -2003,7 +1968,7 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 				snapshot.PendingExecutions[clientMutationID] = pending
 			} else {
 				record := snapshot.Journal[clientMutationID]
-				if err := returnClaimedQueuedMutation(snapshot, clientMutationID, pending, &record); err != nil {
+				if err := admission.ReturnClaimedQueued(snapshot, clientMutationID, pending, &record); err != nil {
 					return err
 				}
 				record.ExecutionState = "accepted"
@@ -2047,7 +2012,7 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 		if snapshot.InterruptFence != nil && snapshot.InterruptFence.ExpectedTurnID == pending.TurnID {
 			stopFinalized = true
 			fenceFinalized = true
-			finalized, finalizeErr := finalizeClientMutationInterrupt(snapshot, s.ID(), recorded, claimedRecorded)
+			finalized, finalizeErr := admission.FinalizeInterrupt(snapshot, s.ID(), recorded, claimedRecorded)
 			returned = returned || finalized
 			return finalizeErr
 		}
@@ -2074,67 +2039,6 @@ func (s *Session) completeClientMutationTurnWithState(clientMutationID, executio
 		s.wakeForPendingQueuedInput()
 	}
 	return stopFinalized, err
-}
-
-// returnClaimedQueuedMutation puts a claimed queue entry back the way
-// popQueueHead found it: at the head of the input queue, holding the turn
-// budget the claim consumed, and no longer naming a running turn.
-//
-// It runs from two places and both are load-bearing. At startup it recovers a
-// claim whose process died. At turn completion it recovers a claim whose turn
-// returned before incorporating anything -- which is what a cancelled context
-// does, and a Stop is what cancels it. Without the second, the message leaves
-// the queue, never runs, and its turn id pins ActiveTurnID for the life of the
-// process, so no steer gets a carrier and no turn of the daemon's own gets a
-// name (katas e519 + nss1).
-//
-// The record goes back to the not-yet-visible projection a fresh queue entry
-// starts in, not the reflected state a genuine incorporation earns: nothing was
-// written to the transcript, so a client told "reflected" would drop its
-// optimistic copy with nothing authoritative to replace it.
-func returnClaimedQueuedMutation(
-	snapshot *mutationstore.Snapshot,
-	clientMutationID string,
-	pending appwire.PendingMutation,
-	record *mutationstore.Record,
-) error {
-	if len(pending.QueueEntryIDs) != 1 {
-		return fmt.Errorf("claimed queue mutation %q has %d queue entry IDs", clientMutationID, len(pending.QueueEntryIDs))
-	}
-	snapshot.InputQueue = append([]mutationstore.QueueEntry{{
-		// The journal record is the durable author: the pending entry's copy
-		// is empty after a restart until the codec restores it, but promotion
-		// reads the queue entry, so a returned claim must keep the author.
-		Actor:            record.Actor,
-		ID:               pending.QueueEntryIDs[0],
-		ClientMutationID: clientMutationID,
-		Input:            mutationstore.CloneInput(pending.Input),
-		Files:            cloneAttachedFiles(record.Files),
-	}}, snapshot.InputQueue...)
-	if snapshot.AcceptedTurns > 0 {
-		snapshot.AcceptedTurns--
-	}
-	snapshot.BudgetReservations[clientMutationID] = mutationstore.BudgetReservation{TurnID: pending.TurnID, Slots: 1}
-	delete(snapshot.PendingExecutions, clientMutationID)
-	if snapshot.ActiveTurnID == pending.TurnID {
-		snapshot.ActiveTurnID = ""
-	}
-	// Callers own the queue revision and the runtime reflection: restore bumps
-	// the revision once for the whole rebuild, and the completion path bumps it
-	// per return. Both must reflect afterwards -- queueDepth,
-	// WireState and the queued-input wake all read the process-local copy, so a
-	// message restored only here would be durably present and invisible.
-	record.ProjectionState = mutationstore.AcceptedProjection(record.Method)
-	return nil
-}
-
-func removeClientMutationSteeringOrder(snapshot *mutationstore.Snapshot, clientMutationID string) {
-	for i, id := range snapshot.SteeringOrder {
-		if id == clientMutationID {
-			snapshot.SteeringOrder = append(snapshot.SteeringOrder[:i], snapshot.SteeringOrder[i+1:]...)
-			return
-		}
-	}
 }
 
 // appendClientMutationTranscriptLocked writes a client-mutation turn's

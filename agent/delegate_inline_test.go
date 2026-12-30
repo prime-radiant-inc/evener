@@ -27,6 +27,7 @@ import (
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -743,6 +744,72 @@ func TestInlineDelegate_WorktreeTeardownClosesResidentSessionAndPreservesDirtyEd
 	}
 	if gotWT, _ := stopMap["worktree"].(string); filepath.Clean(gotWT) != filepath.Clean(dirtyPath) {
 		t.Fatalf("Stop returned worktree = %q, want %q", gotWT, dirtyPath)
+	}
+}
+
+func TestInlineDelegate_ColdResumeRespectsRequestedTools(t *testing.T) {
+	// Serial: the global MCP configuration changes between generations.
+	bin := intg_buildMCPServer(t)
+	configHome := t.TempDir()
+	t.Setenv(envvars.XDGConfigHome.Name, configHome)
+	adapter := &inlineBlockingAdapter{childScripts: []func(context.Context, llm.Request) (llm.Response, error){
+		func(context.Context, llm.Request) (llm.Response, error) {
+			return communicateOutputResponse("c1", "first", nil), nil
+		},
+		func(context.Context, llm.Request) (llm.Response, error) {
+			return communicateOutputResponse("c2", "second", nil), nil
+		},
+	}}
+	root := newInlineTestSession(t, adapter, func(cfg *SessionConfig) {
+		// The launch probe must not run go env in the test's temporary config home.
+		cfg.testOnly.skipGitSnapshot = true
+		cfg.CodeMode = true
+		cfg.ApproveProjectMCP = approveAll
+		cfg.MCPInline = []string{"allowed:" + bin, "other:" + bin}
+	})
+	const allowed, other = "allowed__echo", "other__echo"
+	if root.reg.Get(allowed) == nil || root.reg.Get(other) == nil {
+		t.Fatal("expected both CLI tools in the parent")
+	}
+	ctx := tripwireCtx(t)
+	res, err := root.codeAgents.Run(ctx, ctx, "outer", "cell", codemode.BridgeAgentRunRequest{
+		Prompt: "first", Tools: []string{"write_file", allowed},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	desc := delegateAggregateSnapshot(t, root.delegateController, res.DelegateID).Descriptor
+	if slices.Contains(desc.ToolNameCeiling, allowed) || slices.Contains(desc.ToolNameCeiling, other) {
+		t.Fatalf("CLI tools already reachable at creation: %v", desc.ToolNameCeiling)
+	}
+	sub := root.getSub(desc.ChildSessionID)
+	sub.mu.Lock()
+	done := sub.done
+	sub.mu.Unlock()
+	testwait.Receive(t, "the first generation to finish", done)
+	if err := root.flushQueuedDelegateDeliveryCommitsFor("outer", res.DelegateID); err != nil {
+		t.Fatal(err)
+	}
+	if !sub.sess.releaseIdleRuntimeAfterFinalize() || root.getSub(desc.ChildSessionID) != nil {
+		t.Fatal("child still resident before resume")
+	}
+
+	// Both servers become reachable, but only one was requested.
+	writeInfraFile(t, filepath.Join(configHome, "evener", "mcp.json"),
+		`{"mcpServers":{"allowed":{"command":"`+bin+`"},"other":{"command":"`+bin+`"}}}`, 0o644)
+	_, err = root.codeAgents.Send(ctx, ctx, "outer", "cell", codemode.BridgeAgentSendRequest{
+		DelegateID: res.DelegateID, Message: "second",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored := root.getSub(desc.ChildSessionID)
+	if restored == nil || restored.sess == nil {
+		t.Fatal("missing restored child")
+	}
+	names := restored.sess.reg.RegisteredNames()
+	if !names[allowed] || names[other] {
+		t.Errorf("restored tools: requested=%t omitted=%t", names[allowed], names[other])
 	}
 }
 

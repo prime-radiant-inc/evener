@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/afero"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
@@ -569,7 +570,7 @@ func TestRetirementClaimFirstPrivateInputHandoffs(t *testing.T) {
 					t.Fatal("refused carrier claimed")
 				}
 			case "turn-owned-steer":
-				if root.trySteerTurnOwnedMessage(steeringMessage{Text: "opaque-input"}, &struct{ _ byte }{}) {
+				if root.trySteerTurnOwnedMessage(steeringMessage{Text: "opaque-input"}, admission.NewTurnOwner()) {
 					t.Fatal("refused turn-owned steering appended")
 				}
 			}

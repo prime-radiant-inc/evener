@@ -62,7 +62,7 @@ func TestStoredNoteSurfacesCarryNoTerminalControls(t *testing.T) {
 		canonical, _ := s.notesSnapshot()
 		assertNoControls(t, "canonical human note", canonical)
 		s.mu.Lock()
-		queue := append([]steeringMessage(nil), s.inbox.steeringQueue...)
+		queue := s.inbox.SteeringSnapshot()
 		s.mu.Unlock()
 		if len(queue) != 1 {
 			t.Fatalf("steering queue length = %d, want 1", len(queue))

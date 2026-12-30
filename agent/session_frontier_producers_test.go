@@ -355,7 +355,7 @@ func TestExecutionFrontierWithoutEventSinkDoesNotStartEmitter(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = w.Close() })
 	s := &Session{}
-	t.Cleanup(func() { s.stopFrontierEmitter(); s.sendersWG.Wait() })
+	t.Cleanup(func() { s.announcements.stop(); s.sendersWG.Wait() })
 	s.attachTranscript(w, nil)
 	w.BeginExecution("turn_m406", false)
 	if rec, err := w.Record(schema.Turn{Kind: schema.TurnSteering}, transcript.RecordOptions{Place: transcript.PlaceAsync}); err != nil || !rec.Recorded {
@@ -364,7 +364,10 @@ func TestExecutionFrontierWithoutEventSinkDoesNotStartEmitter(t *testing.T) {
 	if got := s.LatestExecutionTurnID(); got != "turn_m406" {
 		t.Errorf("no-sink frontier = %q", got)
 	}
-	if s.frontierWake != nil {
+	s.announcements.mu.Lock()
+	wake := s.announcements.wake
+	s.announcements.mu.Unlock()
+	if wake != nil {
 		t.Fatal("session without an event sink started an unowned emitter")
 	}
 }

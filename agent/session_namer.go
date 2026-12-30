@@ -25,6 +25,136 @@ const (
 	sessionNameTimeout          = 15 * time.Second
 )
 
+// sessionName holds the session's display name and owns the decisions that gate
+// automatic naming: source precedence, pending-attempt bookkeeping, fold
+// publication staleness and the quota-exhaustion latch. Guarded by s.mu.
+type sessionName struct {
+	value          string    // display name ("" until assigned)
+	source         string    // provenance tag (sessionNameSource*)
+	updated        time.Time // when value last changed
+	set            bool      // a name has been assigned
+	promptPending  bool      // a naming LLM call is in flight
+	pending        int       // registered naming attempts, including compaction refreshes
+	quotaExhausted bool      // current model's allowance is spent; stop naming until SetModel
+}
+
+// acceptsSource reports whether a generated name from source may replace the
+// current title. An untitled session accepts either source; a titled session
+// accepts only a compaction refresh of a prompt- or compaction-derived title,
+// never a user rename. Caller holds s.mu.
+func (n *sessionName) acceptsSource(source string) bool {
+	source = normalizeSessionNameSource(source)
+	if strings.TrimSpace(n.value) == "" {
+		return true
+	}
+	currentSource := strings.TrimSpace(n.source)
+	return source == sessionNameSourceCompaction &&
+		(currentSource == sessionNameSourcePrompt || currentSource == sessionNameSourceCompaction)
+}
+
+// acceptsGeneratedName reports whether a generated result from source may
+// replace the current title: source precedence decides first, then a newer
+// fold publication supersedes an older attempt, while an ungated attempt
+// (initial prompt naming) passes the revision check. Caller holds s.mu.
+func (n *sessionName) acceptsGeneratedName(source string, publishedRevision, newestPublishedFoldRevision int) bool {
+	if !n.acceptsSource(source) {
+		return false
+	}
+	return publishedRevision == ungatedFoldRevision || publishedRevision >= newestPublishedFoldRevision
+}
+
+// applyGenerated installs an accepted generated title and its provenance.
+// Caller holds s.mu and has checked acceptsGeneratedName.
+func (n *sessionName) applyGenerated(result sessionNameResult, now time.Time) {
+	n.value = result.Name
+	n.source = result.Source
+	n.updated = now
+	n.set = true
+}
+
+// applyUser installs a user-chosen title, which outranks every generated
+// source. Caller holds s.mu.
+func (n *sessionName) applyUser(name string, now time.Time) {
+	n.value = name
+	n.source = sessionNameSourceUser
+	n.updated = now
+	n.set = true
+}
+
+// beginPromptAttempt reports whether an initial-prompt naming attempt may start
+// and, when it may, flags it pending and registers it. An assigned title, a
+// sticky prompt attempt or in-flight prompt naming refuses a new attempt.
+// Caller holds s.mu.
+func (n *sessionName) beginPromptAttempt() bool {
+	if n.set || n.promptPending || strings.TrimSpace(n.value) != "" {
+		return false
+	}
+	n.promptPending = true
+	n.pending++
+	return true
+}
+
+// beginAttempt registers a compaction naming attempt as pending. Caller holds
+// s.mu.
+func (n *sessionName) beginAttempt() {
+	n.pending++
+}
+
+// endAttempt releases one registered naming attempt. Caller holds s.mu.
+func (n *sessionName) endAttempt() {
+	n.pending--
+}
+
+// hasPendingAttempt reports whether any naming attempt is registered. Caller
+// holds s.mu.
+func (n *sessionName) hasPendingAttempt() bool {
+	return n.pending != 0
+}
+
+// clearPromptPendingAfterAttempt clears the sticky prompt-attempt flag when
+// the attempt failed or left no title; a successful naming that assigned a
+// title keeps it set. Caller holds s.mu.
+func (n *sessionName) clearPromptPendingAfterAttempt(err error) {
+	if err != nil || strings.TrimSpace(n.value) == "" {
+		n.promptPending = false
+	}
+}
+
+// quotaAllowsAttempt reports whether the naming model's allowance has not been
+// learned spent. Caller holds s.mu.
+func (n *sessionName) quotaAllowsAttempt() bool {
+	return !n.quotaExhausted
+}
+
+// suppressQuotaExhausted latches a spent naming-model allowance and reports
+// whether this attempt newly suppressed naming. Caller holds s.mu and has
+// classified the attempt error as quota exhaustion.
+func (n *sessionName) suppressQuotaExhausted() bool {
+	if n.quotaExhausted {
+		return false
+	}
+	n.quotaExhausted = true
+	return true
+}
+
+// clearQuotaSuppression lets the namer try again after the session's model
+// changes. Caller holds s.mu.
+//
+// The suppression latch records a fact about an allowance, not about the
+// session: the exhausted allowance belongs to the account behind whichever
+// provider the namer was calling. Switching providers is the very remedy the
+// quota error pushes a user toward, so a latch that outlived the switch would
+// leave naming dead on a provider with a perfectly good allowance.
+//
+// Any switch clears it, not just a cross-provider one. A same-provider switch
+// usually shares the spent allowance, so clearing costs one round trip to
+// relearn the fact -- cheaper than the alternative error of staying silent for
+// a session that could have named itself, and it keeps the rule one sentence
+// long instead of a per-provider special case.
+func (n *sessionName) clearQuotaSuppression() {
+	n.quotaExhausted = false
+}
+
 // sessionNameResult is the advisory output of the session namer.
 type sessionNameResult struct {
 	// Name is the sanitized session title generated by the model.
@@ -176,7 +306,7 @@ func (s *Session) sessionNamerUsable() bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return !s.naming.quotaExhausted
+	return s.naming.quotaAllowsAttempt()
 }
 
 func sessionNamerModel(profile *provider.Profile) string {
@@ -380,19 +510,19 @@ func (s *Session) launchInitialPromptNamer(ctx context.Context, input string, ta
 		return
 	}
 	s.mu.Lock()
-	if s.naming.set || s.naming.promptPending || strings.TrimSpace(s.naming.value) != "" || s.closingOrClosedLocked() {
+	if s.closingOrClosedLocked() || !s.naming.beginPromptAttempt() {
 		s.mu.Unlock()
 		release()
 		return
 	}
-	s.naming.promptPending = true
-	s.naming.pending++
 	s.sendersWG.Add(1)
 	s.mu.Unlock()
 	go func() {
 		defer s.finishSessionNamer(release)
 		err := s.nameSessionFromText(ctx, sessionNameSourcePrompt, input, taskActor...)
-		s.clearPromptNamePendingAfterAttempt(err)
+		s.mu.Lock()
+		s.naming.clearPromptPendingAfterAttempt(err)
+		s.mu.Unlock()
 	}()
 }
 
@@ -401,7 +531,7 @@ func (s *Session) launchInitialPromptNamer(ctx context.Context, input string, ta
 // process-controller attachment; promptPending retains its original sticky role.
 func (s *Session) finishSessionNamer(release func()) {
 	s.mu.Lock()
-	s.naming.pending--
+	s.naming.endAttempt()
 	s.mu.Unlock()
 	release()
 	s.sendersWG.Done()
@@ -426,37 +556,7 @@ func (s *Session) suppressSessionNamerIfQuotaExhausted(err error) bool {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.naming.quotaExhausted {
-		return false
-	}
-	s.naming.quotaExhausted = true
-	return true
-}
-
-// forgetSessionNamerQuotaExhaustionLocked lets the namer try again after the
-// session's model changes. Caller must hold s.mu.
-//
-// The suppression latch records a fact about an allowance, not about the
-// session: the exhausted allowance belongs to the account behind whichever
-// provider the namer was calling. Switching providers is the very remedy the
-// quota error pushes a user toward, so a latch that outlived the switch would
-// leave naming dead on a provider with a perfectly good allowance.
-//
-// Any switch clears it, not just a cross-provider one. A same-provider switch
-// usually shares the spent allowance, so clearing costs one round trip to
-// relearn the fact -- cheaper than the alternative error of staying silent for
-// a session that could have named itself, and it keeps the rule one sentence
-// long instead of a per-provider special case.
-func (s *Session) forgetSessionNamerQuotaExhaustionLocked() {
-	s.naming.quotaExhausted = false
-}
-
-func (s *Session) clearPromptNamePendingAfterAttempt(err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err != nil || strings.TrimSpace(s.naming.value) == "" {
-		s.naming.promptPending = false
-	}
+	return s.naming.suppressQuotaExhausted()
 }
 
 // ungatedFoldRevision, as a publishedRevision, marks a naming attempt that
@@ -492,7 +592,7 @@ func (s *Session) launchCompactionNamerGated(ctx context.Context, turn schema.Tu
 		release()
 		return
 	}
-	s.naming.pending++
+	s.naming.beginAttempt()
 	s.sendersWG.Add(1)
 	s.mu.Unlock()
 	go func() {
@@ -608,11 +708,7 @@ func (s *Session) reportCompactionTranscriptAppend(err error) {
 func (s *Session) shouldNameFromCompaction() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if strings.TrimSpace(s.naming.value) == "" {
-		return true
-	}
-	source := strings.TrimSpace(s.naming.source)
-	return source == sessionNameSourcePrompt || source == sessionNameSourceCompaction
+	return s.naming.acceptsSource(sessionNameSourceCompaction)
 }
 
 // currentSessionName returns the session's existing title, or "" when none is
@@ -690,11 +786,7 @@ func (s *Session) applySessionNameResult(result sessionNameResult, publishedRevi
 		s.mu.Unlock()
 		return context.Canceled
 	}
-	if !s.shouldApplySessionNameLocked(result.Source) {
-		s.mu.Unlock()
-		return nil
-	}
-	if publishedRevision != ungatedFoldRevision && publishedRevision < s.newestPublishedFoldRevision {
+	if !s.naming.acceptsGeneratedName(result.Source, publishedRevision, s.newestPublishedFoldRevision) {
 		s.mu.Unlock()
 		return nil
 	}
@@ -708,10 +800,7 @@ func (s *Session) applySessionNameResult(result sessionNameResult, publishedRevi
 		})
 		return nil
 	}
-	s.naming.value = result.Name
-	s.naming.source = result.Source
-	s.naming.updated = s.sclock().Now().UTC()
-	s.naming.set = true
+	s.naming.applyGenerated(result, s.sclock().Now().UTC())
 	s.mu.Unlock()
 	// The hub can reread metadata as soon as it sees the new name. A user
 	// rename during the save takes precedence over this announcement.
@@ -732,17 +821,7 @@ func (s *Session) applySessionNameResult(result sessionNameResult, publishedRevi
 func (s *Session) shouldApplySessionName(source string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.shouldApplySessionNameLocked(source)
-}
-
-func (s *Session) shouldApplySessionNameLocked(source string) bool {
-	source = normalizeSessionNameSource(source)
-	if strings.TrimSpace(s.naming.value) == "" {
-		return true
-	}
-	currentSource := strings.TrimSpace(s.naming.source)
-	return source == sessionNameSourceCompaction &&
-		(currentSource == sessionNameSourcePrompt || currentSource == sessionNameSourceCompaction)
+	return s.naming.acceptsSource(source)
 }
 
 func (s *Session) appendSessionNamerLog(entry sessionlog.SessionLogEntry) {

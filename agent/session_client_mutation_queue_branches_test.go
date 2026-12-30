@@ -713,60 +713,6 @@ func TestRemoveQueuedMutationSource(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// removeClientMutationSteeringOrder
-// ---------------------------------------------------------------------------
-
-func TestRemoveClientMutationSteeringOrder(t *testing.T) {
-	t.Parallel()
-	t.Run("found and removed", func(t *testing.T) {
-		snap := &mutationstore.Snapshot{
-			SteeringOrder: []string{"cm_1", "cm_2", "cm_3"},
-		}
-		removeClientMutationSteeringOrder(snap, "cm_2")
-		if len(snap.SteeringOrder) != 2 {
-			t.Fatalf("expected 2 remaining, got %d", len(snap.SteeringOrder))
-		}
-		if snap.SteeringOrder[0] != "cm_1" || snap.SteeringOrder[1] != "cm_3" {
-			t.Fatalf("steeringOrder = %v", snap.SteeringOrder)
-		}
-	})
-	t.Run("not found", func(t *testing.T) {
-		snap := &mutationstore.Snapshot{
-			SteeringOrder: []string{"cm_1", "cm_2"},
-		}
-		removeClientMutationSteeringOrder(snap, "cm_999")
-		if len(snap.SteeringOrder) != 2 {
-			t.Fatalf("expected 2 remaining (nothing removed)")
-		}
-	})
-	t.Run("empty order", func(t *testing.T) {
-		snap := &mutationstore.Snapshot{}
-		removeClientMutationSteeringOrder(snap, "cm_1")
-		if len(snap.SteeringOrder) != 0 {
-			t.Fatalf("expected 0 remaining")
-		}
-	})
-	t.Run("first element", func(t *testing.T) {
-		snap := &mutationstore.Snapshot{
-			SteeringOrder: []string{"cm_1", "cm_2"},
-		}
-		removeClientMutationSteeringOrder(snap, "cm_1")
-		if len(snap.SteeringOrder) != 1 || snap.SteeringOrder[0] != "cm_2" {
-			t.Fatalf("steeringOrder = %v", snap.SteeringOrder)
-		}
-	})
-	t.Run("last element", func(t *testing.T) {
-		snap := &mutationstore.Snapshot{
-			SteeringOrder: []string{"cm_1", "cm_2"},
-		}
-		removeClientMutationSteeringOrder(snap, "cm_2")
-		if len(snap.SteeringOrder) != 1 || snap.SteeringOrder[0] != "cm_1" {
-			t.Fatalf("steeringOrder = %v", snap.SteeringOrder)
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
 // reserveClientMutationTurnID
 // ---------------------------------------------------------------------------
 
@@ -1045,126 +991,6 @@ func TestCombineClientMutationInputs(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// returnClaimedQueuedMutation
-// ---------------------------------------------------------------------------
-
-func TestReturnClaimedQueuedMutation(t *testing.T) {
-	t.Parallel()
-	t.Run("valid return", func(t *testing.T) {
-		snap := &mutationstore.Snapshot{
-			InputQueue: []mutationstore.QueueEntry{
-				{ID: "q_other", ClientMutationID: "cm_other"},
-			},
-			AcceptedTurns:      5,
-			BudgetReservations: map[string]mutationstore.BudgetReservation{},
-			PendingExecutions: map[string]appwire.PendingMutation{
-				"cm_1": {
-					QueueEntryIDs: []string{"q_1"},
-					TurnID:        "turn_1",
-					Input:         []appwire.InputItem{{Type: "text", Text: "msg"}},
-					Method:        mutationstore.MethodQueue,
-				},
-			},
-			ActiveTurnID: "turn_1",
-		}
-		record := &mutationstore.Record{Method: mutationstore.MethodQueue}
-		err := returnClaimedQueuedMutation(snap, "cm_1", snap.PendingExecutions["cm_1"], record)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		// Entry should be prepended to queue
-		if len(snap.InputQueue) != 2 {
-			t.Fatalf("expected 2 queue entries, got %d", len(snap.InputQueue))
-		}
-		if snap.InputQueue[0].ID != "q_1" {
-			t.Fatalf("first entry should be q_1, got %q", snap.InputQueue[0].ID)
-		}
-		// AcceptedTurns should be decremented
-		if snap.AcceptedTurns != 4 {
-			t.Fatalf("AcceptedTurns = %d, want 4", snap.AcceptedTurns)
-		}
-		// Budget reservation should be set
-		if _, ok := snap.BudgetReservations["cm_1"]; !ok {
-			t.Fatalf("expected budget reservation for cm_1")
-		}
-		// PendingExecutions should be deleted
-		if _, ok := snap.PendingExecutions["cm_1"]; ok {
-			t.Fatalf("expected cm_1 to be deleted from PendingExecutions")
-		}
-		// ActiveTurnID should be cleared
-		if snap.ActiveTurnID != "" {
-			t.Fatalf("expected ActiveTurnID to be cleared")
-		}
-		// Record projection state should be set
-		if record.ProjectionState != appwire.MutationProjectionPending {
-			t.Fatalf("projectionState = %v", record.ProjectionState)
-		}
-	})
-	t.Run("wrong number of queue entry IDs", func(t *testing.T) {
-		snap := &mutationstore.Snapshot{
-			PendingExecutions: map[string]appwire.PendingMutation{
-				"cm_1": {
-					QueueEntryIDs: []string{"q_1", "q_2"}, // 2 IDs, should be 1
-				},
-			},
-		}
-		record := &mutationstore.Record{}
-		err := returnClaimedQueuedMutation(snap, "cm_1", snap.PendingExecutions["cm_1"], record)
-		if err == nil {
-			t.Fatalf("expected error")
-		}
-		if !strings.Contains(err.Error(), "has 2 queue entry IDs") {
-			t.Fatalf("expected error about 2 queue entry IDs, got %v", err)
-		}
-	})
-	t.Run("returned entry keeps the manager author", func(t *testing.T) {
-		snap := &mutationstore.Snapshot{
-			BudgetReservations: map[string]mutationstore.BudgetReservation{},
-			PendingExecutions: map[string]appwire.PendingMutation{
-				"cm_1": {
-					QueueEntryIDs: []string{"q_1"},
-					TurnID:        "turn_1",
-					Input:         []appwire.InputItem{{Type: "text", Text: "steer"}},
-					Method:        mutationstore.MethodQueue,
-				},
-			},
-		}
-		manager := schema.SessionActor{Kind: "manager", ManagerRef: "local:manager"}
-		record := &mutationstore.Record{Method: mutationstore.MethodQueue, Actor: manager}
-		if err := returnClaimedQueuedMutation(snap, "cm_1", snap.PendingExecutions["cm_1"], record); err != nil {
-			t.Fatal(err)
-		}
-		if len(snap.InputQueue) != 1 {
-			t.Fatalf("expected 1 queue entry, got %d", len(snap.InputQueue))
-		}
-		if got := snap.InputQueue[0].Actor; got != manager {
-			t.Fatalf("requeued entry actor = %#v, want the manager author %#v", got, manager)
-		}
-	})
-	t.Run("zero accepted turns stays zero", func(t *testing.T) {
-		snap := &mutationstore.Snapshot{
-			AcceptedTurns:      0,
-			BudgetReservations: map[string]mutationstore.BudgetReservation{},
-			PendingExecutions: map[string]appwire.PendingMutation{
-				"cm_1": {
-					QueueEntryIDs: []string{"q_1"},
-					Input:         []appwire.InputItem{{Type: "text", Text: "msg"}},
-					Method:        mutationstore.MethodQueue,
-				},
-			},
-		}
-		record := &mutationstore.Record{Method: mutationstore.MethodQueue}
-		err := returnClaimedQueuedMutation(snap, "cm_1", snap.PendingExecutions["cm_1"], record)
-		if err != nil {
-			t.Fatalf("unexpected error: %v", err)
-		}
-		if snap.AcceptedTurns != 0 {
-			t.Fatalf("expected 0 accepted turns, got %d", snap.AcceptedTurns)
-		}
-	})
-}
-
-// ---------------------------------------------------------------------------
 // ClientMutationProjection nil session
 // ---------------------------------------------------------------------------
 
@@ -1242,25 +1068,25 @@ func TestRejectClientMutationPreservesCode(t *testing.T) {
 func TestQueuedEntryPreviewLineIntegration(t *testing.T) {
 	t.Parallel()
 	t.Run("text", func(t *testing.T) {
-		preview := queuedEntryPreviewLine(queuedInput{Text: "first line\nsecond line"})
+		preview := queuedInput{Text: "first line\nsecond line"}.PreviewLine()
 		if preview != "first line" {
 			t.Fatalf("preview = %q", preview)
 		}
 	})
 	t.Run("single image", func(t *testing.T) {
-		preview := queuedEntryPreviewLine(queuedInput{Images: []ImageAttachment{{}}})
+		preview := queuedInput{Images: []ImageAttachment{{}}}.PreviewLine()
 		if preview != "[image]" {
 			t.Fatalf("preview = %q", preview)
 		}
 	})
 	t.Run("multiple images", func(t *testing.T) {
-		preview := queuedEntryPreviewLine(queuedInput{Images: []ImageAttachment{{}, {}}})
+		preview := queuedInput{Images: []ImageAttachment{{}, {}}}.PreviewLine()
 		if preview != "[2 images]" {
 			t.Fatalf("preview = %q", preview)
 		}
 	})
 	t.Run("empty", func(t *testing.T) {
-		preview := queuedEntryPreviewLine(queuedInput{})
+		preview := queuedInput{}.PreviewLine()
 		if preview != "" {
 			t.Fatalf("preview = %q", preview)
 		}

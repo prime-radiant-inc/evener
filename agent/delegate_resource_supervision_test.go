@@ -19,8 +19,10 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
@@ -34,25 +36,6 @@ import (
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
-
-func TestRouteNoToolCalls(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		kind          EntryKind
-		afterTerminal bool
-		want          noCallsRoute
-	}{
-		{EntryNotification, false, runNoToolCalls},
-		{EntryNotification, true, finishIdle},
-		{EntryUserInput, true, runNoToolCalls},
-		{EntryContinuation, false, runNoToolCalls},
-		{EntryDelegateAttention, false, runNoToolCalls},
-	} {
-		if got := routeNoToolCalls(tt.kind, tt.afterTerminal); got != tt.want {
-			t.Fatalf("routeNoToolCalls(%v, %v) = %v, want %v", tt.kind, tt.afterTerminal, got, tt.want)
-		}
-	}
-}
 
 func TestDelegateTerminalCommunicateMarksGenerationEvidence(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
@@ -437,14 +420,14 @@ func TestDelegateResourceSupervision_UnleasedTurnWithholdsWatchAttentionOnly(t *
 	// cannot race the leased generation the arm would start: the row is still
 	// pending when the unleased request is prepared, which is precisely the
 	// window the finding names.
-	queued := jobNotification{
-		Kind:   jobNotificationKindWatch,
+	queued := delivery.JobNotification{
+		Kind:   delivery.JobNotificationKindWatch,
 		JobID:  "job:unleased-admission",
-		Status: jobNotificationEventWatch,
+		Status: delivery.JobNotificationEventWatch,
 		Reason: "watch send failed",
 	}
 	wantID := deferredWatchAttentionID(queued)
-	notice := sub.sess.formatJobNotificationReminder([]deliverableJobNotification{{notification: queued}})
+	notice := sub.sess.formatJobNotificationReminder([]deliverableJobNotification{{Notification: queued}})
 	if _, err := sub.sess.appendDelegateNotificationDurably(wantID, notice); err != nil {
 		t.Fatalf("append the deferred watch notice: %v", err)
 	}
@@ -482,7 +465,7 @@ func TestDelegateResourceSupervision_UnleasedTurnWithholdsWatchAttentionOnly(t *
 	// drive). An ordinary terminal completion is the sharpest case, because it is
 	// the one a stable child must still be able to consume.
 	seedOwnedDurablePending(t, sub.sess.jobManager, "job_ordinary_unleased", jobstore.JobShell)
-	sub.sess.enqueueJobNotification(jobNotification{
+	sub.sess.enqueueJobNotification(delivery.JobNotification{
 		JobID:   "job_ordinary_unleased",
 		JobType: "shell",
 		Status:  "completed",
@@ -595,7 +578,7 @@ func TestDelegateResourceSupervision_MixedBatchCarriesTheCompletionAndDefersTheW
 
 	// A deliverable ordinary completion beside a watch notice, both owed.
 	seedOwnedDurablePending(t, sub.sess.jobManager, "job_mixed_completion", jobstore.JobShell)
-	sub.sess.enqueueJobNotification(jobNotification{
+	sub.sess.enqueueJobNotification(delivery.JobNotification{
 		JobID:   "job_mixed_completion",
 		JobType: "shell",
 		Status:  "completed",
@@ -791,7 +774,7 @@ func TestDelegateResourceSupervision_CommittedSendStartRollbackRedrivesDroppedWa
 			// fire the child's notify exactly as a real arrival would. The wake
 			// edge reads the claim and refuses, leaving the queue undelivered.
 			seedOwnedDurablePending(t, candidate.sess.jobManager, "job_redrive_dropped_wake", jobstore.JobShell)
-			candidate.sess.enqueueJobNotification(jobNotification{
+			candidate.sess.enqueueJobNotification(delivery.JobNotification{
 				JobID:   "job_redrive_dropped_wake",
 				JobType: "shell",
 				Status:  "completed",
@@ -962,10 +945,10 @@ func TestDelegateResourceSupervision_CommittedSendStartRollbackRedrivesBoth(t *t
 			// Both kinds of dropped wake arrive with the claim held: a queued
 			// child notification fires the wake edge, the armed attention fires
 			// it again, and the claim refuses each.
-			candidate.sess.enqueueJobNotification(jobNotification{
-				Kind:   jobNotificationKindWatch,
+			candidate.sess.enqueueJobNotification(delivery.JobNotification{
+				Kind:   delivery.JobNotificationKindWatch,
 				JobID:  "redrive-both-wake",
-				Status: jobNotificationEventWatch,
+				Status: delivery.JobNotificationEventWatch,
 			})
 			candidate.sess.notify()
 			armStableSupervisionAttention(t, candidate, "attention:redrive-both", "inspect before the drive is admitted")
@@ -1200,10 +1183,10 @@ func TestDelegateResourceSupervision_AttentionNotificationRemainsNoAction(t *tes
 	fixture.adapter.setSteps([]func(llm.Request) llm.Response{
 		func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
 		func(llm.Request) llm.Response {
-			root.subagents.get(fixture.childID).sess.enqueueJobNotification(jobNotification{
-				Kind:   jobNotificationKindWatch,
+			root.subagents.get(fixture.childID).sess.enqueueJobNotification(delivery.JobNotification{
+				Kind:   delivery.JobNotificationKindWatch,
 				JobID:  "system-only",
-				Status: jobNotificationEventWatch,
+				Status: delivery.JobNotificationEventWatch,
 			})
 			return quietYieldResponse("attention-quiet", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 		},
@@ -1387,7 +1370,7 @@ func TestDelegateResourceSupervision_CompletionGateRecoversEveryCleanExit(t *tes
 				updateSessionTestConfig(sub.sess, func(cfg *testConfig) {
 					cfg.subagentNudgeSelected = func(updated bool) { nudgeUpdate <- updated }
 				})
-				sub.sess.enqueueJobNotification(jobNotification{Kind: jobNotificationKindWatch, JobID: "watch-test", Status: jobNotificationEventWatch})
+				sub.sess.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, JobID: "watch-test", Status: delivery.JobNotificationEventWatch})
 				return agenttest.CommunicateResponse(false, "work before notification")
 			},
 			func(llm.Request) llm.Response {
@@ -1501,7 +1484,7 @@ func TestDelegateResourceSupervision_CompletionGateRecoversEveryCleanExit(t *tes
 		fixture.adapter.setSteps([]func(llm.Request) llm.Response{
 			func(llm.Request) llm.Response {
 				sub := root.subagents.get(fixture.childID)
-				sub.sess.enqueueJobNotification(jobNotification{Kind: jobNotificationKindWatch, JobID: "post-drain", Status: jobNotificationEventWatch})
+				sub.sess.enqueueJobNotification(delivery.JobNotification{Kind: delivery.JobNotificationKindWatch, JobID: "post-drain", Status: delivery.JobNotificationEventWatch})
 				return agenttest.CommunicateResponse(false, "handoff")
 			},
 			func(llm.Request) llm.Response {
@@ -3267,7 +3250,7 @@ func TestDelegateResourceSupervision_QuietAttentionAppendFailureRetriesSameIdent
 	}
 	root.mu.Lock()
 	root.transcript = reopened
-	root.recorder.ready = true
+	root.recorder.Attach()
 	root.mu.Unlock()
 	if err := root.runDelegateQuietWatchdogTick(lease, clock.Now()); err != nil {
 		t.Fatalf("retry quiet tick: %v", err)
@@ -3324,7 +3307,7 @@ func TestDelegateResourceSupervision_QuietAttentionAppendFailureRetriesSameIdent
 		t.Fatalf("failed nested quiet arm retention = retrying:%t quietNotified:%t", retrying, quietNotified)
 	}
 	owner.cfg.testOnly.delegateAttentionArmFault = nil
-	nestedClock.Advance(jobNotificationRetryInitialDelay)
+	nestedClock.Advance(backoff.InitialDelay)
 	<-retryWake
 	// The wake is emitted inside the retry callback before it clears the
 	// resolved arm ID. Wait for that callback to finish before inspecting its
@@ -4201,13 +4184,13 @@ func stableSupervisionState(root *Session, sub *subagent) string {
 		c.mu.Unlock()
 		// childStopGated: ok && delegateRowStopGated(row).
 		stop = strconv.FormatBool(ok && delegateRowStopGated(row))
-		if root.drainAbandonedMu.TryLock() {
-			abandoned, abandonedOK := root.drainAbandonedChildren[id]
-			grace, graceOK := root.drainGraceChildren[id]
-			root.drainAbandonedMu.Unlock()
+		if root.delegateDrain.mu.TryLock() {
+			abandoned, abandonedOK := root.delegateDrain.abandoned[id]
+			grace, graceOK := root.delegateDrain.grace[id]
+			root.delegateDrain.mu.Unlock()
 			// childDrainAbandoned: exists && abandoned.generation == row.generation.
 			drainAbandoned = strconv.FormatBool(ok && abandonedOK && abandoned.generation == row.generation)
-			// childDrainGracePending: row.currentRunOpen && drainGraceChildForRow(id, row) matched.
+			// childDrainGracePending: row.currentRunOpen && delegateDrainPolicy.graceForRow(id, row) matched.
 			drainGrace = strconv.FormatBool(ok && row.currentRunOpen && graceOK && grace.delegateID == row.id && grace.generation == row.generation)
 		} else {
 			drainAbandoned, drainGrace = "drain_lock_busy", "drain_lock_busy"
@@ -4216,7 +4199,7 @@ func stableSupervisionState(root *Session, sub *subagent) string {
 		b.WriteString("controller_lock_busy ")
 	}
 	if root.attentionMu.TryLock() {
-		fmt.Fprintf(&b, "rootRetry{active=%v delay=%v} ", root.stableAttentionRetry.active, root.stableAttentionRetry.delay)
+		fmt.Fprintf(&b, "rootRetry{active=%v delay=%v} ", root.stableAttentionRetry.Active(), root.stableAttentionRetry.Delay())
 		root.attentionMu.Unlock()
 	} else {
 		b.WriteString("attention_lock_busy ")
@@ -4780,14 +4763,14 @@ func TestDelegateResourceSupervision_WatchFilteredFoldDoesNotDuplicateHistory(t 
 	// token budget, which would be a different failure wearing this test's name.
 	seedSessionHistory(t, sub.sess, 4)
 
-	deferred := jobNotification{
-		Kind:   jobNotificationKindWatch,
+	deferred := delivery.JobNotification{
+		Kind:   delivery.JobNotificationKindWatch,
 		JobID:  "job:fold-duplicate",
-		Status: jobNotificationEventWatch,
+		Status: delivery.JobNotificationEventWatch,
 		Reason: "watch send failed",
 	}
 	attentionID := deferredWatchAttentionID(deferred)
-	notice := sub.sess.formatJobNotificationReminder([]deliverableJobNotification{{notification: deferred}})
+	notice := sub.sess.formatJobNotificationReminder([]deliverableJobNotification{{Notification: deferred}})
 	if _, err := sub.sess.appendDelegateNotificationDurably(attentionID, notice); err != nil {
 		t.Fatalf("append the deferred watch notice: %v", err)
 	}
@@ -5160,7 +5143,10 @@ func TestDelegateResourceSupervision_FilteredFoldKeepsTheInFlightBoundary(t *tes
 				func(llm.Request) llm.Response { return agenttest.FinalResponse("warm result") },
 			})
 			root := restoreSupervisionRoot(t, fixture, nil)
-			sub := warmStableSupervisionDelegate(t, root, fixture)
+			// The injected watch row queues delegate attention; leave the root
+			// unserved so its retry cannot drive a concurrent generation over
+			// this setup.
+			sub := warmDelegateUnservedRoot(t, root, fixture)
 			waitForStableSupervisionRun(t, root, fixture.childID)
 			if !sub.sess.stableChildTurnNeedsLease(context.Background()) {
 				t.Fatal("the child is not the unleased stable-turn case this test needs")
@@ -5264,7 +5250,7 @@ func TestDelegateResourceSupervision_FailedWatchDeferralStaysOwedForTheLeasedRun
 	t.Cleanup(func() { setFoldFault(nil) })
 
 	seedOwnedDurablePending(t, sub.sess.jobManager, "job_failed_deferral", jobstore.JobShell)
-	sub.sess.enqueueJobNotification(jobNotification{
+	sub.sess.enqueueJobNotification(delivery.JobNotification{
 		JobID:   "job_failed_deferral",
 		JobType: "shell",
 		Status:  "completed",
@@ -5289,7 +5275,7 @@ func TestDelegateResourceSupervision_FailedWatchDeferralStaysOwedForTheLeasedRun
 	carried := sub.sess.jobNotificationsAwaitingRequest()
 	var carriedCompletion bool
 	for _, d := range carried {
-		if d.notification.JobID == "job_failed_deferral" {
+		if d.Notification.JobID == "job_failed_deferral" {
 			carriedCompletion = true
 		}
 	}
@@ -5602,11 +5588,11 @@ func TestDelegateResourceSupervision_RestartCancellationNoticeKeysOnTheBatch(t *
 // queuedJobNotifications snapshots the session's own notification queue without
 // draining it, so a test can assert what a turn would actually be offered
 // rather than what it did with a batch it already took.
-func queuedJobNotifications(t *testing.T, sess *Session) []jobNotification {
+func queuedJobNotifications(t *testing.T, sess *Session) []delivery.JobNotification {
 	t.Helper()
 	sess.pendingJobNotifsMu.Lock()
 	defer sess.pendingJobNotifsMu.Unlock()
-	return append([]jobNotification(nil), sess.jobNotifs.queued...)
+	return pendingJobNotifications(&sess.jobNotifs)
 }
 
 // queuedWatchNotices counts the watch-typed notices still queued on the
@@ -5615,7 +5601,7 @@ func queuedWatchNotices(t *testing.T, sess *Session) int {
 	t.Helper()
 	var queued int
 	for _, n := range queuedJobNotifications(t, sess) {
-		if n.isWatch() {
+		if n.IsWatch() {
 			queued++
 		}
 	}
@@ -5648,7 +5634,7 @@ func applyUnleasedWatchSplit(t *testing.T, sess *Session) []deliverableJobNotifi
 func carriedNotificationJobIDs(kept []deliverableJobNotification) []string {
 	out := make([]string, 0, len(kept))
 	for _, d := range kept {
-		out = append(out, d.notification.JobID)
+		out = append(out, d.Notification.JobID)
 	}
 	return out
 }
@@ -5981,12 +5967,12 @@ func TestLongRunningRemindersCarryDistinctDeliveryIDs(t *testing.T) {
 	r := newReminderRig(t)
 	r.startShell(t)
 
-	r.advance(longRunningJobSilenceInterval)
+	r.advance(delivery.LongRunningJobSilenceInterval)
 	first := r.reminders()
 	if len(first) != 1 {
 		t.Fatalf("first reminder count = %d, want 1", len(first))
 	}
-	r.advance(longRunningJobSilenceInterval)
+	r.advance(delivery.LongRunningJobSilenceInterval)
 	second := r.reminders()
 	if len(second) != 1 {
 		t.Fatalf("second reminder count = %d, want 1", len(second))
@@ -6023,10 +6009,10 @@ func TestLongRunningReminderAfterRestoreAppendsBesideThePreRestoreRow(t *testing
 	// job manager; only the attention target is the child.
 	reminderManager := identifier.MustNewSessionID()
 	const command = "go test ./..."
-	fireReminder := func(t *testing.T) jobNotification {
+	fireReminder := func(t *testing.T) delivery.JobNotification {
 		t.Helper()
-		var fired []jobNotification
-		jm, err := newJobManagerNoSync(sub.sess.stateDir, reminderManager, func(n jobNotification) {
+		var fired []delivery.JobNotification
+		jm, err := newJobManagerNoSync(sub.sess.stateDir, reminderManager, func(n delivery.JobNotification) {
 			fired = append(fired, n)
 		})
 		if err != nil {
@@ -6034,21 +6020,21 @@ func TestLongRunningReminderAfterRestoreAppendsBesideThePreRestoreRow(t *testing
 		}
 		clock := agenttest.NewFakeClock()
 		jm.reminderClock = clock
-		startAt := clock.Now().Add(-2 * longRunningJobSilenceInterval)
+		startAt := clock.Now().Add(-2 * delivery.LongRunningJobSilenceInterval)
 		freezeClockAt(jm, startAt)
 		if _, err := jm.createShell(createShellOpts{Command: command}); err != nil {
 			t.Fatalf("create the long-running shell job: %v", err)
 		}
 		freezeClockAt(jm, clock.Now())
 		jm.armLongRunningReminder()
-		clock.Advance(longRunningJobSilenceInterval)
+		clock.Advance(delivery.LongRunningJobSilenceInterval)
 		clock.Drain()
 		// Crash rather than close: the runtime goes away, the store keeps what
 		// it appended, which is what a restart leaves behind.
 		crashJobManager(t, jm)
-		var reminders []jobNotification
+		var reminders []delivery.JobNotification
 		for _, n := range fired {
-			if n.isLongRunningJobsReminder() {
+			if n.IsLongRunningJobsReminder() {
 				reminders = append(reminders, n)
 			}
 		}

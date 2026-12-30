@@ -191,14 +191,6 @@ func TestPreparationDecodesEachStubbedLineOncePerTurn(t *testing.T) {
 	}
 }
 
-// hydrationEntryCount reports how many decoded payloads the running turn holds.
-func hydrationEntryCount(t *testing.T, s *Session) int {
-	t.Helper()
-	s.hydration.mu.Lock()
-	defer s.hydration.mu.Unlock()
-	return len(s.hydration.content)
-}
-
 // TestStubSweepClearsTheHydrationMemo pins the memory claim behind keeping
 // history stubbed: a preparation warms the memo, and the sweep at the processed
 // boundary releases every decoded payload before it mints the next turn's
@@ -207,13 +199,20 @@ func TestStubSweepClearsTheHydrationMemo(t *testing.T) {
 	turns := plainTurns(12)
 	turns[1] = stringToolResultTurn("call-1", "tool output")
 	s := newSweptHistorySession(t, turns)
+	stubs := residentStubCount(t, s)
+	opens := countTranscriptOpens(t, s)
 	prepareRequestHistoryRound(t, s)
-	if got := hydrationEntryCount(t, s); got == 0 {
-		t.Fatal("a preparation over a stubbed history warmed no decoded payloads: this pin would pass without a memo")
+	if got := opens(); got != stubs {
+		t.Fatalf("a preparation over a stubbed history opened the transcript %d times, want %d: this pin would pass without a memo", got, stubs)
+	}
+	prepareRequestHistoryRound(t, s)
+	if got := opens(); got != stubs {
+		t.Fatalf("the turn's second preparation opened the transcript %d more times, want none: the first preparation did not warm the memo", got-stubs)
 	}
 	sweepResidentHistory(t, s)
-	if got := hydrationEntryCount(t, s); got != 0 {
-		t.Fatalf("the processed-boundary sweep left %d decoded payloads resident, want none: bodies outlived the turn", got)
+	prepareRequestHistoryRound(t, s)
+	if got := opens(); got != 2*stubs {
+		t.Fatalf("the processed-boundary sweep left decoded payloads resident: the next preparation opened the transcript %d times, want %d new opens", got-stubs, stubs)
 	}
 }
 
@@ -223,14 +222,17 @@ func TestStubSweepClearsTheHydrationMemo(t *testing.T) {
 func TestMetadataReadDoesNotRetainHydration(t *testing.T) {
 	turns := plainTurns(12)
 	s := newSweptHistorySession(t, turns)
-	if got := hydrationEntryCount(t, s); got != 0 {
-		t.Fatalf("the sweep left %d decoded payloads resident, want none", got)
-	}
+	stubs := residentStubCount(t, s)
+	opens := countTranscriptOpens(t, s)
 	if got, want := s.extractOriginalPrompt(), turns[0].Message.Text(); got != want {
 		t.Fatalf("original prompt = %q, want the recorded first input %q", got, want)
 	}
-	if got := hydrationEntryCount(t, s); got != 0 {
-		t.Fatalf("the metadata read left %d decoded payloads resident, want none: a between-turn reader retained bodies", got)
+	if got := opens(); got != 1 {
+		t.Fatalf("the metadata read opened the transcript %d times, want 1", got)
+	}
+	prepareRequestHistoryRound(t, s)
+	if got := opens(); got != 1+stubs {
+		t.Fatalf("the metadata read left decoded payloads resident: the next preparation opened the transcript %d more times, want %d", got-1, stubs)
 	}
 }
 
@@ -239,6 +241,11 @@ func TestMetadataReadDoesNotRetainHydration(t *testing.T) {
 // compaction runs outside a model turn, so its bodies must not outlive it.
 func TestManualCompactionDoesNotRetainHydration(t *testing.T) {
 	s := newSweptHistorySession(t, plainTurns(12))
+	stubs := residentStubs(t, s)
+	if len(stubs) == 0 {
+		t.Fatal("the fixture left no stub for manual compaction to read")
+	}
+	opens := countTranscriptOpens(t, s)
 	before := historyRevisionForTest(t, s)
 	if err := s.requestForceCompact(""); err != nil {
 		t.Fatalf("request force compact: %v", err)
@@ -247,8 +254,15 @@ func TestManualCompactionDoesNotRetainHydration(t *testing.T) {
 	if got := historyRevisionForTest(t, s); got == before {
 		t.Fatal("manual compaction published nothing: the pin would pass without hydrating")
 	}
-	if got := hydrationEntryCount(t, s); got != 0 {
-		t.Fatalf("manual compaction left %d decoded payloads resident, want none: a between-turn fold retained bodies", got)
+	if got := opens(); got == 0 {
+		t.Fatal("manual compaction opened the transcript no times: the pin would pass without hydrating")
+	}
+	beforeHydrate := opens()
+	if _, err := s.hydration.HydrateTurn(context.Background(), s.TranscriptPath(), s.stateDir, stubs[0], true); err != nil {
+		t.Fatalf("hydrate a line manual compaction decoded: %v", err)
+	}
+	if got := opens(); got != beforeHydrate+1 {
+		t.Fatalf("hydrating a line manual compaction decoded opened the transcript %d times, want 1: a between-turn fold retained bodies", got-beforeHydrate)
 	}
 }
 
@@ -323,7 +337,7 @@ func TestHydrationMemoServesTheRecordedBytes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read recorded line at %d+%d: %v", stub.Stored.Offset, stub.Stored.Length, err)
 		}
-		hydrated, err := s.hydrateTurn(context.Background(), stub)
+		hydrated, err := s.hydration.HydrateTurn(context.Background(), s.TranscriptPath(), s.stateDir, stub, true)
 		if err != nil {
 			t.Fatalf("hydrate stubbed turn: %v", err)
 		}
@@ -379,7 +393,7 @@ func TestPreparationKeepsTheInputMeasurement(t *testing.T) {
 	prepareRequestHistoryRound(t, s)
 
 	s.mu.Lock()
-	holds := s.measurementHoldsLocked(measurement)
+	holds := measurement.holds(s.history, s.historyRevision)
 	s.mu.Unlock()
 	if !holds {
 		t.Fatalf("a second preparation of the same history invalidated the first request's input measurement: revision %d, historyRevision %d", measurement.revision, historyRevisionForTest(t, s))

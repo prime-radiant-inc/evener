@@ -52,7 +52,7 @@ func TestSession_DrainAsSteer_CarriesImagesIntoSteeringMessage(t *testing.T) {
 	// After drain, the steeringQueue must contain one entry that carries
 	// the same image bytes.
 	sess.mu.Lock()
-	queue := append([]steeringMessage{}, sess.inbox.steeringQueue...)
+	queue := sess.inbox.SteeringSnapshot()
 	sess.mu.Unlock()
 	if len(queue) != 1 {
 		t.Fatalf("steeringQueue: got %d entries, want 1", len(queue))

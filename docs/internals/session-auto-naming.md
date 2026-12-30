@@ -3,7 +3,9 @@
 Evener gives a session a short human-readable title so a human can recognize it
 in the sidebar, in history, and in search. A title is advisory decoration, not
 part of the conversation: generating one never blocks, fails, or alters a turn.
-The implementation lives in `agent/session_namer.go`.
+[`sessionName`](../../agent/session_namer.go) tracks pending attempts and
+decides which results can replace the title. `Session` runs the model call,
+saves an accepted name and notifies subscribers.
 
 ## What generates a name
 
@@ -99,6 +101,10 @@ Sources rank `user` > `compaction` > `prompt`:
 - A compaction refresh may replace a prompt-derived or earlier compaction-derived
   name; it may not replace a user name.
 - Once a session has any name, the initial-prompt namer does not run again.
+
+The session checks precedence under its lock when the result arrives. For a
+compaction title it also checks the published revision. A newer published
+fold supersedes the older attempt even if the newer title is still pending.
 
 Names are stored in session metadata as `name`, `name_source`, and
 `name_updated_at`, saved through the normal metadata autosave path.

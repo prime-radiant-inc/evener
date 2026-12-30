@@ -316,6 +316,7 @@ export function VirtualList({
   // the place it held before the change. Its identity is how the flush knows
   // the reader is still on that content.
   const deferredCrossingRef = useRef<{ element: HTMLElement; offsetInRow: number; minLine: number } | null>(null);
+  const deferredScrollOffsetRef = useRef<number | null>(null);
   const selfWriteRef = useRef<{ target: number } | null>(null);
   const iosTouchingRef = useRef(false);
   const iosJustTouchEndedRef = useRef(false);
@@ -428,10 +429,12 @@ export function VirtualList({
   // ended up. A reader whose line left the deferred leaf is reading something
   // else and keeps their place. One correction is measured from the committed
   // geometry, so several measurements in the gesture pay for the content above
-  // the leaf once.
+  // the leaf once. An absolute placement requested during the gesture waits on
+  // the same flush and supersedes any crossing correction.
   const flushDeferredCrossing = () => {
+    const deferredScrollOffset = deferredScrollOffsetRef.current;
     const deferred = deferredCrossingRef.current;
-    if (deferred === null) return;
+    if (deferred === null && deferredScrollOffset === null) return;
     const port = scrollRef.current;
     if (!port || !virtualizer.scrollElement) return;
     if (virtualizer.isScrolling || iosTouchingRef.current || iosJustTouchEndedRef.current) return;
@@ -440,6 +443,14 @@ export function VirtualList({
     // Rubber-banding and the overscroll restore themselves; writing there
     // fights the bounce and lands on the wrong offset.
     if (current < 0 || current > max) return;
+    if (deferredScrollOffset !== null) {
+      deferredScrollOffsetRef.current = null;
+      deferredCrossingRef.current = null;
+      backwardMovementRef.current = false;
+      virtualizer.scrollToOffset(deferredScrollOffset, { align: "start", behavior: "auto" });
+      return;
+    }
+    if (deferred === null) return;
     deferredCrossingRef.current = null;
     if (!deferred.element.isConnected) return;
     const measured = deferredCrossingDisplacement(port, deferred);
@@ -767,6 +778,7 @@ export function VirtualList({
   const cancelPendingScroll = () => {
     const hadClampedScroll = clampedScrollRef.current !== null;
     clampedScrollRef.current = null;
+    deferredScrollOffsetRef.current = null;
     backwardMovementRef.current = false;
     const port = scrollRef.current;
     if (!port) return;
@@ -800,6 +812,13 @@ export function VirtualList({
         hasCommittedGeometry(virtualizer, measuredHeightsRef.current),
       scrollToOffset: (offset) => {
         backwardMovementRef.current = false;
+        if (iosGestureActive(virtualizer)) {
+          // Native momentum owns the port until it settles; a placement
+          // written now is overwritten by the fling.
+          deferredScrollOffsetRef.current = offset;
+          return;
+        }
+        deferredScrollOffsetRef.current = null;
         virtualizer.scrollToOffset(offset, { align: "start", behavior: "auto" });
       },
       cancelPendingScroll,

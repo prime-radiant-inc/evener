@@ -22,7 +22,7 @@ func TestDeferredSchemaDiskBackedNoticeStillVisible(t *testing.T) {
 				if turn.BodyStub == nil {
 					continue
 				}
-				hydrated, err := sess.hydrateTurn(ctx, turn)
+				hydrated, err := sess.hydration.HydrateTurn(ctx, sess.TranscriptPath(), sess.stateDir, turn, true)
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 )
@@ -60,7 +61,7 @@ func normalizeWatchArgs(a *watchArgs) error {
 	if a.Every < 0 {
 		return fmt.Errorf("invalid_request: every must be a positive count (it fires on each Nth matching event), got %d", a.Every)
 	}
-	a.Note = limitWatchText(a.Note, watchMessageMaxChars)
+	a.Note = delivery.LimitWatchText(a.Note, watchMessageMaxChars)
 	// The payload bounds: a watch whose trigger arguments are unbounded makes
 	// every projection of it unbounded too, so they are refused here rather than
 	// truncated (a cut regex or a cut tool name would silently change what the
