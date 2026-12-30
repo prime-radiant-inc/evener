@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -63,7 +64,7 @@ func TestSession_LoopDetection_CatchesIntentAndDescriptionJitter(t *testing.T) {
 }
 
 // Each input reads one file per round. Only the files in present exist.
-func loopDetectionSession(t *testing.T, cfg SessionConfig, present []string, inputs ...[]string) []string {
+func loopDetectionSession(t *testing.T, cfg SessionConfig, present []string, inputs ...[]string) (messages []string, lastReadError string) {
 	t.Helper()
 	dir := t.TempDir()
 	for _, name := range present {
@@ -91,7 +92,7 @@ func loopDetectionSession(t *testing.T, cfg SessionConfig, present []string, inp
 	sess.mu.Lock()
 	effort, detections := sess.cfg.ReasoningEffort, sess.loopDetectionCount
 	sess.mu.Unlock()
-	var steering, messages []string
+	var steering []string
 	for _, tr := range sess.hydrateResidentTurns(func(tr schema.Turn) bool {
 		return tr.Kind == schema.TurnSteering && tr.SteeringKind == events.SteeringKindLoopDetected
 	}) {
@@ -99,7 +100,12 @@ func loopDetectionSession(t *testing.T, cfg SessionConfig, present []string, inp
 	}
 	sess.Close()
 	for _, ev := range collect() {
-		if ev.Kind == events.EventLoopDetection {
+		switch ev.Kind {
+		case events.EventToolCallEnd:
+			if end := ev.Data.(events.ToolCallEndData); end.ToolName == "read_file" {
+				lastReadError = end.Error
+			}
+		case events.EventLoopDetection:
 			messages = append(messages, ev.Data.(events.LoopDetectionData).Message)
 		}
 	}
@@ -109,34 +115,46 @@ func loopDetectionSession(t *testing.T, cfg SessionConfig, present []string, inp
 	if effort != cfg.ReasoningEffort {
 		t.Fatalf("reasoning effort = %q, want %q", effort, cfg.ReasoningEffort)
 	}
-	return messages
+	return messages, lastReadError
 }
 
 func TestLoopDetection_MixedWindowKeepsStuckEscalation(t *testing.T) {
 	t.Parallel()
 	reads := []string{"absent.txt", "present.txt", "absent.txt", "present.txt", "absent.txt", "present.txt"}
-	messages := loopDetectionSession(t, SessionConfig{LoopDetectionWindow: 6}, []string{"present.txt"}, reads, reads)
-	if len(messages) != 2 || messages[0] == messages[1] || strings.Contains(strings.Join(messages, "\n"), reads[0]) {
-		t.Fatalf("expected distinct escalation tiers without a failure excerpt, got %q", messages)
+	messages, _ := loopDetectionSession(t, SessionConfig{LoopDetectionWindow: 6}, []string{"present.txt"}, reads, reads)
+	var formatter Session
+	want := []string{formatter.stuckEscalation(1), formatter.stuckEscalation(2)}
+	if !slices.Equal(messages, want) || messages[0] == messages[1] {
+		t.Fatalf("expected escalation tiers one and two in order, got %q", messages)
 	}
 }
 
 func TestLoopDetection_AllFailingWindowGetsStructuralIntervention(t *testing.T) {
 	t.Parallel()
-	reads := slices.Repeat([]string{"absent.txt"}, 10)
-	messages := loopDetectionSession(t, SessionConfig{LoopDetectionWindow: 6}, nil, reads[:6])
-	if len(messages) != 1 || !strings.Contains(messages[0], reads[0]) {
-		t.Fatalf("expected the failed read in the intervention, got %q", messages)
-	}
-	t.Run("default window starts fresh on each input", func(t *testing.T) {
-		messages := loopDetectionSession(t, SessionConfig{}, nil, reads[:9], reads)
-		if len(messages) != 1 || !strings.Contains(messages[0], reads[0]) {
-			t.Fatalf("expected one intervention after ten calls in one input, got %q", messages)
+	checkIntervention := func(t *testing.T, cfg SessionConfig, inputs ...[]string) {
+		t.Helper()
+		messages, lastReadError := loopDetectionSession(t, cfg, nil, inputs...)
+		window := inputs[len(inputs)-1]
+		if !strings.Contains(lastReadError, window[len(window)-1]) {
+			t.Fatalf("final read error = %q, want failure for %q", lastReadError, window[len(window)-1])
 		}
+		want := failureLoopIntervention(turn.FailureLoop{
+			Window:  len(window),
+			Tools:   []string{"read_file"},
+			Excerpt: lastReadError,
+		})
+		if len(messages) != 1 || messages[0] != want {
+			t.Fatalf("loop warnings = %q, want one intervention for the last %d reads with error %q", messages, len(window), lastReadError)
+		}
+	}
+	checkIntervention(t, SessionConfig{LoopDetectionWindow: 6}, slices.Repeat([]string{"first.txt", "last.txt"}, 3))
+	reads := slices.Repeat([]string{"absent.txt"}, 10)
+	t.Run("default window starts fresh on each input", func(t *testing.T) {
+		checkIntervention(t, SessionConfig{}, reads[:9], reads)
 	})
 	t.Run("disabled", func(t *testing.T) {
 		enabled := false
-		if got := loopDetectionSession(t, SessionConfig{EnableLoopDetection: &enabled}, nil, reads); len(got) != 0 {
+		if got, _ := loopDetectionSession(t, SessionConfig{EnableLoopDetection: &enabled}, nil, reads); len(got) != 0 {
 			t.Fatalf("disabled loop warnings = %q", got)
 		}
 	})
