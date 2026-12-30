@@ -205,6 +205,29 @@ func TestArchivedAttention(t *testing.T) {
 	}
 }
 
+func TestArchivedAttentionAfterCopyOver(t *testing.T) {
+	filler := schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("x", attentionCheckpointMinBytes)))
+	path, backup := transcripttest.SeedIdle(t, t.TempDir(), checkpointSession, attentionTurn("other"), filler, attentionTurn("next"))
+	// The shorter archive has a different pending turn, but the same last
+	// page before the apparent append. Both generations occupy the same inode.
+	prefix := backup[:bytes.LastIndexByte(backup[:len(backup)-1], '\n')+1]
+	transcripttest.OverwriteArchive(t, path, bytes.ReplaceAll(prefix, []byte("other"), []byte("first")))
+	var cursor Cursor
+	reader := Reader(ReadCheckpointed)
+	check := func(want ...string) {
+		t.Helper()
+		for _, read := range []func(string, string) (Fold, error){cursor.Read, reader.Existing} {
+			fold, err := read(path, checkpointSession)
+			if err != nil || !reflect.DeepEqual(fold.PendingIDs(), want) {
+				t.Errorf("pending: %v, %v, want %v", fold.PendingIDs(), err, want)
+			}
+		}
+	}
+	check("first")
+	transcripttest.OverwriteArchive(t, path, backup)
+	check("other", "next")
+}
+
 func TestAttentionCheckpointGeneration(t *testing.T) {
 	path := newCheckpointedTranscript(t)
 	old, err := os.Open(path)

@@ -25,8 +25,8 @@ const tailBytes = 4096
 // offset, so the verify after an append sees the appended record on disk
 // exactly as a full read would. What a resumed read trusts is the prefix, and
 // it trusts it only while the file is provably the one that was folded, grown
-// by appends: the same session, the same file (device and inode, so a
-// replacement renamed over the path refolds), at least as long as the offset
+// by appends: the same session, the same history (device, inode, and any
+// sealed archive digest), at least as long as the offset
 // (a truncation refolds), and the recorded trailing bytes still at the offset
 // (a truncation that regrew past it refolds). Any other outcome, and any
 // error, folds from byte zero.
@@ -135,7 +135,7 @@ func (c Cursor) resumes(f io.ReaderAt, info os.FileInfo, sessionID string) bool 
 		return false
 	}
 	prefix := attentionCheckpointHeader{
-		Identity: apptranscript.FileIdentity(c.file), Change: apptranscript.FileChangeIdentity(c.file),
+		Identity: apptranscript.HistoryIdentity(c.file), Change: apptranscript.FileChangeIdentity(c.file),
 		Size: c.file.Size(), ModTime: c.file.ModTime(), Offset: c.offset, Tail: c.tail,
 	}
 	return prefix.describes(f, info)

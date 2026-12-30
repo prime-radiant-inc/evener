@@ -122,7 +122,7 @@ func (h attentionCheckpointHeader) describes(f io.ReaderAt, info os.FileInfo) bo
 	if h.Offset <= 0 || info.Size() < h.Offset || info.Size() < h.Size {
 		return false
 	}
-	if h.Identity == "" || h.Identity != apptranscript.FileIdentity(info) {
+	if h.Identity == "" || h.Identity != apptranscript.HistoryIdentity(info) {
 		return false
 	}
 	if info.Size() == h.Size && (!info.ModTime().Equal(h.ModTime) || h.Change == "" || h.Change != apptranscript.FileChangeIdentity(info)) {
@@ -141,7 +141,7 @@ func saveAttentionCheckpoint(path string, f io.ReaderAt, info os.FileInfo, offse
 	identity, change := apptranscript.FileIdentity(info), apptranscript.FileChangeIdentity(info)
 	header, err := json.Marshal(attentionCheckpointHeader{
 		Version: attentionCheckpointVersion, Offset: offset,
-		Identity: identity, Change: change,
+		Identity: apptranscript.HistoryIdentity(info), Change: change,
 		Size: info.Size(), ModTime: info.ModTime(), Tail: tail, LinesHash: hash[:],
 	})
 	if err != nil {

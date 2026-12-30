@@ -539,7 +539,7 @@ func (x *Index) ReadObserved(now func() time.Time, fn func(*Snapshot, time.Time)
 		if err := x.extend(info.Size()); err != nil {
 			return err
 		}
-		if x.meta.FileIdentity != apptranscript.FileIdentity(info) {
+		if x.meta.FileIdentity != apptranscript.HistoryIdentity(info) {
 			return x.refuseRebuild()
 		}
 		return x.readAtLocked(info.Size(), func(snapshot *Snapshot) error { return fn(snapshot, asOf) })
@@ -961,7 +961,7 @@ func (x *Index) load(name string) error {
 	if err != nil {
 		return err
 	}
-	if apptranscript.FileIdentity(info) != m.FileIdentity {
+	if apptranscript.HistoryIdentity(info) != m.FileIdentity {
 		return errAnotherFile
 	}
 	return x.adopt(m)
@@ -1208,11 +1208,11 @@ func (x *Index) committedItemCountsByTurn() (map[uint32]uint32, error) {
 // A retained descriptor can outlive a replacement at path. Before serving
 // another request or publishing its work, check that it still owns the path.
 func (x *Index) checkFileIdentity() error {
-	info, err := os.Stat(x.path)
+	info, err := transcript.StatHistory(x.path)
 	if err != nil {
 		return fmt.Errorf("stat transcript: %w", err)
 	}
-	if apptranscript.FileIdentity(info) != x.meta.FileIdentity {
+	if apptranscript.HistoryIdentity(info) != x.meta.FileIdentity {
 		return errAnotherFile
 	}
 	return nil
@@ -1222,7 +1222,7 @@ func (x *Index) checkFileIdentity() error {
 // index covers: the same file, at least as long, with the same bytes before
 // the covered end.
 func (x *Index) grownByAppends(info os.FileInfo) bool {
-	if x.transcript == nil || x.meta.FileIdentity == "" || apptranscript.FileIdentity(info) != x.meta.FileIdentity || info.Size() < x.meta.Length {
+	if x.transcript == nil || x.meta.FileIdentity == "" || apptranscript.HistoryIdentity(info) != x.meta.FileIdentity || info.Size() < x.meta.Length {
 		return false
 	}
 	sum, err := x.tailSum(x.meta.Length)
@@ -1449,7 +1449,7 @@ func (x *Index) buildNew(length int64, incarnation string) error {
 	if err != nil {
 		return err
 	}
-	identity := apptranscript.FileIdentity(info)
+	identity := apptranscript.HistoryIdentity(info)
 	if incarnation == "" || identity != previousIdentity {
 		if incarnation, err = randomName(); err != nil {
 			return err

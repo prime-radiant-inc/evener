@@ -87,8 +87,10 @@ and compares the session ID to `<id>` before returning any records. A mismatch
 matches both `SessionIDMismatchError` and `ErrArchiveRead`. The caller starts
 at logical byte zero. `StatHistory` checks only the archive table, without
 decoding a frame. Both it and the handle's `Stat` report logical size but
-retain physical file identity for indexes and checkpoints. An open plain file
-can still grow.
+retain physical file identity. Indexes, search and attention checkpoints also
+compare the verified archive table digest. Copying a different archive over
+the same inode invalidates those results even when the final page matches.
+Plain files can still grow by appends without invalidating the indexed prefix.
 
 For regular files the first 16 bytes distinguish archive magic from a possible
 JSON header. A short prefix of the magic at EOF or a raw NUL in an unrecognized

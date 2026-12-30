@@ -58,6 +58,7 @@ type archiveReader struct {
 	src    io.ReaderAt
 	size   int64
 	frames []archiveEntry
+	digest [archiveDigestSize]byte
 
 	mu         sync.Mutex
 	cached     int
@@ -75,54 +76,46 @@ func openArchive(f *os.File, physical int64) (*io.SectionReader, error) {
 }
 
 func readArchive(src io.ReaderAt, physical int64) (*archiveReader, error) {
-	size, frames, err := parseArchiveLayout(src, physical)
-	if err != nil {
-		return nil, err
-	}
-	return &archiveReader{src: src, size: size, frames: frames, cached: -1}, nil
-}
-
-func parseArchiveLayout(src io.ReaderAt, physical int64) (int64, []archiveEntry, error) {
 	minHeader := int64(archiveMetadataSize + archiveEntrySize + archiveDigestSize)
 	if physical < minHeader {
-		return 0, nil, archiveInvalidError()
+		return nil, archiveInvalidError()
 	}
 	var prefix [archiveMetadataSize]byte
 	if _, err := src.ReadAt(prefix[:], 0); err != nil {
-		return 0, nil, archiveReadError(err)
+		return nil, archiveReadError(err)
 	}
 	if binary.LittleEndian.Uint32(prefix[0:4]) != archiveMagic ||
 		string(prefix[8:16]) != archiveTag ||
 		binary.LittleEndian.Uint32(prefix[16:20]) != archiveVersion {
-		return 0, nil, archiveInvalidError()
+		return nil, archiveInvalidError()
 	}
 	payloadLen := binary.LittleEndian.Uint32(prefix[4:8])
 	logical := binary.LittleEndian.Uint64(prefix[20:28])
 	if logical == 0 || logical > archiveMaxLogicalSize {
-		return 0, nil, archiveInvalidError()
+		return nil, archiveInvalidError()
 	}
 	count := binary.LittleEndian.Uint32(prefix[28:32])
 	wantCount := uint32((int64(logical) + archiveFrameSize - 1) / archiveFrameSize)
 	if count == 0 || count != wantCount || count > archiveMaxFrames {
-		return 0, nil, archiveInvalidError()
+		return nil, archiveInvalidError()
 	}
 	headerSize := int64(archiveMetadataSize) + int64(count)*archiveEntrySize + archiveDigestSize
 	if payloadLen != uint32(headerSize-8) || physical < headerSize {
-		return 0, nil, archiveInvalidError()
+		return nil, archiveInvalidError()
 	}
 
 	header := make([]byte, headerSize)
 	if _, err := src.ReadAt(header, 0); err != nil {
-		return 0, nil, archiveReadError(err)
+		return nil, archiveReadError(err)
 	}
 	if !bytes.Equal(header[:len(prefix)], prefix[:]) {
-		return 0, nil, archiveInvalidError()
+		return nil, archiveInvalidError()
 	}
 	digestOffset := len(header) - archiveDigestSize
 	var wantDigest [archiveDigestSize]byte
 	copy(wantDigest[:], header[digestOffset:])
 	if sha256.Sum256(header[:digestOffset]) != wantDigest {
-		return 0, nil, archiveInvalidError()
+		return nil, archiveInvalidError()
 	}
 
 	frames := make([]archiveEntry, count)
@@ -131,20 +124,20 @@ func parseArchiveLayout(src io.ReaderAt, physical int64) (int64, []archiveEntry,
 		entryOffset := archiveMetadataSize + i*archiveEntrySize
 		length := int(binary.LittleEndian.Uint32(header[entryOffset : entryOffset+4]))
 		if length <= 0 || length > archiveMaxCompressedSize {
-			return 0, nil, archiveInvalidError()
+			return nil, archiveInvalidError()
 		}
 		var digest [sha256.Size]byte
 		copy(digest[:], header[entryOffset+4:entryOffset+archiveEntrySize])
 		if offset > physical || int64(length) > physical-offset {
-			return 0, nil, archiveInvalidError()
+			return nil, archiveInvalidError()
 		}
 		frames[i] = archiveEntry{offset: offset, length: length, digest: digest}
 		offset += int64(length)
 	}
 	if offset != physical {
-		return 0, nil, archiveInvalidError()
+		return nil, archiveInvalidError()
 	}
-	return int64(logical), frames, nil
+	return &archiveReader{src: src, size: int64(logical), frames: frames, digest: wantDigest, cached: -1}, nil
 }
 
 func (a *archiveReader) ReadAt(p []byte, off int64) (int, error) {

@@ -43,7 +43,7 @@ func (read Reader) Existing(path, expectedSessionID string) (Fold, error) {
 	if err != nil {
 		return Fold{}, fmt.Errorf("stat delegate attention transcript: %w", err)
 	}
-	identity, change := apptranscript.FileIdentity(info), apptranscript.FileChangeIdentity(info)
+	identity, change := apptranscript.HistoryIdentity(info), apptranscript.FileChangeIdentity(info)
 	var generation string
 	if info.Mode().IsRegular() && identity != "" && change != "" {
 		generation = fmt.Sprintf("%q:%s:%s:%d", expectedSessionID, identity, change, info.ModTime().UnixNano())

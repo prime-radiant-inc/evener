@@ -21,6 +21,14 @@ func Archive(t testing.TB, path string) {
 	archivefixture.Replace(t, path, data)
 }
 
+// OverwriteArchive copies a sealed backup over the existing inode.
+func OverwriteArchive(t testing.TB, path string, plain []byte) {
+	t.Helper()
+	if err := os.WriteFile(path, archivefixture.Encode(t, plain), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // SeedIdle creates a private transcript with enough compressible data before
 // turns to put their logical offsets beyond the end of the archive.
 func SeedIdle(t *testing.T, root, id string, turns ...schema.Turn) (string, []byte) {

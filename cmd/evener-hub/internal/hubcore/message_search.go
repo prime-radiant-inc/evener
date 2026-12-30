@@ -158,7 +158,7 @@ type TranscriptStamp struct {
 	Generation string
 }
 
-// StatTranscript captures logical length and physical identity from one open.
+// StatTranscript captures logical length and history identity from one open.
 func StatTranscript(path string) (TranscriptStamp, error) {
 	info, err := transcript.StatHistory(path)
 	if err != nil {
@@ -167,7 +167,7 @@ func StatTranscript(path string) (TranscriptStamp, error) {
 	return TranscriptStamp{
 		Size:       info.Size(),
 		ModTimeNS:  info.ModTime().UnixNano(),
-		Generation: apptranscript.FileIdentity(info) + ":" + apptranscript.FileChangeIdentity(info),
+		Generation: apptranscript.HistoryIdentity(info) + ":" + apptranscript.FileChangeIdentity(info),
 	}, nil
 }
 
@@ -241,7 +241,7 @@ func (x *MessageSearch) Close() error {
 // forgets unlisted sessions. A first failed read of a plain transcript
 // records no messages until it changes. Archive read failures and failures on
 // known transcripts are retried without replacing the last good snapshot.
-// Unsupported formats are recorded as empty without reporting a failure.
+// Unsupported plain formats are recorded as empty without reporting a failure.
 // The error is the index's own: its database failed, or ctx ended.
 func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSession) ([]MessageSearchFailure, error) {
 	indexed, err := x.indexedTranscripts(ctx)

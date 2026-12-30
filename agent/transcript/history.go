@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -152,13 +153,24 @@ func (h *archivedHistory) Stat() (os.FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	return historyInfo{info, h.Size()}, nil
+	src, _, _ := h.Outer()
+	return historyInfo{info, h.Size(), src.(*archiveReader).digest}, nil
 }
 
 // Sys still describes the on-disk file for index and checkpoint identity.
 type historyInfo struct {
 	os.FileInfo
 	length int64
+	digest [archiveDigestSize]byte
 }
 
 func (s historyInfo) Size() int64 { return s.length }
+
+// ArchiveDigest returns the verified table digest for an archived history.
+// Plain histories have no sealed generation and return an empty string.
+func ArchiveDigest(info os.FileInfo) string {
+	if s, ok := info.(historyInfo); ok {
+		return hex.EncodeToString(s.digest[:])
+	}
+	return ""
+}

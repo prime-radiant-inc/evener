@@ -114,7 +114,9 @@ func TestIdleSelectedPagesAndSearch(t *testing.T) {
 func TestIdleArchiveSearchDamage(t *testing.T) {
 	const query = "orchard"
 	id := hubtest.SessionID(t)
-	path, _ := transcripttest.SeedIdle(t, t.TempDir(), id, schema.NewTurn(schema.TurnUserInput, llm.User(query)))
+	path, plain := transcripttest.SeedIdle(t, t.TempDir(), id,
+		schema.NewTurn(schema.TurnUserInput, llm.User(query)),
+		schema.NewTurn(schema.TurnAssistant, llm.Assistant(strings.Repeat("x", 8192))))
 	good, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
@@ -138,11 +140,11 @@ func TestIdleArchiveSearchDamage(t *testing.T) {
 			t.Errorf("refresh: %v, %v, want %v", failures, err, want)
 		}
 	}
-	checkHit := func() {
+	checkHits := func(term string, want int) {
 		t.Helper()
-		matches, err := search.Match(t.Context(), query, 10)
-		if err != nil || len(matches[id].Hits) != 1 {
-			t.Errorf("search hits: %d, want 1: %v", len(matches[id].Hits), err)
+		matches, err := search.Match(t.Context(), term, 10)
+		if err != nil || len(matches[id].Hits) != want {
+			t.Errorf("search hits for %q: %d, want %d: %v", term, len(matches[id].Hits), want, err)
 		}
 	}
 	if err := os.WriteFile(path, damaged, 0o600); err != nil {
@@ -155,25 +157,28 @@ func TestIdleArchiveSearchDamage(t *testing.T) {
 	}
 	refresh(nil)
 	refresh(nil)
-	checkHit()
+	checkHits(query, 1)
 	// Even with a warm sidecar, failure must preserve the last good hits.
 	if err := os.WriteFile(path, damaged, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	refresh(transcript.ErrArchiveRead)
-	checkHit()
+	checkHits(query, 1)
 	// A valid archive can contain a header that is not v2 JSONL.
-	if err := os.WriteFile(path, []byte("\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	transcripttest.Archive(t, path)
+	transcripttest.OverwriteArchive(t, path, []byte("\n"))
 	for range 2 {
 		refresh(transcript.ErrArchiveRead)
-		checkHit()
+		checkHits(query, 1)
 	}
 	if err := os.Truncate(path, 0); err != nil {
 		t.Fatal(err)
 	}
 	refresh(transcript.ErrMissingHeader)
-	checkHit()
+	checkHits(query, 1)
+	// A valid backup can share the original inode, length and final page.
+	transcripttest.OverwriteArchive(t, path, bytes.Replace(plain, []byte(query), []byte("meadows"), 1))
+	refresh(nil)
+	refresh(nil)
+	checkHits(query, 0)
+	checkHits("meadows", 1)
 }
