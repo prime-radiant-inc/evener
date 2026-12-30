@@ -301,8 +301,8 @@ export function useTranscriptViewRegistration(
         // stands in for every member. A prepend that replaces the leader makes
         // the capture's old leader id exist only in that summary's member
         // aliases. Its own id is one of the members, so a capture taken on the
-        // summary keeps its exact offset, while a capture taken on a now-hidden
-        // member lands at the summary's visible edge.
+        // summary keeps its offset while the replacement is still visible. A
+        // capture taken on a now-hidden member lands at the summary's edge.
         const current =
           measured.find((position) => position.id === restored.id) ??
           measured.find((position) => position.members?.includes(restored.id) === true);
@@ -329,7 +329,7 @@ export function useTranscriptViewRegistration(
               positionForAnchor(anchor, candidates, currentOptions.settlement)?.id === restored.id);
           let desired: number;
           if (!pending.viewportReflow && !fellBackToGroup) {
-            desired = restored.offset;
+            desired = current.closedSummary && restored.offset + current.height <= 0 ? 0 : restored.offset;
           } else if (sameSource) {
             desired = readingPointOffset(pending.captured, current.height, el.clientHeight, el.clientWidth);
           } else {

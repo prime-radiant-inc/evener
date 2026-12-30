@@ -2474,6 +2474,73 @@ test.each([
   },
 );
 
+test.each([
+  { intoRun: 10, intoGroup: 10 },
+  { intoRun: 25, intoGroup: 0 },
+])(
+  "Chat keeps a closed run visible when the reader is $intoRun pixels into its summary",
+  async ({ intoRun, intoGroup }) => {
+    const geometry = {
+      width: 1100,
+      viewportHeight: 400,
+      rowHeights: [100, 30, 2000, 100],
+      entryBoxes: {
+        '[data-testid="tool-run"] > summary': { top: 0, height: 26 },
+        '[data-testid="intent-group"] > summary': { top: 0, height: 25 },
+      },
+    };
+    const mounted = await mountReadingBodyTracked({
+      geometry,
+      turns: [
+        {
+          id: "t1",
+          status: "completed",
+          items: [
+            toolItem("lead", "use_skill"),
+            toolItem("a", "read_file"),
+            toolItem("b", "read_file"),
+            toolItem("c", "glob"),
+          ],
+        },
+        readingRow("tail"),
+      ],
+      config: makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }),
+      disclosureScope: "summary-change",
+      viewId: "summary-change",
+    });
+    const port = mounted.port();
+    await act(async () => {
+      mounted.notify();
+      port.scrollTop = 200;
+      fireEvent.scroll(port);
+    });
+    await act(async () => {
+      port.scrollTop = 100 + intoRun;
+      fireEvent.scroll(port);
+    });
+    await act(async () => mounted.notify(() => false));
+    expect(captureTranscriptView("summary-change")).toMatchObject({
+      anchorId: "run:a",
+      anchorOffset: -intoRun,
+      followingBottom: false,
+    });
+    transitionTranscriptViews(() => {
+      mounted.rerender({ config: makeTranscriptDisplayConfig({ kind: "preset", level: "chat" }) });
+    }, "Transcript display chat");
+    await act(async () => {});
+    geometry.rowHeights = [30, 2000, 100];
+    await act(async () => mounted.notify());
+    expect(port.querySelector<HTMLDetailsElement>('[data-view-anchor-id="intent:lead"] > details')?.open).toBe(false);
+    await waitFor(() => expect(port.scrollTop).toBe(intoGroup));
+    await waitFor(() =>
+      expect(captureTranscriptView("summary-change")).toMatchObject({
+        anchorId: "intent:lead",
+        anchorOffset: 0 - intoGroup,
+      }),
+    );
+  },
+);
+
 test("a display change that keeps an expanded run open clears the restore", async () => {
   const geometry = {
     width: 152,
