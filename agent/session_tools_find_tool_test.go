@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
+	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 
 	"primeradiant.com/evener/identifier"
@@ -18,6 +19,28 @@ import (
 // The tests in this file cover the find_session_transcripts tool's argument
 // surface and registration; the search itself is tested in
 // internal/transcriptsearch.
+
+func TestFind_CurrentSessionUsesLiveTurnCount(t *testing.T) {
+	t.Parallel()
+	dir := transcripttest.NewBucket(t)
+	id := identifier.MustNewSessionID()
+	at := time.Unix(1700000000, 0).UTC()
+	// Disk metadata can lag the current session until the turn finishes.
+	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: id, UpdatedAt: at, TurnCount: 0}, "hello world")
+	deps := &toolDeps{
+		stateDir:  dir,
+		sessionID: id,
+		currentMeta: func() schema.SessionMeta {
+			return schema.SessionMeta{ID: id, UpdatedAt: at, TurnCount: 7}
+		},
+	}
+	for _, args := range []map[string]any{{}, {"min_turns": float64(7)}} {
+		matches := matchesFromEnvelope(t, decodeEnvelope(t, marshalFind(t, deps, args)))
+		if len(matches) != 1 || matches[0]["transcript_ref"] != encodeRef("", id) || matches[0]["is_current"] != true || matches[0]["approx_turns"] != float64(7) {
+			t.Fatalf("find %v = %v, want current session %s with 7 live turns", args, matches, id)
+		}
+	}
+}
 
 func TestFind_AllProjectsLimit(t *testing.T) {
 	t.Parallel()

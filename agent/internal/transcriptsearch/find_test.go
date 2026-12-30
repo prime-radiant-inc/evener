@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 )
 
@@ -99,39 +98,6 @@ func TestFormatSessionFindings(t *testing.T) {
 
 	if got := FormatFindings(Envelope{ScopeApplied: "current_project"}); !strings.Contains(got, "No matching sessions") {
 		t.Fatalf("empty findings should say so: %q", got)
-	}
-}
-
-func TestFind_CurrentSessionUsesLiveTurnCount(t *testing.T) {
-	t.Parallel()
-	dir := transcripttest.NewBucket(t)
-	now := time.Now().UTC().Truncate(time.Second)
-
-	// The current session's on-disk meta is stale mid-run (turnCount 0 here); its
-	// live count is only in memory. find must report the live count for the current
-	// session, not the stale disk value.
-	transcripttest.SeedSessionSpec(t, dir, transcripttest.SessionSpec{ID: "02wMz5TxvEMoJEDTDGOTil", Name: "current session", UpdatedAt: now, TurnCount: 0}, "hello world")
-
-	deps := findHost{
-		stateDir:  dir,
-		sessionID: "02wMz5TxvEMoJEDTDGOTil",
-		currentMeta: func() schema.SessionMeta {
-			return schema.SessionMeta{ID: "02wMz5TxvEMoJEDTDGOTil", Name: "current session", TurnCount: 7, UpdatedAt: now}
-		},
-	}
-
-	matches := matchesFromEnvelope(t, decodeEnvelope(t, marshalFind(t, deps, Request{})))
-	var cur map[string]any
-	for _, m := range matches {
-		if m["is_current"] == true {
-			cur = m
-		}
-	}
-	if cur == nil {
-		t.Fatalf("current session not in matches: %v", matches)
-	}
-	if got := cur["approx_turns"]; got != float64(7) {
-		t.Fatalf("current session approx_turns = %v, want 7 (live count, not stale disk 0)", got)
 	}
 }
 
