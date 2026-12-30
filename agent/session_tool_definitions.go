@@ -580,17 +580,18 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 	}
 	// The registry holds what this session can call, by canonical name.
 	canMessageDelegates := s.reg.Get("delegate_send") != nil
+	rules := s.preloadRulesLocked()
 	deferredFull := make(map[string]llm.ToolDefinition)
 	for i := range defs {
 		canonical := toolcatalog.CanonicalName(defs[i].Name, nameMap)
-		if !s.isPreloadedToolLocked(canonical, nameMap) {
+		if !rules.Preloads(canonical, nameMap) {
 			full := defs[i]
 			full.Name = canonical
 			deferredFull[canonical] = toolcatalog.WireDeferredToolDef(full, nameMap)
 			defs[i] = toolcatalog.DeferredStub(canonical, nameMap)
 			continue
 		}
-		if toolcatalog.IsResultToolDefinition(canonical, defs[i].Name, s.resultToolName()) {
+		if toolcatalog.IsResultToolDefinition(canonical, defs[i].Name, rules.ResultToolName) {
 			defs[i] = tool.WithoutIntentParameter(defs[i])
 			if s.canAwaitAnswer() {
 				defs[i] = tool.WithCommunicateAwaitAnswer(defs[i])
