@@ -1033,7 +1033,7 @@ func resolvedTargetOf(prof *provider.Profile) registry.Resolved {
 // manager may have an exact provider measurement for the visible conversation;
 // retaining the larger of that and the request-local estimate keeps a delta from
 // hiding the full history from token admission and pressure accounting.
-func (s *Session) attachFullHistoryInputEstimate(req llm.Request, profile *provider.Profile, history []schema.Turn, omitted omittedToolImages, sysPromptChars int) llm.Request {
+func (s *Session) attachFullHistoryInputEstimate(req llm.Request, profile *provider.Profile, history []schema.Turn, omitted replay.OmittedToolImages, sysPromptChars int) llm.Request {
 	if s.contextMgr == nil {
 		return req
 	}
@@ -1043,7 +1043,7 @@ func (s *Session) attachFullHistoryInputEstimate(req llm.Request, profile *provi
 	// is grounded in an actual provider-reported baseline.
 	s.mu.Lock()
 	tokens, measured, anchor, _ := s.contextMgr.LastInputMeasurement(profile)
-	sent := s.mediaReplay.measuredToolImages
+	sent := s.mediaReplay.MeasuredImages()
 	s.mu.Unlock()
 	if tokens <= 0 {
 		return req
@@ -1051,8 +1051,8 @@ func (s *Session) attachFullHistoryInputEstimate(req llm.Request, profile *provi
 	var estimate int
 	if len(omitted) > 0 && measured <= len(history) && (anchor == "" || contextmgr.PrefixAnchor(history, measured) == anchor) {
 		target := profile.Resolved()
-		tail := omitted.forEstimate(history[measured:])
-		estimate = tokens - omitted.measuredSavings(target, sent) + contextmgr.EstimateTokenPartsFor(target, tail).Total()
+		tail := omitted.ForEstimate(history[measured:])
+		estimate = tokens - omitted.MeasuredSavings(target, sent) + contextmgr.EstimateTokenPartsFor(target, tail).Total()
 	} else {
 		estimate = s.contextMgr.EstimateUsage(history, sysPromptChars).Used
 	}
@@ -1833,7 +1833,7 @@ func (s *Session) recordResponseUsage(resp llm.Response, req llm.Request, answer
 		// during the request cleared the measurement it belonged to (roborev's
 		// fifteenth round).
 		if s.contextMgr.RecordInputTokensFor(answeringProfile, tokens, hLen, anchor) {
-			s.mediaReplay.measuredToolImages = sent
+			s.mediaReplay.RecordMeasuredImages(sent)
 		}
 	}
 }
@@ -2259,20 +2259,20 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 		if !rejected {
 			return resp, err
 		}
-		batch := measureImages(route.resolved.Protocol, request.Messages)
+		batch := replay.MeasureImages(route.Resolved().Protocol, request.Messages)
 		omitted := prepared.omitted
 		dropped := 0
 		for range 3 {
-			next := batch.dropCount(dropped, used-limit)
+			next := batch.DropCount(dropped, used-limit)
 			if next == dropped || callCtx.Err() != nil {
 				break
 			}
-			var newlyOmitted omittedToolImages
-			request.Messages, newlyOmitted = omitOldestToolImages(request.Messages, next-dropped)
+			var newlyOmitted replay.OmittedToolImages
+			request.Messages, newlyOmitted = replay.OmitOldestToolImages(request.Messages, next-dropped)
 			dropped = next
 			// Tool images require full history. Reprice the smaller request,
 			// including the primary's measured prefix and only its visible tail.
-			*request = route.withFullHistoryInputEstimate(*request)
+			*request = route.WithFullHistoryInputEstimate(*request)
 			if request.Provider == prepared.request.Provider && request.Model == prepared.request.Model {
 				maps.Copy(newlyOmitted, omitted)
 				omitted = newlyOmitted
@@ -2281,7 +2281,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 			resetGroup()
 			resp, err = send()
 			if err == nil {
-				s.rememberImageBudget(route.resolved, batch, dropped, used, limit)
+				s.rememberImageBudget(route.Resolved(), batch, dropped, used, limit)
 				break
 			}
 			if used, limit, rejected = imageByteRejection(err); !rejected {

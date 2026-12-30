@@ -613,8 +613,8 @@ keeps retry evidence across routes and selects the best partial reply.
 The session retains [media replay decisions](../../agent/internal/model/replay/media.go) and publishes the tool
 list, deferred schemas, byte count and generation as one
 [advertisement](../../agent/tool_advertisement.go).
-An explicit aggregate image rejection permits up to three smaller requests
-in the same round. The session applies the learned [image byte budget](../../agent/provider_image_budget.go)
+An [explicit aggregate image rejection](../../agent/provider_image_budget.go) permits up to three smaller requests
+in the same round. Replay applies the learned [image byte budget](../../agent/internal/model/replay/image_budget.go)
 before token admission for that provider and model. Only request copies lose
 older tool images. Exhaustion returns the provider error without stripping
 documents or compacting history.

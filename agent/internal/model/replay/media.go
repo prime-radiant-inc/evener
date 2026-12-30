@@ -27,7 +27,7 @@ type Media struct {
 	evictedToolResultImages map[string]struct{}
 	// A byte budget and the last successful reduction belong to the endpoint
 	// that reported it. A fallback may still accept every image.
-	imageBudgets map[nativeImageUnsupportedKey]imageByteBudget
+	imageBudgets map[NativeImageUnsupportedKey]ImageBudget
 	// Only images sent in the measured request can lower its token count
 	// when a later projection replaces them. Published slices are immutable.
 	measuredToolImages []string
