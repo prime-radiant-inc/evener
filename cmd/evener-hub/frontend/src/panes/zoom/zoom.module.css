@@ -318,7 +318,7 @@
 
 
 
-.mobileSiblings [data-testid="session-chrome-menu"] {
+.mobileSiblings [data-chrome-placement="menu"] {
   width: auto;
   flex: none;
 }
@@ -378,7 +378,7 @@
   align-items: center;
   column-gap: 8px;
 }
-.body[data-detached-agent] [data-testid=session-chrome-menu] {
+.body[data-detached-agent] [data-chrome-placement="menu"] {
   width: auto;
   flex: none;
 }

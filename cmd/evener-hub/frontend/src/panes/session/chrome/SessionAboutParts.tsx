@@ -14,7 +14,7 @@ import {
   taskSettledCount,
 } from "@evener/appwire-client";
 import { taskLine } from "@evener/appwire-client/state/navigation";
-import type { ReactNode } from "react";
+import { type ReactNode, useId } from "react";
 import { type GitLocation, sessionGitIdentity } from "../../../shell/gitLocation";
 import { type CadenceState, Meter, PropertyList, type PropertyListRow, StatusDot, Timestamp } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
@@ -107,9 +107,22 @@ export function SessionAboutStack({
 }
 
 /** One labelled section of the stack. */
-export function SessionAboutGroup({ label, children }: { label: string; children: ReactNode }) {
+type GroupOptions = { heading?: boolean; kind?: "timing" | "launch" };
+export function SessionAboutGroup({
+  label,
+  children,
+  heading,
+  kind,
+}: GroupOptions & { label: string; children: ReactNode }) {
+  const headingId = useId();
   return (
-    <section className={CLASS.group} aria-label={label}>
+    <section
+      className={CLASS.group}
+      data-about-group={kind}
+      aria-label={heading ? undefined : label}
+      aria-labelledby={heading ? headingId : undefined}
+    >
+      {heading && <h3 id={headingId}>{label}</h3>}
       {children}
     </section>
   );
@@ -185,14 +198,16 @@ export function SessionGoalReadOnlyGroup({
 export function SessionAboutPropertyGroup({
   label,
   rows,
-}: {
+  heading,
+  kind,
+}: GroupOptions & {
   label: string;
   rows: readonly (PropertyListRow | null | undefined | false)[];
 }) {
   const presentRows = present(rows);
   if (presentRows.length === 0) return null;
   return (
-    <SessionAboutGroup label={label}>
+    <SessionAboutGroup label={label} heading={heading} kind={kind}>
       <PropertyList layout="inline" rows={presentRows} />
     </SessionAboutGroup>
   );
@@ -239,7 +254,13 @@ export interface SessionProgress {
   watches?: string;
 }
 
-export function SessionProgressGroup({ agents, tasks, jobs, watches }: SessionProgress) {
+export function SessionProgressGroup({
+  agents,
+  tasks,
+  jobs,
+  watches,
+  heading,
+}: SessionProgress & { heading?: boolean }) {
   const tally = [agents?.running ? `${agents.running} running` : null, agents?.done ? `${agents.done} done` : null]
     .filter(Boolean)
     .join(", ");
@@ -256,7 +277,7 @@ export function SessionProgressGroup({ agents, tasks, jobs, watches }: SessionPr
   if (!rows.length && !other.length) return null;
   const currentTask = taskLine({ tasks });
   return (
-    <SessionAboutGroup label="Activity">
+    <SessionAboutGroup label="Activity" heading={heading}>
       {rows.length > 0 ? <PropertyList layout="inline" rows={rows} /> : null}
       {currentTask ? (
         <SessionAboutCaption testId="rail-context-current-task" clamp>
@@ -295,6 +316,7 @@ export function SessionTimingGroup({
   return (
     <SessionAboutPropertyGroup
       label="Timing"
+      kind="timing"
       rows={[
         started
           ? sessionDetailRow(
@@ -322,7 +344,15 @@ export function SessionTimingGroup({
  * accounting grid, or nothing at all for a session with neither. `summaryOnly`
  * keeps only the context ring for tight non-scrollable surfaces such as a
  * hover card in a short viewport. */
-export function SessionUsageGroup({ model, summaryOnly = false }: { model: ThreadModel; summaryOnly?: boolean }) {
+export function SessionUsageGroup({
+  model,
+  summaryOnly = false,
+  heading,
+}: {
+  model: ThreadModel;
+  summaryOnly?: boolean;
+  heading?: boolean;
+}) {
   const status = effectiveContextStatus(model);
   // Finished sessions have no live context occupancy to report; the wire's
   // zeroes there mean "not measured", so omit the gauge row.
@@ -381,7 +411,7 @@ export function SessionUsageGroup({ model, summaryOnly = false }: { model: Threa
   if (!showContext && !metrics.some(Boolean)) return null;
 
   return (
-    <SessionAboutGroup label="Usage">
+    <SessionAboutGroup label={heading && showContext ? "Context window" : "Usage"} heading={heading}>
       {showContext ? (
         <div className={CLASS.contextRow} data-testid="session-details-context">
           <div className={CLASS.contextLead}>
@@ -420,6 +450,7 @@ export function sessionDetailRow(
   value: ReactNode,
   options: {
     testId?: string;
+    field?: "id" | "tools" | "state";
     mono?: boolean;
     wrap?: boolean;
     copyAction?: ReactNode;
@@ -433,6 +464,7 @@ export function sessionDetailRow(
   const clamp = clampLines === 1 ? CLASS.clampOneLine : clampLines === 2 ? CLASS.clampTwoLines : undefined;
   return {
     label,
+    rowProps: options.field ? { "data-field": options.field } : undefined,
     mono,
     wrap,
     value: copyAction ? (

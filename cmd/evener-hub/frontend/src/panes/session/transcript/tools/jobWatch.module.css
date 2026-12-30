@@ -56,7 +56,7 @@
    wrappers — a wrapper would make every row a first child and erase all
    separators), and only row elements take the border, never expanded
    detail sections. */
-.list > [data-testid="job-watch-row"]:not(:first-child) {
+.list > * + * {
   border-top: 1px solid var(--edge);
 }
 

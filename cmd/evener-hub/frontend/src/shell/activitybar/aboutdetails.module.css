@@ -13,7 +13,9 @@
   display: none;
 }
 
-.notes h3 {
+.notes h3,
+.details section > h3 {
+  margin: 0;
   color: var(--ink-hi);
   text-transform: none;
   font: 640 var(--font-size-activity)/1.4 var(--font-sans);
@@ -22,10 +24,6 @@
 
 .details {
   min-width: 0;
-}
-
-.details section[aria-label] {
-  border: none;
 }
 
 .notes p {
@@ -45,7 +43,7 @@
   margin-block: var(--space-3) var(--space-1);
 }
 
-.about .details section[aria-label] {
+.about .details section {
   border: 0;
   gap: 8px;
   padding-block: 11px 8px;
@@ -55,13 +53,8 @@
   padding-block: 1px 4px;
 }
 
-.about .details section[aria-label="Timing"] {
+.about .details [data-about-group="timing"] {
   padding-top: 0;
-}
-
-.about .details section[aria-label]::before {
-  font: 640 var(--font-size-activity)/1.4 var(--font-sans);
-  letter-spacing: -.012em;
 }
 
 .details dd {
@@ -74,14 +67,9 @@
   font-variant-numeric: tabular-nums;
 }
 
-.details [data-testid="session-details-state"] {
+.details [data-field="state"] dd {
   text-transform: capitalize;
 }
-
-.details [data-testid="session-details-effort"] {
-  font-family: var(--font-sans);
-}
-
 
 /* Align each copy action with the value, retaining its touch hit area. */
 .details section dl > div:has(dd button),
@@ -89,39 +77,38 @@
   align-items: center;
 }
 
-.details section[aria-label="Launch settings"] summary {
+.details [data-about-group="launch"] summary {
   min-height: var(--tap-min, 32px);
 }
 
-.details section[aria-label="Launch settings"] summary span {
+.details [data-about-group="launch"] summary span {
   color: var(--ink-hi);
   font: 560 var(--font-size-activity)/1.4 var(--font-sans);
 }
 
-.details section[aria-label="Launch settings"] dd {
+.details [data-about-group="launch"] dd {
   white-space: normal;
   overflow-wrap: anywhere;
 }
 
-.details section[aria-label="Launch settings"] dl {
+.details [data-about-group="launch"] dl {
   margin-top: 6px;
 }
 
-
-.details section[aria-label="Launch settings"] dl > div:has([data-testid="session-details-tools"]) {
+.details [data-about-group="launch"] [data-field="tools"] {
   display: grid;
   grid-template-columns: 1fr;
   gap: 5px;
   padding-top: 4px;
 }
 
-.details [data-testid="session-details-tools"] {
+.details [data-field="tools"] dd {
   font: 400 var(--font-size-ui)/1.6 var(--font-mono);
   overflow-wrap: anywhere;
 }
 
 @container (max-width: 340px) {
-  .details section dl > div:has([data-testid="session-details-id"]) {
+  .details section dl > [data-field="id"] {
     display: grid;
     grid-template-columns: 1fr;
     gap: 2px;

@@ -252,21 +252,11 @@ details[open] > .watchSummary:not(:hover) {
 .sidebar .head {align-items:center;min-height:57px;justify-content:space-between}
 .sidebar .scope {font-size:var(--font-size-body);font-weight:600;min-width:0;flex:1}
 .sidebar .body {padding:12px 18px 24px}
-.body section:is([aria-label="Activity"],[aria-label="Timing"],[aria-label="Session"],[aria-label="Workspace"],[aria-label="Usage"])::before {
- content:attr(aria-label);font-weight:600;color:var(--ink-hi);font-size:var(--font-size-activity);letter-spacing:-.015em;
-}
-.body section[aria-label="Usage"]::before{content:"Context window"}
-.body section[aria-label="Timing"]::before{content:"Time"}
-.body section[aria-label] {padding-block:16px;gap:10px}
-.body section[aria-label]:first-child {padding-top:4px}
 .body section dl dt,.body section dl dd {font-size:var(--font-size-ui);line-height:1.45}
 .body section dl dd {text-wrap:pretty;text-align:left;}
 .body section dl > div {align-items:baseline;}
 .sidebar .head{background:inherit}
 
-.body section[aria-label="Timing"]::before {content:none}
-.body section[aria-label="Timing"] {border-top:0;padding-top:0}
-.body section[aria-label="Session"] {padding-bottom:9px}
 .body section dl > div {grid-template-columns:86px minmax(0,1fr)}
 
 .sidebar[data-overview-overlay] {

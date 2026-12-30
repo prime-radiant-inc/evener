@@ -274,6 +274,7 @@ export function SessionChrome({
         className={
           placement === "composer" ? (compactRung ? `${CLASS.inline} ${CLASS.inlineRung}` : CLASS.inline) : CLASS.chrome
         }
+        data-chrome-placement={placement}
         data-testid={
           placement === "composer"
             ? "session-chrome-inline"

@@ -610,7 +610,7 @@ select and focuses its pane first.
 
 | Tab | What to look for |
 | --- | --- |
-| About | Read [Notes](shared-notes.md) and **From the agent**, edit the goal, or inspect the session, workspace and launch settings. **Context window** shows usage against the model window or the configured auto-compact threshold. A `~` marks an estimate. Ended sessions omit the meter. |
+| About | Read [Notes](shared-notes.md) and **From the agent**, edit the goal, or inspect the session, workspace and launch settings. **Context window** shows usage against the model window or the configured auto-compact threshold. A `~` marks an estimate. Sessions without a live meter show **Usage** when accounting figures are available. |
 | Links | Browse by type in **Grouped**, switch to **Recent**, or filter the list. Use the title to open a link or a local file. |
 | Agents | Follow active branches of the original conversation. Expand inactive branches to see earlier runs. |
 | Jobs | Check running and total background jobs in this session. Expand completed jobs to find failures too. |
