@@ -29,6 +29,17 @@ func appendOutput(t *testing.T, o *OutputStore, s string) {
 func newOutput(t *testing.T, capBytes int64, chunks ...string) *OutputStore {
 	t.Helper()
 	o, err := OpenOutput(filepath.Join(t.TempDir(), "job_A.log"), capBytes)
+	return seedOutput(t, o, err, chunks)
+}
+
+func newWindowOutput(t *testing.T, capBytes int64, chunks ...string) *OutputStore {
+	t.Helper()
+	o, err := OpenOutputNoSync(filepath.Join(t.TempDir(), "job.log"), capBytes)
+	return seedOutput(t, o, err, chunks)
+}
+
+func seedOutput(t *testing.T, o *OutputStore, err error, chunks []string) *OutputStore {
+	t.Helper()
 	if err != nil {
 		t.Fatalf("open: %v", err)
 	}
@@ -53,6 +64,19 @@ func appendFile(path string, s string) error {
 		return io.ErrShortWrite
 	}
 	return nil
+}
+
+// Expose only afero.Fs so MemMapFs can't supply LstatIfPossible.
+type nonLstaterFs struct {
+	afero.Fs
+}
+
+func TestLstatOutputArtifact_NonLstater(t *testing.T) {
+	fs := nonLstaterFs{afero.NewMemMapFs()}
+	_, err := lstatOutputArtifact(fs, "/some/path")
+	if err == nil || !strings.Contains(err.Error(), "non-following lookup unavailable") {
+		t.Fatalf("expected non-Lstater error, got %v", err)
+	}
 }
 
 func TestCreateOutputRefusesEveryExistingArtifactWithoutChangingIt(t *testing.T) {
@@ -432,6 +456,100 @@ func TestOutputWindowRealignsAMidRuneCut(t *testing.T) {
 	}
 	if string(buf) != "cd" || start != 4 || end != 6 || total != 6 {
 		t.Fatalf("window = %q [%d,%d) of %d, want cd [4,6) of 6", buf, start, end, total)
+	}
+}
+
+func TestOutputStoreWindowNegativeMaxBytes(t *testing.T) {
+	o := newWindowOutput(t, 100)
+	_, _, _, _, err := o.Window(0, -1)
+	if !errors.Is(err, ErrInvalidLimit) {
+		t.Fatalf("error = %v, want ErrInvalidLimit", err)
+	}
+}
+
+func TestOutputStoreWindowStatError(t *testing.T) {
+	o := newWindowOutput(t, 100)
+	// Remove the underlying file so Stat fails.
+	_ = o.fs.Remove(o.path)
+	_, _, _, _, err := o.Window(0, 100)
+	if err == nil || !strings.Contains(err.Error(), "stat output") {
+		t.Fatalf("expected stat error, got %v", err)
+	}
+}
+
+func TestOutputStoreWindowFaultArms(t *testing.T) {
+	setup := func(base afero.Fs) {
+		o, err := openOutputFs(base, outputFaultPath, 0)
+		if err != nil {
+			t.Fatalf("setup open: %v", err)
+		}
+		if _, err := o.Append([]byte("payload data here")); err != nil {
+			t.Fatalf("setup append: %v", err)
+		}
+		if err := o.Close(); err != nil {
+			t.Fatalf("setup close: %v", err)
+		}
+	}
+	errs := faultSweep(t, 48, setup, func(fs afero.Fs) error {
+		o, err := openOutputFs(fs, outputFaultPath, 0)
+		if err != nil {
+			return err
+		}
+		defer o.Close() //nolint:errcheck
+		_, _, _, _, err = o.Window(0, 100)
+		return err
+	})
+
+	assertArmReached(t, errs, "jobstore: stat output")
+	assertArmReached(t, errs, "jobstore: open output")
+}
+
+func TestReadWindow_NegativeMaxBytes(t *testing.T) {
+	o := newWindowOutput(t, 100)
+	_, err := o.ReadWindow(0, -1)
+	if !errors.Is(err, ErrInvalidLimit) {
+		t.Fatalf("error = %v, want ErrInvalidLimit", err)
+	}
+}
+
+func TestReadWindow_NegativeOffset(t *testing.T) {
+	o := newWindowOutput(t, 100)
+	_, err := o.ReadWindow(-1, 10)
+	if !errors.Is(err, ErrInvalidOffset) {
+		t.Fatalf("error = %v, want ErrInvalidOffset", err)
+	}
+}
+
+func TestReadWindow_OffsetBeyondTotal(t *testing.T) {
+	o := newWindowOutput(t, 100, "hello")
+	_, err := o.ReadWindow(100, 10)
+	if !errors.Is(err, ErrInvalidOffset) {
+		t.Fatalf("error = %v, want ErrInvalidOffset", err)
+	}
+}
+
+func TestReadWindow_PrunedOffset(t *testing.T) {
+	o := newWindowOutput(t, 4, "abcdefgh")
+	if o.RetainedStart() == 0 {
+		t.Fatalf("expected retainedStart > 0 after prune, got %d", o.RetainedStart())
+	}
+	_, err := o.ReadWindow(0, 10) // offset 0 is before retainedStart
+	if !errors.Is(err, ErrOutputPruned) {
+		t.Fatalf("error = %v, want ErrOutputPruned", err)
+	}
+}
+
+func TestReadWindow_EmptyWindow(t *testing.T) {
+	o := newWindowOutput(t, 100, "hello")
+	snap, err := o.ReadWindow(5, 10) // offset == total → empty window
+	if err != nil {
+		t.Fatalf("ReadWindow at EOF: %v", err)
+	}
+	if len(snap.Content) != 0 {
+		t.Errorf("expected empty content, got %d bytes", len(snap.Content))
+	}
+	if snap.Start != 5 || snap.End != 5 {
+		t.Errorf("Start=%d End=%d, want 5/5", snap.Start, snap.End)
 	}
 }
 

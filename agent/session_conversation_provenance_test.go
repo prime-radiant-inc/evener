@@ -61,7 +61,7 @@ func runConversationRequestRace(t *testing.T, incorporate bool) {
 				}
 			}
 			call := communicateCallArgs("alpha-output", map[string]any{"content": "opaque-output-alpha-719", "next": "send_and_continue"})
-			return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}}
+			return agenttest.ToolCallResponse(call)
 		},
 		func(req llm.Request) llm.Response {
 			requests++
@@ -71,13 +71,10 @@ func runConversationRequestRace(t *testing.T, incorporate bool) {
 			if _, ok := projectedClientMutation(sess, "beta-mutation"); ok {
 				t.Fatal("correction remained pending after real steering append")
 			}
-			call := communicateCall("beta-output", "opaque-output-beta-831")
-			return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}}
+			return agenttest.ToolCallResponse(communicateCall("beta-output", "opaque-output-beta-831"))
 		},
 	))
-	if _, err := sess.ProcessInput(context.Background(), alpha, nil); err != nil {
-		t.Fatal(err)
-	}
+	sendOneUserInput(t, sess, alpha)
 	if requests != 2 {
 		t.Fatalf("provider requests = %d, want 2", requests)
 	}
@@ -179,12 +176,9 @@ func TestConversationProvenance_RetryUsesActualRequest(t *testing.T) {
 			s.consumeSteeringMessage(messages[0])
 			return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 503, "retry", nil, nil)
 		}
-		call := communicateCall("retried-output", "retried result")
-		return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}}, nil
+		return agenttest.ToolCallResponse(communicateCall("retried-output", "retried result")), nil
 	}})
-	if _, err := s.ProcessInput(context.Background(), "retry-original", nil); err != nil {
-		t.Fatal(err)
-	}
+	sendOneUserInput(t, s, "retry-original")
 	if calls != 2 {
 		t.Fatalf("actual provider attempts=%d, want 2", calls)
 	}

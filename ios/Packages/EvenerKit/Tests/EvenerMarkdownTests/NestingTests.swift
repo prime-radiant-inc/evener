@@ -2,20 +2,6 @@ import Testing
 @testable import EvenerMarkdown
 
 @Suite struct NestingTests {
-    private func deepestPath(_ blocks: [MarkdownBlock]) -> Int {
-        var deepest = 0
-        var pending = blocks
-        while let block = pending.popLast() {
-            deepest = max(deepest, block.id.path.count)
-            switch block.content {
-            case .blockQuote(let children): pending += children
-            case .list(let list): pending += list.items.flatMap(\.blocks)
-            default: break
-            }
-        }
-        return deepest
-    }
-
     private func allText(_ blocks: [MarkdownBlock]) -> String {
         blocks.map(\.shownText).joined(separator: "\n")
     }

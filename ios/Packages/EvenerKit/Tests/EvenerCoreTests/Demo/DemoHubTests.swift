@@ -502,7 +502,7 @@ struct DemoHubTests {
     @Test func startingTwiceWithOneKeyMakesOneSessionThatStartsWorking() async throws {
         let h = try await DemoHarness()
         let before = try await h.client.rows("live")
-        let directory = try #require(try await h.client.call(.evenerProjectsRecent, ProjectsRecentParams()).data.first)
+        let directory = try #require(try await h.client.recentProjects().first)
         let params = ThreadStartParams(cwd: directory, input: [InputItem(type: "text", text: "Add a health endpoint.")],
                                        clientMutationId: "start-1")
         let first = try await h.client.call(.threadStart, params)
@@ -519,8 +519,7 @@ struct DemoHubTests {
 
     @Test func theNewSessionFormHasProjectsModelsAndDefaults() async throws {
         let h = try await DemoHarness()
-        let recent = try await h.client.call(.evenerProjectsRecent, ProjectsRecentParams()).data
-        let directory = try #require(recent.first)
+        let directory = try #require(try await h.client.recentProjects().first)
         let models = try await h.client.call(.modelList, ModelListParams(cwd: directory)).data
         #expect(!models.isEmpty)
         #expect(models.filter(\.instanceDefault).count == 1)
@@ -800,6 +799,38 @@ struct DemoHubTests {
         }
         #expect(working(try await busy.client.rows("live")) > working(try await standard.client.rows("live")))
         #expect(try await busy.client.rows("needs_you").count > standard.client.rows("needs_you").count)
+    }
+}
+
+@Suite(.timeLimit(.minutes(1)))
+struct DemoStartKeyReuseTests {
+    /// A start key reused for another payload is refused the way the hub's
+    /// creation store refuses it (cmd/evener-hub/internal/hubcore/creation_store.go:439):
+    /// conflicting-mutation-id, marked not accepted under that key.
+    @Test func aStartKeyReusedForAnotherPayloadIsAConflictingMutationId() async throws {
+        let h = try await DemoHarness()
+        let directory = try #require(try await h.client.recentProjects().first)
+        let first = ThreadStartParams(cwd: directory, input: [InputItem(type: "text", text: "One.")],
+                                      clientMutationId: "start-reused")
+        var second = first
+        second.input = [InputItem(type: "text", text: "Two.")]
+        _ = try await h.client.call(.threadStart, first)
+        do {
+            _ = try await h.client.call(.threadStart, second)
+            Issue.record("a reused start key was accepted for another payload")
+        } catch let error as WireCallError {
+            #expect(error.code == JSONRPCErrorCode.conflict)
+            #expect(error.errorData?.evenerErrorInfo == .conflictingMutationId)
+            #expect(error.clientMutationId == "start-reused")
+            #expect(error.mutationOutcome == .notAccepted)
+            #expect(error.retryDisposition == .noneValue)
+        }
+    }
+}
+
+private extension DemoClient {
+    func recentProjects() async throws -> [String] {
+        try await call(.evenerProjectsRecent, ProjectsRecentParams()).data
     }
 }
 

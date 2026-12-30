@@ -1,32 +1,12 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { createRef } from "react";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { SelectionQuote } from "./SelectionQuote";
 
-// jsdom's window.getSelection() exists but performs no real layout/range
-// geometry (SelectionQuote.tsx's own header comment), so every test here
-// installs a fake Selection - just enough of the interface this component
-// actually reads (isCollapsed/rangeCount/toString/getRangeAt) - rather than
-// depending on jsdom's real (very thin) selection APIs. getBoundingClientRect
-// is stubbed on both the fake range and every rendered element for the same
-// reason: jsdom performs no layout, so every real call returns an all-zero
-// rect.
-function fakeRect(overrides: Partial<DOMRect> = {}): DOMRect {
-  return {
-    x: 0,
-    y: 0,
-    width: 100,
-    height: 20,
-    top: 100,
-    left: 100,
-    right: 200,
-    bottom: 120,
-    toJSON: () => ({}),
-    ...overrides,
-  } as DOMRect;
-}
+// jsdom doesn't lay out the range or its transcript container.
+const rect = new DOMRect(100, 100, 100, 20);
 
-function installFakeSelection(options: { text: string; anchorNode: Node; rect?: DOMRect } | null) {
+function installFakeSelection(options: { text: string; anchorNode: Node } | null) {
   const selection = options
     ? ({
         isCollapsed: false,
@@ -34,42 +14,41 @@ function installFakeSelection(options: { text: string; anchorNode: Node; rect?: 
         toString: () => options.text,
         getRangeAt: () => ({
           commonAncestorContainer: options.anchorNode,
-          getBoundingClientRect: () => options.rect ?? fakeRect(),
+          getBoundingClientRect: () => rect,
         }),
       } as unknown as Selection)
     : ({ isCollapsed: true, rangeCount: 0, toString: () => "" } as unknown as Selection);
   vi.spyOn(window, "getSelection").mockReturnValue(selection);
 }
 
-// Renders a transcript container with one marked "message content" node
-// (data-view-anchor-message="true", the same attribute TurnBlock.tsx and
-// Session.tsx stamp on real message wrappers) and one unmarked "chrome" node,
-// so containment tests can select text under each and assert different
-// outcomes. Returns the container ref SelectionQuote is given, plus both
-// target text nodes to use as a fake selection's anchorNode.
-function renderHarness(onInvoke: (text: string) => void) {
+function renderHarness({ withAction = true, reactStrictMode = false } = {}) {
   const containerRef = createRef<HTMLDivElement>();
-  render(
-    <div ref={containerRef} data-testid="transcript-container">
+  const onInvoke = vi.fn();
+  const actions = withAction ? [{ label: "Quote in reply", onInvoke }] : [];
+  const { unmount } = render(
+    <div ref={containerRef}>
       <div data-view-anchor-message="true" data-testid="message-node">
         selectable message prose
       </div>
       <div data-view-anchor-message="false" data-testid="chrome-node">
         turn separator chrome
       </div>
-      <SelectionQuote containerRef={containerRef} actions={[{ label: "Quote in reply", onInvoke }]} />
+      <SelectionQuote containerRef={containerRef} actions={actions} />
     </div>,
+    { reactStrictMode },
   );
-  const messageNode = screen.getByTestId("message-node").firstChild as Text;
-  const chromeNode = screen.getByTestId("chrome-node").firstChild as Text;
-  return { containerRef, messageNode, chromeNode };
-}
+  const container = containerRef.current;
+  if (!container) throw new Error("transcript container was not attached");
+  vi.spyOn(container, "getBoundingClientRect").mockReturnValue(rect);
+  const messageNode = within(container).getByTestId("message-node").firstChild as Text;
+  const chromeNode = within(container).getByTestId("chrome-node").firstChild as Text;
 
-beforeEach(() => {
-  for (const el of document.querySelectorAll("*")) {
-    vi.spyOn(el, "getBoundingClientRect").mockReturnValue(fakeRect());
-  }
-});
+  const select = (text: string | null = "quoted prose", anchorNode = messageNode) => {
+    installFakeSelection(text === null ? null : { text, anchorNode });
+    fireEvent.pointerUp(container);
+  };
+  return { container, containerRef, chromeNode, onInvoke, select, unmount };
+}
 
 afterEach(() => {
   cleanup();
@@ -78,81 +57,68 @@ afterEach(() => {
 
 test("renders nothing when there is no active selection", () => {
   installFakeSelection(null);
-  renderHarness(() => {});
-  expect(screen.queryByRole("toolbar", { name: "Selection actions" })).toBeNull();
+  renderHarness();
+  expect(screen.queryByRole("toolbar")).toBeNull();
 });
 
 test("stays hidden when no actions are available", () => {
-  const containerRef = createRef<HTMLDivElement>();
-  render(
-    <div ref={containerRef} data-testid="transcript-container">
-      <div data-view-anchor-message="true" data-testid="message-node">
-        selectable message prose
-      </div>
-      <SelectionQuote containerRef={containerRef} actions={[]} />
-    </div>,
-  );
-  const messageNode = screen.getByTestId("message-node").firstChild as Text;
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
-  act(() => {
-    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
-  expect(screen.queryByRole("toolbar", { name: "Selection actions" })).toBeNull();
+  renderHarness({ withAction: false }).select();
+  expect(screen.queryByRole("toolbar")).toBeNull();
 });
 
 test("shows the bar with its action once a selection lands inside marked message content", () => {
-  const { messageNode, containerRef } = renderHarness(() => {});
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
-  act(() => {
-    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
-  expect(screen.getByRole("toolbar", { name: "Selection actions" })).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Quote in reply" })).toBeTruthy();
+  renderHarness().select();
+  const bar = screen.getByRole("toolbar", { name: /\S/ });
+  expect(within(bar).getByRole("button", { name: /\S/ })).toBeTruthy();
+});
+
+test("a lost container clears an action bar created by an earlier selection", () => {
+  const { container, containerRef, select } = renderHarness();
+  select("selected");
+  expect(screen.getByRole("button", { name: /\S/ })).toBeTruthy();
+
+  // The listener stays attached to the original node after the ref is lost.
+  containerRef.current = null;
+  fireEvent.pointerUp(container);
+
+  expect(screen.queryByRole("toolbar")).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+});
+
+test("a whitespace-only selection does not show the action bar", () => {
+  renderHarness().select("   ");
+  expect(screen.queryByRole("toolbar")).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
 });
 
 test("stays hidden for a selection outside marked message content (transcript chrome)", () => {
-  const { chromeNode, containerRef } = renderHarness(() => {});
-  installFakeSelection({ text: "chrome text", anchorNode: chromeNode });
-  act(() => {
-    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
-  expect(screen.queryByRole("toolbar", { name: "Selection actions" })).toBeNull();
+  const { chromeNode, select } = renderHarness();
+  select("chrome text", chromeNode);
+  expect(screen.queryByRole("toolbar")).toBeNull();
 });
 
 test("stays hidden for a collapsed (empty) selection", () => {
-  const { containerRef } = renderHarness(() => {});
-  installFakeSelection(null);
-  act(() => {
-    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
-  expect(screen.queryByRole("toolbar", { name: "Selection actions" })).toBeNull();
+  renderHarness().select(null);
+  expect(screen.queryByRole("toolbar")).toBeNull();
 });
 
 test("clicking the action invokes it with the captured selected text, then clears the bar", () => {
-  const onInvoke = vi.fn();
-  const { messageNode, containerRef } = renderHarness(onInvoke);
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
-  act(() => {
-    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
+  const { onInvoke, select } = renderHarness();
+  select();
 
   fireEvent.click(screen.getByRole("button", { name: "Quote in reply" }));
 
   expect(onInvoke).toHaveBeenCalledExactlyOnceWith("quoted prose");
-  expect(screen.queryByRole("toolbar", { name: "Selection actions" })).toBeNull();
+  expect(screen.queryByRole("toolbar")).toBeNull();
 });
 
 test("pressing Escape dismisses the bar", () => {
-  const { messageNode, containerRef } = renderHarness(() => {});
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
-  act(() => {
-    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
-  expect(screen.getByRole("toolbar", { name: "Selection actions" })).toBeTruthy();
+  renderHarness().select();
+  expect(screen.getByRole("toolbar", { name: /\S/ })).toBeTruthy();
 
   fireEvent.keyDown(document, { key: "Escape" });
 
-  expect(screen.queryByRole("toolbar", { name: "Selection actions" })).toBeNull();
+  expect(screen.queryByRole("toolbar")).toBeNull();
 });
 
 test("dismissing the bar claims the Escape, so later listeners (the activity sidebar) stand down", () => {
@@ -160,58 +126,42 @@ test("dismissing the bar claims the Escape, so later listeners (the activity sid
   // it (Menu/Popover/OverlayPanel's precedent), and the sidebar's window-
   // level listener reads defaultPrevented and stands. Without the claim one
   // Esc dismisses both surfaces.
-  const { messageNode, containerRef } = renderHarness(() => {});
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
-  act(() => {
-    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
+  renderHarness().select();
   // fireEvent returns false when the event was preventDefaulted.
   expect(fireEvent.keyDown(document, { key: "Escape" })).toBe(false);
-  expect(screen.queryByRole("toolbar", { name: "Selection actions" })).toBeNull();
+  expect(screen.queryByRole("toolbar")).toBeNull();
 });
 
 test("with nothing captured, Escape is not claimed", () => {
-  renderHarness(() => {});
+  renderHarness();
   expect(fireEvent.keyDown(document, { key: "Escape" })).toBe(true);
 });
 
 test("scrolling dismisses a visible bar - it is position:fixed and does not track the selection", () => {
-  const { messageNode, containerRef } = renderHarness(() => {});
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
-  act(() => {
-    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
-  expect(screen.getByRole("toolbar", { name: "Selection actions" })).toBeTruthy();
+  renderHarness().select();
+  expect(screen.getByRole("toolbar", { name: /\S/ })).toBeTruthy();
 
   act(() => {
     document.dispatchEvent(new Event("scroll", { bubbles: true }));
   });
 
-  expect(screen.queryByRole("toolbar", { name: "Selection actions" })).toBeNull();
+  expect(screen.queryByRole("toolbar")).toBeNull();
 });
 
 test("Mod+' invokes the first action directly with the captured selection, then clears the bar", () => {
-  const onInvoke = vi.fn();
-  const { messageNode, containerRef } = renderHarness(onInvoke);
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
-  act(() => {
-    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
-  expect(screen.getByRole("toolbar", { name: "Selection actions" })).toBeTruthy();
+  const { onInvoke, select } = renderHarness();
+  select();
+  expect(screen.getByRole("toolbar", { name: /\S/ })).toBeTruthy();
 
   fireEvent.keyDown(document, { key: "'", metaKey: true });
 
   expect(onInvoke).toHaveBeenCalledExactlyOnceWith("quoted prose");
-  expect(screen.queryByRole("toolbar", { name: "Selection actions" })).toBeNull();
+  expect(screen.queryByRole("toolbar")).toBeNull();
 });
 
 test("Mod+' with ctrlKey also invokes the first action", () => {
-  const onInvoke = vi.fn();
-  const { messageNode, containerRef } = renderHarness(onInvoke);
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
-  act(() => {
-    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
+  const { onInvoke, select } = renderHarness();
+  select();
 
   fireEvent.keyDown(document, { key: "'", ctrlKey: true });
 
@@ -219,8 +169,7 @@ test("Mod+' with ctrlKey also invokes the first action", () => {
 });
 
 test("Mod+' does nothing when there is no captured selection", () => {
-  const onInvoke = vi.fn();
-  renderHarness(onInvoke);
+  const { onInvoke } = renderHarness();
   installFakeSelection(null);
 
   fireEvent.keyDown(document, { key: "'", metaKey: true });
@@ -229,27 +178,19 @@ test("Mod+' does nothing when there is no captured selection", () => {
 });
 
 test("Mod+' with altKey set is ignored (AltGr types a literal ' on some layouts)", () => {
-  const onInvoke = vi.fn();
-  const { messageNode, containerRef } = renderHarness(onInvoke);
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
-  act(() => {
-    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
+  const { onInvoke, select } = renderHarness();
+  select();
 
   // AltGr is reported by browsers as ctrlKey+altKey both true.
   fireEvent.keyDown(document, { key: "'", ctrlKey: true, altKey: true });
 
   expect(onInvoke).not.toHaveBeenCalled();
-  expect(screen.getByRole("toolbar", { name: "Selection actions" })).toBeTruthy();
+  expect(screen.getByRole("toolbar", { name: /\S/ })).toBeTruthy();
 });
 
 test("Mod+' is ignored once another handler has already called preventDefault on the keydown", () => {
-  const onInvoke = vi.fn();
-  const { messageNode, containerRef } = renderHarness(onInvoke);
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
-  act(() => {
-    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
+  const { onInvoke, select } = renderHarness();
+  select();
   const preventIt = (event: globalThis.KeyboardEvent) => event.preventDefault();
   document.addEventListener("keydown", preventIt, true);
 
@@ -262,31 +203,11 @@ test("Mod+' is ignored once another handler has already called preventDefault on
   expect(onInvoke).not.toHaveBeenCalled();
 });
 
-// BLOCKER fix: onInvoke used to run INSIDE the setSelection updater
-// function, which React calls twice under StrictMode - see SelectionQuote.
-// tsx's own comment on this fix. Rendering under React.StrictMode and
-// confirming exactly one invocation (not two) is the regression test for
-// that double-insert bug.
-test("Mod+' invokes the action exactly once under React.StrictMode (no impure double-invoke)", async () => {
-  const { StrictMode } = await import("react");
-  const onInvoke = vi.fn();
-  const containerRef = createRef<HTMLDivElement>();
-  render(
-    <StrictMode>
-      <div ref={containerRef} data-testid="transcript-container">
-        <div data-view-anchor-message="true" data-testid="message-node">
-          selectable message prose
-        </div>
-        <SelectionQuote containerRef={containerRef} actions={[{ label: "Quote in reply", onInvoke }]} />
-      </div>
-    </StrictMode>,
-  );
-  const messageNode = screen.getByTestId("message-node").firstChild as Text;
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
-  act(() => {
-    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
-  expect(screen.getByRole("toolbar", { name: "Selection actions" })).toBeTruthy();
+// StrictMode runs state updaters twice, so the quote action must run outside them.
+test("Mod+' invokes the action exactly once under React.StrictMode (no impure double-invoke)", () => {
+  const { onInvoke, select } = renderHarness({ reactStrictMode: true });
+  select();
+  expect(screen.getByRole("toolbar", { name: /\S/ })).toBeTruthy();
 
   fireEvent.keyDown(document, { key: "'", metaKey: true });
 
@@ -294,27 +215,19 @@ test("Mod+' invokes the action exactly once under React.StrictMode (no impure do
 });
 
 test('plain "\'" with no modifier is not treated as the quote chord', () => {
-  const onInvoke = vi.fn();
-  const { messageNode, containerRef } = renderHarness(onInvoke);
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
-  act(() => {
-    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
+  const { onInvoke, select } = renderHarness();
+  select();
 
   fireEvent.keyDown(document, { key: "'" });
 
   expect(onInvoke).not.toHaveBeenCalled();
-  expect(screen.getByRole("toolbar", { name: "Selection actions" })).toBeTruthy();
+  expect(screen.getByRole("toolbar", { name: /\S/ })).toBeTruthy();
 });
 
 test("mousedown on the bar is prevented, so clicking its action never collapses the live text selection first", () => {
-  const { messageNode, containerRef } = renderHarness(() => {});
-  installFakeSelection({ text: "quoted prose", anchorNode: messageNode });
-  act(() => {
-    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
+  renderHarness().select();
 
-  const event = fireEvent.mouseDown(screen.getByRole("toolbar", { name: "Selection actions" }));
+  const event = fireEvent.mouseDown(screen.getByRole("toolbar", { name: /\S/ }));
   expect(event).toBe(false); // fireEvent returns false when preventDefault() was called
 });
 
@@ -324,51 +237,24 @@ test("mousedown on the bar is prevented, so clicking its action never collapses 
 // shared registry can break it: the LAST-registered instance clobbering the
 // one holding the selection, and an instance's unmount deadening the chord
 // for every remaining instance.
-function renderInstance(label: string, onInvoke: (text: string) => void) {
-  const containerRef = createRef<HTMLDivElement>();
-  const rendered = render(
-    <div ref={containerRef} data-testid={`${label}-container`}>
-      <div data-view-anchor-message="true" data-testid={`${label}-message`}>
-        selectable message prose
-      </div>
-      <SelectionQuote containerRef={containerRef} actions={[{ label: "Quote in reply", onInvoke }]} />
-    </div>,
-  );
-  return {
-    containerRef,
-    unmount: rendered.unmount,
-    messageNode: screen.getByTestId(`${label}-message`).firstChild as Text,
-  };
-}
-
 test("two mounted instances: the one holding the selection handles Mod+', not the last-registered", () => {
-  const onInvokeA = vi.fn();
-  const onInvokeB = vi.fn();
-  const a = renderInstance("a", onInvokeA);
-  renderInstance("b", onInvokeB);
-  installFakeSelection({ text: "quoted prose", anchorNode: a.messageNode });
-  act(() => {
-    a.containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
+  const a = renderHarness();
+  const b = renderHarness();
+  a.select();
 
   fireEvent.keyDown(document, { key: "'", metaKey: true });
 
-  expect(onInvokeA).toHaveBeenCalledExactlyOnceWith("quoted prose");
-  expect(onInvokeB).not.toHaveBeenCalled();
+  expect(a.onInvoke).toHaveBeenCalledExactlyOnceWith("quoted prose");
+  expect(b.onInvoke).not.toHaveBeenCalled();
 });
 
 test("unmounting the last-registered instance does not deaden Mod+' for the remaining ones", () => {
-  const onInvokeA = vi.fn();
-  const onInvokeB = vi.fn();
-  const a = renderInstance("a", onInvokeA);
-  const b = renderInstance("b", onInvokeB);
+  const a = renderHarness();
+  const b = renderHarness();
   b.unmount();
-  installFakeSelection({ text: "quoted prose", anchorNode: a.messageNode });
-  act(() => {
-    a.containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
-  });
+  a.select();
 
   fireEvent.keyDown(document, { key: "'", metaKey: true });
 
-  expect(onInvokeA).toHaveBeenCalledExactlyOnceWith("quoted prose");
+  expect(a.onInvoke).toHaveBeenCalledExactlyOnceWith("quoted prose");
 });

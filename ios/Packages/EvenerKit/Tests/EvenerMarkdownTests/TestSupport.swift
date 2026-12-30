@@ -20,6 +20,20 @@ func plain(_ text: AttributedString) -> String {
     String(text.characters)
 }
 
+func deepestPath(_ blocks: [MarkdownBlock]) -> Int {
+    var deepest = 0
+    var pending = blocks
+    while let block = pending.popLast() {
+        deepest = max(deepest, block.id.path.count)
+        switch block.content {
+        case .blockQuote(let children): pending += children
+        case .list(let list): pending += list.items.flatMap(\.blocks)
+        default: break
+        }
+    }
+    return deepest
+}
+
 extension MarkdownBlock {
     var paragraphText: AttributedString? {
         if case .paragraph(let text) = content { return text }

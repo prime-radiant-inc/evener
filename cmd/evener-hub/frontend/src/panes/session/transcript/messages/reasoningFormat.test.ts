@@ -159,6 +159,11 @@ test("the exact timestamp boundary remains an honest zero", () => {
   expect(thoughtDurationMs("2026-01-01T00:00:01.000Z", "2026-01-01T00:00:01.000Z")).toBe(0);
 });
 
+test("lastMeaningfulThoughtLine returns empty when no paragraph has visible text", () => {
+  expect(lastMeaningfulThoughtLine(["", "  ", "\n\n"], 80)).toBe("");
+  expect(lastMeaningfulThoughtLine([], 80)).toBe("");
+});
+
 test("lastMeaningfulThoughtLine chooses the final nonblank line and trims it", () => {
   expect(lastMeaningfulThoughtLine(["first line\nsecond line\n  ", "\nthird line"], 80)).toBe("third line");
 });
@@ -199,6 +204,10 @@ test("lastMeaningfulThoughtLine flattens Markdown inside image alt text", () => 
 
 test("no paragraphs yields no sections", () => {
   expect(segmentReasoningTrace([])).toEqual([]);
+});
+
+test("segmentReasoningTrace drops a whitespace-only source", () => {
+  expect(segmentReasoningTrace(["   ", "\n\n", "  "])).toEqual([]);
 });
 
 test("a single paragraph with no heading has no internal boundary - stays one section", () => {
