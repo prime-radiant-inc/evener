@@ -68,9 +68,7 @@ func TestHubRosterWatchSnapshot(t *testing.T) {
 	if len(got) != 1 || len(rosterFrameEntries(t, got[0].Frame)) != 2 {
 		t.Fatalf("snapshot deliveries=%+v", got)
 	}
-	frame := got[0].Frame
-	const marker = "roster_events: "
-	line, _, _ := strings.Cut(frame[strings.Index(frame, marker)+len(marker):], "\n")
+	line := rosterFrameField(got[0].Frame, "roster_events: ")
 	var raw []map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(line), &raw); err != nil {
 		t.Fatal(err)
@@ -82,15 +80,20 @@ func TestHubRosterWatchSnapshot(t *testing.T) {
 	}
 }
 
+func rosterFrameField(frame, field string) string {
+	_, value, _ := strings.Cut("\n"+frame, "\n"+field)
+	line, _, _ := strings.Cut(value, "\n")
+	return line
+}
+
 func rosterFrameEntries(t *testing.T, frame string) []appwire.RosterEvent {
 	t.Helper()
-	const marker = "roster_events: "
-	_, payload, found := strings.Cut(frame, marker)
-	if !found {
+	payload := rosterFrameField(frame, "roster_events: ")
+	if payload == "" {
 		t.Fatalf("missing structured roster events: %s", frame)
 	}
 	var entries []appwire.RosterEvent
-	if err := json.Unmarshal([]byte(strings.SplitN(payload, "\n", 2)[0]), &entries); err != nil {
+	if err := json.Unmarshal([]byte(payload), &entries); err != nil {
 		t.Fatal(err)
 	}
 	return entries
@@ -139,8 +142,7 @@ func TestHubRosterWatchCarriesAwaitingAnswer(t *testing.T) {
 	if len(got) != 1 || len(rosterFrameEntries(t, got[0].Frame)) != 1 {
 		t.Fatalf("roster deliveries=%+v", got)
 	}
-	const marker = "roster_events: "
-	line, _, _ := strings.Cut(got[0].Frame[strings.Index(got[0].Frame, marker)+len(marker):], "\n")
+	line := rosterFrameField(got[0].Frame, "roster_events: ")
 	var raw []map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(line), &raw); err != nil {
 		t.Fatal(err)

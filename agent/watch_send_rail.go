@@ -44,16 +44,7 @@ func (jm *jobManager) snapshotWatchSendFrame(d watchSendDelivery) watchSendDeliv
 		SessionID: jm.sessionID,
 		Data:      d.eventData,
 	}, d.triggerProvenance, d.hubObservation)
-	if d.rosterPayload != "" {
-		d.frame += d.rosterPayload
-	} else {
-		if d.rosterInitial {
-			d.frame += "roster_initial: true\n"
-		}
-		if d.rosterResync {
-			d.frame += rosterRecoveryFrame
-		}
-	}
+	d.frame += d.rosterPayload
 	if notice := selfInfluenceNotice(d.selfInfluence, d.gradientDepth, d.truncated); notice != "" {
 		d.frame = notice + "\n" + d.frame
 	}
@@ -787,7 +778,7 @@ func (jm *jobManager) planWatchSendPending(state jobstore.WatchSendState, d watc
 		previous := *existing
 		record.previous = &previous
 		if d.watchTarget == hubRosterWatchKey {
-			state.Frame = mergeHubRosterFrames(existing.Frame, state.Frame)
+			state.Frame = watch.MergeRosterFrames(existing.Frame, state.Frame)
 		}
 		state.CoalescedCount = existing.CoalescedCount + 1
 		state.CreatedAt = existing.CreatedAt

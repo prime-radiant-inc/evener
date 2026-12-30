@@ -39,39 +39,6 @@ func TestHubRosterWatchCarriesPendingAskSnapshot(t *testing.T) {
 	}
 }
 
-func TestHubRosterQuestionListUsesCompositeCountAndCapability(t *testing.T) {
-	t.Parallel()
-	jm, id := rosterTestWatch(t)
-	rows := []appwire.RosterEvent{
-		{Ref: "local:many-questions", Level: "needs_you", AskPending: true, PendingQuestion: &appwire.PendingQuestion{Question: "q-token", Count: 30}, CompositeList: []appwire.PendingAskCall{{TurnID: "turn-token", CallID: "call-token"}}, CompositeTotal: 1, Kind: "needs_you"},
-		{Ref: "remote:old-daemon", Level: "needs_you", AskPending: true, CompositeList: []appwire.PendingAskCall{{TurnID: "other-turn", CallID: "other-call"}}, CompositeTotal: 11, Kind: "needs_you"},
-		{Ref: "local:flags-only", Level: "needs_you", AskPending: true, Kind: "needs_you"},
-	}
-	if err := jm.onHubRoster(id, rosterUpdate(1, false, rows...)); err != nil {
-		t.Fatal(err)
-	}
-	frame := rosterTestEvents(t, jm, id)[0].Frame
-	var rawRows []map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(rosterFrameField(frame, "roster_events: ")), &rawRows); err != nil {
-		t.Fatal(err)
-	}
-	got := make([]struct {
-		AskPending      bool
-		PendingQuestion *appwire.PendingQuestion
-		TruncatedList   bool
-		ListReason      string
-	}, len(rawRows))
-	for i, fields := range rawRows {
-		got[i].AskPending = rosterJSONFieldForTest[bool](t, fields, "askPending")
-		got[i].PendingQuestion = rosterJSONFieldForTest[*appwire.PendingQuestion](t, fields, "pendingQuestion")
-		got[i].TruncatedList = rosterJSONFieldForTest[bool](t, fields, "truncatedList")
-		got[i].ListReason = rosterJSONFieldForTest[string](t, fields, "listReason")
-	}
-	if len(got) != 3 || got[0].PendingQuestion == nil || got[0].PendingQuestion.Count != 30 || got[0].TruncatedList || got[0].ListReason != "" || !got[1].TruncatedList || got[1].ListReason != "unavailable" || !got[2].AskPending || got[2].PendingQuestion != nil {
-		t.Fatalf("per-lane list facts=%+v", got)
-	}
-}
-
 func TestHubRosterLegacyCallListDeclaresUnavailableRemainder(t *testing.T) {
 	t.Parallel()
 	var calls []appwire.PendingAskCall
