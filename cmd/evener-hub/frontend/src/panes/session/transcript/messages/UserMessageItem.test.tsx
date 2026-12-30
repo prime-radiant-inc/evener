@@ -712,6 +712,25 @@ test("answer receipts pair each choice with its question and preserve notes", ()
     "Delivery",
     "Review",
   ]);
+
+  const answers = (source: string) => {
+    cleanup();
+    render(<UserMessageView item={item({ text: source })} />);
+    return Array.from(screen.getByTestId("user-bubble").querySelectorAll("dd"), (node) => node.textContent);
+  };
+  const oneChoice = answers('[answers]\n1. [Choice] → "Build, test"');
+  const twoChoices = answers('[answers]\n1. [Choice] → "Build", "test"');
+  expect(oneChoice).toEqual(["Build, test"]);
+  expect(twoChoices).toEqual(['"Build", "test"']);
+  expect(oneChoice).not.toEqual(twoChoices);
+  expect(answers('[answers]\n1. [Choice] → "Build, \\"test\\"" — note: "Say \\"hi\\""')).toEqual([
+    'Build, "test"',
+    'Note · Say "hi"',
+  ]);
+  expect(answers('[answers]\n1. [Choice] → "Build, \\"test\\"", "verify" — note: "Say \\"hi\\""')).toEqual([
+    '"Build, \\"test\\"", "verify"',
+    'Note · Say "hi"',
+  ]);
 });
 
 test("an answer followed by commentary keeps the whole message in the transcript", () => {
