@@ -5,7 +5,7 @@ import {
   WarningCodeContextBudget,
   WarningCodeMCPReconnected,
 } from "@evener/appwire-client";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { ignoringTurn, itemRendererFor } from "../types";
 import { WarningItem } from "./WarningItem";
@@ -23,6 +23,21 @@ test('self-registers under the wire\'s warning item type ("warning"), exactly on
 test("is memoized ignoring turn identity - a fresh turn object on every streaming delta must not re-render an unrelated settled warning row", () => {
   expect(WarningItem.$$typeof).toBe(Symbol.for("react.memo"));
   expect((WarningItem as unknown as { compare: unknown }).compare).toBe(ignoringTurn);
+});
+
+test("a summary rate limit keeps diagnostics behind a disclosure", () => {
+  render(
+    <WarningItem
+      item={item({ text: "HTTP 429", warning: { title: "Summary rate limited", hint: "Retry later" } })}
+      turn={turn}
+      live={false}
+    />,
+  );
+  const toggle = screen.getByText("Summary rate limited");
+  expect(screen.queryByText("HTTP 429")).toBeNull();
+  fireEvent.click(toggle);
+  expect(screen.getByText("HTTP 429")).toBeTruthy();
+  expect(screen.getByText("Retry later")).toBeTruthy();
 });
 
 test("a full payload (title, message, hint) renders all three", () => {

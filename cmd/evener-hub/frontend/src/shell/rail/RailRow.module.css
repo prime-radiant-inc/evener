@@ -864,7 +864,7 @@
 .railRow[data-band] .titleLine > svg{color:var(--ink-mid);flex:none;}
 .railRow[data-band=needsYou] .titleLine > svg {color:var(--attention-ink);}
 .railRow[data-band] .chevronButton {margin-left:auto;}
-.railRow[data-band=working] .titleLine > svg{color:var(--accent-ink);}
+
 .railRow[data-band]:not([data-band=needsYou]){margin-block:8px 2px;}
 
 [data-mobile-list] .railRow[data-live-compact] .sessionTitleButton {
@@ -915,6 +915,9 @@
   clip-path: inset(50%);
 }
 
+[data-desktop-list] .railRow[data-live-compact] .sessionTitleButton:not([data-unread="true"]) {
+  font-weight: var(--font-weight-medium);
+}
 [data-desktop-list] .railRow[data-live-compact] .sessionTitleButton {
   padding-block: 6px;
   row-gap: 2px;

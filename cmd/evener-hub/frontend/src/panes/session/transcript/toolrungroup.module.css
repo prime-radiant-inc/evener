@@ -6,7 +6,7 @@
 }
 
 [data-variant="quiet"] > .summary.summary {
-  color: var(--accent-ink);
+  color: var(--ink-mid);
   --ink-low: color-mix(in srgb, var(--ink-mid) 65%, var(--surface-canvas));
 }
 

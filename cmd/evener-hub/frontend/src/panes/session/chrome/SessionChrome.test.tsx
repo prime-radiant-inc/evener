@@ -28,6 +28,7 @@ import { OverviewToggleHost } from "../../../shell/overviewToggleHost";
 import { closePalette, paletteStore } from "../../../shell/palette/paletteController";
 import { registerPaneForTests } from "../../../shell/paneRegistry";
 import { setSessionArchived } from "../../../shell/rail/actions";
+import { SinglePaneContext } from "../../../shell/singlePane";
 import { LANDSCAPE_PHONE_QUERY, resetMobileViewportForTests } from "../../../shell/useIsMobile";
 import { type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "../../../shell/workspace";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
@@ -537,6 +538,17 @@ test("the desktop edge owns the same Overview button across open and close", asy
   await user.click(toggle);
   expect(toggle.getAttribute("aria-pressed")).toBe("false");
   expect(host.firstElementChild).toBe(toggle);
+});
+
+test("desktop shares without a Sessions rail keep direct Find", async () => {
+  const asked = renderHook(() => useFindRequest("shared", "share-pane"));
+  render(
+    <SinglePaneContext.Provider value={true}>
+      <SessionInspectionActions sessionRef="shared" paneId="share-pane" />
+    </SinglePaneContext.Provider>,
+  );
+  await userEvent.setup().click(screen.getByRole("button", { name: "Find in session" }));
+  expect(asked.result.current?.target).toBe("share-pane");
 });
 
 test("desktop header supplies only the conversation-scoped Overview toggle", () => {

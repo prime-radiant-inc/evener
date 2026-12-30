@@ -1710,7 +1710,7 @@ command or help modes. In this mode `pickDefaultActiveIndex` prefers
 an In session match, then a direct Live, Past, or message result. It
 skips indirect grouping rows in that pass. While hub results are pending,
 it waits before falling back to an exact command or older history.
-On phones, standalone `/thread/{ref}` share links keep direct `Find in
+Standalone `/thread/{ref}` share links keep direct `Find in
 session`.
 
 Inside a focused session, the palette's `In session` section mounts its own standalone

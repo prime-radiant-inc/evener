@@ -15,8 +15,8 @@
 // is truly nothing to show.
 
 import { isInformationalWarning, warningWords } from "@evener/appwire-client";
-import { memo } from "react";
-import { Chip, VisuallyHidden } from "../../../../widgets";
+import { memo, useState } from "react";
+import { Chip, Disclosure, VisuallyHidden } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { type ItemRenderProps, ignoringTurn, registerItemRenderer } from "../types";
 import styles from "./warningitem.module.css";
@@ -72,14 +72,9 @@ export const WarningItem = memo(function WarningItem({ item }: ItemRenderProps) 
  * two kinds of warning look the same. data-fallback marks the generic chip.
  */
 export function WarningBlock({ title, message, hint }: { title?: string; message: string; hint?: string }) {
-  return (
-    <div
-      className={CLASS.row}
-      data-testid="warning-item"
-      data-message-body=""
-      data-fallback={title ? undefined : "true"}
-    >
-      <Chip tone="attention">{title || "Warning"}</Chip>
+  const [expanded, setExpanded] = useState(false);
+  const details = (
+    <>
       <div className={CLASS.message} data-testid="warning-message">
         {message}
       </div>
@@ -87,6 +82,25 @@ export function WarningBlock({ title, message, hint }: { title?: string; message
         <div className={CLASS.hint} data-testid="warning-hint">
           {hint}
         </div>
+      )}
+    </>
+  );
+  return (
+    <div
+      className={CLASS.row}
+      data-testid="warning-item"
+      data-message-body=""
+      data-fallback={title ? undefined : "true"}
+    >
+      {title === "Summary rate limited" ? (
+        <Disclosure variant="quiet" open={expanded} onOpenChange={setExpanded} summary={title}>
+          {details}
+        </Disclosure>
+      ) : (
+        <>
+          <Chip tone="attention">{title || "Warning"}</Chip>
+          {details}
+        </>
       )}
     </div>
   );

@@ -134,8 +134,11 @@
   color: var(--quiet-ink, var(--ink-hi));
 }
 
-.quiet[aria-current="page"],
 .quiet:is([data-overview-toggle], [data-rail-toggle])[aria-pressed="true"] {
+  color: var(--accent-ink);
+}
+
+.quiet[aria-current="page"] {
   background: var(--accent-bg);
   color: var(--accent-ink);
 }

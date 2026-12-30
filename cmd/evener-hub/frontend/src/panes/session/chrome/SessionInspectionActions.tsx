@@ -16,6 +16,7 @@ import { openSearchPaletteFromTrigger } from "../../../shell/palette/paletteCont
 import { usePaneDocument } from "../../../shell/paneDocument";
 import { usePaneVisible } from "../../../shell/paneVisibility";
 import { OverviewIcon, SearchIcon } from "../../../shell/rail/railIcons";
+import { SinglePaneContext } from "../../../shell/singlePane";
 import { useIsMobile } from "../../../shell/useIsMobile";
 import { useWorkspaceStore, workspaceStore } from "../../../shell/workspace";
 import { IconButton } from "../../../widgets";
@@ -163,6 +164,7 @@ export function SessionInspectionActions({
   singlePane?: boolean;
   ownerName?: string;
 }) {
+  const standalone = useContext(SinglePaneContext);
   const isMobile = useIsMobile();
   if (isMobile) {
     return (
@@ -182,5 +184,10 @@ export function SessionInspectionActions({
       </>
     );
   }
-  return <DesktopOverviewButton sessionRef={sessionRef} paneId={paneId} ownerName={ownerName} />;
+  return (
+    <>
+      {standalone && <FindInSessionButton sessionRef={sessionRef} paneId={paneId} variant="quiet" />}
+      <DesktopOverviewButton sessionRef={sessionRef} paneId={paneId} ownerName={ownerName} />
+    </>
+  );
 }

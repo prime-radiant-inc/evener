@@ -91,7 +91,7 @@ import {
   openTopLevelSession,
   requestRoutedSessionFocus,
 } from "./sessionPlacement";
-import { isSinglePaneRoute } from "./singlePane";
+import { isSinglePaneRoute, SinglePaneContext } from "./singlePane";
 import { useBrowserConnection } from "./useBrowserConnection";
 import { isMobileViewport, LANDSCAPE_PHONE_QUERY, useMediaQuery } from "./useIsMobile";
 import { useKeyboardInset } from "./useKeyboardInset";
@@ -1077,7 +1077,9 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
                 <div className={styles.workspaceColumn} data-testid="workspace-column">
                   <div className={styles.workspaceHost} data-testid="workspace-host">
                     <OverviewToggleHost.Provider value={overviewHost}>
-                      <DockRegion />
+                      <SinglePaneContext.Provider value={singlePane}>
+                        <DockRegion />
+                      </SinglePaneContext.Provider>
                     </OverviewToggleHost.Provider>
                   </div>
                 </div>

@@ -57,7 +57,7 @@
   }
 }
 
-.bar{border-top:1px solid var(--edge);min-height:36px;background:var(--paper);padding-inline:16px}
+.bar{border-top:none;min-height:36px;background:var(--paper);padding-inline:16px}
 @container statusbar (width > 360px) {
   .chips { gap: 8px; }
 }

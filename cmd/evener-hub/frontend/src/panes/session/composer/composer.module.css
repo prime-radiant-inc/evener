@@ -318,7 +318,7 @@
    * Keep this radius when the editor grows to multiple lines. */
   border-radius: calc(17px + var(--space-2) + 1px);
   background: var(--paper);
-  border-color:var(--edge-strong);
+  border-color:var(--edge);
   box-shadow:0 1px 4px color-mix(in srgb,var(--ink-hi) 6%,transparent);
 }
 

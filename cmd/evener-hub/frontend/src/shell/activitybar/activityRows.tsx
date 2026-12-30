@@ -126,7 +126,7 @@ export function AgentRow({
     ),
     "aria-current": current || undefined,
     "data-agent-depth": treeDepth,
-    chips:
+    value:
       treeDepth !== undefined && !sub.terminal ? undefined : <ActivityTime value={agentActivityTime(sub)} now={now} />,
     // The intent replaces the status word here; the label's title keeps the
     // word reachable, JobRow's pattern for a value the meta line hides.

@@ -50,8 +50,9 @@
 }
 
 .hierarchy .crumbCurrent {
+  color: var(--ink-mid);
   font-size: var(--font-size-ui);
-  font-weight: var(--font-weight-semibold);
+  font-weight: 450;
   white-space: normal;
   overflow-wrap: anywhere;
   display: -webkit-box;

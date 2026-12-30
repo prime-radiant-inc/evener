@@ -5,7 +5,7 @@
   gap: var(--space-2);
   color: var(--ink-mid);
   font-family: var(--font-sans);
-  font-size: var(--font-size-ui);
+  font-size: var(--font-size-caption);
   line-height: 1.4;
 }
 
@@ -22,29 +22,15 @@
 
 .task {
   flex: 1 1 auto;
-  color: var(--ink-hi);
-  font-weight: var(--font-weight-semibold);
 }
 
 .goal {
   flex: 0 1 auto;
 }
 
-.dot {
-  flex: none;
-  box-sizing: border-box;
-  width: 6px;
-  height: 6px;
-  border: 1px solid var(--alive);
-  border-radius: 50%;
-  background: var(--alive-bg);
-}
-
-.flag {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  color: var(--ink-mid);
+.currentWork button:not(:hover):not(:focus-visible) {
+  color: var(--ink-hi);
+  text-decoration: none;
 }
 
 /* The status word is wire text, not a fixed micro-label: known statuses are

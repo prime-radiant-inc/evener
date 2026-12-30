@@ -6,7 +6,7 @@
   width: var(--overview-width, 320px);
   min-width: 0;
   flex: none;
-  border-left: 1px solid var(--edge);
+  border-left: 1px solid transparent;
   composes: docked from "../../styles/surface.module.css";
   box-shadow: var(--shadow-overview);
   display: flex;
@@ -248,8 +248,8 @@
 .body section dl dt,.body section dl dd {font-size:var(--font-size-ui);line-height:1.45}
 .body section dl dd {text-wrap:pretty;text-align:left;}
 .body section dl > div {align-items:baseline;}
-.sidebar.sidebar {background:var(--surface-1);box-shadow:none}
-.sidebar .head{background:var(--surface-1)}
+.sidebar:not(.sidebarMobile) {background:var(--surface-canvas);box-shadow:none}
+.sidebar .head{background:inherit}
 
 .body section[aria-label="Timing"]::before {content:none}
 .body section[aria-label="Timing"] {border-top:0;padding-top:0}
@@ -399,7 +399,7 @@ button[data-overview-dismiss]:hover:not(:disabled):not([aria-disabled="true"]) {
   display: grid;
   grid-template-columns: 1fr .9fr 1.11fr .83fr 1.33fr .93fr;
   padding-inline: 5px;
-  border-bottom: 1px solid var(--edge);
+  border-bottom: none;
 }
 .tabs button svg { display: none; }
 .tabs button[aria-selected=true] {
@@ -409,7 +409,7 @@ button[data-overview-dismiss]:hover:not(:disabled):not([aria-disabled="true"]) {
 .tabs button[aria-selected=true]::after {
   content: "";
   position: absolute;
-  inset: auto 4px -1px;
+  inset: auto 4px 0;
   height: 2px;
   background: var(--accent);
 }
