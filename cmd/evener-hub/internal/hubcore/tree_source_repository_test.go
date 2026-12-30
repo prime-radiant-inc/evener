@@ -93,3 +93,36 @@ func TestGroupTopLevelMergesRepositoryWhenSourcesAgree(t *testing.T) {
 		t.Errorf("row sources = %q, want both hosts", project.Sources)
 	}
 }
+
+// A remote row's repository is the one its own hub normalized and sent on the
+// row, read from GitRepository as given. Its origin URL may be empty because
+// that hub's sanitizer could not link the raw origin (a short host with a
+// home-relative path), so the controller must not look to the origin for it.
+func TestGroupTopLevelReadsRemoteRepositoryFromOwner(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC)
+	resolved := map[string]identifier.Project{
+		"/shared/path": {ID: "shared-path-0123456789", CanonicalPath: "/shared/path"},
+	}
+	metas := []schema.SessionMeta{
+		{
+			ID: "01ARZ3NDEKTSV4RRFFQ69G5FAV", CreatedAt: now, UpdatedAt: now,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/shared/path", GitOriginURL: "gitbox:repos/tool.git"},
+		},
+		{
+			ID: "sfo:01ARZ3NDEKTSV4RRFFQ69G5FAW", CreatedAt: now, UpdatedAt: now,
+			EnvInfo: schema.EnvironmentInfo{WorkingDir: "/shared/path", GitRepository: "gitbox/~/repos/tool"},
+		},
+	}
+	projects := BuildTreeAt(metas, nil, nil, now, resolved).Projects
+	if len(projects) != 1 {
+		t.Fatalf("active projects = %+v, want the one row both hosts share", projects)
+	}
+	project := projects[0]
+	if project.Repository != "gitbox/~/repos/tool" {
+		t.Errorf("row repository = %q, want the owner's normalized value", project.Repository)
+	}
+	if !slices.Equal(project.Sources, []string{"", "sfo"}) {
+		t.Errorf("row sources = %q, want both hosts", project.Sources)
+	}
+}

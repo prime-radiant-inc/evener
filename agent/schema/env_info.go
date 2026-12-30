@@ -19,6 +19,7 @@ type EnvironmentInfo struct {
 	IsGitRepo             bool          `json:"is_git_repo"`                        // whether WorkingDir is inside a git repo
 	GitBranch             string        `json:"git_branch,omitempty"`               // current branch name
 	GitOriginURL          string        `json:"git_origin_url,omitempty"`           // "origin" remote URL
+	GitRepository         string        `json:"git_repository,omitempty"`           // the owning hub's normalized repository identity of git_origin_url; set on a remote row's meta, empty on a session's own record
 	GitModifiedFiles      int           `json:"git_modified_files"`                 // count of tracked files with changes
 	GitUntrackedFiles     int           `json:"git_untracked_files"`                // count of untracked files
 	GitStatusUnknown      bool          `json:"git_status_unknown,omitempty"`       // true when the status read was truncated or failed, so the counts above are not a claim

@@ -37,6 +37,11 @@ type GitInfo struct {
 	SHA       string `json:"sha,omitempty"`
 	Branch    string `json:"branch,omitempty"`
 	OriginURL string `json:"originUrl,omitempty"`
+	// Repository is the owning hub's normalized repository identity
+	// (host/path, credentials and .git removed) of the session's git origin,
+	// sent as that hub computed it so a hub relaying the row never normalizes
+	// a foreign origin itself. Empty when the origin names no repository.
+	Repository string `json:"repository,omitempty"`
 }
 
 type ThreadStatus struct {

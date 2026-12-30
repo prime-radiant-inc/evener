@@ -1583,6 +1583,13 @@ export interface GitInfo {
   sha?: string;
   branch?: string;
   originUrl?: string;
+  /**
+   * Repository is the owning hub's normalized repository identity
+   * (host/path, credentials and .git removed) of the session's git origin,
+   * sent as that hub computed it so a hub relaying the row never normalizes
+   * a foreign origin itself. Empty when the origin names no repository.
+   */
+  repository?: string;
 }
 
 export interface GoalSetParams {

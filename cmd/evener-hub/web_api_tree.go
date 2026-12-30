@@ -1140,6 +1140,7 @@ func appThreadTreeEntries(thread appwire.Thread) (schema.SessionMeta, hubcore.Li
 	if thread.GitInfo != nil {
 		meta.EnvInfo.GitBranch = thread.GitInfo.Branch
 		meta.EnvInfo.GitOriginURL = thread.GitInfo.OriginURL
+		meta.EnvInfo.GitRepository = thread.GitInfo.Repository
 	}
 	entry := hubcore.LiveEntry{
 		Entry: rendezvous.Entry{

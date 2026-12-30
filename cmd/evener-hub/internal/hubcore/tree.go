@@ -1209,7 +1209,13 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 		if m.WorktreePath != "" {
 			acc.worktrees[m.WorktreePath] = true
 		}
-		if repository := identifier.NormalizeRepository(m.EnvInfo.GitOriginURL); repository != "" && !acc.repositoryConflict {
+		// A remote row carries the repository its own hub normalized; only the
+		// hub's own sessions record a raw origin for this hub to normalize.
+		repository := m.EnvInfo.GitRepository
+		if repository == "" {
+			repository = identifier.NormalizeRepository(m.EnvInfo.GitOriginURL)
+		}
+		if repository != "" && !acc.repositoryConflict {
 			switch {
 			case acc.repository == "":
 				acc.repository = repository
