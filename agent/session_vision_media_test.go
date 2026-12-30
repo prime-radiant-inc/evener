@@ -14,6 +14,55 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
+func TestDescribeImageDefaultsAnUnnamedMediaTypeToPNG(t *testing.T) {
+	t.Parallel()
+	var sent llm.Request
+	sess := newVisionSession(t, SessionConfig{}, func(req llm.Request) llm.Response {
+		sent = req
+		return llm.Response{Message: llm.Assistant("described")}
+	})
+	if got := sess.describeImage(context.Background(), tool.ExecResult{ImageData: []byte("image")}); got != "described" {
+		t.Fatalf("description = %q", got)
+	}
+	var image *llm.ImageData
+	for _, m := range sent.Messages {
+		for _, p := range m.Content {
+			if p.Kind == llm.ContentImage {
+				image = p.Image
+			}
+			if p.Kind == llm.ContentDocument {
+				t.Fatal("an unnamed media type was sent as a document")
+			}
+		}
+	}
+	if image == nil || image.MediaType != "image/png" {
+		t.Fatalf("image part = %#v, want an image/png part", image)
+	}
+}
+
+// Anthropic delivers PDFs inline in tool_result when the row declares PDF
+// input. A side-channel call would duplicate the document.
+func TestDescribeImage_AnthropicPDFToolResultSkipsTheSideChannel(t *testing.T) {
+	t.Parallel()
+	anthropic := newFakeAdapter("anthropic", func(req llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("a pdf about cats")} })
+	profile := newAnthropicProfile("claude-opus-4-6")
+	pdf := []byte("%PDF-1.4 fake")
+	if !profile.AcceptsDocumentInput(&llm.DocumentData{Data: pdf, MediaType: "application/pdf"}) {
+		t.Fatal("test premise: the fixture Anthropic row must declare pdf input")
+	}
+	sess := newSession(t, withAdapter(anthropic), withProfile(profile))
+
+	result := sess.describeImageCall(context.Background(), tool.ExecResult{
+		ImageData: pdf, ImageMediaType: "application/pdf",
+	})
+	if result.outcome != visionSideChannelSuccess || result.description != "" {
+		t.Fatalf("result = %+v, want the native-delivery skip", result)
+	}
+	if reqs := anthropic.Requests(); len(reqs) != 0 {
+		t.Fatalf("side-channel calls = %d, want 0: the document rides inline", len(reqs))
+	}
+}
+
 // Keep routing, capability checks, and Google serialization real. Only the
 // external provider is scripted: inspect the describing request and the later
 // serving request to catch a PDF delivered both as a document and tool media.

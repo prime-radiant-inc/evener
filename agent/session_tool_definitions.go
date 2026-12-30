@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -280,7 +281,7 @@ func (s *Session) sessionReadFileDefinition() llm.ToolDefinition {
 		return tool.DefReadFileNativeVision()
 	}
 	visionSetting := strings.TrimSpace(s.cfg.VisionModel)
-	if isVisionDisabledSetting(visionSetting) {
+	if vision.Disabled(visionSetting) {
 		return tool.DefReadFileNativeVision()
 	}
 	if visionSetting != "" {

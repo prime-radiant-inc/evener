@@ -6,19 +6,14 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
-	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
-func visionImageResult() tool.ExecResult {
-	return tool.ExecResult{ImageData: []byte("fake-png"), ImageMediaType: "image/png", ImagePrompt: "describe it"}
-}
-
 func TestDescribeImage_OffMakesNoCall(t *testing.T) {
 	t.Parallel()
 	called := false
-	sess := s3cov_visionSession(t, SessionConfig{VisionModel: "off"}, func(req llm.Request) llm.Response {
+	sess := newVisionSession(t, SessionConfig{VisionModel: "off"}, func(req llm.Request) llm.Response {
 		called = true
 		return llm.Response{Message: llm.Assistant("vision")}
 	})
@@ -27,26 +22,6 @@ func TestDescribeImage_OffMakesNoCall(t *testing.T) {
 	}
 	if called {
 		t.Fatal("off made a vision call")
-	}
-}
-
-func TestResolveVisionRoute(t *testing.T) {
-	t.Parallel()
-	profile := NewOpenAIProfile("session-model")
-	if p, m, off := resolveVisionRoute(profile, ""); p != profile.ID() || m != "session-model" || off {
-		t.Fatalf("unset = (%q, %q, %v), want session route", p, m, off)
-	}
-	if _, _, off := resolveVisionRoute(profile, "OFF"); !off {
-		t.Fatal("OFF (case-insensitive) must be the off sentinel")
-	}
-	if p, m, off := resolveVisionRoute(profile, "anthropic/claude-x"); p != "anthropic" || m != "claude-x" || off {
-		t.Fatalf("pinned = (%q, %q, %v)", p, m, off)
-	}
-	if p, m, off := resolveVisionRoute(profile, "other-model"); p != profile.ID() || m != "other-model" || off {
-		t.Fatalf("bare = (%q, %q, %v), want active provider", p, m, off)
-	}
-	if p, m, off := resolveVisionRoute(profile, "/"); p != profile.ID() || m != "/" || off {
-		t.Fatalf("malformed = (%q, %q, %v), want bare fallback", p, m, off)
 	}
 }
 
@@ -79,7 +54,7 @@ func TestDescribeImage_RoutesToConfiguredProvider(t *testing.T) {
 
 func TestSetVisionModelRejectsInvalidRefs(t *testing.T) {
 	t.Parallel()
-	sess := s3cov_visionSession(t, SessionConfig{}, func(req llm.Request) llm.Response {
+	sess := newVisionSession(t, SessionConfig{}, func(req llm.Request) llm.Response {
 		return llm.Response{Message: llm.Assistant("vision")}
 	})
 

@@ -29,6 +29,7 @@ import (
 	"primeradiant.com/evener/agent/internal/memoryview"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/model/replay"
+	"primeradiant.com/evener/agent/internal/model/vision"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/notes"
@@ -2027,14 +2028,14 @@ func (s *Session) SetVisionModel(ref string) error {
 // canonicalVisionModelOff normalizes only the complete bare off sentinel.
 // Provider-qualified refs such as "off/model" must remain ordinary refs.
 func canonicalVisionModelOff(ref string) string {
-	if !strings.Contains(ref, "/") && isVisionDisabledSetting(ref) {
-		return visionModelOff
+	if !strings.Contains(ref, "/") && vision.Disabled(ref) {
+		return vision.Off
 	}
 	return ref
 }
 
 func (s *Session) validateVisionModelRefLocked(ref string) error {
-	if ref == "" || (!strings.Contains(ref, "/") && isVisionDisabledSetting(ref)) {
+	if ref == "" || (!strings.Contains(ref, "/") && vision.Disabled(ref)) {
 		return nil
 	}
 	prov, model, ok := strings.Cut(ref, "/")
