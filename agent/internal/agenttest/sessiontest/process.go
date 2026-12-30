@@ -2,6 +2,7 @@
 package sessiontest
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -29,7 +30,7 @@ func Main(m *testing.M) {
 // PinGoPaths keeps the caller's Go caches available after HOME moves.
 func PinGoPaths() {
 	for _, key := range []string{"GOCACHE", "GOPATH", "GOMODCACHE"} {
-		if out, err := exec.Command("go", "env", key).Output(); err == nil {
+		if out, err := exec.CommandContext(context.Background(), "go", "env", key).Output(); err == nil {
 			if v := strings.TrimSpace(string(out)); v != "" {
 				_ = os.Setenv(key, v)
 			}
