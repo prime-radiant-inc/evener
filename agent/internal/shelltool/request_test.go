@@ -2,6 +2,7 @@ package shelltool
 
 import (
 	"context"
+	"errors"
 	"testing"
 )
 
@@ -55,8 +56,10 @@ func TestParseShellToolArgsMode(t *testing.T) {
 		raw := []byte(`{"command":"exec true","mode":"detached","timeout_ms":5000}`)
 		_, before, prepareErr := PrepareNestedArgs(args, raw, 5000)
 		_, after, finalizeErr := FinalizeNestedRuntime(raw, 5000)
-		if parseErr != errDetachedShellTimeout || prepareErr != parseErr || finalizeErr != parseErr {
-			t.Fatalf("detached errors: parse=%v, pre-hook=%v, post-hook=%v", parseErr, prepareErr, finalizeErr)
+		for _, err := range []error{parseErr, prepareErr, finalizeErr} {
+			if !errors.Is(err, errDetachedShellTimeout) {
+				t.Fatalf("detached errors: parse=%v, pre-hook=%v, post-hook=%v", parseErr, prepareErr, finalizeErr)
+			}
 		}
 		if string(before) != string(raw) || string(after) != string(raw) {
 			t.Fatalf("rejected arguments changed: pre-hook=%s, post-hook=%s", before, after)

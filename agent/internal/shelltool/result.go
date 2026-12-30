@@ -168,17 +168,17 @@ func Render(res Result, maxChars, maxLines int, notice Notice) tool.StateResult 
 func marshalCompleteOrHandleResult(res Result, maxChars, maxLines int, turnEndsProcess bool) tool.StateResult {
 	falseVal := false
 	out := State{
-		Type:         res.Type,
-		Status:       res.Status,
-		Reason:       shellStringPtrOrNil(res.Reason),
-		Mode:         string(Foreground),
-		TimedOut:     res.TimedOut,
-		ExitCode:     res.ExitCode,
-		Output:       &res.Output,
-		Truncated:    &falseVal,
-		TotalBytes:   res.TotalBytes,
-		DroppedBytes: res.DroppedBytes,
-		Notice:       Notice{TurnEndsProcess: turnEndsProcess},
+		Type:            res.Type,
+		Status:          res.Status,
+		Reason:          shellStringPtrOrNil(res.Reason),
+		Mode:            string(Foreground),
+		TimedOut:        res.TimedOut,
+		ExitCode:        res.ExitCode,
+		Output:          &res.Output,
+		Truncated:       &falseVal,
+		TotalBytes:      res.TotalBytes,
+		DroppedBytes:    res.DroppedBytes,
+		TurnEndsProcess: turnEndsProcess,
 	}
 
 	out.OutputStatus = outputWindowStatus(res.TotalBytes, res.DroppedBytes, false)

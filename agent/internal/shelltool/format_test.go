@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -213,7 +214,7 @@ func TestFormatShellResultBackgroundReminderOneShot(t *testing.T) {
 			}
 			for _, token := range []string{
 				overflowRes.JobID,
-				fmt.Sprint(overflowRes.DroppedBytes),
+				strconv.FormatInt(overflowRes.DroppedBytes, 10),
 				fmt.Sprintf(`job_watch(operation="create", source=%q, progress_interval_ms=180000)`, overflowRes.JobID),
 				`communicate(next="log_quietly_and_end_turn", content=`,
 				"output_match",
@@ -264,7 +265,7 @@ func runTimeoutFields(t *testing.T, output *string) []string {
 	timedOut := footer(jobstore.StatusStopped, "run_timeout")
 	cancelled := footer(jobstore.StatusStopped, "cancelled")
 	killed := footer(jobstore.StatusCommandKilled, "killed_by_signal")
-	code := fmt.Sprint(exitCode)
+	code := strconv.Itoa(exitCode)
 	exitField, ok := strings.CutSuffix(killed[0], code)
 	if !ok || exitField == "" || len(killed) != 1 || !slices.Equal(killed, cancelled) || strings.Contains(killed[0], "max_runtime_ms") {
 		t.Fatalf("ordinary terminal fields: killed=%q, cancelled=%q", killed, cancelled)

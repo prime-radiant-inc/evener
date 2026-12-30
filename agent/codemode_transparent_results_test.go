@@ -50,7 +50,8 @@ func transparentShellSession(t *testing.T, outerID, cellID string) (*Session, *s
 		codeWorkerPool: newTestCodeWorkerPoolStub(t, nil),
 	}))
 	_ = drainEvents(sess)
-	return sess, sess.newCodeBridgeHost(context.Background(), outerID, cellID, nil)
+	host := sess.newCodeBridgeHost(context.Background(), outerID, cellID, nil)
+	return sess, host
 }
 
 func transparentResultsArtifactOp(t *testing.T, host *sessionCodeBridgeHost, req codemode.BridgeArtifactRequest) (map[string]any, error) {
