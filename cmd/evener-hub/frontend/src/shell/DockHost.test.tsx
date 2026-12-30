@@ -703,7 +703,7 @@ test("a lone secondary pane has a reachable native close control, and closing it
   await screen.findByText(/doc pane: ref_main/);
   expect(document.querySelectorAll(".dv-groupview")).toHaveLength(1); // no right-hand column yet
 
-  const beside = await act(async () => workspaceStore.getState().openPane("doc", { ref: "ref_a" })); // e.g. a file's "Open beside"
+  const beside = await act(async () => workspaceStore.getState().openPane("doc", { ref: "ref_a", path: "README.md" }));
   await screen.findByText(/doc pane: ref_a/);
   expect(document.querySelectorAll(".dv-groupview")).toHaveLength(2);
   expect(screen.getByText(/doc pane: ref_main/)).toBeTruthy();
@@ -1478,11 +1478,10 @@ test("the accordion keeps the selected leaf title across pop, drill and native r
   expect(api.getPanel(inspectorId)?.title).toBe("grandchild review");
   const intent = inspectionRecord(inspectorId).params;
   const savedTitle = api.getPanel(inspectorId)?.title;
-  expect(api.getPanel(inspectorId)?.group.model.header.hidden).toBe(true);
-  const menu = screen.getByTestId("cascade-column").querySelector<HTMLButtonElement>("header button[aria-haspopup]");
-  if (!menu) throw new Error("Missing accordion picker");
-  await userEvent.click(menu);
-  await userEvent.click(await screen.findByRole("menuitem"));
+  expect(api.getPanel(inspectorId)?.group.model.header.hidden).toBe(false);
+  const tab = screen.getByRole("tab", { name: savedTitle });
+  expect(tab.closest('[draggable="true"]')).toBeTruthy();
+  await userEvent.click(screen.getByRole("tab", { name: api.getPanel(neighborId)?.title }));
   expect(api.activePanel?.id).toBe(neighborId);
   await userEvent.click(screen.getByRole("tab", { name: savedTitle }));
   expect(api.activePanel?.id).toBe(inspectorId);
@@ -1507,7 +1506,7 @@ test("docking an inspector keeps the accordion header and returns focus to the s
   });
 
   expect(inspector.group).toBe(mainPanel.group);
-  expect(mainPanel.group.model.header.hidden).toBe(true);
+  expect(mainPanel.group.model.header.hidden).toBe(false);
 
   await act(async () => {
     inspector.api.close();

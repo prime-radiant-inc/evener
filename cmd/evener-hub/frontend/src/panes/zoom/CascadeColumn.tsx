@@ -54,11 +54,7 @@ export function CascadeColumn({
             <ScopeRuntimeState scope={scope} />
           </div>
           <div className={styles.soloActions}>
-            <PanelControls
-              paneId={paneId}
-              closeLabel="Close agent view"
-              onClose={() => returnFromAgentCascade(paneId)}
-            />
+            <PanelControls closeLabel="Close agent view" onClose={() => returnFromAgentCascade(paneId)} />
           </div>
           {selected && (
             <DesktopOverviewButton sessionRef={scope.leaf.ref} paneId={paneId} ownerName={scope.leaf.title} />

@@ -230,31 +230,20 @@ function ensureMainPane(): void {
   ws.openPane("welcome", {}, hasSurvivingFocus ? { keepExistingFocus: true, focusNew: false } : undefined);
 }
 
-// The accordion owns its header even when documents share the group.
-// Files and HTML snapshots also own their heading and pane picker.
+// Docked secondary panes need the native tab as a drag handle. A lone
+// detached preview or inspector has its own close control instead.
 function syncGroupHeaders(api: DockviewApi): void {
   const state = workspaceStore.getState();
   const mainPaneId = state.mainPane()?.id;
   for (const group of api.groups) {
     const only = group.panels.length === 1 ? group.panels[0] : undefined;
-    const selected = group.activePanel ?? only;
-    const agent =
-      !!selected &&
-      selected.id !== mainPaneId &&
-      (group.api?.location?.type === "grid" || (!!only && group.api?.location?.type === "popout")) &&
-      state.panes.some((p) => p.id === selected.id && p.type === "sessionZoom");
+    const detached =
+      only && group.api?.location?.type === "popout" ? state.panes.find((p) => p.id === only.id) : undefined;
+    const agent = detached?.type === "sessionZoom";
     group.element?.toggleAttribute("data-agent-header", agent);
     const file =
-      selected &&
-      selected.id !== mainPaneId &&
-      (group.api?.location?.type === "grid" || (!!only && group.api?.location?.type === "popout")) &&
-      state.panes.some(
-        (p) =>
-          p.id === selected.id &&
-          p.type === "doc" &&
-          typeof (p.params as { path?: unknown } | undefined)?.path === "string",
-      );
-    const hidden = (!!only && only.id === mainPaneId) || agent || !!file;
+      detached?.type === "doc" && typeof (detached.params as { path?: unknown } | undefined)?.path === "string";
+    const hidden = (!!only && only.id === mainPaneId) || agent || file;
     if (group.model.header.hidden !== hidden) group.model.header.hidden = hidden;
   }
 }

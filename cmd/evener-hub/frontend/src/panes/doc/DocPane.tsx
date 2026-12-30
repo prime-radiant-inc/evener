@@ -113,13 +113,7 @@ function FileControls({ paneId }: { paneId: string }) {
   const mobile = useIsMobile();
   const secondary = useWorkspaceStore((s) => s.panes.some((p) => p.id === paneId && p.slot === "secondary"));
   if (mobile || !secondary) return null;
-  return (
-    <PanelControls
-      paneId={paneId}
-      closeLabel="Close file"
-      onClose={() => workspaceStore.getState().closePane(paneId)}
-    />
-  );
+  return <PanelControls closeLabel="Close file" onClose={() => workspaceStore.getState().closePane(paneId)} />;
 }
 
 function DocActions({
