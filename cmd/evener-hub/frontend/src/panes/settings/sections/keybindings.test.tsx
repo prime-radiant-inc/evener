@@ -1991,3 +1991,41 @@ test.each([
     vi.unstubAllGlobals();
   }
 });
+
+test.each([
+  ["1", "!", "Digit1"],
+  [".", ">", "Period"],
+  ["/", "?", "Slash"],
+])(
+  "hardware Ctrl + %s then tapped Shift saves and dispatches the physical shifted key",
+  async (label, shiftedKey, code) => {
+    vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
+    try {
+      await wireEditableClient();
+      const focusSpy = vi.fn();
+      const unregister = keybindingsRegistry.getState().registerAction(ACTIONS.composerFocus, focusSpy);
+      try {
+        await withDispatcher(async () => {
+          const user = userEvent.setup();
+          renderEditor();
+          const box = await enterCapture("Focus the composer");
+          fireEvent.keyDown(box, { key: label, code, ctrlKey: true });
+          expect(keysOf(box)).toEqual(["Ctrl", label]);
+          await user.click(screen.getByRole("button", { name: "Shift" }));
+          expect(keysOf(box)).toEqual(["Ctrl", "Shift", label]);
+          await user.click(screen.getByRole("button", { name: "Save" }));
+          await waitFor(() => expect(screen.queryByRole("textbox", { name: /Press the new shortcut/ })).toBeNull());
+          fireEvent.keyDown(document.body, { key: shiftedKey, code, ctrlKey: true, shiftKey: true });
+          expect(focusSpy).toHaveBeenCalledTimes(1);
+          expect(keybindingsStore.getState().rawOverrides).toEqual([
+            { action: ACTIONS.composerFocus, chord: `Control+Shift+${code}` },
+          ]);
+        });
+      } finally {
+        unregister();
+      }
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  },
+);
