@@ -17,6 +17,8 @@ import (
 	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/conversation"
+	"primeradiant.com/evener/agent/internal/conversation/branch"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/runetrim"
@@ -543,7 +545,7 @@ func buildRestoredSessionConfig(meta *schema.SessionMeta, restoreCfg *RestoreSes
 		cfg.ReasoningEffort = ""
 	}
 	cfg.LifetimeContext = restoreCfg.LifetimeContext
-	cfg.StateDir = canonicalStateDir(restoreCfg.StateDir)
+	cfg.StateDir = schema.CanonicalStateDir(restoreCfg.StateDir)
 	cfg.MCPOAuthStoreRoot = mcpauth.CleanStoreRoot(restoreCfg.MCPOAuthStoreRoot)
 	cfg.RendezvousDir = restoreCfg.RendezvousDir
 	cfg.PeerMessaging = restoreCfg.PeerMessaging
@@ -701,20 +703,15 @@ func prepareRestoredSessionState(cfg *SessionConfig, env execenv.ExecutionEnviro
 
 func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.SessionMeta, cfg *SessionConfig, clientMutations *mutationstore.Store, store artifactStore, resumeStored []schema.TurnStored) ([]schema.Turn, int, string, bool, map[string]string, map[string]clientMutationTranscriptItems) {
 	// Recover history from transcript JSONL. No snapshot fallback.
-	var resumeHistory []schema.Turn
-	var repairInsertions []int
-	// The superseded attention identities the history build and the
-	// coordinate mappers below share: the transcript folds for them once,
-	// not once per reopen marker and boundary they map.
-	var superseded map[string]bool
+	var recovered conversation.Recovery
 	if transcriptEntries.Len() > 0 {
-		superseded = supersededDelegateAttentionIDs(transcriptEntries)
+		attention := verifiedAttention(transcriptEntries)
 		// The scan's ranges are indexed by entry position in the full
 		// transcript. Attach them to the retained suffix so the existing
 		// conversion copies each range onto the turn it builds; a compacted
 		// prefix's ranges stay out of resident history instead of pinning the
 		// scan's whole range table for the session.
-		start := retainedFrom(transcriptEntries)
+		start := conversation.RetainedFrom(transcriptEntries)
 		retainedRanges := make([]schema.TurnStored, transcriptEntries.Len()-start)
 		if len(resumeStored) == transcriptEntries.Len() {
 			copy(retainedRanges, resumeStored[start:])
@@ -725,16 +722,15 @@ func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.
 				transcriptEntries.SetStored(start+i, &retainedRanges[i])
 			}
 		}
-		resumeHistory, repairInsertions = resumeHistoryIndexedWithSuperseded(transcriptEntries, superseded)
-	}
-	if resumeHistory == nil {
-		resumeHistory = []schema.Turn{}
+		recovered = conversation.Resume(transcriptEntries, attention)
+	} else {
+		recovered.Turns = []schema.Turn{}
 	}
 	// The durable transcript keeps the raw notes block for display, so model
 	// context must receive the escaped copy: rewrite those turns before the
 	// history becomes model context. The projection record is read first, because
 	// it is compared against raw renders (see lastNotesProjection).
-	restoredNotesBlock, notesEverProjected := lastNotesProjection(resumeHistory)
+	restoredNotesBlock, notesEverProjected := lastNotesProjection(recovered.Turns)
 	// A fork's inherited prefix belongs to the parent's session, so only the
 	// session's own turns consult its journal (see
 	// escapeHistoryWithSessionProvenance). DivergenceTurn indexes the full
@@ -742,15 +738,11 @@ func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.
 	// bound shifts by where the retained history begins.
 	divergenceTurn := meta.DivergenceTurn
 	if transcriptEntries.Len() > 0 {
-		// The resumed history starts at the retained window, leaves out the
-		// transcript-only entries, and repair insertions before the fork
-		// boundary shift it right by one each (resumedDivergence carries the
-		// mechanism).
-		divergenceTurn = resumedDivergence(transcriptEntries, divergenceTurn, repairInsertions, superseded)
+		divergenceTurn = recovered.Divergence(divergenceTurn)
 	}
-	resumeHistory = escapeHistoryWithSessionProvenance(resumeHistory, divergenceTurn, clientMutationSteeringOrigins(clientMutations))
+	recovered.Turns = escapeHistoryWithSessionProvenance(recovered.Turns, divergenceTurn, clientMutationSteeringOrigins(clientMutations))
 	if transcriptEntries.Len() > 0 {
-		resumeHistory = foldTranscriptGrepResults(resumeHistory, transcriptEntries, superseded, repairInsertions, false, cfg.ToolOutputLimits, store)
+		recovered.Turns = foldTranscriptGrepResults(recovered, false, cfg.ToolOutputLimits, store)
 	}
 	restoredClientMutationTurns := make(map[string]string)
 	restoredClientMutationItems := make(map[string]clientMutationTranscriptItems)
@@ -760,7 +752,7 @@ func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.
 			noteClientMutationTranscriptItem(restoredClientMutationItems, entry.Turn)
 		}
 	}
-	return resumeHistory, divergenceTurn, restoredNotesBlock, notesEverProjected, restoredClientMutationTurns, restoredClientMutationItems
+	return recovered.Turns, divergenceTurn, restoredNotesBlock, notesEverProjected, restoredClientMutationTurns, restoredClientMutationItems
 }
 
 func bindRestoredSessionApps(env execenv.ExecutionEnvironment, cfg *SessionConfig, meta *schema.SessionMeta, restoreCfg *RestoreSessionConfig) (execenv.ExecutionEnvironment, error) {
@@ -802,7 +794,7 @@ func (s *Session) restoreEnvironmentContext(meta *schema.SessionMeta, restoreCfg
 	// entries. Starting from zero also honors a compaction boundary: a retained
 	// post-compaction environment block is a full snapshot, while an absent one
 	// means the next turn must emit a fresh full block even if meta is stale.
-	restoredPrompt, ignoreLaunchBaseline := resolveEffectiveSavedSystemPrompt(
+	restoredPrompt, ignoreLaunchBaseline := branch.ResolveEffectiveSavedSystemPrompt(
 		func(id string) (schema.SessionMeta, error) {
 			return loadSessionMetaForRestore(*restoreCfg, s.stateDir, id)
 		},
@@ -1327,7 +1319,7 @@ func cacheReadPtr(n int64) *int {
 // (including pre-compaction entries) to promote code_workspace/head.json to the
 // latest committed Turn.CodeCalls workspace_gen_id on startup.
 func (s *Session) reconcileCodeWorkspaceFromTranscript(entries iter.Seq2[int, transcript.Entry]) {
-	lastGenID, lastManifest := latestCommittedWorkspaceFromTranscript(entries)
+	lastGenID, lastManifest := conversation.LatestCommittedWorkspace(entries)
 	if lastGenID == "" {
 		return
 	}

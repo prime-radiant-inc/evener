@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -173,7 +174,7 @@ func (c *delegateTreeController) owedAttentionStartsFromTranscripts() ([]delegat
 			// claim instead would double-present the report, and a chained
 			// refusal's next claim would read as a second owed generation for
 			// one delegate.
-			if _, reopened := fold.content[delegateAttentionReopenID(resume.attentionID, resume.generation)]; reopened {
+			if _, reopened := fold.content[conversation.ReopenID(resume.attentionID, resume.generation)]; reopened {
 				continue
 			}
 			lease := delegateLease{delegateID: ref.delegateID, generation: resume.generation}

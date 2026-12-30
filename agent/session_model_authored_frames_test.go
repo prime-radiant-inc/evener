@@ -10,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -31,7 +32,7 @@ func agentAuthoredUserInput(text string) schema.Turn {
 // humanUserInput is a turn the person typed.
 func humanUserInput(text string) schema.Turn {
 	turn := schema.NewTurn(schema.TurnUserInput, llm.User(text))
-	turn.Authorship = humanTranscriptAuthorship()
+	turn.Authorship = conversation.HumanTranscriptAuthorship()
 	return turn
 }
 
@@ -39,7 +40,7 @@ func humanUserInput(text string) schema.Turn {
 // authorship was stamped: inheritance is proven, the author is not.
 func inheritedUnknownUserInput(text string) schema.Turn {
 	turn := schema.NewTurn(schema.TurnUserInput, llm.User(text))
-	turn.Authorship = inheritedTranscriptAuthorship(nil)
+	turn.Authorship = conversation.InheritedTranscriptAuthorship(nil)
 	return turn
 }
 

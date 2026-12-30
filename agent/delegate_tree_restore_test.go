@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/schema"
@@ -82,8 +83,8 @@ func TestDelegateAttentionRestoreSkipsSupersededResumeClaims(t *testing.T) {
 	const report = "the retained child's report"
 	chainedPath := filepath.Join(c.stateDir, schema.SessionsSubdir, "child-"+chainedID+".transcript.jsonl")
 	const source = "delegate:chain-source"
-	firstReopen := delegateAttentionReopenID(source, 1)
-	secondReopen := delegateAttentionReopenID(firstReopen, 1)
+	firstReopen := conversation.ReopenID(source, 1)
+	secondReopen := conversation.ReopenID(firstReopen, 1)
 	appendColdAttentionRow(t, chainedPath, "child-"+chainedID, source, report)
 	appendColdAttentionRow(t, chainedPath, "child-"+chainedID, firstReopen, report)
 	appendColdAttentionRow(t, chainedPath, "child-"+chainedID, secondReopen, report)
@@ -92,7 +93,7 @@ func TestDelegateAttentionRestoreSkipsSupersededResumeClaims(t *testing.T) {
 
 	singlePath := filepath.Join(c.stateDir, schema.SessionsSubdir, "child-"+singleID+".transcript.jsonl")
 	const singleSource = "delegate:single-source"
-	singleReopen := delegateAttentionReopenID(singleSource, 1)
+	singleReopen := conversation.ReopenID(singleSource, 1)
 	appendColdAttentionRow(t, singlePath, "child-"+singleID, singleSource, report)
 	appendColdAttentionRow(t, singlePath, "child-"+singleID, singleReopen, report)
 	appendColdConsumedClaim(t, singlePath, "child-"+singleID, singleSource, 1)

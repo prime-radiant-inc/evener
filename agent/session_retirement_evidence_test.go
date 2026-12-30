@@ -29,6 +29,7 @@ import (
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/schema/schematest"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -1388,12 +1389,12 @@ func TestRetirementSafetyEscalation(t *testing.T) {
 			// t.TempDir sits under /var, a symlink to /private/var; the lexical
 			// spelling never settles through a grant. Resolve both temp roots so
 			// the boundary is the supported one on every platform.
-			home := resolvedPath(t, t.TempDir())
+			home := schematest.ResolvedPath(t, t.TempDir())
 			workdir := filepath.Join(home, "work")
 			if err := os.Mkdir(workdir, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			outside := filepath.Join(resolvedPath(t, t.TempDir()), "original.txt")
+			outside := filepath.Join(schematest.ResolvedPath(t, t.TempDir()), "original.txt")
 			originalBytes := []byte("original escalation content")
 			if err := os.WriteFile(outside, originalBytes, 0o600); err != nil {
 				t.Fatal(err)

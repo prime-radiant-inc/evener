@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/admission"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -683,15 +684,10 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 	// parse duration. The path is rare (only a rejected interrupt marker)
 	// and matches the existing convention (snapshotDelegateContext reads
 	// under the same door); if it ever matters in practice, derive the
-	// decisive tail from the last compaction anchor (retainedFrom already
+	// decisive tail from the last compaction anchor (conversation.RetainedFrom already
 	// identifies it) instead of the full file.
-	var restoredHistory []schema.Turn
-	var restoredRepairInsertions []int
+	var recovered conversation.Recovery
 	var restoredEntries *transcript.Entries
-	// The superseded attention identities the history build and the
-	// coordinate mappers below share: the transcript folds for them once,
-	// not once per reopen marker and boundary they map.
-	var restoredSuperseded map[string]bool
 	path := s.TranscriptPath()
 	s.attentionMu.Lock()
 	if path != "" {
@@ -700,8 +696,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		_, entries, _, err := transcriptview.ReadTranscript(context.Background(), path, s.stateDir)
 		if err == nil {
 			restoredEntries = transcript.EntriesOf(entries)
-			restoredSuperseded = supersededDelegateAttentionIDs(restoredEntries)
-			restoredHistory, restoredRepairInsertions = resumeHistoryIndexedWithSuperseded(restoredEntries, restoredSuperseded)
+			recovered = conversation.Resume(restoredEntries, verifiedAttention(restoredEntries))
 		}
 	}
 	release := func(transitioned bool, turnMS int64) {
@@ -715,14 +710,14 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 
 	s.mu.Lock()
 	divergence := s.fork.divergence
-	if restoredHistory != nil {
+	if recovered.Turns != nil {
 		// Map the immutable full-transcript divergence into the resumed
 		// history's coordinates (retained window, skipped transcript-only
 		// entries and repair insertions) before consulting journal provenance.
-		divergence = resumedDivergence(restoredEntries, divergence, restoredRepairInsertions, restoredSuperseded)
+		divergence = recovered.Divergence(divergence)
 	}
 	origins := clientMutationSteeringOrigins(s.clientMutations)
-	if restoredHistory == nil {
+	if recovered.Turns == nil {
 		// Without a readable transcript there is no confirmed replacement for
 		// the live history. Preserve the existing pending-aware failure rule.
 		state := SessionIdle
@@ -733,7 +728,7 @@ func (s *Session) finishProcessingAtRestoredFailureBoundary(ctx context.Context)
 		release(transitioned, turnMS)
 		return
 	}
-	state, pending, isAskRound := admission.DeriveRestoredState(restoredHistory, divergence, origins)
+	state, pending, isAskRound := admission.DeriveRestoredState(recovered.Turns, divergence, origins)
 	awaitingAnswer, awaitingAnswerTurnID := admission.DeriveRestoredAwaitingAnswer(restoredEntries, communicateToolMatcher(s.resultToolName()), s.fork.divergence, origins)
 	if awaitingAnswer {
 		state = SessionAwaiting

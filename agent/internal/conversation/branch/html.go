@@ -1,4 +1,4 @@
-package agent
+package branch
 
 import (
 	"context"
@@ -13,12 +13,12 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// The fork's transcript cut, not its parent's working files, selects the
-// retained displays; the newest compatible draft wins each relative path.
-// seedDrafts false pins the displays without seeding editable copies: a
-// fork-context delegate inherits pins only, keeping drafts and authoring
-// exclusive to eligible roots.
-func inheritHTMLDisplays(stateDir, parent, child string, entries []transcript.Entry, seedDrafts bool) error {
+// InheritHTMLDisplays gives a fork child the displays its transcript cut, not
+// its parent's working files, selects; the newest compatible draft wins each
+// relative path. seedDrafts false pins the displays without seeding editable
+// copies: a fork-context delegate inherits pins only, keeping drafts and
+// authoring exclusive to eligible roots.
+func InheritHTMLDisplays(stateDir, parent, child string, entries []transcript.Entry, seedDrafts bool) error {
 	var env *execenv.LocalExecutionEnvironment
 	missing := make(map[string]bool)
 	defer func() {

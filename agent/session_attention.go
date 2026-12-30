@@ -13,14 +13,13 @@ import (
 	"os"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/foldcache"
 	"primeradiant.com/evener/agent/internal/model"
@@ -334,7 +333,7 @@ func delegateAttentionResumeClaimConflict(fold delegateAttentionFold, attentionI
 		if claimed != generation || previousID == attentionID {
 			continue
 		}
-		if _, superseded := fold.content[delegateAttentionReopenID(previousID, claimed)]; superseded {
+		if _, superseded := fold.content[conversation.ReopenID(previousID, claimed)]; superseded {
 			continue
 		}
 		return previousID, true
@@ -860,59 +859,6 @@ func (s *Session) pendingDelegateAttentionIDs() ([]string, error) {
 	s.attentionMu.Lock()
 	defer s.attentionMu.Unlock()
 	return s.pendingDelegateAttentionIDsLocked()
-}
-
-// delegateAttentionReopenID is the fresh identity a failed presentation start
-// re-delivers its consumed report under: keyed by the failed start's generation
-// so a replay of the same failure is idempotent and a later failure keys a
-// fresh row. The validator recognizes the format so a reopened row can take
-// over the resume claim its source left on the generation that never ran.
-func delegateAttentionReopenID(sourceID string, generation uint64) string {
-	return sourceID + delegateAttentionReopenSuffix(generation)
-}
-
-// delegateAttentionReopenMarker prefixes the generation in every reopen
-// segment: the one definition of the segment's constant part, shared by the
-// builder and the id stripper so the two cannot drift apart.
-const delegateAttentionReopenMarker = "/reopened/"
-
-// delegateAttentionReopenSuffix is the wire format of one reopen segment,
-// keyed by the failed start's generation.
-func delegateAttentionReopenSuffix(generation uint64) string {
-	return fmt.Sprintf("%s%d", delegateAttentionReopenMarker, generation)
-}
-
-// stripDelegateAttentionReopenSegments reduces id to the identity its reopen
-// chain was minted from: reopen segments are only ever appended, so trimming
-// every trailing marker+generation segment leaves the original row's id. An
-// id that does not end in a well-formed segment is returned unchanged.
-func stripDelegateAttentionReopenSegments(id string) string {
-	for {
-		source, _, ok := cutDelegateAttentionReopenSegment(id)
-		if !ok {
-			return id
-		}
-		id = source
-	}
-}
-
-// cutDelegateAttentionReopenSegment trims one trailing reopen segment off id,
-// reporting the source identity the segment was minted from and the failed
-// start's generation it keyed. An id that does not end in a well-formed
-// segment reports itself whole with ok false — the one definition of the
-// segment's shape, shared by the id stripper, which loops cuts down to the
-// base, and the cold restore's derived hold, which keys the immediate
-// source's resume claim.
-func cutDelegateAttentionReopenSegment(id string) (source string, generation uint64, ok bool) {
-	base, segment, found := strings.CutLast(id, delegateAttentionReopenMarker)
-	if !found {
-		return id, 0, false
-	}
-	generation, err := strconv.ParseUint(segment, 10, 64)
-	if err != nil {
-		return id, 0, false
-	}
-	return base, generation, true
 }
 
 // pendingDelegateAttentionIDsLocked lists the attention rows still owed by this
@@ -2083,7 +2029,7 @@ func (s *Session) rearmRootDelegateAttentionFromTranscript(entries *transcript.E
 // copied from its source. divergenceTurn is schema.SessionMeta.DivergenceTurn.
 func inheritedAttentionIDs(entries *transcript.Entries, divergenceTurn int) map[string]bool {
 	ids := make(map[string]bool)
-	for i := range admission.SteeringOriginBoundary(divergenceTurn, entries.Len()) {
+	for i := range conversation.InheritedTurns(divergenceTurn, entries.Len()) {
 		if id := entries.At(i).Turn.AttentionID; id != "" {
 			ids[id] = true
 		}

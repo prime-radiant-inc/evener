@@ -1,13 +1,16 @@
 package agent
 
 import (
+	"encoding/json"
 	"reflect"
 	"strings"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/schema/schematest"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -35,7 +38,7 @@ func TestDelegateContextKeepsFoldCopyRelation(t *testing.T) {
 	// ordinal (1): carrying the parent index over unchanged cannot pass, and an
 	// ordinal naming the marker instead would show up here too.
 	switchTurn := schema.NewTurn(schema.TurnModelSwitch, llm.System("model-marker"))
-	inherited := delegateConversationEntries(completedDelegateContext(entriesOf([]schema.Turn{switchTurn, original, marker, copied})))
+	inherited := delegateConversationEntries(completedDelegateContext(transcripttest.Entries([]schema.Turn{switchTurn, original, marker, copied})))
 	if len(inherited) != 3 {
 		t.Fatalf("child inherited %d records, want the original, the marker and its copy", len(inherited))
 	}
@@ -92,12 +95,12 @@ func TestDelegateContextKeepsFoldCopyRelation(t *testing.T) {
 // A forked delegate inherits the same conversation, cut at the same round,
 // whether or not its parent's transcript holds transcript-only entries.
 func TestDelegateContextSkipsTranscriptOnlyEntries(t *testing.T) {
-	complete := transcriptOnlyFixtureTurns()[:3] // user, call, its result
-	open := transcriptOnlyFixtureTurns()[:4]     // ... and a call with no result yet
+	complete := schematest.TurnsWithOrphanedCall()[:3] // user, call, its result
+	open := schematest.TurnsWithOrphanedCall()[:4]     // ... and a call with no result yet
 	for name, plainTurns := range map[string][]schema.Turn{"complete": complete, "open round": open} {
 		t.Run(name, func(t *testing.T) {
-			want := delegateConversationEntries(completedDelegateContext(entriesOf(plainTurns)))
-			got := delegateConversationEntries(completedDelegateContext(entriesOf(schematest.InterleaveTranscriptOnly(plainTurns))))
+			want := delegateConversationEntries(completedDelegateContext(transcripttest.Entries(plainTurns)))
+			got := delegateConversationEntries(completedDelegateContext(transcripttest.Entries(schematest.InterleaveTranscriptOnly(plainTurns))))
 			if len(got) != len(want) {
 				t.Fatalf("inherited %d entries, want %d", len(got), len(want))
 			}
@@ -115,5 +118,39 @@ func TestConversationSignalsIgnoreTranscriptOnlyEntries(t *testing.T) {
 	want, _ := (&Session{history: plain}).conversationSignals()
 	if got, _ := (&Session{history: schematest.InterleaveTranscriptOnly(plain)}).conversationSignals(); got != want {
 		t.Fatalf("history turns = %d, want %d", got, want)
+	}
+}
+
+func TestAttentionFoldIgnoresTranscriptOnlyEntries(t *testing.T) {
+	attention := schema.NewTurn(schema.TurnSteering, llm.User("delegate reported"))
+	attention.AttentionID = "delegate:d1"
+	plain := []schema.Turn{
+		schema.NewTurn(schema.TurnUserInput, llm.User("go")),
+		attention,
+		delegateAttentionResolutionTurn("delegate:d1", delegateAttentionConsumed),
+	}
+	want, err := foldDelegateAttention(transcripttest.Entries(plain))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(want.order) == 0 {
+		t.Fatal("the fixture folds no attention")
+	}
+	got, err := foldDelegateAttention(transcripttest.Entries(schematest.InterleaveTranscriptOnly(plain)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("fold = %+v, want %+v", got, want)
+	}
+}
+
+func TestExpandHistoryPassesOverTranscriptOnlyEntries(t *testing.T) {
+	plain := ResumeHistory(transcripttest.Entries(schematest.TurnsWithOrphanedCall()))
+	want := replay.Expand(plain, replay.Scope{})
+	if got := replay.Expand(schematest.InterleaveTranscriptOnly(plain), replay.Scope{}); !reflect.DeepEqual(got, want) {
+		gotJSON, _ := json.Marshal(got)
+		wantJSON, _ := json.Marshal(want)
+		t.Fatalf("wire messages differ:\n got %s\nwant %s", gotJSON, wantJSON)
 	}
 }

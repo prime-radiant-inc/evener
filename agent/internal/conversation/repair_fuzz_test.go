@@ -1,6 +1,6 @@
 //go:build evenerfuzz
 
-package agent
+package conversation
 
 import (
 	"reflect"
@@ -12,7 +12,7 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// FuzzFc1RepairOrphanedToolResults drives repairOrphanedToolResults — the pure
+// FuzzFc1RepairOrphanedToolResults drives RepairOrphanedToolResults — the pure
 // interrupted-tool-call recovery core the session applies on restore — over
 // adversarial histories built from a byte-encoded op stream. A history is a mix
 // of assistant turns (with 0..N tool calls), tool-result turns resolving some of
@@ -48,8 +48,8 @@ func FuzzFc1RepairOrphanedToolResults(f *testing.F) {
 	f.Fuzz(func(t *testing.T, data []byte) {
 		history := fc1BuildHistory(data)
 
-		out, count := repairOrphanedToolResults(history)
-		out2, count2 := repairOrphanedToolResults(history)
+		out, count, _ := RepairOrphanedToolResults(history)
+		out2, count2, _ := RepairOrphanedToolResults(history)
 		// Synthetic result turns are stamped with time.Now(), so compare content
 		// with timestamps zeroed — the content is what must be deterministic.
 		if count != count2 || !reflect.DeepEqual(fc1ZeroTimestamps(out), fc1ZeroTimestamps(out2)) {
@@ -63,7 +63,7 @@ func FuzzFc1RepairOrphanedToolResults(f *testing.F) {
 		}
 
 		// Idempotency / well-formedness: a second pass finds nothing.
-		reOut, reCount := repairOrphanedToolResults(out)
+		reOut, reCount, _ := RepairOrphanedToolResults(out)
 		if reCount != 0 {
 			t.Fatalf("repair not idempotent: second pass repaired %d", reCount)
 		}

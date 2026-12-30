@@ -121,7 +121,7 @@ func (r *recordedRound) answer(stopHook bool, canonicalName func(string) string)
 // gets the result its call would have returned: only the first that ended the
 // turn was accepted as its answer. Any other call's outcome is unknown.
 func (r *recordedRound) results(canonicalName func(string) string) llm.Message {
-	message := syntheticToolResultsTurn(r.unresolved).Message
+	message := conversation.SyntheticToolResultsTurn(r.unresolved).Message
 	answered := false
 	for _, delivered := range r.messages {
 		info := delivered.Communicate
@@ -350,7 +350,7 @@ func (s *Session) toolResultStandInLocked(callID string, latest bool) int {
 			return part.ToolResult != nil && part.ToolResult.ToolCallID == callID
 		}):
 			return i
-		case turn.Kind == schema.TurnAssistant || latest && !keepsToolRoundOpen(turn.Kind):
+		case turn.Kind == schema.TurnAssistant || latest && !conversation.KeepsToolRoundOpen(turn.Kind):
 			return -1
 		}
 	}

@@ -1,5 +1,6 @@
-// Package conversation owns the ordered live history a session shows the
-// model and the recorder that pairs each turn with its transcript entry.
+// Package conversation owns the ordered history a session shows the model,
+// the recorder that pairs each turn with its transcript entry, and recovery
+// of that history and its fork boundaries from durable entries.
 // The live history and the persisted transcript are two projections of one
 // conversation: a live turn may carry private evidence the persisted form
 // replaces, so only a write that recorded the very message the model saw may
@@ -8,15 +9,35 @@ package conversation
 
 import (
 	"encoding/json"
+	"iter"
 	"slices"
 
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
 
 // History holds the model-visible turns. Their messages may include private
 // evidence the persisted projection deliberately omits.
 type History []schema.Turn
+
+// LatestCommittedWorkspace scans ALL raw decoded transcript entries
+// (including pre-compaction entries that ResumeHistory discards) to recover
+// the latest committed code_workspace generation ID and its compact L2
+// variable manifest from Turn.CodeCalls.
+func LatestCommittedWorkspace(entries iter.Seq2[int, transcript.Entry]) (genID, manifest string) {
+	for _, entry := range entries {
+		for _, cc := range entry.Turn.CodeCalls.Slice() {
+			if cc.WorkspaceGenID != "" {
+				genID = cc.WorkspaceGenID
+				if cc.WorkspaceManifest != "" {
+					manifest = cc.WorkspaceManifest
+				}
+			}
+		}
+	}
+	return genID, manifest
+}
 
 func isTrailingSteeringTurn(turn schema.Turn) bool {
 	return turn.Kind == schema.TurnSteering

@@ -142,7 +142,7 @@ func TestFailedToolCallsSnapshotDoesNotChargeAForkChildTheParentsFailures(t *tes
 	parent.Close()
 
 	// The child reuses the parent's transcript bytes, then declares where its
-	// own history starts — the shape writeForkChild produces.
+	// own history starts — the shape the branch child writer produces.
 	childMeta := parentMeta
 	childMeta.ParentSessionID = parentMeta.ID
 	childMeta.DivergenceTurn = 2

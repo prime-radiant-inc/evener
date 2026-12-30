@@ -3,136 +3,33 @@ package agent
 import (
 	"iter"
 
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 )
-
-// retainedFrom is the index of the first entry ResumeHistory keeps: the last
-// compaction turn, or 0 when the transcript never compacted. Callers that need to
-// map a position in the full transcript onto the resumed history read it here, so
-// the window rule lives in one place.
-func retainedFrom(entries *transcript.Entries) int {
-	for i, entry := range entries.Backward() {
-		if entry.Turn.Kind.IsCompaction() {
-			return i
-		}
-	}
-	return 0
-}
-
-// resumeHistoryIndexed is ResumeHistory, also reporting each synthetic repair
-// turn's insertion index in the returned turns (ascending, post-repair
-// coordinates), so a caller mapping a transcript position onto the resumed
-// history can shift it per insertion at or before that position, exactly as
-// history_repair.go shifts the in-flight boundary. Callers that also run the
-// coordinate mappers over the same entries share one fold with them through
-// resumeHistoryIndexedWithSuperseded.
-func resumeHistoryIndexed(entries []transcript.Entry) ([]schema.Turn, []int) {
-	all := transcript.EntriesOf(entries)
-	return resumeHistoryIndexedWithSuperseded(all, supersededDelegateAttentionIDs(all))
-}
-
-// resumeHistoryIndexedWithSuperseded is resumeHistoryIndexed for a caller
-// that already folded the entries' superseded attention identities and hands
-// the same fold to the coordinate mappers: a restore reads those facts once,
-// whatever number of reopen markers and boundaries it maps over them.
-func resumeHistoryIndexedWithSuperseded(entries *transcript.Entries, superseded map[string]bool) ([]schema.Turn, []int) {
-	// The whole transcript when it never compacted, else the last compaction
-	// turn and everything after it. Transcript-only entries never enter
-	// history: they exist for the history projection alone.
-	start := retainedFrom(entries)
-	turns := make([]schema.Turn, 0, entries.Len()-start)
-	for _, e := range entries.From(start) {
-		if !e.Turn.Kind.TranscriptOnly() {
-			turns = append(turns, e.Turn)
-		}
-	}
-	turns = dropSupersededDelegateAttentionTurns(superseded, turns)
-
-	repaired, _, insertedAt := repairOrphanedToolResultsIndexed(turns)
-	return repaired, insertedAt
-}
-
-// supersededDelegateAttentionIDs names the consumed attention rows whose own
-// reopen row exists in the fold: each never reached a request — every reopen
-// fires only after a start that failed before presenting — and the reopened
-// row carries the same content, so both the history build and the coordinate
-// mappers must leave them out. A fold that cannot verify names none: the
-// ledger's own reader reports the corruption.
-func supersededDelegateAttentionIDs(entries *transcript.Entries) map[string]bool {
-	attention := false
-	for _, entry := range entries.All() {
-		if attention = entry.Turn.AttentionID != ""; attention {
-			break
-		}
-	}
-	if !attention {
-		return nil
-	}
-	fold, err := extendDelegateAttention(newDelegateAttentionFold(), entries.All())
-	if err != nil {
-		return nil
-	}
-	superseded := make(map[string]bool, len(fold.resumeGenerations))
-	for id, generation := range fold.resumeGenerations {
-		if generation != 0 && fold.resolutions[id] == delegateAttentionConsumed {
-			if _, reopened := fold.content[delegateAttentionReopenID(id, generation)]; reopened {
-				superseded[id] = true
-			}
-		}
-	}
-	return superseded
-}
-
-// dropSupersededDelegateAttentionTurns removes the consumed attention rows a
-// reopen superseded — the identities supersededDelegateAttentionIDs folded
-// from the transcript — from a history being resumed off it. The resident
-// history drops the source's turn at the reopen — the reopened row carries
-// the same content to the next presentation — and a history rebuilt from the
-// durable transcript must hold that same view, or every later request shows
-// the same report twice. The fold, not the history, is the delivery ledger:
-// both rows stay in the transcript, and the source's turn is skipped exactly
-// while its reopen row exists in the fold.
-func dropSupersededDelegateAttentionTurns(superseded map[string]bool, turns []schema.Turn) []schema.Turn {
-	if len(superseded) == 0 {
-		return turns
-	}
-	kept := make([]schema.Turn, 0, len(turns))
-	for _, turn := range turns {
-		if superseded[turn.AttentionID] {
-			continue
-		}
-		kept = append(kept, turn)
-	}
-	return kept
-}
 
 // ResumeHistory extracts the history needed for session resume from transcript entries.
 // If a compaction turn (CHECKPOINT or SUMMARY) exists, returns [last compaction turn, ...subsequent turns].
 // Otherwise returns all turns.
 func ResumeHistory(entries []transcript.Entry) []schema.Turn {
-	turns, _ := resumeHistoryIndexed(entries)
-	return turns
+	all := transcript.EntriesOf(entries)
+	return conversation.Resume(all, verifiedAttention(all)).Turns
 }
 
-// mapDivergenceThroughResumedHistory maps an immutable full-transcript
-// divergence index (the fork boundary, first child-owned turn) into
-// resumed-history coordinates: the resumed history starts at the
-// transcript's retained window, and orphan repair may have spliced
-// synthetic turns before the fork boundary, each shifting the boundary
-// right by one — the synthetic completes the call it repairs, which sits
-// inside the inherited prefix (history_repair.go shifts the live baseline
-// the same way). Both restored-state readers — restore and the
-// rejected-interrupt boundary — must map through this one place so a
-// correction to the off-by-one-sensitive shift lands everywhere at once.
-func mapDivergenceThroughResumedHistory(divergence, retained int, insertions []int) int {
-	divergence -= retained
-	for _, idx := range insertions {
-		if idx <= divergence-1 {
-			divergence++
+// A corrupt ledger cannot authorize any omissions from history. The ledger's
+// own reader reports the error. Skip the fold entirely for ordinary histories.
+func verifiedAttention(entries *transcript.Entries) conversation.VerifiedAttention {
+	for _, entry := range entries.All() {
+		if entry.Turn.AttentionID == "" {
+			continue
 		}
+		fold, err := extendDelegateAttention(newDelegateAttentionFold(), entries.All())
+		if err != nil {
+			break
+		}
+		return conversation.VerifiedAttention{Generations: fold.resumeGenerations, Messages: fold.content}
 	}
-	return divergence
+	return conversation.VerifiedAttention{}
 }
 
 // reconcileSkillCompactionReceipts replays the typed compaction handoff
@@ -228,24 +125,6 @@ func reconcileSkillCompactionReceipts(entries iter.Seq2[int, transcript.Entry], 
 	reconcileSkillDeliveryNotifications(entries, snapshot, sessionID)
 }
 
-// latestCommittedWorkspaceFromTranscript scans ALL raw decoded transcript
-// entries (including pre-compaction entries that ResumeHistory discards) to
-// recover the latest committed code_workspace generation ID and its compact
-// L2 variable manifest from Turn.CodeCalls.
-func latestCommittedWorkspaceFromTranscript(entries iter.Seq2[int, transcript.Entry]) (genID, manifest string) {
-	for _, entry := range entries {
-		for _, cc := range entry.Turn.CodeCalls.Slice() {
-			if cc.WorkspaceGenID != "" {
-				genID = cc.WorkspaceGenID
-				if cc.WorkspaceManifest != "" {
-					manifest = cc.WorkspaceManifest
-				}
-			}
-		}
-	}
-	return genID, manifest
-}
-
 // reconcileSkillDeliveryNotifications applies the typed delivery outcomes the
 // durable transcript already records to the snapshot's pending obligations. It
 // is the delivery half of the same crash / failed-save reconciliation as the
@@ -338,43 +217,4 @@ func applySkillCompactionReceipt(snapshot *schema.SkillLifecycleSnapshot, receip
 		}
 	}
 	skillReceipts(snapshot).record(receipt)
-}
-
-// resumedDivergence maps a full-transcript divergence index into the
-// coordinates of the history resumeHistoryIndexed restores from entries,
-// whose insertions it reports: the retained window, the transcript-only
-// entries resume skips, and the repair insertions all move it.
-//
-// The entries' superseded attention identities arrive precomputed — the same
-// one fold resumeHistoryIndexedWithSuperseded consumes — so mapping a
-// boundary never pays a fold of its own.
-func resumedDivergence(entries *transcript.Entries, divergence int, insertions []int, superseded map[string]bool) int {
-	return mapDivergenceThroughResumedHistory(
-		historyIndex(entries, divergence, superseded),
-		historyIndex(entries, retainedFrom(entries), superseded),
-		insertions)
-}
-
-// historyIndex is the number of entries before index i that resume keeps in
-// history: i less the transcript-only entries before it and the superseded
-// attention rows the history drop removes — the mappers and the build must
-// share one skip rule, or a superseded row shifts every later position. The
-// superseded identities arrive precomputed from the full entries slice — the
-// skip rule reads the same fold the build's drop reads, not a fresh fold per
-// position mapped.
-//
-// Only the scanned prefix clamps to len(entries), not kept: a 1-based tip
-// divergence (len(entries)+1, as AsideSession and ForkSessionAtUserTurn write)
-// sits one past the tip and must stay past every kept turn.
-func historyIndex(entries *transcript.Entries, i int, superseded map[string]bool) int {
-	kept := i
-	for at, e := range entries.All() {
-		if at >= i {
-			break
-		}
-		if e.Turn.Kind.TranscriptOnly() || (e.Turn.AttentionID != "" && superseded[e.Turn.AttentionID]) {
-			kept--
-		}
-	}
-	return kept
 }

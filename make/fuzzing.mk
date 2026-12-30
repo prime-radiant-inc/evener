@@ -81,7 +81,7 @@ fuzz-seeds:
 # That is safe rather than a gap: every agent-side invariant.Hold site is
 # reached under the tag by a registered fuzz or rapid target this same gate
 # replays — jobstore's fold/notify monotonicity by TestJobstoreSeqFuzz
-# (rapid-replay.sh) and history_repair.go's post-repair rescan by
+# (rapid-replay.sh) and agent/internal/conversation/repair.go's post-repair rescan by
 # FuzzFc1RepairOrphanedToolResults (FUZZ_SEED_REPLAY). A new agent invariant
 # must clear the same bar: prove a registered tagged target reaches it (add a
 # seed or target if not), per "Internal invariants under evenerfuzz" in

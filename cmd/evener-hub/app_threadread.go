@@ -2669,9 +2669,9 @@ var pastTranscriptCache = apptranscript.NewTurnCache()
 // and the session's failed-tool-call count, by scanning the session's own span
 // of its FULL transcript ONCE.
 //
-// The usage gap is the common case, not an edge: agent/fork.go's writeForkChild
-// builds the child SessionMeta field by field and stamps no CumulativeUsage at
-// all, so every fork child arrives with the field unset, and evener.usage and
+// In agent/internal/conversation/branch/fork.go, writeChildWithConfig builds
+// the child SessionMeta without CumulativeUsage. Every fork child therefore
+// arrives with the field unset, and evener.usage and
 // evener.cost both empty. The client can then only sum the turns it happens to
 // hold, which it must honestly label "tokens (loaded turns)". The transcript
 // records per-turn usage regardless, so summing it recovers the full-session

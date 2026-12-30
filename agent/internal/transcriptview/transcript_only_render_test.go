@@ -6,13 +6,14 @@ import (
 
 	"primeradiant.com/evener/agent/schema/schematest"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 )
 
 // The transcript tool renders through publicTranscriptData, which already
 // drops transcript-only entries; the renderers also pass over one directly,
 // the way they pass over an attention resolution.
 func TestRenderersPassOverTranscriptOnlyEntries(t *testing.T) {
-	for _, sample := range entriesOf(schematest.TranscriptOnlySamples()) {
+	for _, sample := range transcripttest.Entries(schematest.TranscriptOnlySamples()) {
 		one := []transcript.Entry{sample}
 		idx := buildResultIndex(one, 0)
 		if line, ok := outlineLine(one, 0, &idx); ok {
@@ -24,9 +25,9 @@ func TestRenderersPassOverTranscriptOnlyEntries(t *testing.T) {
 			t.Errorf("markdown rendered %s: %q", sample.Turn.Kind, b.String())
 		}
 	}
-	plainTurns := transcriptOnlyFixtureTurns()
-	plain := publicTranscriptData(transcriptDataOf(t, entriesOf(plainTurns)))
-	interleaved := publicTranscriptData(transcriptDataOf(t, entriesOf(schematest.InterleaveTranscriptOnly(plainTurns))))
+	plainTurns := schematest.TurnsWithOrphanedCall()
+	plain := publicTranscriptData(transcriptDataOf(t, transcripttest.Entries(plainTurns)))
+	interleaved := publicTranscriptData(transcriptDataOf(t, transcripttest.Entries(schematest.InterleaveTranscriptOnly(plainTurns))))
 	wantOutline, _, _ := renderOutline(plain.Entries, 0, len(plain.Entries)-1)
 	if got, _, _ := renderOutline(interleaved.Entries, 0, len(interleaved.Entries)-1); got != wantOutline {
 		t.Fatalf("outline differs:\n got %q\nwant %q", got, wantOutline)

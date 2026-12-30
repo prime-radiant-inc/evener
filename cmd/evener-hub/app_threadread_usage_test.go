@@ -16,11 +16,10 @@ import (
 )
 
 // seedPastSessionWithUsage writes a real transcript whose assistant entries
-// carry the given per-turn usage, plus a meta with NO CumulativeUsage — the
-// shape agent/fork.go's writeForkChild actually produces. divergenceTurn > 0
-// makes it a fork child, and the entries before that ordinal are the inherited
-// parent prefix. Returns a config whose past index sees only this session, plus
-// the thread ref for it.
+// carry the given per-turn usage, plus a meta without CumulativeUsage, as
+// writeChildWithConfig in agent/internal/conversation/branch/fork.go does.
+// A positive divergenceTurn marks a fork child. Earlier entries belong to the
+// inherited parent prefix. The past index sees only this session.
 //
 // The id is minted rather than passed in: PastIndex.Rebuild drops any session
 // whose id fails identifier.ValidateSessionID (a 22-char base62 UUIDv7 payload)
@@ -79,10 +78,8 @@ func readSeededThread(t testing.TB, cfg hubcore.WebConfig, entry hubcore.PastEnt
 	return thread
 }
 
-// THE KATA. A fork child's meta carries no CumulativeUsage (writeForkChild does
-// not stamp it), so evener.usage and evener.cost arrived empty and the client could
-// only sum the turns it happened to hold. The read path now sums the session's
-// own span of the full transcript.
+// A fork child's meta carries no CumulativeUsage. The read path sums the
+// session's own span of the full transcript, independent of the client window.
 func TestPastThreadRead_DerivesSessionUsageFromFullTranscriptWhenMetaHasNone(t *testing.T) {
 	cfg, entry := seedPastSessionWithUsage(t, 0, []llm.Usage{
 		{InputTokens: 1000, OutputTokens: 100, TotalTokens: 1100},

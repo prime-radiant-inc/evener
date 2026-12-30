@@ -1435,7 +1435,7 @@ These are useful patterns and preservation checks, rather than new fix requests.
   corruption has different requirements from a broken projection.
 - [Task-tool loading](../../agent/session_tools_task.go#L181) retries after a
   transient load failure without replacing malformed source with an empty plan.
-- [History repair](../../agent/history_repair.go#L127) records interrupted tool
+- [History repair](../../agent/internal/conversation/repair.go#L112) records interrupted tool
   execution honestly; [lost-job reconciliation](../../agent/jobs.go) ends
   lost owned runtime with retained output and delivery. Neither blindly restarts
   commands with unknown effects. Explicit Force stop has deliberate resume rules.

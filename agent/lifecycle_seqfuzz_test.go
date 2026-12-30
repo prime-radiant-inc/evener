@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
@@ -739,7 +740,7 @@ func checkLifecycleOracles(sess *Session, m *lifecycleModel, op opRecord, art li
 
 	// Oracle 5: history stays well-formed, and len(history) never decreases
 	// except across a compaction (the one sanctioned shrink).
-	if _, repairs := repairOrphanedToolResults(histCopy); repairs != 0 {
+	if _, repairs, _ := conversation.RepairOrphanedToolResults(histCopy); repairs != 0 {
 		return lifecycleFailure(promoter.Invariant, art, step, fmt.Sprintf("orphaned-tool-results:%d", repairs))
 	}
 	if histLen < m.prevHistLen && !op.opAllowsHistoryShrink() {

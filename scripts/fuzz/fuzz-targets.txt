@@ -234,6 +234,7 @@ native:agent:.:FuzzMsfzCallModelWithFallback
 native:agent:.:FuzzMsfzConsumeModelStream
 native:agent:.:FuzzMsfzContinuationAnchorPlanning
 native:agent:.:FuzzRfzForkSession
+native:agent:./internal/conversation/branch:FuzzInheritHTMLDisplays
 native:agent:.:FuzzRfzRestoreSessionFromMeta
 native:agent:.:FuzzShfz_RunShellForeground
 native:agent:.:FuzzShfz_RunShellModes
@@ -245,7 +246,7 @@ native:agent:./internal/contextmgr:FuzzCtxmgrSessionLogManageContext
 native:agent:./internal/contextmgr:FuzzCtxmgrSummarizeSteered
 native:agent:./internal/contextmgr:FuzzFc1EstimateUsedTokens
 native:agent:./internal/contextmgr:FuzzFc1SummarizationRoutes
-native:agent:.:FuzzFc1RepairOrphanedToolResults
+native:agent:./internal/conversation:FuzzFc1RepairOrphanedToolResults
 native:agent:./doctor:FuzzDoctorRenderAPILog
 native:agent:./doctor:FuzzDoctorRenderWatches
 native:agent:./execenv:FuzzEgrepGrepNative

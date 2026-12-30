@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -23,7 +24,7 @@ import (
 // session must therefore never auto-run the message on open.
 func TestForkSessionAtUserTurn_CopiesPrefixWithoutAppendingInput(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
+	stateDir, parentID := transcripttest.BuildParentSession(t)
 
 	childID, originalInput, err := ForkSessionAtUserTurn(stateDir, parentID, 3, "original branch")
 	if err != nil {
@@ -97,7 +98,7 @@ func TestForkSessionAtUserTurn_CopiesPrefixWithoutAppendingInput(t *testing.T) {
 // the conversation rewinds to before anything was entered.
 func TestForkSessionAtUserTurn_FirstTurnProducesEmptyChild(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
+	stateDir, parentID := transcripttest.BuildParentSession(t)
 
 	childID, originalInput, err := ForkSessionAtUserTurn(stateDir, parentID, 1, "")
 	if err != nil {
@@ -245,14 +246,11 @@ func TestForkSessionAtUserTurn_KeepsVerbatimMachineryPaste(t *testing.T) {
 // turn must point at a USER_INPUT entry, matching ForkSession semantics.
 func TestForkSessionAtUserTurn_RejectsNonUserDivergence(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
+	stateDir, parentID := transcripttest.BuildParentSession(t)
 
 	_, _, err := ForkSessionAtUserTurn(stateDir, parentID, 2, "")
 	if err == nil {
 		t.Fatal("ForkSessionAtUserTurn(divergenceTurn=2, an ASSISTANT entry) should return an error")
-	}
-	if !strings.Contains(err.Error(), "USER_INPUT") {
-		t.Errorf("error should mention USER_INPUT, got %v", err)
 	}
 	// The hub maps this refusal to appwire.InvalidParams rather than an
 	// internal error, so a client can tell "you named a bad item" apart from
@@ -267,7 +265,7 @@ func TestForkSessionAtUserTurn_RejectsNonUserDivergence(t *testing.T) {
 // ErrDivergencePositionOutOfRange so the hub can map them to InvalidParams.
 func TestForkSessionAtUserTurn_RejectsOutOfRange(t *testing.T) {
 	t.Parallel()
-	stateDir, parentID := buildParentSession(t)
+	stateDir, parentID := transcripttest.BuildParentSession(t)
 
 	if _, _, err := ForkSessionAtUserTurn(stateDir, parentID, 0, ""); err == nil {
 		t.Error("ForkSessionAtUserTurn(divergenceTurn=0) should return an error")

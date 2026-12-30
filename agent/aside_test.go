@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
@@ -83,7 +84,7 @@ func TestRemoveSessionArtifactsRemovesEveryListedSuffix(t *testing.T) {
 // the parent's permissions and configuration verbatim.
 func buildAsideParentSession(t *testing.T) (stateDir, parentID string) {
 	t.Helper()
-	stateDir, parentID = buildParentSession(t)
+	stateDir, parentID = transcripttest.BuildParentSession(t)
 
 	meta, err := schema.LoadSessionMeta(stateDir, parentID)
 	if err != nil {

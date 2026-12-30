@@ -2,8 +2,7 @@
 // generator and its deterministic evidence tests (TestTranscriptGenReachesDeeper,
 // TestTranscriptReadersAgreeSanity) must compile under the default build so the
 // merge gate runs them. Only the native Fuzz* entry points that consume the
-// generator stay behind the tag (transcript_structured_fuzz_test.go,
-// transcript_read_differential_fuzz_test.go).
+// generator stay behind the tag in transcript_roundtrip_fuzz_test.go.
 package agent
 
 import (
@@ -34,7 +33,7 @@ import (
 // every content-part kind (text/thinking/redacted_thinking/tool_call/tool_result/
 // image/audio/document/web_search), so the fuzzer spends its budget inside
 // transcriptview.ReadTranscriptFull, the strict child reader,
-// ResumeHistory, and repairOrphanedToolResults rather than in the JSON tokenizer.
+// ResumeHistory, and orphan repair rather than in the JSON tokenizer.
 //
 // Adversarial content lives where the typed decoders accept it: tool_call/result
 // pairing spans matched pairs, orphaned calls (forcing synthetic-result repair),

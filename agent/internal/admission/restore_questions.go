@@ -100,7 +100,7 @@ func turnResolvesAskBoundary(turn schema.Turn, origins map[string]conversation.S
 // completion inside that round must not resolve the boundary either, or
 // restore would lose an ask the live session never resolved (RoboRev #1806's
 // round-6 Medium). boundaryStart/origins are deriveRestoredAskPending's own
-// SteeringOriginBoundary scoping, applied identically here so the entry
+// conversation.InheritedTurns scoping, applied identically here so the entry
 // turn's provenance lookup can't diverge from the rest of the scan. Finding
 // no entry turn (history begins mid-round, e.g. a compaction boundary) keeps
 // the previous behavior: decisive.
@@ -218,7 +218,7 @@ func DeriveRestoredAwaitingAnswer(entries *transcript.Entries, isCommunicate fun
 		}
 		return acceptedCalls.confirmed(turnID, callID)
 	}
-	boundaryStart := SteeringOriginBoundary(divergenceTurn, entries.Len())
+	boundaryStart := conversation.InheritedTurns(divergenceTurn, entries.Len())
 	for i, entry := range entries.Backward() {
 		turn := entry.Turn
 		if turn.OriginalOrdinal != nil {
@@ -341,9 +341,9 @@ func restoredAwaitingTurnIDFromEntries(entries *transcript.Entries, i int, turnI
 // caller logs a warning only for the latter, and the restore must never fail
 // over either. origins is turnResolvesAskBoundary's same steering-provenance
 // lookup (nil when there is nothing to look up). divergenceTurn scopes it
-// as determined by SteeringOriginBoundary.
+// as determined by conversation.InheritedTurns.
 func deriveRestoredAskPending(history []schema.Turn, divergenceTurn int, origins map[string]conversation.SteeringOrigin) (pending []AskQuestion, isAskRound bool) {
-	inherited := SteeringOriginBoundary(divergenceTurn, len(history))
+	inherited := conversation.InheritedTurns(divergenceTurn, len(history))
 	resolvedCalls := make(map[appwire.PendingAskCall]bool)
 	legacyRemaining := 0
 	// roundsNewestFirst collects each non-resolving round's own ask_user
