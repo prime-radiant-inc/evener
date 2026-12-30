@@ -23,13 +23,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// newTestSession creates a minimal *Session backed by a no-op fakeAdapter.
-// Close is registered via t.Cleanup.
-func newTestSession(t *testing.T) *Session {
-	t.Helper()
-	return newSession(t, withConfig(minimalTestSessionConfig(t)))
-}
-
 func TestSubagentInheritsSelectedPluginDirs(t *testing.T) {
 	t.Parallel()
 	want := []string{"/plugins/selected-alpha", "/plugins/selected-beta"}

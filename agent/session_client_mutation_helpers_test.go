@@ -7,9 +7,12 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -206,4 +209,32 @@ func (s *Session) SteeringQueueSnapshot() []SteeringEntry {
 		out[i] = SteeringEntry{Text: entry.Text, Images: copyImages, SkillNames: append([]string(nil), entry.SkillNames...), CommandNames: append([]string(nil), entry.CommandNames...)}
 	}
 	return out
+}
+
+func markProcessing(sess *Session) {
+	sess.mu.Lock()
+	sess.state = SessionProcessing
+	sess.mu.Unlock()
+}
+
+func setTestClientMutationActiveTurn(t *testing.T, sess *Session, turnID string) {
+	t.Helper()
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.ActiveTurnID = turnID
+		return nil
+	}); err != nil {
+		t.Fatalf("set active turn: %v", err)
+	}
+}
+
+func assertClientMutationConflict(t *testing.T, err error) appwire.WireError {
+	t.Helper()
+	wireErr, ok := errors.AsType[appwire.WireError](err)
+	if !ok {
+		t.Fatalf("error = %v, want appwire conflict", err)
+	}
+	if wireErr.Code != appwire.CodeConflict {
+		t.Fatalf("error code = %d, want %d", wireErr.Code, appwire.CodeConflict)
+	}
+	return wireErr
 }
