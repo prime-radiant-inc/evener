@@ -254,7 +254,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement the index and route coalescing through it**
 
-`BuildRepositoryIndex` walks the per-source `TreeProject`s the tree builder produced before any path merge, once per catalog, and collects members as `navigationCollectProjectMembers` does. `navigationCoalesceRepositoryProjectsContext` groups from that index; a member merged into a path row without a repository keeps its own repository in the index. `projectSummary` sets `Repository` from `TreeProject.Repository` when non-empty.
+Task 2 guarantees that a row with a repository is intact per source and never path-merged with a row of a different repository, so the tree the projection receives already separates repository A's sessions from B's at a shared path. `BuildRepositoryIndex` walks those rows once per catalog and collects members as `navigationCollectProjectMembers` does. `navigationCoalesceRepositoryProjectsContext` groups from that index before the remaining rows are folded by path key, so a repository's page lists only its members' sessions and the catalog keeps one row per key. `projectSummary` sets `Repository` from `TreeProject.Repository` when non-empty.
 
 - [ ] **Step 4: Run the navigation tests**
 
@@ -405,7 +405,7 @@ Expected: FAIL.
 - [ ] **Step 3: Implement, regenerate, run the peers tests, update the docs**
 
 Run: `make generate && go test ./cmd/evener-hub/ -run 'TestPeers|TestPeerHub'`
-Expected: PASS. `docs/product/session-input.md` gains `scope`, `repository` and the roster fields in present tense.
+Expected: PASS. `peerMatches` includes `SessionPeer.Repository`, with a test that a repository name appearing only in that field matches. `docs/product/session-input.md` gains `scope`, `repository` and the roster fields in present tense.
 
 - [ ] **Step 4: Commit, staging the regenerated outputs**
 
@@ -495,6 +495,7 @@ git commit -m "feat(identifier): derive a delivery ID per receiver from a messag
 **Files:**
 - Modify: `cmd/evener-hub/session_messages.go` (`sentSessionMessage` gains `Deliveries []deliveryRecord`; `deliveryRecord{ID, Sender, Instance string; Outcome deliveryOutcome}`; `deliveryOutcome{Kind string /* accepted, refused, unknown */; Delivery, Reason string}`)
 - Modify: `cmd/evener-hub/session_messages.go` (remove `maxLineageSessionMessages` and its check)
+- Modify: `cmd/evener-hub/session_messages_test.go` and `cmd/evener-hub/session_peer_hubs_test.go` (replace the lineage-cap assertions with coverage that an exchange continues past ten messages; keep the rate-window and content-limit assertions)
 - Test: `cmd/evener-hub/session_messages_test.go`
 
 **Interfaces:**
@@ -600,7 +601,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
-Resolve the caller's scope from the index; charge the send once with `admitSenderMessageRate` at entry; read each attached host's roster (hosts in parallel, following each `NextCursor`; a host that answers an invalid request, because it predates the member, is reported unreachable with that reason and the send continues); list receivers with their instance IDs; derive delivery IDs from each receiver's ref as its own hub spells it and that hub's verified hub ID, taking one source per hub ID so two names for one hub list a receiver once; deliver local receivers through `withDeletionTargetOwnership` with the archived check inside it and `DeliverSessionMessage` naming the instance; deliver remote receivers through `messageAcross` with `ProjectDelivery` and `InstanceID`, resent once with the same ID when the answer is lost; record each outcome; build the receipt with its summary last.
+Validate the send through the existing content admission (`validateSessionMessageContent`) and charge it once with `admitSenderMessageRate` at entry, before any receiver is listed. Resolve the caller's scope from the index, or, for a caller with no repository, from its local directory project and the local roster. Enumerate peers with the existing `peerHubs()`, which covers the hosts this hub dials and the controllers dialed in, so a host session's project send reaches controller sessions too; read each peer's roster (peers in parallel, following each `NextCursor`; a peer that answers an invalid request, because it predates the member, is reported unreachable with that reason and the send continues); list receivers with their instance IDs; derive delivery IDs from each receiver's ref as its own hub spells it and that hub's verified hub ID, taking one source per hub ID so two names for one hub list a receiver once; deliver local receivers through the same `deliverMessage` project branch a bridged delivery uses (content already validated, archived check inside the deletion fence, no resume, the listed instance, no second charge); deliver remote receivers through `messageAcross` with `ProjectDelivery` and `InstanceID`, resent once with the same ID when the answer is lost; record each outcome; build the receipt with its summary last.
 
 - [ ] **Step 4: Run the hub message tests and update the docs**
 
@@ -764,7 +765,7 @@ git commit -m "feat(agent,clients): name the sending hub on a cross-hub session 
 
 **Files:**
 - Modify: `agent/session_tools_peers.go` (`peerMessagingEnabled` admits a top-level Manager when peer messaging is on)
-- Modify: `agent/session_tool_registry.go` (register the peer form of `delegate_send` for a top-level Manager)
+- Modify: `agent/session_tool_registry.go` and `agent/session_tools_delegate.go` (a top-level Manager's native `delegate_send` registration gains peer recipients through `WithPeerRecipient`; the standalone peer form is registered only where no native delegate tool exists)
 - Test: `agent/session_tools_peers_test.go`, `agent/session_tools_peer_send_test.go`
 - Docs: `docs/product/session-input.md`
 
@@ -772,8 +773,8 @@ git commit -m "feat(agent,clients): name the sending hub on a cross-hub session 
 
 ```go
 func TestTopLevelManagerHasPeerSendWhenPeerMessagingOn(t *testing.T) {
-	// A top-level Manager session with peer messaging on registers the peer delegate_send and a reply it sends
-	// carries actor peer; a subagent does not.
+	// A top-level Manager session with peer messaging on can reply to a peer through its native delegate_send with
+	// peer recipients and can still message its own child; a subagent has neither.
 }
 ```
 
