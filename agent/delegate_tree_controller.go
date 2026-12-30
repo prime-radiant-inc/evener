@@ -875,6 +875,13 @@ func (c *delegateTreeController) delegateOwnerOfSessionLocked(sessionID string) 
 	return ""
 }
 
+func (c *delegateTreeController) liveRuntimeLocked(delegateID string) *Session {
+	if live := c.live[delegateID]; live != nil {
+		return live.runtime
+	}
+	return nil
+}
+
 // sampleDrainHoldLocked reads what the delegate's run is held open on, without
 // advancing the sequence. It is the pure half of the join so that callers which
 // only need to compare a sample — changedDrainHoldAncestorsLocked — cannot
@@ -884,8 +891,7 @@ func (c *delegateTreeController) delegateOwnerOfSessionLocked(sessionID string) 
 // must be inside its finalization drain (Session.drainHeld). Only then do the
 // two things it can wait on count:
 //
-//   - its own managed shells (runningOwnedShellJobs, filtered by the drain's
-//     isOwnedDrainJob), and
+//   - its own managed shells (runningOwnedShellJobs, filtered by job.OwnedShell), and
 //   - the descendant delegates still open below it, from this delegate's own
 //     subtree minus any run that is terminal and minus any branch the drain
 //     abandoned at its current generation.
@@ -901,13 +907,6 @@ func (c *delegateTreeController) delegateOwnerOfSessionLocked(sessionID string) 
 //
 // An unstated start time counts as neither the oldest nor zero: a job whose
 // record has no start cannot claim to be the oldest wait.
-func (c *delegateTreeController) liveRuntimeLocked(delegateID string) *Session {
-	if live := c.live[delegateID]; live != nil {
-		return live.runtime
-	}
-	return nil
-}
-
 func (c *delegateTreeController) sampleDrainHoldLocked(delegateID string) delegateHoldSample {
 	if c == nil || delegateID == "" {
 		return delegateHoldSample{}

@@ -18,7 +18,7 @@ func TestOutstandingDrainJobCountIncludesRunningManagedJobs(t *testing.T) {
 		wantLive   bool
 	}{
 		{name: "explicit background shell", background: true, wantLive: true},
-		{name: "foreground-promoted shell"},
+		{name: "foreground shell before promotion"},
 		{name: "stop pending", background: true, stop: jobstore.StatusCancelled},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
