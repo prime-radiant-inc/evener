@@ -674,7 +674,9 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
       const endAtom = interiorAtomKindAt(atoms, end);
       // A value that names different active selections is a different document
       // even when its text still spells the same token, as a plain-text ACP
-      // composer drops chips the shared prompt retains.
+      // composer drops chips the shared prompt retains. A change that also
+      // edits the text stays surgical so a removed attachment can still repair
+      // the token it joined.
       const identityChanged =
         !sameStrings(current.skillNames, props.value.skillNames) ||
         !sameStrings(current.commandNames ?? [], props.value.commandNames ?? []) ||
@@ -693,7 +695,13 @@ export const SkillEditor = forwardRef<SkillEditorHandle, SkillEditorProps>(funct
       const splitsIdentityAtom =
         (prefixAtom !== undefined && prefixAtom !== "attachment") ||
         (endAtom !== undefined && endAtom !== "attachment");
-      if (authoritative || identityChanged || splitsIdentityAtom || (prefix === 0 && end === current.text.length)) {
+      const sameText = prefix === current.text.length && end === current.text.length;
+      if (
+        authoritative ||
+        (identityChanged && sameText) ||
+        splitsIdentityAtom ||
+        (prefix === 0 && end === current.text.length)
+      ) {
         const replacement = parseSkillDocument(props.value);
         if (!replacement.eq(view.state.doc)) {
           const { doc, selection } = view.state;
