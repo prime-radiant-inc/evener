@@ -12,8 +12,8 @@
   font-family: var(--font-prose);
   font-size: var(--font-size-prose);
   line-height: var(--line-height-prose);
-  color: var(--ink-low);
-  --markdown-ink: var(--ink-low);
+  color: color-mix(in srgb, var(--ink-mid) 80%, var(--ink-hi));
+  --markdown-ink: currentColor;
 }
 
 .quietYield {

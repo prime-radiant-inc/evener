@@ -270,7 +270,7 @@ test("meta with an unparseable startedAt drops the time rather than guessing", (
   expect(speakerHeader()).toEqual({ named: true, label: "k3", time: null, onlyPart: true });
 });
 
-test("continuations retain the agent mark without repeating the header or exchange marker", () => {
+test("continuations omit the avatar and byline", () => {
   renderMessage(
     <AgentMessageItem
       item={item({ text: "more work", startedAt: STARTED_AT })}
@@ -282,13 +282,13 @@ test("continuations retain the agent mark without repeating the header or exchan
   const root = screen.getByTestId("agent-message-item");
   expect(root.dataset.opensExchange).toBeUndefined();
   expect(screen.queryByTestId("agent-speaker-header")).toBeNull();
-  expect(screen.getByTestId("speaker-avatar")).toBeTruthy();
+  expect(screen.queryByTestId("speaker-avatar")).toBeNull();
 });
 
 test("mid-exchange LIVE fragments render no header either - the trigger is opensExchange, not liveness", () => {
   renderMessage(<AgentMessageItem item={item({ pendingText: ["work"] })} turn={turn} live={true} agentLabel="k3" />);
   expect(screen.queryByTestId("agent-speaker-header")).toBeNull();
-  expect(screen.getByTestId("speaker-avatar")).toBeTruthy();
+  expect(screen.queryByTestId("speaker-avatar")).toBeNull();
 });
 
 // --- terminal (exchange-concluding) wash -----------------------------------
@@ -339,7 +339,7 @@ test("every fragment renders its prose inside the bubble wrapper, live and settl
   expect(settledBubble.textContent).toContain("x");
 });
 
-test("an opener bubble sits in the column under the speaker header; a continuation bubbles with its avatar and no header", () => {
+test("an opener renders its prose after the speaker header", () => {
   renderMessage(
     <AgentMessageItem item={item({ text: "the reply" })} turn={turn} live={false} opensExchange agentLabel="k3" />,
   );

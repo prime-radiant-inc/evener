@@ -14,7 +14,7 @@
 // sub-second - the live path must look right even then (see
 // AgentMessageItem.test.tsx's "rapid-settle" cases).
 //
-// Each prose block carries the agent mark. Only the opening block
+// The opening block carries the agent mark and
 // adds the speaker header and model, both during streaming and at rest.
 
 import { pendingTextJoined } from "@evener/appwire-client";
@@ -96,11 +96,10 @@ export const AgentMessageItem = memo(function AgentMessageItem({
       return root(
         // Continuations retain an accessible timestamp without adding a second byline.
         <>
-          <SpeakerAvatar speaker="agent" size={20} />
           {bubble}
           {timestamp && <span className={CLASS.stamp}>{timestamp}</span>}
         </>,
-        `${CLASS.message} ${CLASS.opener}`,
+        CLASS.message,
       );
     return root(
       <>

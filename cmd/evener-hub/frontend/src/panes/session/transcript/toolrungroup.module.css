@@ -30,6 +30,7 @@
 /* Match the agent mark and prose gap. The guide passes through the
  * center of the first-line icon on both sides of the gutter breakpoint. */
 .body {
+  margin-inline-start: var(--space-3);
   --step-icon-opacity: 1;
   --step-icon-ink: color-mix(in srgb, var(--ink-mid) 65%, var(--surface-canvas));
   --step-guide-width: 1px;

@@ -27,7 +27,3 @@
 .quietYieldGroupBody {
   padding-left: var(--space-3);
 }
-
-.runContent[data-step-group] {
-  padding-inline-start: var(--speaker-gutter);
-}

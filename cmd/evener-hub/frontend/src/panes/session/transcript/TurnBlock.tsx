@@ -354,7 +354,7 @@ export function ProjectedQuietYieldGroup({
         data-transcript-source-turn-ids={sourceTurnIds.join(",") || undefined}
         {...closedAnchor}
       >
-        <div className={CLASS.runContent}>
+        <div className={CLASS.runContent} data-prose="">
           <Disclosure
             variant="quiet"
             id={disclosureKey}
@@ -453,7 +453,9 @@ export function TranscriptItemRowView({
     <div
       className={row.toolCardPosition ? TOOL_RUN_SEGMENT : CLASS.runContent}
       data-testid="run-content"
-      data-prose={item.type === "agentMessage" ? "" : undefined}
+      data-prose={
+        item.type === "agentMessage" || (item.type === "systemMessage" && isQuietYield(item)) ? "" : undefined
+      }
       data-tool-card={row.toolCardPosition}
       {...anchor}
     >
