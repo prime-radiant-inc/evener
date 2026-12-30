@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 )
@@ -432,7 +433,7 @@ type jobStopResult struct {
 	// every delegate stop — admission-time as well as settle-time — because
 	// the parent otherwise has no way to learn they exist. Empty for a shell
 	// job_stop or a delegate with no surviving watches.
-	LiveWatches []watchListEntry `json:"live_watches,omitempty"`
+	LiveWatches []watch.Summary `json:"live_watches,omitempty"`
 }
 
 // formatJobStop renders a job_stop result as a single plain-text line matching the

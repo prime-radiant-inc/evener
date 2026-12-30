@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/fuzz/reflectfill"
 	"primeradiant.com/evener/llm"
@@ -549,7 +550,7 @@ type stableToolListWire struct {
 	Total               int                `json:"total"`
 	TurnSlots           *turnSlotOccupancy `json:"turn_slots"`
 	DelegationAllowance int                `json:"delegation_allowance"`
-	Watches             []watchListEntry   `json:"watches"`
+	Watches             []watch.Summary    `json:"watches"`
 }
 
 func stableToolListResult(t *testing.T, s *Session, args map[string]any) stableToolListWire {

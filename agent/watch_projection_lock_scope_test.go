@@ -3,24 +3,12 @@ package agent
 import (
 	"reflect"
 	"testing"
+
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
-// sessionVisibleWatch and sessionVisibleHistory are the predicates the
-// session-facing list and inspect projections use; the receiver-facing ones
-// substitute the receiver match. They are named here so the collector tests
-// exercise the same closures the production methods pass in.
-func sessionVisibleWatch(jm *jobManager) func(*watchConfig) bool {
-	return func(cfg *watchConfig) bool { return watchConfigVisibleToSession(cfg, jm.sessionID) }
-}
-
-func sessionVisibleHistory(jm *jobManager) func(watchHistoryEntry) bool {
-	return func(h watchHistoryEntry) bool { return watchHistoryVisibleToSession(h, jm.sessionID) }
-}
-
-// seedWatchProjectionState installs one live config (with a delivery ring so a
-// shared backing array would be detectable), one detached terminalFlush config,
-// and one history entry, so a collector has something to gather from all three
-// sources.
+// The manager owns one live watch, one detached watch and one history row.
+// The receiver's watch must stay out of the manager's own projection.
 func seedWatchProjectionState(jm *jobManager) {
 	live := &watchConfig{
 		watchID: "watch-one", sourcePublic: "self", target: "job_one",
@@ -35,7 +23,13 @@ func seedWatchProjectionState(jm *jobManager) {
 		jm.terminalFlush = make(map[*watchConfig]bool)
 	}
 	jm.watches[watchKey{Target: "job_one"}] = live
+	jm.watches[watchKey{Target: "job_recv", ReceiverSessionID: "RS", ReceiverDelegateID: "RD"}] = &watchConfig{
+		watchID: "watch-recv", sourcePublic: "self", target: "job_recv",
+		receiverSessionID: "RS", receiverDelegateID: "RD", createdAt: frozenTestTime,
+	}
 	jm.terminalFlush[detached] = true
+	// A live watch takes precedence over a detached copy with the same ID.
+	jm.terminalFlush[&watchConfig{watchID: live.watchID}] = true
 	jm.watchHistory = append(jm.watchHistory, watchHistoryEntry{
 		id: "watch-old", source: "self", target: "job_old",
 		condition: "after_seconds: 600", deliveries: 2,
@@ -44,23 +38,25 @@ func seedWatchProjectionState(jm *jobManager) {
 	jm.mu.Unlock()
 }
 
-// TestWatchInspectSnapshotsCollectUnderTheLock pins the list projection's new
-// seam without timing anything. Both the session-visible and the
-// receiver-matched lists are built from watchInspectSnapshots, so after it
-// returns jm.mu must be free -- a non-blocking TryLock proves formatting does
-// not run under the lock -- and the configs it hands back must be private
-// copies, not the live configs whose delivery ring the delivery path rewrites in
-// place under jm.mu.
+// Visibility runs under jm.mu. The caller gets the lock back and a timeline
+// that remains intact after an at-cap delivery shifts the live ring.
 func TestWatchInspectSnapshotsCollectUnderTheLock(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	seedWatchProjectionState(jm)
 
-	pending, history := jm.watchInspectSnapshots(sessionVisibleWatch(jm), sessionVisibleHistory(jm))
+	visible := watch.VisibleTo(jm.sessionID)
+	pending, history := jm.watchInspectSnapshots(func(receiver watch.Receiver) bool {
+		if jm.mu.TryLock() {
+			jm.mu.Unlock()
+			t.Fatal("visibility ran outside the manager lock")
+		}
+		return visible(receiver)
+	})
 	if len(pending) != 2 {
 		t.Fatalf("watchInspectSnapshots returned %d configs, want the 1 live + 1 detached", len(pending))
 	}
-	if len(history) != 1 || history[0].id != "watch-old" {
+	if len(history) != 1 || history[0].ID != "watch-old" {
 		t.Fatalf("watchInspectSnapshots returned history %+v, want the 1 visible entry", history)
 	}
 	if !jm.mu.TryLock() {
@@ -69,8 +65,8 @@ func TestWatchInspectSnapshotsCollectUnderTheLock(t *testing.T) {
 	jm.mu.Unlock()
 
 	for i := range pending {
-		if pending[i].cfg.watchID == "watch-one" {
-			checkFrozenWatchTimeline(t, jm, &pending[i].cfg)
+		if pending[i].ID == "watch-one" {
+			checkFrozenWatchTimeline(t, jm, &pending[i])
 			return
 		}
 	}
@@ -85,15 +81,9 @@ func TestWatchInspectSnapshotsPreserveRowsAndOrder(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	seedWatchProjectionState(jm)
-	jm.mu.Lock()
-	jm.watches[watchKey{Target: "job_recv", ReceiverSessionID: "RS", ReceiverDelegateID: "RD"}] = &watchConfig{
-		watchID: "watch-recv", sourcePublic: "self", target: "job_recv",
-		receiverSessionID: "RS", receiverDelegateID: "RD", createdAt: frozenTestTime,
-	}
-	jm.mu.Unlock()
 
-	sessionPending, sessionHistory := jm.watchInspectSnapshots(sessionVisibleWatch(jm), sessionVisibleHistory(jm))
-	wantSession := formatWatchListInspectResult(sessionPending, sessionHistory)
+	sessionPending, sessionHistory := jm.watchInspectSnapshots(watch.VisibleTo(jm.sessionID))
+	wantSession := watch.List(sessionPending, sessionHistory)
 	if got := jm.watchListToolResult(); !reflect.DeepEqual(got, wantSession) {
 		t.Fatalf("watchListToolResult = %+v, want the pure formatter's %+v", got, wantSession)
 	}
@@ -116,9 +106,17 @@ func TestFindWatchInspectSnapshotCollectsUnderTheLock(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	seedWatchProjectionState(jm)
+	jm.mu.Lock()
+	jm.watchHistory = append(jm.watchHistory,
+		watchHistoryEntry{id: "watch-two", endReason: "cleared"},
+		watchHistoryEntry{id: "watch-old", deliveries: 3},
+		watchHistoryEntry{id: "watch-old", receiverSessionID: "somebody_else", deliveries: 4},
+	)
+	jm.mu.Unlock()
 
-	match, ok := jm.findWatchInspectSnapshot("watch-one", sessionVisibleWatch(jm), sessionVisibleHistory(jm))
-	if !ok || match.fromHistory || match.detached {
+	visible := watch.VisibleTo(jm.sessionID)
+	match, ok := jm.findWatchInspectSnapshot("watch-one", visible)
+	if !ok || match.History != nil || match.Detached {
 		t.Fatalf("findWatchInspectSnapshot = %+v, %t, want the live watch-one config", match, ok)
 	}
 	if !jm.mu.TryLock() {
@@ -126,24 +124,24 @@ func TestFindWatchInspectSnapshotCollectsUnderTheLock(t *testing.T) {
 	}
 	jm.mu.Unlock()
 
-	got := match.result()
+	got := match.Inspect()
 	if !got.Watching || got.WatchID != "watch-one" || got.Deliveries != watchDeliveryTimeCap {
 		t.Fatalf("formatted match = %+v, want the live watch-one row", got)
 	}
 	if want := jm.inspectWatchByID("watch-one"); !reflect.DeepEqual(got, want) {
 		t.Fatalf("finder+format = %+v, want inspectWatchByID's %+v", got, want)
 	}
-	checkFrozenWatchTimeline(t, jm, &match.cfg)
+	checkFrozenWatchTimeline(t, jm, &match.Snapshot)
 
 	// The detached and history legs resolve through the same finder, and a
 	// missing id reports no match.
-	if detached, ok := jm.findWatchInspectSnapshot("watch-two", sessionVisibleWatch(jm), sessionVisibleHistory(jm)); !ok || !detached.detached {
+	if detached, ok := jm.findWatchInspectSnapshot("watch-two", visible); !ok || !detached.Detached {
 		t.Fatalf("detached finder = %+v, %t, want the terminalFlush watch", detached, ok)
 	}
-	if historical, ok := jm.findWatchInspectSnapshot("watch-old", sessionVisibleWatch(jm), sessionVisibleHistory(jm)); !ok || !historical.fromHistory {
-		t.Fatalf("history finder = %+v, %t, want the ring entry", historical, ok)
+	if historical, ok := jm.findWatchInspectSnapshot("watch-old", visible); !ok || historical.History == nil || historical.Inspect().Deliveries != 3 {
+		t.Fatalf("history finder = %+v, %t, want the newest visible ring entry", historical, ok)
 	}
-	if _, ok := jm.findWatchInspectSnapshot("nope", sessionVisibleWatch(jm), sessionVisibleHistory(jm)); ok {
+	if _, ok := jm.findWatchInspectSnapshot("nope", visible); ok {
 		t.Fatal("finder reported a match for a missing id")
 	}
 }
@@ -156,17 +154,9 @@ func TestWatchConfigSnapshotsWhereCollectsUnderTheLock(t *testing.T) {
 	t.Parallel()
 	jm := newTestJM(t)
 	seedWatchProjectionState(jm)
-	jm.mu.Lock()
-	jm.watches[watchKey{Target: "job_recv", ReceiverSessionID: "RS", ReceiverDelegateID: "RD"}] = &watchConfig{
-		watchID: "watch-recv", sourcePublic: "self", target: "job_recv",
-		receiverSessionID: "RS", receiverDelegateID: "RD", createdAt: frozenTestTime,
-	}
-	jm.mu.Unlock()
 
-	cfgs := jm.watchConfigSnapshotsWhere(func(cfg *watchConfig) bool {
-		return watchConfigMatchesReceiver(cfg, "RS", "RD")
-	})
-	if len(cfgs) != 1 || cfgs[0].watchID != "watch-recv" {
+	cfgs := jm.watchConfigSnapshotsWhere(watch.NewReceiver("RS", "RD").Matches)
+	if len(cfgs) != 1 || cfgs[0].ID != "watch-recv" {
 		t.Fatalf("watchConfigSnapshotsWhere = %+v, want just the receiver-matching config", cfgs)
 	}
 	if !jm.mu.TryLock() {
@@ -174,10 +164,10 @@ func TestWatchConfigSnapshotsWhereCollectsUnderTheLock(t *testing.T) {
 	}
 	jm.mu.Unlock()
 
-	got := formatWatchSummaries(cfgs)
+	got := watch.Summaries(cfgs)
 	want := jm.liveWatchSummariesForReceiver("RS", "RD")
 	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("formatWatchSummaries(snapshots) = %+v, want liveWatchSummariesForReceiver's %+v", got, want)
+		t.Fatalf("watch.Summaries(snapshots) = %+v, want liveWatchSummariesForReceiver's %+v", got, want)
 	}
 }
 
@@ -196,7 +186,7 @@ func TestVisibleWatchHistorySnapshotsCollectsUnderTheLock(t *testing.T) {
 	jm.mu.Unlock()
 
 	got := jm.visibleWatchHistorySnapshots(jm.sessionID)
-	if len(got) != 1 || got[0].id != "watch-old" {
+	if len(got) != 1 || got[0].ID != "watch-old" {
 		t.Fatalf("visibleWatchHistorySnapshots = %+v, want only the session-visible entry", got)
 	}
 	if !jm.mu.TryLock() {
@@ -204,7 +194,7 @@ func TestVisibleWatchHistorySnapshotsCollectsUnderTheLock(t *testing.T) {
 	}
 	jm.mu.Unlock()
 
-	want := formatRecentWatchSummaries(got)
+	want := watch.RecentSummaries(got)
 	if live := jm.recentWatchSummaries(); !reflect.DeepEqual(live, want) {
 		t.Fatalf("recentWatchSummaries = %+v, want the pure formatter's %+v", live, want)
 	}

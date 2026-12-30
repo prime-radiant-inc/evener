@@ -126,39 +126,6 @@ func TestCovWatchConfigVisibleToSession(t *testing.T) {
 	}
 }
 
-// TestCovWatchHistoryMatchesReceiver covers watchHistoryMatchesReceiver.
-func TestCovWatchHistoryMatchesReceiver(t *testing.T) {
-	t.Parallel()
-	h := watchHistoryEntry{receiverSessionID: "sess1", receiverDelegateID: "dlg_1"}
-	if !watchHistoryMatchesReceiver(h, "sess1", "dlg_1") {
-		t.Fatal("exact match should be true")
-	}
-	if watchHistoryMatchesReceiver(h, "sess2", "dlg_1") {
-		t.Fatal("session mismatch should be false")
-	}
-}
-
-// TestCovWatchHistoryVisibleToSession covers watchHistoryVisibleToSession.
-func TestCovWatchHistoryVisibleToSession(t *testing.T) {
-	t.Parallel()
-	// Empty receiver → visible to all.
-	h := watchHistoryEntry{}
-	if !watchHistoryVisibleToSession(h, "sess1") {
-		t.Fatal("empty receiver should be visible to all")
-	}
-
-	// Matching session.
-	h = watchHistoryEntry{receiverSessionID: "sess1"}
-	if !watchHistoryVisibleToSession(h, "sess1") {
-		t.Fatal("matching session should be visible")
-	}
-
-	// Non-matching session.
-	if watchHistoryVisibleToSession(h, "sess2") {
-		t.Fatal("non-matching session should not be visible")
-	}
-}
-
 // TestCovWatchSendKeyMatchesWatchKey covers watchSendKeyMatchesWatchKey.
 func TestCovWatchSendKeyMatchesWatchKey(t *testing.T) {
 	t.Parallel()

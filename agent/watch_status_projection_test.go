@@ -119,47 +119,14 @@ func TestLiveWatchStatuses_StructuredFields(t *testing.T) {
 			if !reflect.DeepEqual(got[0], want) {
 				t.Fatalf("liveWatchStatusesForSession[0] = %+v, want %+v", got[0], want)
 			}
+			// A caller owns its result slices, even when the event names in the
+			// frozen snapshot come directly from the installed trigger.
+			clear(got[0].Events)
+			clear(got[0].Cadence)
+			if again := jm.liveWatchStatusesForSession(jm.sessionID); !reflect.DeepEqual(again, []WatchStatusInfo{want}) {
+				t.Fatalf("caller mutation reached the next status projection: %+v", again)
+			}
 		})
-	}
-}
-
-// TestWatchCadencesCarryEventEveryAndFilter pins the events cadence row's two
-// extra fields. A watch that fires every Nth matching event, or that filters
-// on tool name/status, must be distinguishable on the wire from one that
-// fires on every match - the model-facing watchConditionSummary already
-// renders both, and the panel reads the structured row. A plain event watch
-// and a wildcard watch carry neither, so their row stays exactly as before.
-func TestWatchCadencesCarryEventEveryAndFilter(t *testing.T) {
-	t.Parallel()
-
-	throttled := watchCadencesOf(&watchConfig{
-		events:       []string{"assistant.tool"},
-		triggerEvery: 3,
-		eventFilter:  &watch.EventFilter{ToolName: "Bash", Status: "error"},
-	})
-	wantThrottled := []WatchCadenceInfo{{Kind: "events", Every: 3, Filter: "tool_name=Bash, status=error"}}
-	if !reflect.DeepEqual(throttled, wantThrottled) {
-		t.Fatalf("throttled+filtered event cadence = %+v, want %+v", throttled, wantThrottled)
-	}
-
-	// The count and filter agree with the prose the model already sees.
-	cfg := &watchConfig{
-		events:       []string{"assistant.tool"},
-		triggerEvery: 3,
-		eventFilter:  &watch.EventFilter{ToolName: "Bash", Status: "error"},
-	}
-	if summary := watchConditionSummary(cfg); summary != "events: [assistant.tool] every 3 where tool_name=Bash, status=error" {
-		t.Fatalf("watchConditionSummary = %q, want the prose the cadence mirrors", summary)
-	}
-
-	plain := watchCadencesOf(&watchConfig{events: []string{"assistant.tool"}})
-	if !reflect.DeepEqual(plain, []WatchCadenceInfo{{Kind: "events"}}) {
-		t.Fatalf("plain event cadence = %+v, want a bare events row so old labels stay byte-identical", plain)
-	}
-
-	wildcard := watchCadencesOf(&watchConfig{wildcardEvents: true, eventFilter: &watch.EventFilter{ToolName: "Bash"}})
-	if !reflect.DeepEqual(wildcard, []WatchCadenceInfo{{Kind: "events"}}) {
-		t.Fatalf("wildcard event cadence = %+v, want a bare events row (prose renders no count or filter)", wildcard)
 	}
 }
 
@@ -195,7 +162,7 @@ func TestWatchConditionSummaryAndListUnchanged(t *testing.T) {
 		t.Fatalf("configure timer: %v", err)
 	}
 	live := jm.liveWatchSummaries()
-	wantEntry := watchListEntry{
+	wantEntry := watch.Summary{
 		ID:         res.WatchID,
 		Source:     "self",
 		Condition:  "after_seconds: 600; note: wake me",
@@ -354,16 +321,17 @@ func fullWatchTimeline() watch.Accounting {
 	return a
 }
 
-func checkFrozenWatchTimeline(t *testing.T, jm *jobManager, snapshot *watchConfig) {
+func checkFrozenWatchTimeline(t *testing.T, jm *jobManager, snapshot *watch.Snapshot) {
 	t.Helper()
 	jm.mu.Lock()
 	live := jm.watches[watchKey{Target: "job_one"}]
 	jm.countWatchDeliveryLocked(live)
+	count := live.accounting.Deliveries()
 	jm.mu.Unlock()
-	if live == nil || live == snapshot {
-		t.Fatalf("live watch = %p, snapshot = %p", live, snapshot)
+	if count != watchDeliveryTimeCap+1 || snapshot.Accounting.Deliveries() != watchDeliveryTimeCap {
+		t.Fatalf("after delivery: live count = %d, snapshot count = %d", count, snapshot.Accounting.Deliveries())
 	}
-	times := snapshot.accounting.DeliveryTimes()
+	times := snapshot.Accounting.DeliveryTimes()
 	if len(times) != watchDeliveryTimeCap || times[0] != frozenTestTime.Format(time.RFC3339Nano) {
 		t.Fatalf("snapshot timeline after live overwrite = %v", times)
 	}
@@ -494,17 +462,17 @@ func TestFormatWatchStatusesIsPureAndOrdersRows(t *testing.T) {
 	firstFire := created.Add(90 * time.Second)
 	secondFire := created.Add(2 * time.Minute)
 
-	jobWatch := &watchConfig{
-		watchID: "watch_a", sourcePublic: "job_1", target: "job_1",
-		outputMatch: "ready", createdAt: created,
+	jobWatch := watch.Snapshot{
+		ID: "watch_a", Source: "job_1", Target: "job_1",
+		Condition: watch.Condition{OutputMatch: "ready"}, CreatedAt: created,
 	}
-	timerWatch := &watchConfig{
-		watchID: "watch_b", sourcePublic: "self", target: watch.Caller,
-		timer: true, timerSeconds: 300, progressIntervalMS: 300000,
-		createdAt: created, accounting: watchAccounting(2, firstFire, secondFire),
+	timerWatch := watch.Snapshot{
+		ID: "watch_b", Source: "self", Target: watch.Caller,
+		Condition: watch.Condition{Timer: true, TimerSeconds: 300, ProgressIntervalMS: 300000},
+		CreatedAt: created, Accounting: watchAccounting(2, firstFire, secondFire),
 	}
 
-	got := formatWatchStatuses([]*watchConfig{timerWatch, jobWatch})
+	got := formatWatchStatuses([]watch.Snapshot{timerWatch, jobWatch})
 	want := []WatchStatusInfo{
 		{
 			ID: "watch_a", Source: "job_1", Target: "job_1",
@@ -594,7 +562,7 @@ func TestLiveWatchStatusesProjectionMatchesPureFormatter(t *testing.T) {
 
 // TestLiveWatchSummariesProjectionMatchesPureFormatter pins job_list's
 // model-facing projection the same way: liveWatchSummaries must equal
-// formatWatchSummaries over the configs the locked walk selected, in (source, id)
+// watch.Summaries over the configs the locked walk selected, in (source, id)
 // order, so moving the formatting out of the lock changed nothing observable.
 func TestLiveWatchSummariesProjectionMatchesPureFormatter(t *testing.T) {
 	t.Parallel()
@@ -615,7 +583,7 @@ func TestLiveWatchSummariesProjectionMatchesPureFormatter(t *testing.T) {
 		t.Fatalf("install output watch: %v", err)
 	}
 
-	want := formatWatchSummaries(jm.visibleWatchConfigSnapshots(jm.sessionID))
+	want := watch.Summaries(jm.visibleWatchConfigSnapshots(jm.sessionID))
 	got := jm.liveWatchSummaries()
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("liveWatchSummaries = %+v, want the pure formatter's %+v", got, want)
@@ -692,7 +660,7 @@ func TestWatchProjectionCollectsUnderTheLockAndFormatsWithoutIt(t *testing.T) {
 	}
 	jm.mu.Unlock()
 
-	checkFrozenWatchTimeline(t, jm, cfgs[0])
+	checkFrozenWatchTimeline(t, jm, &cfgs[0])
 
 	rows := formatWatchStatuses(cfgs)
 	if len(rows) != 1 || rows[0].ID != "watch-one" || rows[0].Deliveries != watchDeliveryTimeCap || len(rows[0].DeliveryTimes) != watchDeliveryTimeCap {
