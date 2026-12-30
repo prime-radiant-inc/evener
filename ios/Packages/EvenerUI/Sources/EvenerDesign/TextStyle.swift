@@ -2,9 +2,8 @@ import SwiftUI
 
 /// The app's named text styles.
 ///
-/// Three faces, each with one job: New York (the system serif) sets what an
-/// agent wrote and the titles; SF sets controls, labels, and what the person
-/// wrote; SF Mono sets code, paths, and output.
+/// SF sets titles, conversation text and controls. SF Mono sets code,
+/// paths and output.
 ///
 /// Every style is built on a system text style, so it follows the person's
 /// text size setting. Where a style sets its own leading, it is a multiple of
@@ -17,61 +16,61 @@ public struct TextStyle: Sendable {
     /// The size of code inside text in this style.
     private(set) var inlineCodeSize = InlineCodeSize.underProse
 
-    /// The Board's title and other screen titles. New York.
+    /// The Board's title and other screen titles.
     public static let largeTitle = TextStyle(
-        font: .system(.largeTitle, design: .serif, weight: .bold),
+        font: .system(.largeTitle, design: .default, weight: .bold),
         lineHeight: nil
     )
 
-    /// A section of the Board, or a heading in what an agent wrote. New York.
+    /// A section of the Board, or a heading in what an agent wrote.
     public static let sectionTitle = TextStyle(
-        font: .system(.title3, design: .serif, weight: .semibold),
+        font: .system(.title3, design: .default, weight: .semibold),
         lineHeight: nil
     )
 
-    /// What an agent wrote, set for reading: New York with generous leading.
+    /// What an agent wrote, set for reading: with generous leading.
     public static let prose = TextStyle(
-        font: .system(.body, design: .serif, weight: .regular),
+        font: .system(.body, design: .default, weight: .regular),
         lineHeight: .multiple(factor: 1.5)
     )
 
-    /// What an agent thought, or said it was about to do: New York a size
+    /// What an agent thought, or said it was about to do: a size
     /// under prose, so it reads beside the conversation rather than as part
     /// of it.
     public static let aside = TextStyle(
-        font: .system(.subheadline, design: .serif, weight: .regular),
+        font: .system(.subheadline, design: .default, weight: .regular),
         lineHeight: .multiple(factor: 1.4),
         inlineCodeSize: .underAside
     )
 
     /// A heading in what an agent thought: no larger than the text it heads.
     static let asideHeading = TextStyle(
-        font: .system(.subheadline, design: .serif, weight: .semibold),
+        font: .system(.subheadline, design: .default, weight: .semibold),
         lineHeight: .multiple(factor: 1.4),
         inlineCodeSize: .underAside
     )
 
-    /// The first-level heading of what an agent wrote. New York.
+    /// The first-level heading of what an agent wrote.
     public static let heading1 = TextStyle(
-        font: .system(.title2, design: .serif, weight: .bold),
+        font: .system(.title2, design: .default, weight: .bold),
         lineHeight: .multiple(factor: 1.22)
     )
 
-    /// A second-level heading in what an agent wrote. New York.
+    /// A second-level heading in what an agent wrote.
     public static let heading2 = TextStyle(
-        font: .system(.title3, design: .serif, weight: .semibold),
+        font: .system(.title3, design: .default, weight: .semibold),
         lineHeight: .multiple(factor: 1.25)
     )
 
     /// A third-level heading: the size of the prose it heads, and heavier.
     public static let heading3 = TextStyle(
-        font: .system(.body, design: .serif, weight: .bold),
+        font: .system(.body, design: .default, weight: .bold),
         lineHeight: .multiple(factor: 1.3)
     )
 
     /// A heading below the third level. Pair it with secondary ink.
     public static let heading4 = TextStyle(
-        font: .system(.callout, design: .serif, weight: .semibold),
+        font: .system(.callout, design: .default, weight: .semibold),
         lineHeight: .multiple(factor: 1.3)
     )
 
@@ -108,9 +107,9 @@ public struct TextStyle: Sendable {
         lineHeight: .multiple(factor: rowLine)
     )
 
-    /// An agent's own words where they are a row's: New York on a row's line.
+    /// An agent's own words where they are a row's: SF on a row's line.
     public static let rowAside = TextStyle(
-        font: .system(.subheadline, design: .serif, weight: .regular),
+        font: .system(.subheadline, design: .default, weight: .regular),
         lineHeight: .multiple(factor: rowLine),
         inlineCodeSize: .underAside
     )

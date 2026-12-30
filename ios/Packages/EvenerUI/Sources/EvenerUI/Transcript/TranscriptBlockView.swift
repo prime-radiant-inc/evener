@@ -135,7 +135,7 @@ struct TranscriptBlockView: View, Equatable {
         case .warning(let warning, let isOpen):
             if let facts = warning.facts {
                 AlertRow(
-                    signal: .needsYou, title: facts.title, message: Text(verbatim: facts.message), hint: facts.hint,
+                    signal: .warning, title: facts.title, message: Text(verbatim: facts.message), hint: facts.hint,
                     isOpen: isOpen, toggle: toggle)
             }
         }
@@ -201,7 +201,7 @@ struct TranscriptBlockView: View, Equatable {
                     scope: scope, error: error, retryable: block.isRetryableFailure, isOpen: isOpen, toggle: toggle)
             case .warning(let warning):
                 AlertRow(
-                    signal: .needsYou, title: warning.title, message: Text(verbatim: warning.message), hint: warning.hint,
+                    signal: .warning, title: warning.title, message: Text(verbatim: warning.message), hint: warning.hint,
                     isOpen: isOpen, toggle: toggle)
             case .thought(let text, _, let preview, let characterCount):
                 ThoughtLine(

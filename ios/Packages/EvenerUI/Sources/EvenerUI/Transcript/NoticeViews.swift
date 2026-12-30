@@ -41,7 +41,7 @@ struct NoticeView: View {
         } else if notice.needsAttention {
             let words = NoticeWords(notice)
             AlertRow(
-                signal: notice.reportsFailure ? .failed : .needsYou, title: warningTitle,
+                signal: notice.reportsFailure ? .failed : .warning, title: warningTitle,
                 message: words.caption, hint: notice.hint, wholeText: notice.reportsFailure ? words.wholeText : nil,
                 isOpen: isOpen, toggle: toggle)
         } else {
@@ -165,7 +165,7 @@ private struct FoldingCaption: View {
                 PlainNotice(text: words.caption, target: words.target, mark: words.mark)
                 if let body = words.body {
                     SessionMarkdownText(body, style: .supporting)
-                        .font(.system(.subheadline, design: .serif, weight: .regular))
+                        .font(.subheadline)
                         .lineHeight(.multiple(factor: 1.4))
                         .foregroundStyle(Theme.inkSecondary)
                         .textSelection(.enabled)
@@ -257,7 +257,7 @@ extension Signal {
 
 /// A warning or an error: a row with a mark in its column and its words in
 /// the mark's ink. A warning, where nothing has failed yet, carries the
-/// needs-you mark; an error, which reports that something failed, carries
+/// warning triangle; an error, which reports that something failed, carries
 /// the failed mark. Its line is its title, or what it says when it has
 /// none; it folds what else it says and what to do about it, opening them
 /// under the line. An error that is only its own words, too long for one
@@ -368,7 +368,7 @@ struct NotificationRow: View {
                     ForEach(facts.concerns, id: \.self) { concern in
                         Text(verbatim: String(MarkdownLinks.inline(concern).characters))
                             .textStyle(.aside)
-                            .foregroundStyle(Signal.needsYou.ink)
+                            .foregroundStyle(Signal.warning.ink)
                             .lineLimit(destination == nil ? nil : 2)
                     }
                 }
@@ -468,8 +468,8 @@ struct NotificationEvidence: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
         case .report(let words):
-            // The agent's voice, so New York; its rendered Markdown, read as
-            // plain words, since the whole row is one target. Three lines,
+            // Read the rendered Markdown as plain words, since the whole
+            // row is one target. Three lines,
             // the rest behind the row; a row that goes nowhere is the only
             // place its words can be read, so it shows them all.
             Text(verbatim: String(MarkdownLinks.inline(complete ? words : String(words.prefix(1024))).characters))

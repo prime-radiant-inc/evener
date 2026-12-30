@@ -41,7 +41,7 @@ struct GalleryBoard: View {
         .toolbar {
             ToolbarItem(placement: .title) {
                 Text(verbatim: "Workbench")
-                    .font(.system(.headline, design: .serif, weight: .bold))
+                    .font(.system(.headline, design: .default, weight: .bold))
                     .foregroundStyle(Theme.ink)
                     .opacity(mastheadHasScrolledAway ? 1 : 0)
                     .animation(.easeOut(duration: 0.18), value: mastheadHasScrolledAway)

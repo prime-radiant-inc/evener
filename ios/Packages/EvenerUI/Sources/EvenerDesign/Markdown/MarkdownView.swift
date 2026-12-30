@@ -1,7 +1,7 @@
 import EvenerMarkdown
 import SwiftUI
 
-/// What an agent wrote, set for reading: prose in New York, headings,
+/// What an agent wrote, set for reading: prose, headings,
 /// lists with hanging markers, quotes, tables, code, and diffs.
 ///
 /// The view is as wide as it is offered and brings no margins of its own.

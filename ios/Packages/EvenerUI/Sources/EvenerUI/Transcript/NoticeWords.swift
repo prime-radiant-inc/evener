@@ -184,7 +184,7 @@ struct NotificationWords {
         signal =
             switch notification.tone {
             case .error: .failed
-            case .warning: .needsYou
+            case .warning: .warning
             case .success, .neutral: nil
             }
     }

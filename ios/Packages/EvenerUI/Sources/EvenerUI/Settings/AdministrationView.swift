@@ -90,7 +90,7 @@ struct AdministrationView: View {
                 }
                 .accessibilityIdentifier("settings.residents")
             }
-            // A row's glyph is never the accent: indigo is for what acts.
+            // A row's glyph is never the accent: blue is for what acts.
             .listItemTint(Theme.inkTertiary)
             Section("Remote hosts") {
                 NavigationLink { HostInventory(hub: hub) } label: {

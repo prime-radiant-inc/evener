@@ -62,7 +62,7 @@ private struct PairingStep: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 0) {
             Text(number, format: .number)
-                .font(.system(.body, design: .serif, weight: .semibold))
+                .font(.system(.body, design: .default, weight: .semibold))
                 .foregroundStyle(Theme.inkTertiary)
                 .frame(width: numberWidth, alignment: .leading)
             text
@@ -127,7 +127,7 @@ struct FailureReading: View {
     let failure: PairingFlow.Failure
 
     var body: some View {
-        // No mark here: its amber dot beside the failed state's red would put
+        // No mark here: its blue dot beside the failed state's red would put
         // two signals on one screen.
         VStack(alignment: .leading, spacing: 0) {
             FailedState(Text("Pairing stopped", comment: "State shown over the reason pairing did not finish."))
@@ -210,7 +210,7 @@ struct PairedReading: View {
 
 // MARK: Parts
 
-/// A pairing screen's title, in New York.
+/// A pairing screen's title.
 struct PairingTitle: View {
     private let title: LocalizedStringKey
 

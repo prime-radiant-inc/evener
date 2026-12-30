@@ -1,11 +1,7 @@
 import SwiftUI
 
-/// The mark that says what an agent is doing: an amber dot when it needs the
-/// person, a turning green ring while it works, a red diamond when it failed.
-/// An idle session has no mark.
-///
-/// Each mark has its own shape, so the three read apart without color: a
-/// solid dot, an open ring, a diamond.
+/// A solid dot asks for input. An open ring shows work. Each state has its
+/// own silhouette and spoken label, even when two states share a color.
 public struct StatusMark: View {
     // A mark sits in the narrow space ahead of a row's text, so it grows
     // with the text only until it would crowd that space.
@@ -22,8 +18,13 @@ public struct StatusMark: View {
         let side = min(scaledSide, Self.largestSide)
         Group {
             switch signal {
-            case .needsYou: NeedsYouDot(side: side)
+            case .needsYou: Circle().fill(signal.mark)
             case .working: WorkingRing(side: side)
+            case .warning, .success:
+                Image(systemName: signal == .warning ? "exclamationmark.triangle.fill" : "checkmark.circle.fill")
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(signal.mark)
             case .failed: FailedDiamond(side: side)
             }
         }
@@ -37,13 +38,15 @@ public struct StatusMark: View {
         switch signal {
         case .needsYou: LocalizedStringResource("Needs you", comment: "Status mark: the session is waiting for the person.")
         case .working: LocalizedStringResource("Working", comment: "Status mark: the agent is working.")
+        case .warning: LocalizedStringResource("Warning", comment: "Status mark: something may need attention.")
+        case .success: LocalizedStringResource("Succeeded", comment: "Status mark: the work succeeded.")
         case .failed: LocalizedStringResource("Failed", comment: "Status mark: the session failed.")
         }
     }
 }
 
 /// The dot on a session with a reply the person has not seen. It is ink, and
-/// smaller than the amber dot, so the two are not mistaken for each other.
+/// smaller than the input dot, so the two are not mistaken for each other.
 public struct UnreadDot: View {
     @ScaledMetric(relativeTo: .body) private var scaledDiameter: CGFloat = 8
     private static let largestDiameter: CGFloat = 12
@@ -107,16 +110,6 @@ public struct TaskMark: View {
         .foregroundStyle(Theme.inkSecondary)
         .frame(width: side, height: side)
         .accessibilityHidden(true)
-    }
-}
-
-private struct NeedsYouDot: View {
-    let side: CGFloat
-
-    var body: some View {
-        Circle()
-            .fill(Signal.needsYou.mark)
-            .overlay { Circle().strokeBorder(Signal.needsYouRim, lineWidth: side / 11) }
     }
 }
 

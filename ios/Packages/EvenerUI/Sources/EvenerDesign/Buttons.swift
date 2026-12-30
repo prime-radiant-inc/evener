@@ -2,7 +2,7 @@ import SwiftUI
 
 // MARK: Flat buttons
 
-/// The primary action on a surface: an indigo capsule with a contrasting label.
+/// The primary action on a surface: a blue capsule with a contrasting label.
 ///
 /// Allow on an approval, Send answers on a question, Start on a new session.
 /// One per surface.

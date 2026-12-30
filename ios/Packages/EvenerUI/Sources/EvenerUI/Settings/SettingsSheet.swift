@@ -54,7 +54,7 @@ struct SettingsSheet: View {
                     } label: { Label("Notifications", systemImage: "bell") }
                     .accessibilityIdentifier("settings.notifications")
                 }
-                // A row's glyph is never the accent: indigo is for what acts.
+                // A row's glyph is never the accent: blue is for what acts.
                 .listItemTint(Theme.inkTertiary)
                 if let hub = app.hub {
                     CurrentHubSection(app: app, hub: hub)

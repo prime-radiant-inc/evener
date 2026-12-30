@@ -112,7 +112,7 @@ struct LivenessLabel: View {
 
     private var lineLimit: Int? {
         // A stuck warning ends with the duration, even during a retry.
-        if words.signal == .needsYou { return nil }
+        if words.signal == .warning { return nil }
         return typeSize.isAccessibilitySize ? 2 : 1
     }
 
@@ -159,7 +159,7 @@ struct LivenessWords {
     var signal: Signal? = .working
 
     func isVisible(following: Bool) -> Bool {
-        following || signal == .needsYou
+        following || signal == .warning
     }
 
     init?(board row: BoardRow?, live: Liveness?, threadLoaded: Bool = true) {
@@ -183,7 +183,7 @@ struct LivenessWords {
         case (.quiet, let current?): destination = Self(current).destination
         default: break
         }
-        signal = reason.asksForALook ? .needsYou : row.signal
+        signal = reason.asksForALook ? .warning : row.signal
         line = shown
         spoken = row.secondLine(spoken: true) ?? shown
     }
@@ -198,7 +198,7 @@ struct LivenessWords {
             let cause = Self.cause(retry.cause)
             let attempt = Self.attempt(retry)
             if let silence = retry.stuckFor {
-                signal = .needsYou
+                signal = .warning
                 line = Text(
                     "Retrying · \(cause) · \(attempt) · no updates for \(SilenceWords.shown(silence))",
                     comment: "Liveness line: a model call is being retried and nothing has arrived for a long time. Placeholders: the cause, the attempt, a duration like 12m.")
@@ -212,7 +212,7 @@ struct LivenessWords {
                 spoken = Text("Retrying, \(cause), \(attempt).", comment: "VoiceOver for the same line.")
             }
         case .stuck(let silence):
-            signal = .needsYou
+            signal = .warning
             line = Text(
                 "May be stuck · no updates for \(SilenceWords.shown(silence))",
                 comment: "Liveness line: nothing has arrived for a long time. The placeholder is a duration like 12m.")

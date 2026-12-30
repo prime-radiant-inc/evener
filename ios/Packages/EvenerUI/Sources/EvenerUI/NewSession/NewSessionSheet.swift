@@ -484,7 +484,7 @@ private struct SetupSection: View {
         } footer: {
             SetupFooter(launch: launch)
         }
-        // A row's glyph is never the accent: indigo is for what acts.
+        // A row's glyph is never the accent: blue is for what acts.
         .listItemTint(Theme.inkTertiary)
     }
 }
