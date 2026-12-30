@@ -2010,6 +2010,16 @@ holds the target bodies that fork HOME to the number they carry today.
 
 ## Test File Layout
 
+In every suite, start a test edit by finding the tests for the same behavior.
+Reuse their fixtures, remove duplicated setup in the cases you touch, and move
+related single-case files into the suite. Add a case to the existing file or
+table. Don't create a file for one case, pad a suite with unrelated tests, or
+count functions to decide what belongs together. One table can cover many cases.
+
+Keep files separate when combining them would change which tests run or how
+they run, for example across build tags, runner targets, or incompatible
+file-scoped setup and teardown. Explain any required isolation in the PR.
+
 Keep Go tests beside the package they exercise. Put repository-wide tests
 for the installer, build scripts, hooks and CI in [`test/repo`](../../test/repo/).
 Keep the repository root free of `*_test.go` files. Run the suite with
@@ -2029,11 +2039,9 @@ that is already far past it.
 - Topical files import the helpers file. Helpers never import topical files,
   and topical files never import each other; a helper two of them need moves
   to the helpers file.
-- A split moves tests whole. It never merges, deletes or rewrites one, so the
-  test names are the same before and after. Where a file has `describe`
-  blocks, a block moves whole. Where it has none, group by the first noun in
-  the test names, and add a `describe` in the new file only when the group
-  already shares a `beforeEach`.
+- When splitting or combining files, move tests and `describe` blocks whole.
+  Preserve names, cases and assertions. Group by behavior and add a `describe`
+  only when the group already shares a `beforeEach`.
 - Mocks that vitest hoists (`vi.mock`) move with the tests that need them.
 
 Before removing a helper from a shared helpers file because your change left
@@ -2054,9 +2062,11 @@ assertions directly and record their verdicts. A helper typed against a
 larger interface than it calls hides which reports it uses and locks out
 every caller that is not a `*testing.T`.
 
-Prove a split lost nothing with `scripts/ops/test-inventory.sh`: list the
-test names before, list them after, and diff. The diff must be empty, and the
-PR description carries it.
+Prove a file move lost nothing. Compare discovery before and after the move
+with `scripts/ops/test-inventory.sh` where supported or the suite's own runner.
+Check each affected target and build tag, run the affected tests, and include
+the empty name diff for the move in the PR. For changes to the cases themselves,
+see [Deleting and Consolidating Tests](#deleting-and-consolidating-tests).
 
 ```sh
 scripts/ops/test-inventory.sh go cmd/evener-hub > before.txt
@@ -2068,7 +2078,7 @@ scripts/ops/test-inventory.sh diff before.txt after.txt
 ## Deleting and Consolidating Tests
 
 Deleting a test, or merging tests into one test or table, is its own kind of
-change, separate from a file split. Three kinds of test are candidates:
+change, separate from moving tests between files. Three kinds of test are candidates:
 
 - a test that executes lines and asserts nothing meaningful about them,
 - a test that repeats another test's scenario, and
