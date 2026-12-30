@@ -405,9 +405,8 @@ function FileDocPane({ params, paneId, focused }: PaneProps<DocParams>) {
   useThreadClaim(params.session);
 
   let reference: FileReference | undefined;
-  if (retained) {
-    if (cwd && retained.reference && cwd !== retained.reference.cwd)
-      reference = rebindFileReference(retained.reference, cwd);
+  if (retained?.reference) {
+    if (cwd && cwd !== retained.reference.cwd) reference = rebindFileReference(retained.reference, cwd);
     else reference = retained.reference;
   } else if (params.root === "artifacts") {
     // A restored artifacts document: bind the concrete target this pane
@@ -451,7 +450,7 @@ function FileDocPane({ params, paneId, focused }: PaneProps<DocParams>) {
   // an attached upload's target is outside every served root, so the absence of
   // a scratch directory says nothing about it.
   const targetRejected =
-    !retained &&
+    !retained?.reference &&
     !shellOnly &&
     // An attached upload names its own absolute target; a missing or invalid
     // one can never bind, so it is unavailable now, not still loading.

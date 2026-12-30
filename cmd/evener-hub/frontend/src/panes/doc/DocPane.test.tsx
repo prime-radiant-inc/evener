@@ -21,6 +21,7 @@ import { registerPaneForTests } from "../../shell/paneRegistry";
 import { PaneVisibilityContext } from "../../shell/paneVisibility";
 import {
   documentPaneState,
+  recordDocumentPaneState,
   registerDockviewApi,
   resetWorkspaceStoreForTests,
   useWorkspaceStore,
@@ -322,7 +323,7 @@ test("loading placeholder while HTTP response is deferred", async () => {
   view.unmount();
   await act(async () => {});
 });
-test("restored document hydrates its exact serialized session, not focused navigation, and releases its lease", async () => {
+test.each([false, true])("restore hydrates the saved session (with origin %s)", async (hasOrigin) => {
   let hydrate: ((response: ThreadReadResponse) => void) | undefined;
   const readResponse = (): ThreadReadResponse => ({
     thread: thread(),
@@ -358,6 +359,8 @@ test("restored document hydrates its exact serialized session, not focused navig
   const pane = workspaceStore.getState().panes.find((candidate) => candidate.id === "p2");
   if (!pane) throw new Error("missing restored doc");
   expect(documentPaneState(pane)).toBeUndefined();
+  if (hasOrigin)
+    recordDocumentPaneState(pane, { reference: undefined, origin: workspaceStore.getState().panes[0], reopen: 0 });
   const view = render(<DocPane params={pane.params as DocParams} paneId={pane.id} focused={false} />);
   await waitFor(() => expect(hydrate).toBeTypeOf("function"));
   expect(requests).toHaveLength(0);
