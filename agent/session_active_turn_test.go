@@ -124,7 +124,7 @@ func TestGoalContinuationTurnReleasesItsTurnID(t *testing.T) {
 
 // TestReleaseRunningTurnIDLeavesAnotherOwnersTurnAlone pins the identity guard,
 // which is load-bearing on a real interrupt path rather than defensive: an
-// interrupted agent turn has its slot cleared by finalizeClientMutationInterrupt
+// interrupted agent turn has its slot cleared by admission.FinalizeInterrupt
 // while the turn is still unwinding, and a turn/start accepted in that window
 // writes its own id. An unconditional release would then wipe that client
 // mutation's compare-and-commit target, and every control aimed at the user's

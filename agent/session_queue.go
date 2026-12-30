@@ -704,7 +704,7 @@ func (s *Session) pushQueueHead(entry queuedInput) error {
 			snapshot.InputQueue = append([]mutationstore.QueueEntry{{
 				// Promotion reads the queue entry's author, so a claim
 				// returned to the queue must keep it (journal record is the
-				// durable source, as in returnClaimedQueuedMutation).
+				// durable source, as in admission.ReturnClaimedQueued).
 				Actor:            record.Actor,
 				ID:               entry.ID,
 				ClientMutationID: entry.ClientMutationID,
@@ -872,7 +872,7 @@ func (s *Session) reconcileRecordedSteering() {
 		return
 	}
 	if err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		reconcileClientSteering(snapshot, recorded, false)
+		admission.ReconcileSteering(snapshot, recorded, false)
 		return nil
 	}); err != nil {
 		s.emit(events.WarningData{Message: fmt.Sprintf("mark recorded steering incorporated: %v; the transcript holds it", err)})
@@ -950,7 +950,7 @@ func (s *Session) steeringMarked(ids []string) {
 
 // recordedSteeringAwaitingMark samples, under s.mu, the in-flight steers whose
 // transcript append landed but whose incorporation write the store refused,
-// and returns the question over that sample for reconcileClientSteering.
+// and returns the question over that sample for admission.ReconcileSteering.
 // Taken before a store mutate, never inside one.
 func (s *Session) recordedSteeringAwaitingMark() (ids []string, recorded func(string) string) {
 	s.mu.Lock()
@@ -1303,7 +1303,7 @@ func (s *Session) recordFailedSteeringSelection(msg steeringMessage, cause error
 		record.Payload = nil
 		snapshot.Journal[msg.ClientMutationID] = record
 		delete(snapshot.PendingExecutions, msg.ClientMutationID)
-		removeClientMutationSteeringOrder(snapshot, msg.ClientMutationID)
+		admission.RemoveSteeringOrder(snapshot, msg.ClientMutationID)
 		return nil
 	}); err != nil {
 		// The failure is in the transcript and the retirement is not in the

@@ -87,7 +87,7 @@ func TestAcceptClientMutationStart_RequireIdle(t *testing.T) {
 	t.Run("accepts empty-queue post-Stop session and preserves QueueHeld", func(t *testing.T) {
 		t.Parallel()
 		s := newSess(t)
-		// Simulate InterruptClientMutation + finalizeClientMutationInterrupt leaving
+		// Simulate InterruptClientMutation + admission.FinalizeInterrupt leaving
 		// QueueHeld=true on an empty queue (e.g. after max_run timeout or empty-queue Stop).
 		if err := s.clientMutations.Mutate(func(snap *mutationstore.Snapshot) error {
 			snap.QueueHeld = true

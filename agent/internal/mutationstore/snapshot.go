@@ -188,7 +188,7 @@ type Snapshot struct {
 	// releaseRunningTurnID's compare-and-clear exists to survive them:
 	// completeClientMutationTurnWithState and failClientMutationTurn clear the
 	// id of the turn they settle; releaseRunningTurnID clears only an id it
-	// wrote; and finalizeClientMutationInterrupt clears UNCONDITIONALLY. That
+	// wrote; and admission.FinalizeInterrupt clears UNCONDITIONALLY. That
 	// last one is why an unconditional release would be wrong — an interrupt can
 	// free the slot while a turn is still unwinding, a turn/start can claim it,
 	// and the unwinding turn would then wipe that mutation's compare-and-commit

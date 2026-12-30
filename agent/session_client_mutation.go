@@ -17,6 +17,7 @@ import (
 	"github.com/spf13/afero"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/admission"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/sysmsg"
 	"primeradiant.com/evener/agent/schema"
@@ -1107,70 +1108,6 @@ func (s *Session) ProcessClientMutationStart(ctx context.Context, onRunnable fun
 	return result, true, err
 }
 
-// sessionIsQuiesced is the agent's one answer to "has this session stopped
-// doing anything", and it is the precondition every session-scoped control
-// mutation gets to consult. Control mutations name no turn (appwire v3 dropped
-// expectedTurnId from all of them), so an id the client happens to hold is
-// never the question; whether there is work to act on is.
-//
-// It takes TWO facts because there is a window where each is false on its own
-// and the session is nonetheless working:
-//
-//   - running: the session has entered SessionProcessing, or has work queued
-//     that will resume it without the user (Session.WireState).
-//   - claimedTurnID: a turn accepted by turn/start and claimed by the drain
-//     loop, which has not completed. Between the claim and SessionProcessing
-//     lies every turn's PRE-TURN WORK -- slash-command expansion runs an inline
-//     shell span there, seconds wide -- and throughout it the DAEMON reports the
-//     thread active while the SESSION still reports itself settled. Stop was
-//     refused for the whole of that window, to users looking straight at a Stop
-//     button (kata vewa).
-//
-// The daemon reports active there off its own `processing` flag, which it holds
-// across the whole of an input rather than only the model round. An earlier
-// version of this comment blamed a turn reservation; that was wrong, and
-// measurably so -- 12 of 12 samples inside the window on a live stack showed
-// processing=true with no reservation set. The disagreement is between two
-// different objects' idea of "running", not between a reservation and a flag.
-//
-// The two facts are sampled separately, and must be: WireState reaches for locks
-// the mutation-store serializer may never wait on, so it cannot be read from
-// inside the serialized callback that reads the snapshot. This function is where
-// that constraint is written down rather than left as an anonymous condition.
-//
-// The daemon's own answer (server/appwire_thread_projection.go's appStatus) is this same
-// predicate projected onto what the daemon can see. They are deliberately the
-// same shape: the status the wire publishes, the capabilities published beside
-// it, and the precondition that decides whether Stop lands must not be able to
-// disagree.
-func sessionIsQuiesced(running bool, claimedTurnID string) bool {
-	return !running && strings.TrimSpace(claimedTurnID) == ""
-}
-
-// activeTurnIsUnrunReservation reports whether the durable active turn names a
-// mutation that was accepted but never claimed: the reserved slot an unnamed
-// continuation runs beside. A claimed or incorporated mutation owns the slot as
-// the turn that is running, even when recovery runs it under a fresh execution
-// id, and its pending name is the one finalization must match.
-func activeTurnIsUnrunReservation(snapshot *mutationstore.Snapshot) bool {
-	return pendingTurnIsUnrunReservation(snapshot, snapshot.ActiveTurnID)
-}
-
-// pendingTurnIsUnrunReservation reports whether turnID names a mutation that
-// was accepted but never claimed. Such a pending execution has not started, so
-// a Stop must not retire it as the turn it cancelled.
-func pendingTurnIsUnrunReservation(snapshot *mutationstore.Snapshot, turnID string) bool {
-	if turnID == "" {
-		return false
-	}
-	for _, pending := range snapshot.PendingExecutions {
-		if pending.TurnID == turnID {
-			return pending.ExecutionState == "accepted"
-		}
-	}
-	return false
-}
-
 // InterruptClientMutation persists an interrupt fence under the lifecycle
 // serializer, then releases it before cancellation and runner waiting. The
 // runner may finalize the fence from completeClientMutationTurnWithState; if it
@@ -1192,7 +1129,7 @@ func (s *Session) InterruptClientMutation(
 	if err != nil {
 		return appwire.TurnInterruptResponse{}, err
 	}
-	// Half of sessionIsQuiesced, sampled HERE rather than inside the callback
+	// Half of admission's quiesced check, sampled HERE rather than inside the callback
 	// below: WireState reaches for the session lock, the input queue and the
 	// notification set, and the store serializer must never wait on any of
 	// those. The turn can settle between this sample and the fence; a Stop
@@ -1214,72 +1151,12 @@ func (s *Session) InterruptClientMutation(
 		s.cfg.testOnly.interruptSampled()
 	}
 	lookup, err := s.clientMutations.ReservePrepared(request, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
-		if snapshot.InterruptFence != nil {
-			mutationstore.Reject(record, appwire.Conflict("turn interrupt is already pending"))
-			return nil
-		}
-		if sessionIsQuiesced(sessionRunning, snapshot.ActiveTurnID) {
-			mutationstore.Reject(record, appwire.TurnNotRunning())
-			return nil
-		}
-		// The fence records the durable name of the mutation this interrupt is
-		// actually cancelling, which is the name finalization and recovery match
-		// against. A claimed or recovered mutation keeps its pending name even
-		// when the execution runs under a fresh id (#5802), and a successor
-		// claimed between the sample above and this reservation keeps its own
-		// name rather than inheriting the stale execution's.
-		//
-		// The durable slot answers differently only while a continuation runs
-		// beside an accepted-but-unrun start (processing, or idle at a
-		// communicate boundary with its execution not yet completed): an unnamed
-		// continuation owns no slot entry, so the start is a bystander the Stop
-		// must not retire. Name the execution when the sample already saw it;
-		// when admission has not registered one yet, name nothing. The empty
-		// target matches no pending execution, which is right -- cancelling the
-		// continuation ends the turn and the accepted input stays for its next
-		// run.
-		target := snapshot.ActiveTurnID
-		if (sessionProcessing || execution.running) && activeTurnIsUnrunReservation(snapshot) {
-			target = ""
-			if execution.running && execution.turnID != "" &&
-				!pendingTurnIsUnrunReservation(snapshot, execution.turnID) {
-				target = execution.turnID
-			}
-		}
-
-		record.StableTurnID = target
-		record.ExecutionState = "interruptRequested"
-		snapshot.InterruptFence = &mutationstore.InterruptFence{
-			ClientMutationID: params.ClientMutationID,
-			ExpectedTurnID:   target,
-		}
-		// Park the queue from the moment the Stop is ACCEPTED, not when the fence
-		// finalizes. The claim this Stop cancels is returned to the queue by the
-		// runner on its way out and the drain loop is right behind it, so holding
-		// only at finalize leaves exactly the window the restart used (wms7).
-		snapshot.QueueHeld = true
-		// Park pending user steering at the same moment, mirroring QueueHeld
-		// (issue #174). Without this gate the steering rail stays OPEN after a
-		// Stop lands at a turn boundary: wakeForPendingSteering fires
-		// unconditionally below, restarts the session, and delivers the steer to
-		// the model anyway. The steer stays in PendingExecutions/SteeringOrder
-		// -- it never moves storage, so its causal provenance is never at risk
-		// (issue #146, Option C — park in place).
-		//
-		// Only when there is steering to park, though. A hold armed over an
-		// empty rail catches nothing this Stop cancelled and everything the
-		// user steers afterwards: that steer is Applied, then parked behind a
-		// gate only turn/start, turn/queue, drainAsSteer or promote can clear,
-		// so it never reaches the model and never becomes a steering item in
-		// the transcript (issue #710). Nothing pending, nothing held.
-		//
-		// Assigned rather than set, so the hold is a total function of what is
-		// actually parked and cannot drift from it. No reachable path accepts
-		// a Stop with the hold already armed (a held session reads idle, and
-		// an idle session's Stop is refused), so this never clears one today;
-		// restore is where a hold persisted by the old unconditional write is
-		// released.
-		snapshot.SteeringHeld = snapshotHasPendingUserSteering(snapshot)
+		admission.ReserveStop(snapshot, record, admission.StopSample{
+			Running:          sessionRunning,
+			Processing:       sessionProcessing,
+			ExecutionRunning: execution.running,
+			ExecutionTurnID:  execution.turnID,
+		})
 		return nil
 	})
 	if err != nil {
@@ -1298,7 +1175,7 @@ func (s *Session) InterruptClientMutation(
 			s.parkRootDelegateAttention()
 		}
 		s.clientMutations.ClearInterruptCallbackCompleted(params.ClientMutationID)
-		return interruptResponseFromRecord(lookup.Record, appwire.MutationDispositionReplayed)
+		return admission.InterruptResponseFromRecord(lookup.Record, appwire.MutationDispositionReplayed)
 	}
 	if lookup.Disposition == mutationstore.DispositionJoined {
 		if s.clientMutationInterruptJoined != nil {
@@ -1333,7 +1210,7 @@ func (s *Session) InterruptClientMutation(
 		s.parkRootDelegateAttention()
 		if terminal {
 			s.clientMutations.ClearInterruptCallbackCompleted(params.ClientMutationID)
-			return interruptResponseFromRecord(current, appwire.MutationDispositionApplied)
+			return admission.InterruptResponseFromRecord(current, appwire.MutationDispositionApplied)
 		}
 	}
 	// The Stop is accepted and its cancelled turn has unwound: park the
@@ -1349,7 +1226,7 @@ func (s *Session) InterruptClientMutation(
 	current := s.clientMutations.Committed().Journal[params.ClientMutationID]
 	if current.OperationState == mutationstore.OperationTerminal {
 		s.clientMutations.ClearInterruptCallbackCompleted(params.ClientMutationID)
-		return interruptResponseFromRecord(current, appwire.MutationDispositionApplied)
+		return admission.InterruptResponseFromRecord(current, appwire.MutationDispositionApplied)
 	}
 	// Sampled before the update, never inside it: the in-flight set is under
 	// s.mu, which the store serializer must not wait on. cancelAndWait has
@@ -1360,7 +1237,7 @@ func (s *Session) InterruptClientMutation(
 	claimedRecorded := s.claimedQueuedRecordedInTranscript()
 	returnedClaim := false
 	if err := s.clientMutations.Update(lookup.Lease, func(snapshot *mutationstore.Snapshot, record *mutationstore.Record) error {
-		returned, finalizeErr := finalizeClientMutationInterrupt(snapshot, s.ID(), recorded, claimedRecorded)
+		returned, finalizeErr := admission.FinalizeInterrupt(snapshot, s.ID(), recorded, claimedRecorded)
 		if finalizeErr != nil {
 			return finalizeErr
 		}
@@ -1375,7 +1252,7 @@ func (s *Session) InterruptClientMutation(
 		current := s.clientMutations.Committed().Journal[params.ClientMutationID]
 		if current.OperationState == mutationstore.OperationTerminal {
 			s.clientMutations.ClearInterruptCallbackCompleted(params.ClientMutationID)
-			return interruptResponseFromRecord(current, appwire.MutationDispositionApplied)
+			return admission.InterruptResponseFromRecord(current, appwire.MutationDispositionApplied)
 		}
 		return appwire.TurnInterruptResponse{}, err
 	}
@@ -1404,135 +1281,11 @@ func (s *Session) InterruptClientMutation(
 	// wake above serves only steering. Without this the follow-up is accepted,
 	// durably present, and never runs.
 	s.wakeRunnableClientMutationStartAfterFence()
-	return interruptResponseFromRecord(
+	return admission.InterruptResponseFromRecord(
 		s.clientMutations.Committed().Journal[params.ClientMutationID],
 		appwire.MutationDispositionApplied,
 	)
 }
-
-func interruptResponseFromRecord(
-	record mutationstore.Record,
-	disposition appwire.MutationDisposition,
-) (appwire.TurnInterruptResponse, error) {
-	var response appwire.TurnInterruptResponse
-	if err := mutationstore.ReplayResult(record, &response); err != nil {
-		return response, err
-	}
-	response.Receipt.Disposition = disposition
-	response.Receipt.ProjectionState = record.ProjectionState
-	return response, nil
-}
-
-// finalizeClientMutationInterrupt settles the fence a Stop left: every user
-// turn naming the cancelled turn is retired as interrupted, and pending client
-// steering goes through reconcileClientSteering with stopping set: a steer the
-// transcript holds (recorded, the caller's sample of the in-flight set) is
-// finalized, and every other is parked, the way a queued message a Stop
-// returns is (wms7) -- a steer the cancelled turn never recorded, whether a
-// carrier claim it landed on before the carrier drained it or an append that
-// failed under it, is still accepted in the store and waits for the user's
-// next run. Steering entries are never retired here.
-// It reports whether it put a claimed queue entry back on the queue. The caller
-// owns the reflection that makes that message visible, because only the caller
-// knows whether the queue may be woken: a Stop parks the queue, so the interrupt
-// path reflects the returned message without waking it.
-//
-// It is a pure function of the snapshot: everything it needs from the session is
-// sampled by the caller BEFORE the store serializer, and handed in. The
-// serializer never waits on Session.mu, and the transcript scan that would take
-// it is exactly such a wait.
-func finalizeClientMutationInterrupt(
-	snapshot *mutationstore.Snapshot,
-	threadID string,
-	recorded func(string) string,
-	claimedRecorded map[string]bool,
-) (returned bool, err error) {
-	fence := snapshot.InterruptFence
-	if fence == nil {
-		return false, nil
-	}
-	record, ok := snapshot.Journal[fence.ClientMutationID]
-	if !ok {
-		return false, fmt.Errorf("interrupt fence %q has no journal record", fence.ClientMutationID)
-	}
-	reconcileClientSteering(snapshot, recorded, true)
-	for id, pending := range snapshot.PendingExecutions {
-		if pending.TurnID != fence.ExpectedTurnID {
-			continue
-		}
-		if slices.Contains(snapshot.SteeringOrder, id) {
-			continue
-		}
-		target, ok := snapshot.Journal[id]
-		if !ok {
-			return false, fmt.Errorf("interrupt target %q has no journal record", id)
-		}
-		// A queue entry claimed and never incorporated did not run: the Stop
-		// cancelled a turn that recorded nothing. Retiring it as interrupted
-		// would drop a durably accepted message (and its turn id would pin
-		// ActiveTurnID), so it goes back to the queue the way
-		// completeClientMutationTurnWithState returns a claimed queue turn a
-		// cancellation ended. The queue is held by this Stop, so the returned
-		// message waits rather than auto-running.
-		//
-		// "claimed" alone does not mean "never recorded": the user-input turn is
-		// written to the transcript before its incorporation mark, so a mark that
-		// failed leaves a claimed execution whose turn is already on disk.
-		// Requeueing that one would append and run it twice. The transcript
-		// itself decides -- not the store's mark, which is exactly what failed --
-		// and a recorded claim falls through to the interrupted retirement below.
-		// The fact is sampled by the caller, outside this serializer.
-		if pending.Method == mutationstore.MethodQueue && pending.ExecutionState == "claimed" &&
-			!claimedRecorded[id] {
-			if returnErr := returnClaimedQueuedMutation(snapshot, id, pending, &target); returnErr != nil {
-				return false, returnErr
-			}
-			target.ExecutionState = "accepted"
-			snapshot.Journal[id] = target
-			snapshot.QueueRevision++
-			returned = true
-			continue
-		}
-		target.OperationState = mutationstore.OperationTerminal
-		target.ExecutionState = "interrupted"
-		// reflected, not removed, and the choice is deliberate. An interrupt
-		// ends the turn these inputs were accepted into; it does not un-accept
-		// them, and the transcript keeps whatever they produced before the
-		// cancel landed. removed means "this input is gone, drop your optimistic
-		// copy and show nothing", which would be a lie about input the session
-		// did act on. Both states retire the optimistic copy the same way in the
-		// browser, so nothing observable pins this today -- the difference is
-		// what the daemon is asserting, and it is asserting the input was
-		// incorporated.
-		target.ProjectionState = appwire.MutationProjectionReflected
-		target.Payload = nil
-		snapshot.Journal[id] = target
-		delete(snapshot.PendingExecutions, id)
-		delete(snapshot.BudgetReservations, id)
-	}
-	record.StableTurnID = fence.ExpectedTurnID
-	response := appwire.TurnInterruptResponse{
-		Receipt: mutationstore.Receipt(threadID, record, appwire.MutationDispositionApplied, mutationstore.AcceptedProjection(record.Method)),
-	}
-	result, err := json.Marshal(response)
-	if err != nil {
-		return returned, err
-	}
-	record.OperationState = mutationstore.OperationTerminal
-	record.ExecutionState = "interrupted"
-	// The durable record and the serialized receipt above must come from the
-	// same helper. interruptResponseFromRecord overwrites the deserialized
-	// receipt with this field on every replay, so a literal here would make
-	// the receipt's own projection state dead and let the two drift silently.
-	record.ProjectionState = mutationstore.AcceptedProjection(record.Method)
-	record.Payload = nil
-	record.Result = result
-	snapshot.Journal[fence.ClientMutationID] = record
-	snapshot.ActiveTurnID = ""
-	snapshot.InterruptFence = nil
-	return returned, nil
-}
-
 func (s *Session) recoverClientMutationInterrupt() error {
 	if s == nil || s.clientMutations == nil {
 		return nil
@@ -1544,7 +1297,7 @@ func (s *Session) recoverClientMutationInterrupt() error {
 	claimedRecorded := s.claimedQueuedRecordedInTranscript()
 	returnedClaim := false
 	err := s.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		returned, finalizeErr := finalizeClientMutationInterrupt(snapshot, s.ID(), recorded, claimedRecorded)
+		returned, finalizeErr := admission.FinalizeInterrupt(snapshot, s.ID(), recorded, claimedRecorded)
 		returnedClaim = returned
 		return finalizeErr
 	})
