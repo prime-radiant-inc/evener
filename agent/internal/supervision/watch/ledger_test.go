@@ -1,0 +1,283 @@
+package watch
+
+import (
+	"time"
+
+	"testing"
+
+	"primeradiant.com/evener/agent/internal/jobstore"
+)
+
+type ledgerConfig struct{ watchID string }
+
+type ledgerReceipt struct{ controller string }
+
+func newTestLedger() *Ledger[*ledgerConfig, *ledgerReceipt] {
+	var l Ledger[*ledgerConfig, *ledgerReceipt]
+	return &l
+}
+
+func settlement(id string, seq uint64) Settlement[*ledgerConfig] {
+	return Settlement[*ledgerConfig]{
+		Config: &ledgerConfig{watchID: id},
+		State:  jobstore.WatchSendState{DeliveryID: id, UpdateSeq: seq},
+	}
+}
+
+func TestLedgerClaimIsExclusiveUntilReleased(t *testing.T) {
+	t.Parallel()
+	l := newTestLedger()
+	for range 2 {
+		if !l.Claim("") {
+			t.Fatal("an empty delivery id must always be claimable")
+		}
+	}
+	if l.Claimed("wd_one") || l.Held("wd_one") {
+		t.Fatal("an unclaimed delivery id must not read as claimed or held")
+	}
+	if !l.Claim("wd_one") || l.Claim("wd_one") {
+		t.Fatal("a real delivery id must be claimable exactly once")
+	}
+	if !l.Claimed("wd_one") || !l.Held("wd_one") {
+		t.Fatal("a claimed delivery id must read as claimed and held")
+	}
+	l.ReleaseClaim("wd_one")
+	if !l.Claim("wd_one") {
+		t.Fatal("a released delivery id must be claimable again")
+	}
+	l.ReleaseClaim("wd_never_claimed")
+}
+
+func TestLedgerSupersededClaimHandsItsUnsettledFrameToTheRetry(t *testing.T) {
+	t.Parallel()
+	l := newTestLedger()
+	receipt := &ledgerReceipt{controller: "tree"}
+	l.RememberReceipt("wd_one", receipt)
+	l.Claim("wd_one")
+	l.MarkSuperseded("wd_one")
+	if l.Receipt("wd_one") != receipt {
+		t.Fatal("a remembered receipt must read back for its delivery")
+	}
+	l.NoteUnsettled(settlement("wd_one", 2))
+	if !l.Unsettled("wd_one") {
+		t.Fatal("a noted frame must read as unsettled")
+	}
+	if !l.SupersededClaim("wd_one") {
+		t.Fatal("a marked claim must read as superseded")
+	}
+	if superseded := l.ReleaseClaim("wd_one"); !superseded {
+		t.Fatal("releasing a marked claim must report the supersession")
+	}
+	if l.SupersededClaim("wd_one") || l.Claimed("wd_one") {
+		t.Fatal("a released claim must clear its claim and supersession mark")
+	}
+	if !l.HandUnsettledToRetry("wd_one") || l.Unsettled("wd_one") || !l.HasRetry("wd_one") {
+		t.Fatal("the released superseded frame must move from unsettled to the settlement retry")
+	}
+	batch, _ := l.ClaimRetries()
+	if len(batch) != 1 || batch[0].State != settlement("wd_one", 2).State || batch[0].Config.watchID != "wd_one" {
+		t.Fatalf("handed retry = %+v, want the unsettled frame's own state and config", batch)
+	}
+	if l.HandUnsettledToRetry("wd_one") {
+		t.Fatal("a frame handed to the retry once must not be handed again")
+	}
+	if !l.Held("wd_one") {
+		t.Fatal("a frame in the settlement retry must read as held")
+	}
+}
+
+func TestLedgerUnsettledNoteNeedsAHeldReceipt(t *testing.T) {
+	t.Parallel()
+	l := newTestLedger()
+	l.NoteUnsettled(settlement("wd_orphan", 1))
+	if l.Unsettled("wd_orphan") {
+		t.Fatal("a frame without a receipt must not be noted: nothing would ever clear the note")
+	}
+	l.RememberReceipt("wd_one", &ledgerReceipt{controller: "tree"})
+	l.NoteUnsettled(Settlement[*ledgerConfig]{Config: &ledgerConfig{}, State: jobstore.WatchSendState{DeliveryID: "wd_one", UpdateSeq: 3}, Unarmed: true})
+	if !l.Unsettled("wd_one") {
+		t.Fatal("a frame with a receipt must be noted")
+	}
+}
+
+func TestLedgerReleaseReceiptReturnsItAndDropsItsUnsettledNote(t *testing.T) {
+	t.Parallel()
+	l := newTestLedger()
+	receipt := &ledgerReceipt{controller: "tree"}
+	l.RememberReceipt("wd_one", receipt)
+	l.NoteUnsettled(settlement("wd_one", 1))
+	if got := l.Receipt("wd_one"); got != receipt {
+		t.Fatalf("Receipt = %v, want the remembered receipt", got)
+	}
+	if got := l.ReleaseReceipt("wd_one"); got != receipt {
+		t.Fatalf("ReleaseReceipt = %v, want the remembered receipt", got)
+	}
+	if l.Receipt("wd_one") != nil || l.HasReceipts() {
+		t.Fatal("a released receipt must be gone")
+	}
+	if l.Unsettled("wd_one") {
+		t.Fatal("a released receipt must take its unsettled note with it: its acknowledgement no longer needs a retry")
+	}
+	if got := l.ReleaseReceipt("wd_missing"); got != nil {
+		t.Fatalf("ReleaseReceipt of an unknown id = %v, want none", got)
+	}
+}
+
+func TestLedgerDeliveredMarkerClearsTheTranscription(t *testing.T) {
+	t.Parallel()
+	l := newTestLedger()
+	l.NoteTranscribed("wd_one")
+	l.NoteTranscribed("wd_one")
+	if !l.Transcribed("wd_one") {
+		t.Fatal("a noted frame must read as transcribed")
+	}
+	l.MarkDelivered("wd_one")
+	if !l.Delivered("wd_one") || l.Transcribed("wd_one") {
+		t.Fatal("a delivered marker must record the delivery and clear its transcription")
+	}
+	if l.Delivered("") || l.Transcribed("") {
+		t.Fatal("an empty delivery id must never read as delivered or transcribed")
+	}
+}
+
+func TestLedgerTranscribedSettleFailureCountKeepsGrowing(t *testing.T) {
+	t.Parallel()
+	l := newTestLedger()
+	l.NoteTranscribed("wd_one")
+	for want := 1; want <= 4; want++ {
+		if got := l.NoteTranscribedSettleFailure("wd_one"); got != want {
+			t.Fatalf("NoteTranscribedSettleFailure = %d, want %d", got, want)
+		}
+	}
+}
+
+func TestLedgerReplacedTranscribedFrameIsRecordedDeliveredOnce(t *testing.T) {
+	t.Parallel()
+	l := newTestLedger()
+	if l.MarkReplacedTranscribed("wd_untranscribed") || l.Delivered("wd_untranscribed") {
+		t.Fatal("a frame the receiver never transcribed must not be recorded delivered by a replacement")
+	}
+	l.NoteTranscribed("wd_one")
+	if !l.MarkReplacedTranscribed("wd_one") {
+		t.Fatal("a transcribed frame replaced in the pending map must be recorded delivered")
+	}
+	if !l.Delivered("wd_one") || l.Transcribed("wd_one") {
+		t.Fatal("the replaced transcribed frame must read delivered and no longer transcribed")
+	}
+	if l.MarkReplacedTranscribed("wd_one") {
+		t.Fatal("a frame recorded delivered once must not be recorded again")
+	}
+}
+
+func TestLedgerSettlementRetryClaimIsExclusiveAndItsBatchIsOrdered(t *testing.T) {
+	t.Parallel()
+	l := newTestLedger()
+	later := settlement("wd_later", 9)
+	third := settlement("wd_third", 3)
+	base := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	// Creation time orders first, then update time, then the update sequence.
+	later.State.CreatedAt, later.State.UpdatedAt = base.Add(10*time.Minute), base
+	earlier := settlement("wd_earlier", 1)
+	earlier.State.CreatedAt, earlier.State.UpdatedAt = base, base.Add(2*time.Minute)
+	third.State.CreatedAt, third.State.UpdatedAt = base, base.Add(5*time.Minute)
+
+	l.RememberRetry(later)
+	l.RememberRetry(third)
+	l.RememberRetry(earlier)
+	if !l.HasPendingRetries() || !l.HasRetry("wd_third") {
+		t.Fatal("remembered retries must read as pending")
+	}
+	batch, claimed := l.ClaimRetries()
+	if !claimed {
+		t.Fatal("an unclaimed retry set must be claimable")
+	}
+	if len(batch) != 3 || batch[0].State.DeliveryID != "wd_earlier" || batch[1].State.DeliveryID != "wd_third" || batch[2].State.DeliveryID != "wd_later" {
+		t.Fatalf("claim batch = %+v, want the retries ordered by their state", batch)
+	}
+	if batch[1].Config != third.Config {
+		t.Fatal("a claimed retry must carry its own watch config")
+	}
+	if _, claimed := l.ClaimRetries(); claimed {
+		t.Fatal("a claimed retry set must not be claimed again")
+	}
+	l.ForgetRetry(earlier.State)
+	l.ForgetRetry(third.State)
+	l.ForgetRetry(later.State)
+	if l.HasRetry("wd_third") || !l.HasPendingRetries() {
+		t.Fatal("forgotten retries must leave only the held claim pending")
+	}
+	if more, ok := l.NextRetryBatch(); ok || more != nil {
+		t.Fatal("an empty retry set must end the claimed batch")
+	}
+	if l.HasPendingRetries() {
+		t.Fatal("ending an empty batch must release the claim")
+	}
+	l.RememberRetry(later)
+	l.ForgetRetry(jobstore.WatchSendState{DeliveryID: "wd_later", UpdateSeq: 8})
+	if !l.HasRetry("wd_later") {
+		t.Fatal("a forget for another update sequence must leave the retry")
+	}
+	if _, claimed := l.ClaimRetries(); !claimed {
+		t.Fatal("a released claim must be claimable again")
+	}
+	l.FinishRetry()
+	if !l.HasRetry("wd_later") {
+		t.Fatal("finishing the claim must leave the queued retry itself")
+	}
+	reclaimed, owned := l.ClaimRetries()
+	if !owned || len(reclaimed) != 1 || reclaimed[0].State != later.State || reclaimed[0].Config != later.Config {
+		t.Fatalf("retry reclaimed after finish = %+v (owned=%t), want exactly %v with its own config", reclaimed, owned, later)
+	}
+	l.ForgetRetry(later.State)
+	if l.HasRetry("wd_later") {
+		t.Fatal("a settled retry must be forgotten")
+	}
+	if !l.HasPendingRetries() {
+		t.Fatal("a held claim must keep the ledger pending after its retry settled")
+	}
+	l.FinishRetry()
+	if l.HasPendingRetries() {
+		t.Fatal("a finished claim over an empty retry set must not read as pending")
+	}
+}
+
+// TestCovFinishStableWatchSettlementRetry covers finishing the settlement
+// retry claim: the claim stops reading as pending work once it is finished,
+// and a later claim is available again.
+func TestCovFinishStableWatchSettlementRetry(t *testing.T) {
+	t.Parallel()
+	l := newTestLedger()
+	settled := settlement("wd_finished", 4)
+	l.RememberRetry(settled)
+	if _, owned := l.ClaimRetries(); !owned {
+		t.Fatal("setup: the retry set must be claimable")
+	}
+	l.ForgetRetry(settled.State)
+	if !l.HasPendingRetries() {
+		t.Fatal("setup: the held claim must keep the ledger pending")
+	}
+	l.FinishRetry()
+	if l.HasPendingRetries() {
+		t.Fatal("a finished claim over an empty retry set must not read as pending")
+	}
+	if batch, owned := l.ClaimRetries(); owned && len(batch) != 0 {
+		t.Fatalf("an empty retry set must claim no batch, got %+v", batch)
+	}
+}
+
+func TestLedgerHeldCoversEveryHoldThatCanStillSettle(t *testing.T) {
+	t.Parallel()
+	l := newTestLedger()
+	l.RememberReceipt("wd_unsettled", &ledgerReceipt{controller: "tree"})
+	l.Claim("wd_claimed")
+	l.NoteUnsettled(settlement("wd_unsettled", 1))
+	l.RememberRetry(settlement("wd_retry", 1))
+	for _, id := range []string{"wd_claimed", "wd_unsettled", "wd_retry"} {
+		if !l.Held(id) {
+			t.Fatalf("%s must read as held", id)
+		}
+	}
+	if l.Held("wd_free") || l.Held("") {
+		t.Fatal("a delivery with no claim, unsettled note or retry must not read as held")
+	}
+}

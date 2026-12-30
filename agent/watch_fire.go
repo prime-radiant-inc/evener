@@ -294,7 +294,7 @@ func (jm *jobManager) conditionFireSendLocked(d watchSendDelivery) watchSendDeli
 // that owes a settle: one still pending, in flight under a delivery claim, or
 // handed to the settlement retry. The caller must hold jm.mu.
 func (jm *jobManager) conditionFrameCanSettleLocked(cfg *watchConfig, deliveryID string) bool {
-	return cfg.pendingDeliveryLocked(deliveryID) || jm.watchSendHeldLocked(deliveryID)
+	return cfg.pendingDeliveryLocked(deliveryID) || jm.watchSends.Held(deliveryID)
 }
 
 // watchReceiverSession is the session cfg delivers to: its receiver, or this

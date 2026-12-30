@@ -3027,14 +3027,11 @@ func TestRetirementEvidenceStableWatchSettlementPending(t *testing.T) {
 	old, _, originalAppend := seedSupersededStableWatchAckFailure(t, fixture, fs)
 	jm := fixture.sourceJM
 	jm.mu.Lock()
-	receiptHeld := jm.stableWatchReceipts[old.DeliveryID] != nil
-	retry, retryHeld := jm.stableWatchSettlementRetries[old.DeliveryID]
+	receiptHeld := jm.watchSends.Receipt(old.DeliveryID) != nil
+	retryHeld := jm.watchSends.HasRetry(old.DeliveryID)
 	jm.mu.Unlock()
 	if !receiptHeld || !retryHeld {
 		t.Fatalf("superseded acknowledgement failure did not retain receipt and retry: receipt=%v retry=%v", receiptHeld, retryHeld)
-	}
-	if retry.state.DeliveryID != old.DeliveryID || retry.state.UpdateSeq != old.UpdateSeq {
-		t.Fatalf("settlement retry lost original identity: %+v vs %+v", retry.state, old)
 	}
 	cfg := fixture.onlyWatchConfig(t)
 	if _, err := jm.clearWatchByIDMatching(cfg.watchID, func(*watchConfig) bool { return true }, true); err != nil {
@@ -3042,8 +3039,8 @@ func TestRetirementEvidenceStableWatchSettlementPending(t *testing.T) {
 	}
 	jm.mu.Lock()
 	residual := len(jm.watches) != 0 || len(jm.terminalFlush) != 0 || len(jm.running) != 0
-	stillRetrying := len(jm.stableWatchSettlementRetries) != 0
-	stillReceipt := len(jm.stableWatchReceipts) != 0
+	stillRetrying := jm.watchSends.HasRetry(old.DeliveryID)
+	stillReceipt := jm.watchSends.HasReceipts()
 	jm.mu.Unlock()
 	if residual {
 		t.Fatal("cleared watch left live, terminal, or running projections that mask settlement evidence")
@@ -3069,10 +3066,10 @@ func TestRetirementEvidenceStableWatchSettlementPending(t *testing.T) {
 		t.Fatal("settled retry still pending")
 	}
 	jm.mu.Lock()
-	receiptsLeft := len(jm.stableWatchReceipts)
+	receiptsLeft := jm.watchSends.HasReceipts()
 	jm.mu.Unlock()
-	if receiptsLeft != 0 {
-		t.Fatalf("settlement left %d receipts", receiptsLeft)
+	if receiptsLeft {
+		t.Fatal("settlement left receipts behind")
 	}
 	blockers, err = jm.retirementEvidence(fixture.source.ID())
 	if err != nil {

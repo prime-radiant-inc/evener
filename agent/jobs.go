@@ -26,6 +26,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/supervision/job"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/envvars"
@@ -100,35 +101,12 @@ type jobManager struct {
 	// the active set, surfaced by job_list so a fired-then-removed watch stays
 	// legible. Guarded by jm.mu.
 	watchHistory []watchHistoryEntry
-	// deliveredWatchSendIDs is the set of watch-send delivery IDs that have
-	// settled delivered, keyed by delivery_id. It is the delivered() oracle the
-	// self-influence depth metric consults so a coalesced-away (never delivered)
-	// predecessor cannot inflate depth. Guarded by jm.mu.
-	deliveredWatchSendIDs map[string]struct{}
-	// transcribedWatchSends holds the caller-frame delivery IDs whose frame is
-	// already in the receiver's transcript but whose delivered marker has not
-	// settled, each with its count of failed settle retries. A frame in it is
-	// never rendered again: the rail only retries the settle
-	// (settleTranscribedWatchSend). Guarded by jm.mu.
-	transcribedWatchSends map[string]int
-	// deliveringWatchSends is the set of watch-send delivery IDs a process-local
-	// executor currently owns. deliverPendingWatchSend claims the id under jm.mu
-	// before touching the store and releases it on every exit, so two executors
-	// (the ancestor drain and the child turn-boundary flush) cannot both deliver
-	// one send and race a re-appended pending behind its own Delivered marker
-	// (#327). Guarded by jm.mu.
-	deliveringWatchSends map[string]struct{}
-	// supersededWatchSends holds the claimed delivery IDs a coalesced frame
-	// replaced mid-delivery. Their receipts are released when the claim is,
-	// whichever way the deliverer exits. Guarded by mu.
-	supersededWatchSends map[string]struct{}
-	// unsettledWatchSends holds the stable frames the receiver took whose
-	// acknowledgement failed, until the frame settles or its receipt is
-	// otherwise released. While one stays pending the next drain redelivers
-	// it; once a coalesced frame replaces it, no redelivery will come, so the
-	// replacement (or the release of a claim held across it) hands it to the
-	// settlement retry. Guarded by mu.
-	unsettledWatchSends map[string]pendingWatchSendDelivery
+	// watchSends is the ledger of watch-send delivery claims, supersession,
+	// transcription, delivered markers, delegate receipts and settlement
+	// retries. Its state is private to it; every transition runs under jm.mu,
+	// and the receipt, wake and count effects it hands back run outside that
+	// lock.
+	watchSends watch.Ledger[*watchConfig, *delegateWatchReceipt]
 	// watchesLostAtRestore holds the durable records of the watches this restore
 	// ended (clearUnrestoredActiveWatches), owed a callback-cancellation or send
 	// end notice by noticeUnrestoredWatchEnds. Written once at construction, read
@@ -253,20 +231,10 @@ type jobManager struct {
 	// closeGrace bounds how long closeRuntimeState waits for each still-running
 	// job to finalize before abandoning it. Seeded from defaultCloseGrace at
 	// construction so tests can shrink the graceful-shutdown window.
-	closeGrace          time.Duration
-	delegateController  *delegateTreeController
-	delegateLease       delegateLease
-	stableOwner         *Session
-	stableWatchReceipts map[string]*delegateWatchReceipt
-	// stableWatchSettlementRetries retains an exact process-only source
-	// settlement after its receiver attention is durable but the delivered
-	// marker append failed. The watch journal and receiver transcript remain the
-	// durable authorities; restart reconstructs this handoff from their history.
-	stableWatchSettlementRetries map[string]pendingWatchSendDelivery
-	// stableWatchSettlementRetrying gives one drain exclusive ownership of the
-	// process-only settlement batch. Other drains must wait for that batch before
-	// visiting current cursors so one source acknowledgement is charged once.
-	stableWatchSettlementRetrying bool
+	closeGrace         time.Duration
+	delegateController *delegateTreeController
+	delegateLease      delegateLease
+	stableOwner        *Session
 }
 
 // defaultCloseGrace is the graceful-shutdown window closeRuntimeState gives a
@@ -742,24 +710,21 @@ func newJobManagerWithRestore(stateDir, sessionID string, enqueue func(delivery.
 		return nil, err
 	}
 	jm := &jobManager{
-		dir:                   dir,
-		sessionID:             sessionID,
-		transcriptRef:         encodeRef("", sessionID),
-		store:                 store,
-		running:               make(map[string]*runningJob),
-		watches:               make(map[watchKey]*watchConfig),
-		deliveredWatchSendIDs: make(map[string]struct{}),
-		deliveringWatchSends:  make(map[string]struct{}),
-		appendEvent:           store.Append,
-		appendEvents:          store.AppendBatch,
-		createOutput:          createOutput,
-		newJobID:              identifier.NewJobID,
-		enqueue:               enqueue,
-		now:                   time.Now,
-		clock:                 clock.Real(),
-		reminderClock:         clock.Real(),
-		closeGrace:            defaultCloseGrace,
-		stableWatchReceipts:   make(map[string]*delegateWatchReceipt),
+		dir:           dir,
+		sessionID:     sessionID,
+		transcriptRef: encodeRef("", sessionID),
+		store:         store,
+		running:       make(map[string]*runningJob),
+		watches:       make(map[watchKey]*watchConfig),
+		appendEvent:   store.Append,
+		appendEvents:  store.AppendBatch,
+		createOutput:  createOutput,
+		newJobID:      identifier.NewJobID,
+		enqueue:       enqueue,
+		now:           time.Now,
+		clock:         clock.Real(),
+		reminderClock: clock.Real(),
+		closeGrace:    defaultCloseGrace,
 	}
 	jm.appendAbandonSnapshots = jm.appendWatchSendTerminalSnapshots
 	jm.appendTeardown = jm.appendWatchTeardownBatch

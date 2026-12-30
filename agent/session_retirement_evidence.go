@@ -239,7 +239,7 @@ func (jm *jobManager) watchRetirementPendingLocked() bool {
 	// Claimed stable deliveries (receipts awaiting commit) and retained
 	// settlement retries are process-only owner state; the session pending-work
 	// inventory already treats them as outstanding, so evidence must too.
-	return watchPending || len(jm.stableWatchReceipts) != 0 || len(jm.stableWatchSettlementRetries) != 0 || jm.stableWatchSettlementRetrying
+	return watchPending || jm.watchSends.HasReceipts() || jm.watchSends.HasPendingRetries()
 }
 
 // retirementNonBlockingJournalMaxBytes bounds the manual retire's journal

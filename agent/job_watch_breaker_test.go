@@ -122,7 +122,9 @@ func TestClassifySelfInfluenceLocked(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			jm.mu.Lock()
-			jm.deliveredWatchSendIDs = tc.delivered
+			for id := range tc.delivered {
+				jm.watchSends.MarkDelivered(id)
+			}
 			got := jm.classifySelfInfluenceLocked(tc.cfg, tc.p)
 			jm.mu.Unlock()
 			if got != tc.want {
@@ -319,7 +321,7 @@ func TestRecordWatchSendRunawayFuseSeesCoalescedDepth(t *testing.T) {
 		for i := range half {
 			id := prefix + string(rune('0'+i))
 			p.Chain = append(p.Chain, provenance.Entry{Kind: "watch", WatchID: cfg.watchID, WatchGeneration: cfg.generation, DeliveryID: id})
-			jm.deliveredWatchSendIDs[id] = struct{}{}
+			jm.watchSends.MarkDelivered(id)
 		}
 		jm.mu.Unlock()
 		return p
@@ -436,7 +438,7 @@ func TestClassifySelfInfluenceRecreatedWatchStartsFresh(t *testing.T) {
 			}
 			jm.mu.Lock()
 			for _, id := range []string{"wd_old1", "wd_old2", "wd_new1"} {
-				jm.deliveredWatchSendIDs[id] = struct{}{}
+				jm.watchSends.MarkDelivered(id)
 			}
 			got := jm.classifySelfInfluenceLocked(cfg, p)
 			jm.mu.Unlock()
