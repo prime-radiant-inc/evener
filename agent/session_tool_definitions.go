@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
@@ -18,7 +19,7 @@ import (
 func (s *Session) ToolDefinitions() []llm.ToolDefinition {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.toolAdvert.definitions()
+	return s.toolAdvert.Definitions()
 }
 
 // canonicalToolsForAgent returns the canonical tool names a role's delegate
@@ -298,35 +299,6 @@ func (s *Session) sessionReadFileDefinition() llm.ToolDefinition {
 	return tool.DefReadFile()
 }
 
-// wireToolDef renders a canonical tool definition in its provider-visible wire
-// form: it renames the tool to the provider-specific name (nameMap is
-// canonical→provider) and adds the shared "intent" parameter to work tools.
-// communicate/result tools omit intent because their user-facing message and
-// strict output envelope already carry the result intent.
-func wireToolDef(td llm.ToolDefinition, nameMap map[string]string, resultToolName string) llm.ToolDefinition {
-	canonicalName := td.Name
-	if mapped, ok := nameMap[td.Name]; ok {
-		td.Name = mapped
-	}
-	if isResultToolDefinition(canonicalName, td.Name, resultToolName) {
-		return tool.WithoutIntentParameter(td)
-	}
-	// Work tools advertise intent as REQUIRED: the wire schema carries the
-	// mandate. The registry's own validation schema keeps the property-only
-	// form (WithIntentParameter at Register), so a call that omits the
-	// rationale still validates at dispatch.
-	return tool.WithIntentParameterRequired(td)
-}
-
-func isResultToolDefinition(canonicalName, wireName, resultToolName string) bool {
-	if resultToolName == "" {
-		resultToolName = "communicate"
-	}
-	return canonicalName == "communicate" || wireName == resultToolName
-}
-
-// profileWireToolDefs returns all of the profile's tool definitions in their
-// provider-visible wire form (see wireToolDef), unfiltered by the registry.
 func (s *Session) profileWireToolDefs() []llm.ToolDefinition {
 	nameMap := s.profile.ToolNameMap()
 	defs := s.profile.ToolDefinitions()
@@ -350,54 +322,17 @@ func (s *Session) profileWireToolDefs() []llm.ToolDefinition {
 		case "memory_read":
 			defs[i] = tool.MemoryDefinition(s.sessionReadFileDefinition(), "memory_read")
 		}
-		defs[i] = wireToolDef(defs[i], nameMap, s.resultToolName())
+		defs[i] = toolcatalog.WireToolDef(defs[i], nameMap, s.resultToolName())
 	}
 	return defs
 }
 
-// defaultPreloadedTools is the set of built-in tools sent with full schemas
-// upfront by default. Any other built-in tool in s.coreToolNames is deferred
-// to a minimal stub until loaded via tool_search or reactive schema disclosure,
-// unless preloaded by session role or SessionConfig.PreloadTools. Non-built-in
-// tools (MCP, plugin, Manager-only session_control/schedule, and custom caller tools)
-// are always sent in full.
-var defaultPreloadedTools = map[string]bool{
-	"read_file":       true,
-	"write_file":      true,
-	"display_html":    true,
-	"edit_file":       true,
-	"apply_patch":     true,
-	"grep":            true,
-	"glob":            true,
-	"list_dir":        true,
-	"shell":           true,
-	"web_fetch":       true,
-	"use_skill":       true,
-	"task_list":       true,
-	"delegate":        true,
-	"ask_user":        true,
-	"communicate":     true,
-	"update_goal":     true,
-	"tool_search":     true,
-	"session_control": true,
-	"schedule":        true,
-	"start_session":   true,
-	"run_code":        true,
-}
-
 // effectiveToolMode returns the session's active normalized tool mode.
-func (s *Session) effectiveToolMode() string {
+func (s *Session) effectiveToolMode() toolcatalog.Mode {
 	if s == nil {
-		return ToolModeHybrid
+		return toolcatalog.Hybrid
 	}
-	switch strings.ToLower(strings.TrimSpace(s.cfg.ToolMode)) {
-	case ToolModeCodeModeOnly:
-		return ToolModeCodeModeOnly
-	case ToolModeDirect:
-		return ToolModeDirect
-	default:
-		return ToolModeHybrid
-	}
+	return toolcatalog.ParseMode(s.cfg.ToolMode)
 }
 
 // isCodeModeOnlySurfaceLocked reports whether this session actively serves the
@@ -406,7 +341,10 @@ func (s *Session) isCodeModeOnlySurfaceLocked() bool {
 	if s == nil || s.reg == nil {
 		return false
 	}
-	return s.effectiveToolMode() == ToolModeCodeModeOnly && s.reg.Get("run_code") != nil
+	if s.effectiveToolMode() != toolcatalog.CodeModeOnly {
+		return false
+	}
+	return s.reg.Get("run_code") != nil
 }
 
 func (s *Session) isCodeModeOnlySurface() bool {
@@ -419,63 +357,41 @@ func (s *Session) isCodeModeOnlySurface() bool {
 }
 
 func (s *Session) isCodeModeOnlyDirectToolLocked(canonicalName string) bool {
-	switch canonicalName {
-	// HTML publishing needs its own recorded tool call in the transcript.
-	case "run_code", "communicate", "ask_user", "compact_context", "use_skill", "display_html", "start_session":
-		return true
-	case "update_goal":
+	// update_goal is offered exactly while a goal is configured, and the
+	// goal store is consulted only for it.
+	if canonicalName == "update_goal" {
 		return s.hasGoalConfigured()
 	}
-	return canonicalName == s.resultToolName()
+	return toolcatalog.IsDirectControlTool(canonicalName, s.resultToolName())
 }
 
-func (s *Session) isConfiguredPreloadToolLocked(canonicalName string, nameMap map[string]string) bool {
-	if s == nil || len(s.cfg.PreloadTools) == 0 {
-		return false
+// preloadRulesLocked captures the facts the preload rule reads as they stand
+// now. Caller holds s.mu.
+func (s *Session) preloadRulesLocked() toolcatalog.PreloadRules {
+	var nativeMemoryTools []string
+	if !memoryNamespaceUnavailable(&s.cfg) {
+		nativeMemoryTools = nativeMemoryToolNames
 	}
-	for _, raw := range s.cfg.PreloadTools {
-		if canonicalToolName(raw, nameMap) == canonicalName {
-			return true
-		}
+	return toolcatalog.PreloadRules{
+		AllPreloaded:       s.resultToolOwnsToolSearch() || s.isCodeModeOnlySurfaceLocked(),
+		ResultToolName:     s.resultToolName(),
+		CoreToolNames:      s.coreToolNames,
+		ConfiguredPreloads: s.cfg.PreloadTools,
+		InteractiveRoot:    s.isInteractiveRoot(),
+		NativeMemoryTools:  nativeMemoryTools,
+		JobToolsPreloaded:  s.hubEnabled || s.cfg.spawn.parentWatchGranted,
+		PeerToolsPreloaded: s.hubEnabled,
 	}
-	return false
 }
 
 // isPreloadedToolLocked reports whether canonicalName is sent with its full
-// schema upfront rather than deferred as a minimal stub. Built-in tools in
-// defaultPreloadedTools, non-built-in tools (MCP, plugin, custom), configured
-// PreloadTools, the configured result tool, URL tools and (when memory is
-// enabled) native memory tools in interactive root sessions, and role-required
-// tools for Manager and parent-observer sessions are preloaded in full.
+// schema upfront rather than deferred as a minimal stub: the rule belongs to
+// toolcatalog.PreloadRules and reads this session's facts as they stand now.
 func (s *Session) isPreloadedToolLocked(canonicalName string, nameMap map[string]string) bool {
-	if s == nil || s.resultToolOwnsToolSearch() || canonicalName == s.resultToolName() || s.isCodeModeOnlySurfaceLocked() {
+	if s == nil {
 		return true
 	}
-	if !s.coreToolNames[canonicalName] {
-		return true
-	}
-	if defaultPreloadedTools[canonicalName] || s.isConfiguredPreloadToolLocked(canonicalName, nameMap) {
-		return true
-	}
-	if s.isInteractiveRoot() {
-		switch canonicalName {
-		case "urls_add", "urls_remove":
-			return true
-		}
-		if !memoryNamespaceUnavailable(&s.cfg) && slices.Contains(nativeMemoryToolNames, canonicalName) {
-			return true
-		}
-	}
-	if s.hubEnabled || s.cfg.spawn.parentWatchGranted {
-		switch canonicalName {
-		case "job_list", "job_status", "job_stop", "job_watch", "read_transcript":
-			return true
-		}
-	}
-	if s.hubEnabled && (canonicalName == "model_list" || canonicalName == "delegate_send") {
-		return true
-	}
-	return false
+	return s.preloadRulesLocked().Preloads(canonicalName, nameMap)
 }
 
 // isDeferredToolLocked reports whether canonicalName is deferred to a minimal
@@ -492,39 +408,19 @@ func (s *Session) hasDeferredToolsLocked() bool {
 	if s == nil {
 		return false
 	}
-	return s.toolAdvert.hasDeferredTools()
+	return s.toolAdvert.HasDeferredTools()
 }
 
-// deferredToolStub returns the minimal static open-object stub for a deferred tool.
-func deferredToolStub(canonicalName string, nameMap map[string]string) llm.ToolDefinition {
-	return withStrictOff(llm.ToolDefinition{
-		Name:        providerToolName(canonicalName, nameMap),
-		Description: "",
-		Parameters: map[string]any{
-			"type":                 "object",
-			"properties":           map[string]any{},
-			"additionalProperties": true,
-		},
-	})
-}
-
-// rebuildToolDefsCache builds the cached tool definition lists from the
-// current profile, MCP tools, and registry state, and installs the result as
-// the session's tool advertisement. Called once at session init and again if
-// tools are added at runtime (e.g. MCP or custom tools). Caller holds s.mu:
-// the whole version is composed first and installed in one assignment, so a
-// reader holding the lock never sees a list, a size, and deferred schemas
-// from different rebuilds.
 func (s *Session) rebuildToolDefsCache() {
 	if s == nil {
 		return
 	}
 	if s.reg == nil {
-		s.toolAdvert = s.toolAdvert.cleared()
+		s.toolAdvert = s.toolAdvert.Cleared()
 		return
 	}
 	advertised, deferredFull := s.composeToolAdvertisementLocked()
-	s.toolAdvert = s.toolAdvert.rebuilt(advertised, deferredFull)
+	s.toolAdvert = s.toolAdvert.Rebuilt(advertised, deferredFull)
 }
 
 // composeToolAdvertisementLocked composes the next tool advertisement from the
@@ -634,7 +530,7 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 		if td.Name == "tool_search" && !s.resultToolOwnsToolSearch() {
 			continue
 		}
-		if td.Name == "run_code" && s.effectiveToolMode() == ToolModeDirect {
+		if td.Name == "run_code" && s.effectiveToolMode() == toolcatalog.Direct {
 			continue
 		}
 		// Never expose both apply_patch and edit_file in the same session; both
@@ -663,13 +559,13 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 				td.Name = mapped
 			}
 		}
-		defs = append(defs, normalizeRegistryToolDefinition(td))
+		defs = append(defs, toolcatalog.NormalizeRegistryToolDefinition(td))
 		included[td.Name] = true
 	}
 	if s.isCodeModeOnlySurfaceLocked() {
 		filtered := defs[:0]
 		for _, td := range defs {
-			canonical := canonicalToolName(td.Name, nameMap)
+			canonical := toolcatalog.CanonicalName(td.Name, nameMap)
 			if s.isCodeModeOnlyDirectToolLocked(canonical) {
 				filtered = append(filtered, td)
 			}
@@ -680,33 +576,21 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 		// run_code (tools.<server>__<tool>) only when run_code is actually in
 		// the session's tool catalog, so a delegate whose tool ceiling excludes
 		// run_code keeps its authorized MCP tools directly callable.
-		mcpSet := make(map[string]bool, len(s.mcpTools))
-		for _, m := range s.mcpTools {
-			mcpSet[m.Name] = true
-		}
-		filtered := defs[:0]
-		for _, td := range defs {
-			canonical := canonicalToolName(td.Name, nameMap)
-			if mcpSet[td.Name] || mcpSet[canonical] {
-				continue
-			}
-			filtered = append(filtered, td)
-		}
-		defs = filtered
+		defs = toolcatalog.WithoutMCPTools(defs, nameMap, s.mcpTools)
 	}
 	// The registry holds what this session can call, by canonical name.
 	canMessageDelegates := s.reg.Get("delegate_send") != nil
 	deferredFull := make(map[string]llm.ToolDefinition)
 	for i := range defs {
-		canonical := canonicalToolName(defs[i].Name, nameMap)
+		canonical := toolcatalog.CanonicalName(defs[i].Name, nameMap)
 		if !s.isPreloadedToolLocked(canonical, nameMap) {
 			full := defs[i]
 			full.Name = canonical
-			deferredFull[canonical] = wireDeferredToolDef(full, nameMap)
-			defs[i] = deferredToolStub(canonical, nameMap)
+			deferredFull[canonical] = toolcatalog.WireDeferredToolDef(full, nameMap)
+			defs[i] = toolcatalog.DeferredStub(canonical, nameMap)
 			continue
 		}
-		if isResultToolDefinition(canonical, defs[i].Name, s.resultToolName()) {
+		if toolcatalog.IsResultToolDefinition(canonical, defs[i].Name, s.resultToolName()) {
 			defs[i] = tool.WithoutIntentParameter(defs[i])
 			if s.canAwaitAnswer() {
 				defs[i] = tool.WithCommunicateAwaitAnswer(defs[i])
@@ -730,7 +614,7 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 			s.reg.Remove("tool_search")
 		} else if s.ensureToolSearchRegisteredLocked() {
 			if rt := s.reg.Get("tool_search"); rt != nil {
-				defs = append(defs, tool.WithIntentParameterRequired(normalizeRegistryToolDefinition(rt.Definition)))
+				defs = append(defs, tool.WithIntentParameterRequired(toolcatalog.NormalizeRegistryToolDefinition(rt.Definition)))
 			}
 		}
 	}
@@ -738,29 +622,12 @@ func (s *Session) composeToolAdvertisementLocked() ([]llm.ToolDefinition, map[st
 	return defs, deferredFull
 }
 
-// partitionsMCPIntoRunCodeForDefs reports whether hybrid mode partitions
-// connected MCP server tools out of direct req.Tools into run_code. It holds
-// only when run_code is present in defs so restricted sessions and restored
-// delegates whose ceiling excludes run_code keep their authorized MCP tools.
+// partitionsMCPIntoRunCodeForDefs reports whether this session's hybrid mode
+// partitions connected MCP server tools out of direct req.Tools into run_code,
+// supplying the session's own facts to the rule. Caller holds s.mu or runs at
+// single-threaded init.
 func (s *Session) partitionsMCPIntoRunCodeForDefs(defs []llm.ToolDefinition, nameMap map[string]string) bool {
-	if !s.canRunCode() || s.effectiveToolMode() != ToolModeHybrid || len(s.mcpTools) == 0 {
-		return false
-	}
-	return slices.ContainsFunc(defs, func(td llm.ToolDefinition) bool {
-		return canonicalToolName(td.Name, nameMap) == "run_code"
-	})
-}
-
-// normalizeRegistryToolDefinition keeps directly registered tools acceptable
-// to providers even when a caller supplied only a partial parameter schema.
-func normalizeRegistryToolDefinition(td llm.ToolDefinition) llm.ToolDefinition {
-	if td.Parameters != nil && td.Parameters["type"] == nil {
-		td.Parameters = map[string]any{
-			"type":       "object",
-			"properties": map[string]any{},
-		}
-	}
-	return td
+	return toolcatalog.PartitionsMCPIntoRunCode(defs, nameMap, s.canRunCode(), s.effectiveToolMode(), s.mcpTools)
 }
 
 func (s *Session) hasGoalConfigured() bool {

@@ -26,6 +26,7 @@ import (
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -297,7 +298,7 @@ func (s *Session) buildCodeCatalog() *codemode.Catalog {
 		if regTool == nil || isCodeForbiddenTool(canonical, resultTool) {
 			continue
 		}
-		wireName := providerToolName(canonical, nameMap)
+		wireName := toolcatalog.ProviderName(canonical, nameMap)
 		params := regTool.Definition.Parameters
 		if canonical == "shell" && params != nil {
 			params = withCodeModeShellTimeoutParam(params)

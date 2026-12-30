@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -133,7 +134,7 @@ func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxC
 		}
 	}
 	if len(outcome.result.Tools) > 0 {
-		outcome.result.Tools = providerVisibleToolNames(outcome.result.Tools, s.currentToolNameMap())
+		outcome.result.Tools = toolcatalog.ProviderVisibleNames(outcome.result.Tools, s.currentToolNameMap())
 	}
 	return marshalDelegateSendResult(outcome.result, maxChars, s.currentToolNameMap())
 }
@@ -169,7 +170,7 @@ func delegateCreateTool(ctx context.Context, s *Session, args map[string]any, ma
 		Status:         string(result.Status),
 		Name:           result.Name,
 		AgentType:      result.AgentType,
-		Tools:          providerVisibleToolNames(result.Tools, s.currentToolNameMap()),
+		Tools:          toolcatalog.ProviderVisibleNames(result.Tools, s.currentToolNameMap()),
 		Reason:         result.Reason,
 		Resumable:      result.Resumable,
 		TranscriptRef:  result.TranscriptRef,

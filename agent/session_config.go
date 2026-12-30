@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/codemode"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provenance"
@@ -27,12 +28,12 @@ import (
 const (
 	// ToolModeHybrid advertises direct tools plus run_code in full upfront
 	// and partitions MCP tools into run_code.
-	ToolModeHybrid = "hybrid"
+	ToolModeHybrid = toolcatalog.ModeHybrid
 	// ToolModeCodeModeOnly advertises run_code in full plus direct control/lifecycle
 	// tools, keeping all other authorized tools callable via tools.* inside run_code.
-	ToolModeCodeModeOnly = "code_mode_only"
+	ToolModeCodeModeOnly = toolcatalog.ModeCodeModeOnly
 	// ToolModeDirect advertises direct tools only and omits run_code.
-	ToolModeDirect = "direct"
+	ToolModeDirect = toolcatalog.ModeDirect
 )
 
 // NormalizeToolMode validates and canonicalizes a configured tool mode.

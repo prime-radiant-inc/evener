@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/toolname"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/plugin"
@@ -169,7 +170,7 @@ func (s *Session) execToolBatch(ctx context.Context, calls []llm.ToolCallData, p
 	return s.execToolBatchWithAdmitted(ctx, calls, profile, finishReason, nil)
 }
 
-func (s *Session) execToolBatchWithAdmitted(ctx context.Context, calls []llm.ToolCallData, profile *provider.Profile, finishReason string, admitted *admittedDirectTools) ([]tool.ExecResult, error) {
+func (s *Session) execToolBatchWithAdmitted(ctx context.Context, calls []llm.ToolCallData, profile *provider.Profile, finishReason string, admitted *toolcatalog.Admitted) ([]tool.ExecResult, error) {
 	results := make([]tool.ExecResult, len(calls))
 	if len(calls) > 1 {
 		// Ordered-group algorithm: batch consecutive read-only calls for
@@ -217,7 +218,7 @@ func (s *Session) execToolBatchWithAdmitted(ctx context.Context, calls []llm.Too
 		var readBatch []int
 		for i, call := range calls {
 			t := s.reg.Get(call.Name)
-			if admitted != nil && !admitted.allowsCanonical(call.Name) {
+			if admitted != nil && !admitted.AllowsCanonical(call.Name) {
 				t = nil
 			}
 			if t != nil && t.ReadOnly {

@@ -9,6 +9,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -38,7 +39,7 @@ func TestDeferredSchemaLookupSuppliesLaterSkill(t *testing.T) {
 	if result, ok := liveDelegateToolResult(reqs[2], "skill"); !ok || result.IsError {
 		t.Fatalf("skill load failed: present=%v result=%+v", ok, result)
 	}
-	want := encodeLiveToolSchema(wireDeferredToolDef(sess.reg.Get(name).Definition, sess.toolNameMap()))
+	want := toolcatalog.EncodeLiveToolSchema(toolcatalog.WireDeferredToolDef(sess.reg.Get(name).Definition, sess.toolNameMap()))
 	for _, req := range reqs[1:] {
 		if items := schemaItemsInText(requestToolResult(req, "lookup"), name); len(items) != 1 || string(items[0]) != want {
 			t.Fatal("request lost the complete explicit definition")

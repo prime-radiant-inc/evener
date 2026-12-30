@@ -30,13 +30,13 @@ func TestCachedToolDefsJSONBytesTracksTheCachedList(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
 	advert := s.toolAdvert
-	if len(advert.advertised) == 0 {
+	if len(advert.Advertised) == 0 {
 		t.Fatal("fixture session advertised no tools")
 	}
-	if got, want := advert.jsonBytes, serializeToolDefsSize(t, advert.advertised); got != want {
+	if got, want := advert.JSONBytes, serializeToolDefsSize(t, advert.Advertised); got != want {
 		t.Fatalf("advertised jsonBytes = %d, want %d", got, want)
 	}
-	before := advert.jsonBytes
+	before := advert.JSONBytes
 
 	// registerTool is the lifecycle path that grows the advertised list at
 	// runtime; it rebuilds the cache, so the byte count must move with it.
@@ -45,7 +45,7 @@ func TestCachedToolDefsJSONBytesTracksTheCachedList(t *testing.T) {
 	s.mu.Lock()
 	advert = s.toolAdvert
 	s.mu.Unlock()
-	defs, bytes := advert.advertised, advert.jsonBytes
+	defs, bytes := advert.Advertised, advert.JSONBytes
 	if got, want := bytes, serializeToolDefsSize(t, defs); got != want {
 		t.Fatalf("after registering a tool advertised jsonBytes = %d, want %d", got, want)
 	}
@@ -72,7 +72,7 @@ func TestCachedToolDefsJSONBytesTracksTheCachedList(t *testing.T) {
 func TestPreparedRoundRequestCarriesTheToolByteStamp(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
-	if s.toolAdvert.jsonBytes <= 0 {
+	if s.toolAdvert.JSONBytes <= 0 {
 		t.Fatalf("fixture session cached no tool byte length")
 	}
 	var timings events.RoundTimings

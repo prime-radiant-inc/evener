@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/wirenames"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/llm"
 )
 
@@ -26,7 +27,7 @@ func (s *Session) noteOuterToolResult(call llm.ToolCallData, originalArgs json.R
 	}
 	entry := codemode.ResultEntry{
 		CallID:  call.ID,
-		Tool:    canonicalToolName(call.Name, s.currentToolNameMap()),
+		Tool:    toolcatalog.CanonicalName(call.Name, s.currentToolNameMap()),
 		IsError: res.IsError,
 		Bytes:   len(res.FullOutput),
 	}
@@ -106,7 +107,7 @@ func shellFamilyRawOutput(toolName string, res tool.ExecResult, fallback string)
 
 // lastOuterToolResult resolves the newest non-error, non-excluded outer result.
 func (s *Session) lastOuterToolResult(toolFilter string) (codemode.ResultEntry, bool) {
-	toolFilter = wirenames.Canonical(canonicalToolName(toolFilter, s.currentToolNameMap()))
+	toolFilter = wirenames.Canonical(toolcatalog.CanonicalName(toolFilter, s.currentToolNameMap()))
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.outerToolResultHistory.Last(toolFilter, s.resultToolName())

@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -253,14 +254,14 @@ func (s *Session) availableToolNamesLocked() map[string]bool {
 	if s == nil || s.reg == nil {
 		return map[string]bool{}
 	}
-	if len(s.toolAdvert.advertised) == 0 {
+	if len(s.toolAdvert.Advertised) == 0 {
 		return s.reg.RegisteredNames()
 	}
 	nameMap := s.toolNameMap()
-	available := make(map[string]bool, len(s.toolAdvert.advertised))
+	available := make(map[string]bool, len(s.toolAdvert.Advertised))
 	runCodeAdvertised := false
-	for _, def := range s.toolAdvert.advertised {
-		canonical := canonicalToolName(def.Name, nameMap)
+	for _, def := range s.toolAdvert.Advertised {
+		canonical := toolcatalog.CanonicalName(def.Name, nameMap)
 		if canonical == "" {
 			continue
 		}

@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -2454,7 +2455,7 @@ func TestShellToolConfinedCwdRefusalPreservesWorkViaCd(t *testing.T) {
 // than assuming the canonical name.
 func advertisedShellMode(t *testing.T, s *Session) map[string]any {
 	t.Helper()
-	name := providerToolName("shell", s.profile.ToolNameMap())
+	name := toolcatalog.ProviderName("shell", s.profile.ToolNameMap())
 	for _, def := range s.ToolDefinitions() {
 		if def.Name != name {
 			continue

@@ -8,6 +8,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -69,7 +70,7 @@ func marshalDelegateSendResult(res sendMessageResult, maxChars int, nameMap ...m
 func delegateSendResultFrom(res sendMessageResult, nameMap ...map[string]string) delegateSendResult {
 	tools := append([]string(nil), res.Tools...)
 	if len(nameMap) > 0 && nameMap[0] != nil {
-		tools = providerVisibleToolNames(tools, nameMap[0])
+		tools = toolcatalog.ProviderVisibleNames(tools, nameMap[0])
 	}
 	out := delegateSendResult{
 		DelegateID:          res.DelegateID,

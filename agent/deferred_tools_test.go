@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
@@ -47,6 +48,14 @@ func assertDeferredStubDef(t *testing.T, td llm.ToolDefinition, wantDesc string)
 	if req, hasReq := td.Parameters["required"]; hasReq && req != nil {
 		t.Errorf("stub %q parameters.required = %#v, want absent", td.Name, req)
 	}
+}
+
+// liveToolSchema is the shape a disclosed or searched tool schema is
+// decoded into when a test inspects what the model received.
+type liveToolSchema struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	Parameters  map[string]any `json:"parameters"`
 }
 
 func assertPreloadedToolDef(t *testing.T, td llm.ToolDefinition) {
@@ -192,7 +201,7 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 
 	stubCount := 0
 	for _, td := range captured.Tools {
-		canonical := canonicalToolName(td.Name, sess.toolNameMap())
+		canonical := toolcatalog.CanonicalName(td.Name, sess.toolNameMap())
 		if !sess.isDeferredTool(canonical) {
 			continue
 		}
@@ -403,7 +412,7 @@ func TestDeferredToolsTurn1ToolsAndPromptAvailability(t *testing.T) {
 		var gotDeferred, gotPreloaded []string
 		nameMap := fullSess.toolNameMap()
 		for _, td := range fullSess.ToolDefinitions() {
-			canonical := canonicalToolName(td.Name, nameMap)
+			canonical := toolcatalog.CanonicalName(td.Name, nameMap)
 			if fullSess.isDeferredTool(canonical) {
 				assertDeferredStubDef(t, td, "")
 				gotDeferred = append(gotDeferred, canonical)
@@ -1498,10 +1507,10 @@ func TestPreloadToolsConfigRespectsCeilings(t *testing.T) {
 	}
 
 	// Provider-visible alias lookup: passing a provider-visible name in PreloadTools resolves via ToolNameMap.
-	if got := canonicalToolName("exec_command", NewOpenAIProfile("gpt-5.2").ToolNameMap()); got != "shell" {
-		t.Fatalf("canonicalToolName(exec_command) = %q, want shell", got)
+	if got := toolcatalog.CanonicalName("exec_command", NewOpenAIProfile("gpt-5.2").ToolNameMap()); got != "shell" {
+		t.Fatalf("toolcatalog.CanonicalName(exec_command) = %q, want shell", got)
 	}
-	wired := wireDeferredToolDef(llm.ToolDefinition{
+	wired := toolcatalog.WireDeferredToolDef(llm.ToolDefinition{
 		Name:        "shell",
 		Description: "run shell",
 		Parameters:  map[string]any{"type": "object", "properties": map[string]any{"command": map[string]any{"type": "string"}}},
@@ -1772,7 +1781,7 @@ func TestUseSkillDisclosesDeferredSchemasOnce(t *testing.T) {
 
 	for skillName, toolNames := range skillDeferredToolGroups {
 		for _, name := range toolNames {
-			if defaultPreloadedTools[name] {
+			if (toolcatalog.PreloadRules{CoreToolNames: map[string]bool{name: true}}).Preloads(name, nil) {
 				t.Errorf("skillDeferredToolGroups[%q] includes default-preloaded tool %q", skillName, name)
 			}
 		}

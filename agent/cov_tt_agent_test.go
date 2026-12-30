@@ -36,22 +36,3 @@ func TestCtxHostForwardsToSession(t *testing.T) {
 	// configured routes the warning through the event stream without side effects.
 	h.Emit(events.EventWarning, events.WarningData{Message: "cov-tt warning"})
 }
-
-// TestIsResultToolDefinition covers the communicate-default, wire-name match,
-// and no-match arms.
-func TestIsResultToolDefinition(t *testing.T) {
-	t.Parallel()
-	if !isResultToolDefinition("communicate", "anything", "") {
-		t.Fatal("canonical communicate should be a result tool")
-	}
-	if !isResultToolDefinition("other", "report", "report") {
-		t.Fatal("wire name matching the result tool name should be a result tool")
-	}
-	if isResultToolDefinition("other", "wire", "report") {
-		t.Fatal("non-matching tool should not be a result tool")
-	}
-	// Empty result tool name defaults to "communicate".
-	if !isResultToolDefinition("other", "communicate", "") {
-		t.Fatal("empty result tool name should default to communicate")
-	}
-}
