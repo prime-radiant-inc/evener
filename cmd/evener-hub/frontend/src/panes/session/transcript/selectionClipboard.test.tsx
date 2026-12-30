@@ -92,6 +92,32 @@ test("serializes a rendered heading, paragraph, code span, and link", () => {
   expect(formats.html).toContain('<a href="https://example.com">docs</a>');
 });
 
+test.each([
+  { tag: "h1", underline: "===" },
+  { tag: "h2", underline: "---" },
+])("uses Setext syntax for a multi-line $tag heading with a hard break", ({ tag, underline }) => {
+  const source = `First line  \nSecond line\n${underline}`;
+  const { container } = render(
+    <div data-message-body="">
+      <Markdown source={source} />
+    </div>,
+  );
+  const messageRoot = container.querySelector("[data-message-body]");
+  const heading = messageRoot?.querySelector(tag);
+  const first = heading?.firstChild;
+  const last = heading?.lastChild;
+  if (!messageRoot || !heading || !first || !last) throw new Error("fixture has no multi-line heading");
+  const formats = selectionFormatsForRanges([selectRange(first, 0, last, last.textContent?.length ?? 0)], messageRoot);
+  expect(formats.markdown).toBe(source);
+  const rendered = render(<Markdown source={formats.markdown} />);
+  const headings = rendered.container.querySelectorAll(tag);
+  expect(headings).toHaveLength(1);
+  expect(rendered.container.querySelector("p")).toBeNull();
+  expect(headings[0]?.querySelector("br")).toBeTruthy();
+  expect(headings[0]?.textContent).toContain("First line");
+  expect(headings[0]?.textContent).toContain("Second line");
+});
+
 test("fences a selected rendered code block with its language and no chrome", () => {
   const { container } = render(
     <div data-message-body="">

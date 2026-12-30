@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { clampToBounds, messageContentElement } from "./selectionQuoteLogic";
+import { clampToBounds, messageContentElement, messageContentRanges } from "./selectionQuoteLogic";
 
 // --- messageContentElement ------------------------------------------------
 
@@ -49,6 +49,33 @@ test("messageContentElement: returns null for a null node", () => {
 test("messageContentElement: the container itself never counts, even if marked", () => {
   const container = el("div", { "data-view-anchor-message": "true" });
   expect(messageContentElement(container, container)).toBeNull();
+});
+
+test("messageContentRanges: clips a cross-message range to each message wrapper", () => {
+  const container = el("div");
+  const firstMessage = el("div", { "data-view-anchor-message": "true" });
+  const firstParagraph = el("p");
+  const firstText = document.createTextNode("first");
+  firstParagraph.appendChild(firstText);
+  firstMessage.appendChild(firstParagraph);
+  const chrome = el("div", { "data-view-anchor-message": "false" });
+  chrome.textContent = "CHROME";
+  const secondMessage = el("div", { "data-view-anchor-message": "true" });
+  const secondParagraph = el("p");
+  const secondText = document.createTextNode("second");
+  secondParagraph.appendChild(secondText);
+  secondMessage.appendChild(secondParagraph);
+  container.append(firstMessage, chrome, secondMessage);
+  document.body.appendChild(container);
+  try {
+    const range = document.createRange();
+    range.setStart(firstText, 0);
+    range.setEnd(secondText, 6);
+    const ranges = messageContentRanges(range, container);
+    expect(ranges.map((fragment) => fragment.toString())).toEqual(["first", "second"]);
+  } finally {
+    container.remove();
+  }
 });
 
 // --- clampToBounds ---------------------------------------------------------

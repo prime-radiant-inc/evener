@@ -28,6 +28,35 @@ export function messageContentElement(node: Node | null, container: HTMLElement)
   return null;
 }
 
+export function messageContentRanges(range: Range, container: HTMLElement): Range[] {
+  const doc = range.startContainer.ownerDocument ?? document;
+  const allMessageWrappers = Array.from(container.querySelectorAll<HTMLElement>('[data-view-anchor-message="true"]'));
+  const messageWrappers = allMessageWrappers.filter(
+    (wrapper) => !allMessageWrappers.some((other) => other !== wrapper && wrapper.contains(other)),
+  );
+  const ranges: Range[] = [];
+  for (const wrapper of messageWrappers) {
+    const wrapperRange = doc.createRange();
+    wrapperRange.selectNodeContents(wrapper);
+    const endsAfterWrapperStart = range.compareBoundaryPoints(Range.START_TO_END, wrapperRange) > 0;
+    const startsBeforeWrapperEnd = range.compareBoundaryPoints(Range.END_TO_START, wrapperRange) < 0;
+    if (!endsAfterWrapperStart || !startsBeforeWrapperEnd) continue;
+    const clipped = doc.createRange();
+    if (range.compareBoundaryPoints(Range.START_TO_START, wrapperRange) < 0) {
+      clipped.setStart(wrapperRange.startContainer, wrapperRange.startOffset);
+    } else {
+      clipped.setStart(range.startContainer, range.startOffset);
+    }
+    if (range.compareBoundaryPoints(Range.END_TO_END, wrapperRange) > 0) {
+      clipped.setEnd(wrapperRange.endContainer, wrapperRange.endOffset);
+    } else {
+      clipped.setEnd(range.endContainer, range.endOffset);
+    }
+    if (!clipped.collapsed) ranges.push(clipped);
+  }
+  return ranges;
+}
+
 export interface ClampSize {
   width: number;
   height: number;

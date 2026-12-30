@@ -39,7 +39,7 @@ import { Button } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { usePresence } from "../../../widgets/internal/usePresence";
 import { type SelectionFormats, selectionFormatsForRanges } from "./selectionClipboard";
-import { clampToBounds, messageContentElement } from "./selectionQuoteLogic";
+import { clampToBounds, messageContentElement, messageContentRanges } from "./selectionQuoteLogic";
 import styles from "./selectionquote.module.css";
 
 export interface SelectionAction {
@@ -156,21 +156,32 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
       setSelection(null);
       return;
     }
-    const range = sel.getRangeAt(0);
-    const messageRoot = messageContentElement(range.commonAncestorContainer, container);
-    if (!messageRoot) {
+    const selectionRanges: Range[] = [];
+    for (let index = 0; index < sel.rangeCount; index += 1) selectionRanges.push(sel.getRangeAt(index));
+    const firstRange = selectionRanges[0];
+    if (!firstRange) {
       setSelection(null);
       return;
     }
-    const ranges: Range[] = [];
-    for (let index = 0; index < sel.rangeCount; index += 1) ranges.push(sel.getRangeAt(index));
+    const fragments: Range[] = [];
+    let needsFragmentText = false;
+    for (const selectionRange of selectionRanges) {
+      if (!messageContentElement(selectionRange.commonAncestorContainer, container)) needsFragmentText = true;
+      fragments.push(...messageContentRanges(selectionRange, container));
+    }
+    if (fragments.length === 0) {
+      setSelection(null);
+      return;
+    }
+    fragments.sort((a, b) => a.compareBoundaryPoints(a.START_TO_START, b));
+    const selectedText = needsFragmentText ? fragments.map((fragment) => fragment.toString()).join("\n") : text;
     setSelection({
       ...selectionFormatsForRanges(
-        ranges,
+        fragments,
         (candidate) => messageContentElement(candidate.commonAncestorContainer, container),
-        text,
+        selectedText,
       ),
-      rect: range.getBoundingClientRect(),
+      rect: firstRange.getBoundingClientRect(),
     });
   }, [containerRef]);
 

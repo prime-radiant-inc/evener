@@ -21,18 +21,23 @@ function fakeRect(): DOMRect {
   } as DOMRect;
 }
 
-function installFakeSelection(options: { text: string; anchorNode: Node; rect?: DOMRect } | null) {
-  const selection = options
-    ? ({
-        isCollapsed: false,
-        rangeCount: 1,
-        toString: () => options.text,
-        getRangeAt: () => ({
-          commonAncestorContainer: options.anchorNode,
-          getBoundingClientRect: () => options.rect ?? fakeRect(),
-        }),
-      } as unknown as Selection)
-    : ({ isCollapsed: true, rangeCount: 0, toString: () => "" } as unknown as Selection);
+function installFakeSelection(options: { anchorNode: Text; rect?: DOMRect } | null) {
+  let selection: Selection;
+  if (options) {
+    const { anchorNode, rect } = options;
+    const range = document.createRange();
+    range.setStart(anchorNode, 0);
+    range.setEnd(anchorNode, anchorNode.textContent?.length ?? 0);
+    Object.defineProperty(range, "getBoundingClientRect", { value: () => rect ?? fakeRect() });
+    selection = {
+      isCollapsed: false,
+      rangeCount: 1,
+      toString: () => range.toString(),
+      getRangeAt: () => range,
+    } as unknown as Selection;
+  } else {
+    selection = { isCollapsed: true, rangeCount: 0, toString: () => "" } as unknown as Selection;
+  }
   vi.spyOn(window, "getSelection").mockReturnValue(selection);
 }
 
@@ -55,7 +60,7 @@ test("a lost container clears an action bar created by an earlier selection", ()
   const container = containerRef.current;
   if (!container) throw new Error("transcript container was not attached");
   const messageNode = screen.getByTestId("message-node");
-  installFakeSelection({ text: "selected", anchorNode: messageNode.firstChild as Node });
+  installFakeSelection({ anchorNode: messageNode.firstChild as Text });
 
   act(() => container.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })));
   expect(screen.getByRole("button", { name: "Quote" })).toBeTruthy();
@@ -68,21 +73,18 @@ test("a lost container clears an action bar created by an earlier selection", ()
 
 test("a whitespace-only selection does not show the action bar", () => {
   const containerRef = createRef<HTMLDivElement>();
-  const messageDiv = document.createElement("div");
-  messageDiv.setAttribute("data-view-anchor-message", "true");
-  messageDiv.textContent = "   ";
 
   render(
     <div ref={containerRef} data-testid="transcript-container">
       <div data-view-anchor-message="true" data-testid="message-node">
-        selectable text
+        {"   "}
       </div>
       <SelectionQuote containerRef={containerRef} actions={[{ label: "Quote", onInvoke: () => {} }]} />
     </div>,
   );
 
   const messageNode = screen.getByTestId("message-node");
-  installFakeSelection({ text: "   ", anchorNode: messageNode.firstChild as Node });
+  installFakeSelection({ anchorNode: messageNode.firstChild as Text });
 
   // Trigger evaluate via pointerup
   act(() => {

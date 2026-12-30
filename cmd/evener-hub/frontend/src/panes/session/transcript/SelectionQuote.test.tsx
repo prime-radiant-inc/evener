@@ -590,3 +590,46 @@ test("captures selected ranges across separate messages", () => {
     }),
   );
 });
+
+test("offers copy for one continuous range spanning separate messages and excludes chrome", () => {
+  const onInvoke = vi.fn();
+  const containerRef = createRef<HTMLDivElement>();
+  render(
+    <div ref={containerRef} data-testid="transcript-container">
+      <div data-view-anchor-message="true">
+        <p>first</p>
+      </div>
+      <div data-view-anchor-message="false">CHROME</div>
+      <div data-view-anchor-message="true">
+        <p>second</p>
+      </div>
+      <SelectionQuote containerRef={containerRef} actions={[{ label: "Copy", onInvoke }]} />
+    </div>,
+  );
+  const first = screen.getByText("first").firstChild;
+  const second = screen.getByText("second").firstChild;
+  if (!first || !second) throw new Error("fixture has no message text");
+  const range = document.createRange();
+  range.setStart(first, 0);
+  range.setEnd(second, 6);
+  Object.defineProperty(range, "getBoundingClientRect", { value: () => fakeRect() });
+  vi.spyOn(window, "getSelection").mockReturnValue({
+    isCollapsed: false,
+    rangeCount: 1,
+    toString: () => "first CHROME second",
+    getRangeAt: () => range,
+  } as unknown as Selection);
+
+  act(() => {
+    containerRef.current?.dispatchEvent(new Event("pointerup", { bubbles: true }));
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+
+  expect(onInvoke).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      text: "first\nsecond",
+      html: "<p>first</p>\n<p>second</p>",
+      markdown: "first\n\nsecond",
+    }),
+  );
+});

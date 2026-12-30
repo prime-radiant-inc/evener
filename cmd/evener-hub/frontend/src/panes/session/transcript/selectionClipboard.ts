@@ -705,7 +705,12 @@ function markdownFromNode(node: Node): string {
     case "H5":
     case "H6": {
       const level = Number.parseInt(tag.slice(1), 10);
-      return `${"#".repeat(level)} ${trimCollapsible(children())}\n\n`;
+      const content = trimCollapsible(children());
+      if ((level === 1 || level === 2) && content.includes("\n")) {
+        const underline = level === 1 ? "===" : "---";
+        return `${content}\n${underline}\n\n`;
+      }
+      return `${"#".repeat(level)} ${content}\n\n`;
     }
     case "P":
       return `${trimCollapsible(children())}\n\n`;
