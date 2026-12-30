@@ -214,11 +214,7 @@ type watchConfig struct {
 	// its first fire. note rides every fire's block.
 	timer   bool
 	oneShot bool
-	// firedPendingEnd marks a one-shot that has already delivered its single
-	// fire but whose durable teardown did not persist. The ticker stays armed
-	// so the next tick retries the end instead of leaving a registered watch
-	// with a dead timer; the retry never fires again.
-	firedPendingEnd bool
+	clock   watch.Clock
 	// holdsRuntime marks a timer counted in jobManager.timerHolds: from its
 	// install until it can no longer fire. Guarded by jm.mu.
 	holdsRuntime   bool
@@ -283,25 +279,6 @@ type watchConfig struct {
 	// deliveries, so the count and the ring can never diverge. It feeds the
 	// activity panel's timeline only; nothing schedules from it.
 	deliveryTimes []time.Time
-	// lastClockFire is the most recent instant a clock tick actually fired for
-	// this config - a timer's fire or a progress-interval tick - stamped from
-	// jm.now() under jm.mu where that tick fires. The delivery ring mixes every
-	// delivery kind (output matches, event fires, attach scans), so the derived
-	// next fire reads this instead of the ring: a watch that legally combines
-	// output_match with progress_interval_ms would otherwise date its progress
-	// cadence from an unrelated output match. Zero means the clock has not
-	// fired yet. Restored and detached configs never schedule, so they leave it
-	// zero exactly as they leave createdAt zero.
-	lastClockFire time.Time
-	// tickFired reports whether a progress-interval tick of this watch has
-	// already delivered - and with it, whether the model has heard from this
-	// watch at all. A tick never coalesces while it is false, so the first
-	// value is unconditional. lastTickOutputBytes is the target's lifetime
-	// output length at the most recent delivered tick, the baseline the next
-	// tick compares against to answer "did the target produce anything since
-	// the model last heard from this watch". Both are stamped under jm.mu.
-	tickFired           bool
-	lastTickOutputBytes int64
 }
 type watchSendDelivery struct {
 	cfg                      *watchConfig

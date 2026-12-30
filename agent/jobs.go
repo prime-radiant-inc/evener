@@ -348,7 +348,7 @@ func (jm *jobManager) currentCausalProvenance() *provenance.Causal {
 // delivery.LongRunningJobMaxRemindersPerStretch. Once those automatic reminders stop
 // for a silent stretch, only a target in transition or a progress watch that
 // can still deliver a tick sustains the hold. Progress watches coalesce ticks
-// that carry no new output (decideProgressTick), so after automatic silence
+// that carry no new output (watch.Clock.DecideTick), so after automatic silence
 // reminders cap out, a watch that already delivered over a quiet target does
 // not qualify until new output arrives or the target transitions.
 //
@@ -442,10 +442,7 @@ func (run *runningJob) isTransitioningLocked() bool {
 // watchGuaranteesFutureWakeLocked reports whether one progress watch over a
 // running target is certain to deliver another model-bearing tick, i.e. whether
 // holding a goal on it is waiting on a wake rather than on the passage of time.
-// It is the per-watch half of hasSupervisedRunningJobs and mirrors the gates
-// decideProgressTick applies, so the two cannot disagree about what counts as a
-// guaranteed wake: a tick is never coalesced outside those gates, and a tick
-// inside them is never delivered.
+// It uses the same output gates as watch.Clock.DecideTick.
 //
 // A target in transition answers first: its next tick is never coalesced. Then
 // the two shapes that make the next tick certain to carry something — an
@@ -454,13 +451,8 @@ func (run *runningJob) isTransitioningLocked() bool {
 // delivered tick moves the baseline, so the next tick compares a larger length
 // against the same baseline. The caller must hold jm.mu.
 func watchGuaranteesFutureWakeLocked(cfg *watchConfig, run *runningJob) bool {
-	if run.isTransitioningLocked() {
-		return true
-	}
-	if !cfg.tickFired {
-		return true
-	}
-	return runOutputBytesLocked(run) > cfg.lastTickOutputBytes
+	return !cfg.clock.NeedsOutput(run.isTransitioningLocked()) ||
+		cfg.clock.HasNewOutput(runOutputBytesLocked(run))
 }
 
 type runningJob struct {

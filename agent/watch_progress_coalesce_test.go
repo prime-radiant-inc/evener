@@ -110,10 +110,11 @@ func (h *coalesceHarness) installed() bool {
 	return h.jm.watches[h.key] == h.cfg
 }
 
-func (h *coalesceHarness) lastClockFire() time.Time {
+func (h *coalesceHarness) nextFire() (time.Time, bool) {
 	h.jm.mu.Lock()
 	defer h.jm.mu.Unlock()
-	return h.cfg.lastClockFire
+	interval := time.Duration(h.cfg.progressIntervalMS) * time.Millisecond
+	return h.cfg.clock.NextFire(h.cfg.createdAt, interval, h.cfg.oneShot, len(h.cfg.deliveryTimes) > 0)
 }
 
 // The central claim: with no new output, the second and third ticks deliver
@@ -151,8 +152,9 @@ func TestProgressTickCoalescesTicksWithNoNewOutput(t *testing.T) {
 		t.Fatal("a coalesced tick cleared its watch, want it still armed")
 	}
 	// ... and the coalesced tick is recorded as a fire on the cadence it kept.
-	if got, want := h.lastClockFire(), h.start.Add(3*time.Second); !got.Equal(want) {
-		t.Fatalf("last clock fire = %v, want the coalesced tick at %v", got, want)
+	want := h.start.Add(3*time.Second + time.Duration(watch.MinProgressIntervalMS)*time.Millisecond)
+	if got, ok := h.nextFire(); !ok || !got.Equal(want) {
+		t.Fatalf("next clock fire = %v, %t; want %v after the coalesced tick", got, ok, want)
 	}
 }
 
@@ -214,56 +216,6 @@ func TestProgressTickNeverCoalescesAStoppingTarget(t *testing.T) {
 	}
 	if got := h.deliveries(); got != 2 {
 		t.Fatalf("deliveries after the stop = %d, want 2: a stopping target is a state change, not an empty tick", got)
-	}
-}
-
-// The pure gate, pinned directly: a snapshot that is quiet in every other
-// respect still fires when the target is in transition, and coalesces when it
-// is not. This is the terminal/stop transition claim at the decision core, where
-// it cannot be masked by a rail.
-func TestDecideProgressTickTransitionIsNeverCoalesced(t *testing.T) {
-	t.Parallel()
-	quiet := progressTickSnapshot{
-		stillRegistered:     true,
-		targetRunning:       true,
-		tickFired:           true,
-		targetOutputBytes:   64,
-		lastTickOutputBytes: 64,
-	}
-	if dec := decideProgressTick(quiet); !dec.coalesce || dec.fire {
-		t.Fatalf("quiet tick decision = %+v, want coalesce with no fire", dec)
-	}
-	if dec := decideProgressTick(quiet); !dec.keepAlive {
-		t.Fatalf("quiet tick decision = %+v, want the ticker kept alive", dec)
-	}
-
-	transitioning := quiet
-	transitioning.targetTransitioning = true
-	dec := decideProgressTick(transitioning)
-	if !dec.fire || dec.coalesce || !dec.recordBudget {
-		t.Fatalf("transitioning tick decision = %+v, want a delivered notification", dec)
-	}
-
-	// The first tick is never coalesced, whatever the output baseline says.
-	first := quiet
-	first.tickFired = false
-	if dec := decideProgressTick(first); !dec.fire || dec.coalesce {
-		t.Fatalf("first tick decision = %+v, want a delivery", dec)
-	}
-
-	// A timer's cadence is time, not output: it keeps delivering.
-	timer := quiet
-	timer.timer = true
-	if dec := decideProgressTick(timer); !dec.fire || dec.coalesce {
-		t.Fatalf("timer tick decision = %+v, want a delivery", dec)
-	}
-
-	// A session target has no output stream to grow.
-	session := quiet
-	session.sessionTarget = true
-	session.targetRunning = false
-	if dec := decideProgressTick(session); !dec.fire || dec.coalesce {
-		t.Fatalf("session tick decision = %+v, want a delivery", dec)
 	}
 }
 

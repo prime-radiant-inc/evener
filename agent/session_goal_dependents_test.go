@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
@@ -275,12 +276,11 @@ func seedProgressWatchState(t *testing.T, sess *Session, jobID string, tickFired
 	jm := sess.jobManager
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	jm.watches[watchKey{VisibleSessionID: sess.ID(), Target: jobID}] = &watchConfig{
-		target:              jobID,
-		progressIntervalMS:  120000,
-		tickFired:           tickFired,
-		lastTickOutputBytes: lastTickOutputBytes,
+	cfg := &watchConfig{target: jobID, progressIntervalMS: 120000}
+	if tickFired {
+		cfg.clock.RecordTick(watch.TickDecision{Fire: true}, time.Time{}, lastTickOutputBytes)
 	}
+	jm.watches[watchKey{VisibleSessionID: sess.ID(), Target: jobID}] = cfg
 }
 
 // seedJobOutputBytes gives a seeded running job an output stream holding n
