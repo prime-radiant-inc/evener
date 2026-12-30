@@ -360,7 +360,7 @@ func TestDelegateWatch_ReceiverFsyncPrecedesDeliveredAck(t *testing.T) {
 		fs.release()
 		<-done
 		t.Fatalf("fold receiver transcript at fsync barrier: %v", err)
-	} else if _, ok := fold.Content[stableWatchAttentionID(pending.state)]; !ok {
+	} else if _, ok := fold.Content[watch.StableAttentionID(pending.state)]; !ok {
 		fs.release()
 		<-done
 		t.Fatal("receiver attention was not present at its durability barrier")
@@ -510,10 +510,10 @@ func TestDelegateWatch_CoalescingRetainsInflightReceiverReceipt(t *testing.T) {
 		t.Fatalf("newer coalesced cursor after old acknowledgement = %#v, want delivery %q seq %d", current, newer.DeliveryID, newer.UpdateSeq)
 	}
 	fixture.root.attentionMu.Lock()
-	_, armed := fixture.root.rootAttentionWakeIDs[stableWatchAttentionID(old)]
+	_, armed := fixture.root.rootAttentionWakeIDs[watch.StableAttentionID(old)]
 	fixture.root.attentionMu.Unlock()
 	if !armed {
-		t.Fatalf("coalesced receiver attention %q was not armed", stableWatchAttentionID(old))
+		t.Fatalf("coalesced receiver attention %q was not armed", watch.StableAttentionID(old))
 	}
 }
 
@@ -571,7 +571,7 @@ func TestDelegateWatch_SupersededAckFailureRetainsArmedAttentionBeforeCurrentCur
 	}
 	current := folded.Pending[newer.Key]
 	fixture.root.attentionMu.Lock()
-	_, oldArmed := fixture.root.rootAttentionWakeIDs[stableWatchAttentionID(old)]
+	_, oldArmed := fixture.root.rootAttentionWakeIDs[watch.StableAttentionID(old)]
 	fixture.root.attentionMu.Unlock()
 	close(releaseNewAck)
 	released = true
@@ -592,7 +592,7 @@ func TestDelegateWatch_SupersededAckFailureRetainsArmedAttentionBeforeCurrentCur
 		t.Fatalf("newer cursor during old acknowledgement retry = %#v, want delivery %q seq %d", current, newer.DeliveryID, newer.UpdateSeq)
 	}
 	if !oldArmed {
-		t.Fatalf("old attention %q was not armed after exact acknowledgement retry", stableWatchAttentionID(old))
+		t.Fatalf("old attention %q was not armed after exact acknowledgement retry", watch.StableAttentionID(old))
 	}
 }
 
@@ -776,7 +776,7 @@ func TestDelegateWatch_RestartRepairsReceiverDurableSourceUnacked(t *testing.T) 
 	if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); !errors.Is(err, sourceAckFailure) {
 		t.Fatalf("first delivery error = %v, want %v", err, sourceAckFailure)
 	}
-	if got := countAttentionEntries(t, fixture.rootTranscriptPath, stableWatchAttentionID(pending.state)); got != 1 {
+	if got := countAttentionEntries(t, fixture.rootTranscriptPath, watch.StableAttentionID(pending.state)); got != 1 {
 		t.Fatalf("receiver attention count after failed source ack = %d, want 1", got)
 	}
 	fixture.sourceJM.releaseStableWatchReceipt(pending.state.DeliveryID)
@@ -803,7 +803,7 @@ func TestDelegateWatch_RestartRepairsReceiverDurableSourceUnacked(t *testing.T) 
 		t.Fatalf("bootstrap stable watch repair: %v", err)
 	}
 	t.Cleanup(func() { _ = fresh.delegateController.store.Close() })
-	if got := countAttentionEntries(t, fixture.rootTranscriptPath, stableWatchAttentionID(pending.state)); got != 1 {
+	if got := countAttentionEntries(t, fixture.rootTranscriptPath, watch.StableAttentionID(pending.state)); got != 1 {
 		t.Fatalf("receiver attention count after restart repair = %d, want 1", got)
 	}
 	restarted, err := jobstore.Open(filepath.Join(jobsDir(fixture.controller.stateDir, fixture.source.ID()), "jobs.jsonl"))
@@ -891,7 +891,7 @@ func TestDelegateWatch_RestartRepairsSupersededReceiverDurableSourceUnacked(t *t
 	fs := newAttentionSyncBarrierFS()
 	fixture := newStableWatchRuntimeFixture(t, fs)
 	old, newer, _ := seedSupersededStableWatchAckFailure(t, fixture, fs)
-	if got := countAttentionEntries(t, fixture.rootTranscriptPath, stableWatchAttentionID(old)); got != 1 {
+	if got := countAttentionEntries(t, fixture.rootTranscriptPath, watch.StableAttentionID(old)); got != 1 {
 		t.Fatalf("old receiver attention count after failed source ack = %d, want 1", got)
 	}
 	if got := countExactWatchSendEvents(loadJobStoreEvents(t, fixture.sourceJM), jobstore.EventWatchSendDelivered, old); got != 0 {
@@ -922,10 +922,10 @@ func TestDelegateWatch_RestartRepairsSupersededReceiverDurableSourceUnacked(t *t
 		t.Fatalf("bootstrap superseded stable watch repair: %v", err)
 	}
 	t.Cleanup(func() { _ = fresh.delegateController.store.Close() })
-	if got := countAttentionEntries(t, fixture.rootTranscriptPath, stableWatchAttentionID(old)); got != 1 {
+	if got := countAttentionEntries(t, fixture.rootTranscriptPath, watch.StableAttentionID(old)); got != 1 {
 		t.Fatalf("old receiver attention count after restart repair = %d, want 1", got)
 	}
-	if got := countAttentionEntries(t, fixture.rootTranscriptPath, stableWatchAttentionID(newer)); got != 1 {
+	if got := countAttentionEntries(t, fixture.rootTranscriptPath, watch.StableAttentionID(newer)); got != 1 {
 		t.Fatalf("new receiver attention count after restart repair = %d, want 1", got)
 	}
 	restarted, err := jobstore.Open(filepath.Join(jobsDir(fixture.controller.stateDir, fixture.source.ID()), "jobs.jsonl"))
@@ -1038,7 +1038,7 @@ func TestDelegateWatch_StopFencesAndDrainsBothReceiptClasses(t *testing.T) {
 		if _, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, ""); !errors.Is(err, ackFailure) {
 			t.Fatalf("deliver before crash = %v, want %v", err, ackFailure)
 		}
-		attentionID := stableWatchAttentionID(pending.state)
+		attentionID := watch.StableAttentionID(pending.state)
 		fixture.sourceJM.releaseStableWatchReceipt(pending.state.DeliveryID)
 		if err := fixture.sourceJM.closeStoreOnly(); err != nil {
 			t.Fatalf("close source journal: %v", err)
@@ -1212,7 +1212,7 @@ func TestDelegateWatch_RestartReplaysANoticeBearingFrameUnchanged(t *testing.T) 
 
 	onSessionEventKD(fixture.sourceJM, events.EventCommunicate, events.CommunicateData{Message: "notice repair"})
 	pending := fixture.requireOnePending(t)
-	attentionID := stableWatchAttentionID(pending.state)
+	attentionID := watch.StableAttentionID(pending.state)
 
 	sourceAckFailure := errors.New("source delivered acknowledgement failed")
 	originalAppend := fixture.sourceJM.appendEvent
@@ -1233,7 +1233,7 @@ func TestDelegateWatch_RestartReplaysANoticeBearingFrameUnchanged(t *testing.T) 
 	if !reached {
 		t.Fatal("the notice-bearing frame never reached the receiver transcript")
 	}
-	if row.Text() == stableWatchNotificationContent(pending.state.Frame) {
+	if row.Text() == watch.NotificationContent(pending.state.Frame) {
 		t.Fatal("the delivered row carries no notice, so the restart replay cannot conflict")
 	}
 	// The frame is still pending — only its acknowledgement failed — so the

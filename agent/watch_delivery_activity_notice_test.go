@@ -4,11 +4,17 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/appwire"
 )
+
+func (f *stableWatchRuntimeFixture) bindWatchActivity(buffer int) {
+	f.source.stream = newEventStream(buffer)
+	f.sourceJM.emitWatchActivity = f.source.emitWatchActivity
+}
 
 // newWatchNoticeFixture is a stable watch whose source publishes activity on a
 // buffered stream, with the registration's own notice already flushed and
@@ -16,10 +22,11 @@ import (
 func newWatchNoticeFixture(t *testing.T) *stableWatchRuntimeFixture {
 	t.Helper()
 	fixture := newStableWatchRuntimeFixture(t, nil)
-	fixture.source.stream.queue = make(chan events.SessionEvent, 64)
-	fixture.sourceJM.retirementOwner = fixture.source
+	fixture.bindWatchActivity(64)
 	fixture.sourceJM.publishWatchActivity()
-	takeWatchNotices(fixture)
+	if got := takeWatchNotices(fixture); got != 1 {
+		t.Fatalf("watch registration notices = %d, want 1", got)
+	}
 	return fixture
 }
 
@@ -38,6 +45,32 @@ func takeWatchNotices(f *stableWatchRuntimeFixture) int {
 		default:
 			return notices
 		}
+	}
+}
+
+func TestWatchActivityRetriesCancelledReceiverOnce(t *testing.T) {
+	t.Parallel()
+	f := newStableWatchRuntimeFixture(t, nil)
+	f.bindWatchActivity(1)
+	f.source.stream.authoritativeConsumer = true
+	f.source.stream.queue <- events.New(events.HookStartData{})
+	budget := publishCloseBudgetForTest(t, f.source, 30*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	f.sourceJM.publishWatchActivityContext(ctx)
+	if budget.Err() != nil {
+		t.Fatal("watch publication waited for the close budget despite caller cancellation")
+	}
+	if got := takeWatchNotices(f); got != 0 {
+		t.Fatalf("notices before the receiver drained = %d, want 0", got)
+	}
+	f.sourceJM.publishWatchActivity()
+	if got := takeWatchNotices(f); got != 1 {
+		t.Fatalf("notices after retry = %d, want 1", got)
+	}
+	f.sourceJM.publishWatchActivity()
+	if got := takeWatchNotices(f); got != 0 {
+		t.Fatalf("notices after successful retry = %d, want 0", got)
 	}
 }
 

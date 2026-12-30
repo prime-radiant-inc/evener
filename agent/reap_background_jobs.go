@@ -95,6 +95,6 @@ func reapBackgroundProcessGroup(rec *jobstore.JobRecord) bool {
 // processIdentityMatches reports whether pid is still the process the durable
 // record names. An unreadable start time is a mismatch: doubt never signals.
 func processIdentityMatches(pid int, started time.Time) bool {
-	live, ok := processStartedAt(pid)
+	live, ok := procgroup.ProcessStartTime(pid)
 	return ok && live.Equal(started)
 }

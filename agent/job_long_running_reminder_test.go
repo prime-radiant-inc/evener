@@ -947,8 +947,7 @@ func TestGoalHoldActiveOutputShellReceivesBoundedWakes(t *testing.T) {
 		holderJob := r.startShell(t)
 
 		// Exhaust exhaustedJob's silence reminders while holderJob keeps printing
-		// and no goal is parked yet (so exhaustedJob has silentRemindersSent==2
-		// and goalHoldRemindersSent==0).
+		// and no goal is parked yet, leaving the goal check-in budget unused.
 		var holderOff int64
 		pingHolder := func() {
 			chunk := []byte("still running\n")

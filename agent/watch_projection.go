@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"cmp"
 	"slices"
 	"strings"
 	"time"
@@ -47,61 +46,40 @@ func watchSendTo(cfg *watchConfig) string {
 // first. The ring walk runs under jm.mu; the formatting it feeds runs outside
 // it, so job_list's read does not hold the lock the delivery path needs for
 // work that reads no shared state.
-func (jm *jobManager) recentWatchSummaries() []recentWatchEntry {
-	return formatRecentWatchSummaries(jm.visibleWatchHistorySnapshots(jm.sessionID))
+func (jm *jobManager) recentWatchSummaries() []watch.RecentSummary {
+	return watch.RecentSummaries(jm.visibleWatchHistorySnapshots(jm.sessionID))
 }
 
 // visibleWatchHistorySnapshots is the history ring's locked collector for the
 // session-facing projection: it gathers the entries visible to sessionID, latest
 // first, and returns with jm.mu released.
-func (jm *jobManager) visibleWatchHistorySnapshots(sessionID string) []watchHistoryEntry {
+func (jm *jobManager) visibleWatchHistorySnapshots(sessionID string) []watch.History {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	return watchHistorySnapshotsLocked(jm.watchHistory, func(h watchHistoryEntry) bool {
-		return watchHistoryVisibleToSession(h, sessionID)
-	})
+	return watchHistorySnapshotsLocked(jm.watchHistory, watch.VisibleTo(sessionID))
 }
 
-// watchHistorySnapshotsLocked copies the ring entries satisfying visibleHistory,
-// latest first. The caller holds jm.mu. A watchHistoryEntry holds only value
-// fields (strings, ints, and a time.Time), so the value copy is already private
-// and needs no ring copy of its own.
-func watchHistorySnapshotsLocked(history []watchHistoryEntry, visibleHistory func(watchHistoryEntry) bool) []watchHistoryEntry {
-	out := make([]watchHistoryEntry, 0, len(history))
+func (h *watchHistoryEntry) receiver() watch.Receiver {
+	return watch.Receiver{SessionID: h.receiverSessionID, DelegateID: h.receiverDelegateID}
+}
+
+func (h *watchHistoryEntry) snapshot() watch.History {
+	return watch.History{
+		ID: h.id, Source: h.source, Target: h.target, Condition: h.condition, Note: h.note,
+		Deliveries: h.deliveries, EndReason: h.endReason, EndedAt: h.endedAt,
+	}
+}
+
+// The caller holds jm.mu. History contains only values, newest last.
+func watchHistorySnapshotsLocked(history []watchHistoryEntry, visible func(watch.Receiver) bool) []watch.History {
+	out := make([]watch.History, 0, len(history))
 	for i := range slices.Backward(history) {
-		h := history[i]
-		if !visibleHistory(h) {
-			continue
+		h := &history[i]
+		if visible(h.receiver()) {
+			out = append(out, h.snapshot())
 		}
-		out = append(out, h)
 	}
 	return out
-}
-
-// formatRecentWatchSummaries projects the supplied history entries into
-// job_list's recent-watch rows, in the order they were collected (latest
-// first). It reads only entry fields, so it takes no lock.
-func formatRecentWatchSummaries(history []watchHistoryEntry) []recentWatchEntry {
-	out := make([]recentWatchEntry, 0, len(history))
-	for _, h := range history {
-		out = append(out, recentWatchEntry{
-			ID:         h.id,
-			Source:     watch.PublicSource(h.source, h.target),
-			Condition:  h.condition,
-			Deliveries: h.deliveries,
-			EndReason:  h.endReason,
-			EndedAt:    h.endedAt.Format(time.RFC3339Nano),
-		})
-	}
-	return out
-}
-
-// pendingInspectWatch is one config snapshotted for the watch-list projection,
-// plus whether it came from the detached (terminalFlush) set, so the formatter
-// can pick the live or detached inspect row after the lock is released.
-type pendingInspectWatch struct {
-	cfg      watchConfig
-	detached bool
 }
 
 // watchInspectSnapshots gathers, under jm.mu, value copies of every config the
@@ -111,16 +89,16 @@ type pendingInspectWatch struct {
 // ring walks and their predicates run inside the lock; the formatting and
 // ordering that consume the copies run outside it. The walk order is preserved,
 // so the list projections append the same rows in the same order as before.
-func (jm *jobManager) watchInspectSnapshots(visible func(*watchConfig) bool, visibleHistory func(watchHistoryEntry) bool) ([]pendingInspectWatch, []watchHistoryEntry) {
+func (jm *jobManager) watchInspectSnapshots(visible func(watch.Receiver) bool) ([]watch.Snapshot, []watch.History) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	pending := make([]pendingInspectWatch, 0, len(jm.watches))
+	pending := make([]watch.Snapshot, 0, len(jm.watches))
 	activeWatchIDs := make(map[string]bool, len(jm.watches))
 	for _, cfg := range jm.watches {
-		if !visible(cfg) {
+		if cfg == nil || !visible(cfg.receiver()) {
 			continue
 		}
-		pending = append(pending, pendingInspectWatch{cfg: snapshotWatchConfigForProjection(cfg)})
+		pending = append(pending, snapshotWatchConfigForProjection(cfg))
 		if cfg.watchID != "" {
 			activeWatchIDs[cfg.watchID] = true
 		}
@@ -129,42 +107,19 @@ func (jm *jobManager) watchInspectSnapshots(visible func(*watchConfig) bool, vis
 		if cfg == nil || cfg.watchID == "" || activeWatchIDs[cfg.watchID] {
 			continue
 		}
-		if !visible(cfg) {
+		if !visible(cfg.receiver()) {
 			continue
 		}
-		pending = append(pending, pendingInspectWatch{cfg: snapshotWatchConfigForProjection(cfg), detached: true})
+		snapshot := snapshotWatchConfigForProjection(cfg)
+		snapshot.Detached = true
+		pending = append(pending, snapshot)
 	}
-	history := watchHistorySnapshotsLocked(jm.watchHistory, visibleHistory)
+	history := watchHistorySnapshotsLocked(jm.watchHistory, visible)
 	return pending, history
 }
 
-// formatWatchListInspectResult projects the snapshotted configs and history
-// entries into job_list's inspect rows: the watch set ordered by (source, id),
-// then the recent ring in the collected (latest-first) order. It reads only the
-// copies the collector handed it, so it takes no lock.
-func formatWatchListInspectResult(pending []pendingInspectWatch, history []watchHistoryEntry) watch.ListResult {
-	watches := make([]watch.InspectResult, 0, len(pending))
-	for i := range pending {
-		if pending[i].detached {
-			watches = append(watches, inspectResultFromDetachedWatchConfig(&pending[i].cfg))
-			continue
-		}
-		watches = append(watches, inspectResultFromWatchConfig(&pending[i].cfg))
-	}
-	slices.SortStableFunc(watches, watch.CompareRows)
-	recent := make([]watch.InspectResult, 0, len(history))
-	for _, h := range history {
-		recent = append(recent, inspectResultFromWatchHistory(h))
-	}
-	return watch.ListResult{Watches: watches, RecentWatches: recent, Count: len(watches)}
-}
-
 func (jm *jobManager) watchListToolResult() watch.ListResult {
-	pending, history := jm.watchInspectSnapshots(
-		func(cfg *watchConfig) bool { return watchConfigVisibleToSession(cfg, jm.sessionID) },
-		func(h watchHistoryEntry) bool { return watchHistoryVisibleToSession(h, jm.sessionID) },
-	)
-	return formatWatchListInspectResult(pending, history)
+	return watch.List(jm.watchInspectSnapshots(watch.VisibleTo(jm.sessionID)))
 }
 
 // watchListToolResultForReceiverShapes returns the receiver-keyed list rows for
@@ -177,49 +132,11 @@ func (jm *jobManager) watchListToolResult() watch.ListResult {
 // latest-first, and formatting each shape separately before concatenating would
 // interleave an older entry ahead of a newer one.
 func (jm *jobManager) watchListToolResultForReceiverShapes(receiverSessionID, receiverDelegateID string) watch.ListResult {
-	receiverSessionID = strings.TrimSpace(receiverSessionID)
-	receiverDelegateID = strings.TrimSpace(receiverDelegateID)
-	if receiverSessionID == "" {
+	receiver := watch.NewReceiver(receiverSessionID, receiverDelegateID)
+	if receiver.SessionID == "" {
 		return watch.ListResult{}
 	}
-	matches := func(sessionID, delegateID string) bool {
-		if sessionID != receiverSessionID {
-			return false
-		}
-		return delegateID == receiverDelegateID || (receiverDelegateID != "" && delegateID == "")
-	}
-	pending, history := jm.watchInspectSnapshots(
-		func(cfg *watchConfig) bool {
-			return cfg != nil && matches(cfg.receiverSessionID, cfg.receiverDelegateID)
-		},
-		func(h watchHistoryEntry) bool {
-			return matches(h.receiverSessionID, h.receiverDelegateID)
-		},
-	)
-	return formatWatchListInspectResult(pending, history)
-}
-
-// watchInspectMatch is one inspected watch, copied under jm.mu, plus which of
-// the three sources it came from so the caller can format it after the lock is
-// released.
-type watchInspectMatch struct {
-	cfg         watchConfig
-	history     watchHistoryEntry
-	detached    bool
-	fromHistory bool
-}
-
-// result formats the matched watch into its inspect row. It reads only the copy
-// the finder handed it, so it takes no lock.
-func (m watchInspectMatch) result() watch.InspectResult {
-	switch {
-	case m.fromHistory:
-		return inspectResultFromWatchHistory(m.history)
-	case m.detached:
-		return inspectResultFromDetachedWatchConfig(&m.cfg)
-	default:
-		return inspectResultFromWatchConfig(&m.cfg)
-	}
+	return watch.List(jm.watchInspectSnapshots(receiver.Includes))
 }
 
 // findWatchInspectSnapshot locates the first watch matching watchID and the
@@ -227,52 +144,45 @@ func (m watchInspectMatch) result() watch.InspectResult {
 // the caller can format it after the lock is released. Precedence is the inspect
 // path's long-standing order -- live watches, then the detached terminalFlush
 // set, then the history ring (latest first).
-func (jm *jobManager) findWatchInspectSnapshot(watchID string, visible func(*watchConfig) bool, visibleHistory func(watchHistoryEntry) bool) (watchInspectMatch, bool) {
+func (jm *jobManager) findWatchInspectSnapshot(watchID string, visible func(watch.Receiver) bool) (watch.Match, bool) {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
 	for _, cfg := range jm.watches {
-		if cfg != nil && cfg.watchID == watchID && visible(cfg) {
-			return watchInspectMatch{cfg: snapshotWatchConfigForProjection(cfg)}, true
+		if cfg != nil && cfg.watchID == watchID && visible(cfg.receiver()) {
+			return watch.Match{Snapshot: snapshotWatchConfigForProjection(cfg)}, true
 		}
 	}
 	for cfg := range jm.terminalFlush {
-		if cfg != nil && cfg.watchID == watchID && visible(cfg) {
-			return watchInspectMatch{cfg: snapshotWatchConfigForProjection(cfg), detached: true}, true
+		if cfg != nil && cfg.watchID == watchID && visible(cfg.receiver()) {
+			snapshot := snapshotWatchConfigForProjection(cfg)
+			snapshot.Detached = true
+			return watch.Match{Snapshot: snapshot}, true
 		}
 	}
 	for i := range slices.Backward(jm.watchHistory) {
-		if jm.watchHistory[i].id == watchID && visibleHistory(jm.watchHistory[i]) {
-			return watchInspectMatch{history: jm.watchHistory[i], fromHistory: true}, true
+		h := &jm.watchHistory[i]
+		if h.id == watchID && visible(h.receiver()) {
+			snapshot := h.snapshot()
+			return watch.Match{History: &snapshot}, true
 		}
 	}
-	return watchInspectMatch{}, false
+	return watch.Match{}, false
 }
 
 func (jm *jobManager) inspectWatchByID(watchID string) watch.InspectResult {
-	if match, ok := jm.findWatchInspectSnapshot(watchID,
-		func(cfg *watchConfig) bool { return watchConfigVisibleToSession(cfg, jm.sessionID) },
-		func(h watchHistoryEntry) bool { return watchHistoryVisibleToSession(h, jm.sessionID) },
-	); ok {
-		return match.result()
+	if match, ok := jm.findWatchInspectSnapshot(watchID, watch.VisibleTo(jm.sessionID)); ok {
+		return match.Inspect()
 	}
 	return watch.InspectResult{WatchID: watchID, Watching: false}
 }
 
 func (jm *jobManager) inspectReceiverWatchByID(watchID, receiverSessionID, receiverDelegateID string) (watch.InspectResult, bool) {
-	receiverSessionID = strings.TrimSpace(receiverSessionID)
-	receiverDelegateID = strings.TrimSpace(receiverDelegateID)
-	if receiverSessionID == "" {
+	receiver := watch.NewReceiver(receiverSessionID, receiverDelegateID)
+	if receiver.SessionID == "" {
 		return watch.InspectResult{}, false
 	}
-	if match, ok := jm.findWatchInspectSnapshot(watchID,
-		func(cfg *watchConfig) bool {
-			return watchConfigMatchesReceiver(cfg, receiverSessionID, receiverDelegateID)
-		},
-		func(h watchHistoryEntry) bool {
-			return watchHistoryMatchesReceiver(h, receiverSessionID, receiverDelegateID)
-		},
-	); ok {
-		return match.result(), true
+	if match, ok := jm.findWatchInspectSnapshot(watchID, receiver.Matches); ok {
+		return match.Inspect(), true
 	}
 	return watch.InspectResult{}, false
 }
@@ -290,60 +200,8 @@ func (jm *jobManager) inspectReceiverWatchByIDShapes(watchID, receiverSessionID,
 	return jm.inspectReceiverWatchByID(watchID, receiverSessionID, "")
 }
 
-func inspectResultFromWatchConfig(cfg *watchConfig) watch.InspectResult {
-	if cfg == nil {
-		return watch.InspectResult{Watching: false}
-	}
-	return watch.InspectResult{
-		WatchID:    cfg.watchID,
-		Source:     watch.PublicSource(cfg.sourcePublic, cfg.target),
-		Watching:   true,
-		Condition:  watchConditionSummary(cfg),
-		Note:       cfg.note,
-		Deliveries: cfg.accounting.Deliveries(),
-		CreatedAt:  cfg.createdAt.Format(time.RFC3339Nano),
-	}
-}
-
-func inspectResultFromDetachedWatchConfig(cfg *watchConfig) watch.InspectResult {
-	result := inspectResultFromWatchConfig(cfg)
-	result.Watching = false
-	return result
-}
-
-func inspectResultFromWatchHistory(h watchHistoryEntry) watch.InspectResult {
-	return watch.InspectResult{
-		WatchID:    h.id,
-		Source:     watch.PublicSource(h.source, h.target),
-		Watching:   false,
-		Condition:  h.condition,
-		Note:       h.note,
-		Deliveries: h.deliveries,
-		EndReason:  h.endReason,
-		EndedAt:    h.endedAt.Format(time.RFC3339Nano),
-	}
-}
-
-func (jm *jobManager) liveWatchSummaries() []watchListEntry {
-	return formatWatchSummaries(jm.visibleWatchConfigSnapshots(jm.sessionID))
-}
-
-// formatWatchSummaries projects the supplied configs into job_list's
-// model-facing rows and orders them by (source, id). It reads only config
-// fields, so it takes no lock; its callers pass configs snapshotted under jm.mu.
-func formatWatchSummaries(cfgs []*watchConfig) []watchListEntry {
-	entries := make([]watchListEntry, 0, len(cfgs))
-	for _, cfg := range cfgs {
-		entries = append(entries, watchListEntry{
-			ID:         cfg.watchID,
-			Source:     watch.PublicSource(cfg.sourcePublic, cfg.target),
-			Condition:  watchConditionSummary(cfg),
-			Deliveries: cfg.accounting.Deliveries(),
-			CreatedAt:  cfg.createdAt.Format(time.RFC3339Nano),
-		})
-	}
-	slices.SortStableFunc(entries, compareWatchListEntries)
-	return entries
+func (jm *jobManager) liveWatchSummaries() []watch.Summary {
+	return watch.Summaries(jm.visibleWatchConfigSnapshots(jm.sessionID))
 }
 
 // liveWatchStatusesForSession snapshots the configs THIS manager holds that are
@@ -375,10 +233,10 @@ func (jm *jobManager) liveWatchStatusesForSession(sessionID string) []WatchStatu
 //
 // It reads only config fields, so it takes no lock: the per-instant RFC3339Nano
 // formatting and the sort run entirely outside the walk's lock.
-func formatWatchStatuses(cfgs []*watchConfig) []WatchStatusInfo {
-	statuses := make([]WatchStatusInfo, 0, len(cfgs))
-	for _, cfg := range cfgs {
-		statuses = append(statuses, watchStatusInfoFromConfig(cfg))
+func formatWatchStatuses(cfgs []watch.Snapshot) []WatchStatusInfo {
+	statuses := make([]WatchStatusInfo, len(cfgs))
+	for i := range cfgs {
+		statuses[i] = watchStatusInfo(&cfgs[i])
 	}
 	sortWatchStatuses(statuses)
 	return statuses
@@ -388,16 +246,15 @@ func formatWatchStatuses(cfgs []*watchConfig) []WatchStatusInfo {
 // that satisfy keep. Both the map walk and the predicate run inside jm.mu;
 // everything a projection derives from the copies runs outside it. The walk
 // order is preserved, so a projection that sorts stably sees the same input.
-func (jm *jobManager) watchConfigSnapshotsWhere(keep func(*watchConfig) bool) []*watchConfig {
+func (jm *jobManager) watchConfigSnapshotsWhere(keep func(watch.Receiver) bool) []watch.Snapshot {
 	jm.mu.Lock()
 	defer jm.mu.Unlock()
-	cfgs := make([]*watchConfig, 0, len(jm.watches))
+	cfgs := make([]watch.Snapshot, 0, len(jm.watches))
 	for _, cfg := range jm.watches {
-		if !keep(cfg) {
+		if cfg == nil || !keep(cfg.receiver()) {
 			continue
 		}
-		snapshot := snapshotWatchConfigForProjection(cfg)
-		cfgs = append(cfgs, &snapshot)
+		cfgs = append(cfgs, snapshotWatchConfigForProjection(cfg))
 	}
 	return cfgs
 }
@@ -409,34 +266,28 @@ func (jm *jobManager) watchConfigSnapshotsWhere(keep func(*watchConfig) bool) []
 // ancestor's projection. liveWatchSummaries always passes the manager's own
 // session, for which the keyless predicate is a no-op, so one collector keeps
 // the two projections' visibility sets identical.
-func (jm *jobManager) visibleWatchConfigSnapshots(sessionID string) []*watchConfig {
-	return jm.watchConfigSnapshotsWhere(func(cfg *watchConfig) bool {
-		if !watchConfigVisibleToSession(cfg, sessionID) {
-			return false
-		}
-		return cfg.receiverSessionID != "" || jm.sessionID == sessionID
+func (jm *jobManager) visibleWatchConfigSnapshots(sessionID string) []watch.Snapshot {
+	return jm.watchConfigSnapshotsWhere(func(receiver watch.Receiver) bool {
+		return receiver.Row(jm.sessionID) == sessionID
 	})
 }
 
-// snapshotWatchConfigForProjection copies a live config so a projection can
-// format it after jm.mu is released. The delivery path mutates deliveries and
-// the deliveryTimes ring in place under jm.mu (countWatchDeliveryLocked), so a
-// projection that formatted the live pointer after unlocking would race the
-// delivery path. The ring is copied because an at-cap delivery rewrites its
-// backing array in place; every other field a projection reads is set once at
-// install and never mutated.
-func snapshotWatchConfigForProjection(cfg *watchConfig) watchConfig {
-	snapshot := *cfg
-	snapshot.accounting = cfg.accounting.Projection()
-	return snapshot
+// An at-cap delivery shifts the ring in place under jm.mu. Detach it before
+// releasing the lock. Trigger fields are immutable after installation.
+func snapshotWatchConfigForProjection(cfg *watchConfig) watch.Snapshot {
+	return watchProjection(cfg, cfg.accounting.Projection())
+}
+
+func watchProjection(cfg *watchConfig, accounting watch.Accounting) watch.Snapshot {
+	return watch.Snapshot{
+		Condition: watchCondition(cfg), ID: cfg.watchID, Source: cfg.sourcePublic, Target: cfg.target,
+		SendTo: watchSendTo(cfg), CreatedAt: cfg.createdAt, Clock: cfg.clock, Accounting: accounting,
+	}
 }
 
 func sortWatchStatuses(statuses []WatchStatusInfo) {
 	slices.SortStableFunc(statuses, func(a, b WatchStatusInfo) int {
-		if c := cmp.Compare(a.Source, b.Source); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.ID, b.ID)
+		return watch.Compare(a.Source, a.ID, b.Source, b.ID)
 	})
 }
 
@@ -529,7 +380,7 @@ func (s *Session) LiveWatchRowsForSessions(sessionIDs []string) map[string][]Wat
 func (jm *jobManager) appendWatchStatusesByRow(rows map[string][]WatchStatusInfo) {
 	type watchRow struct {
 		row string
-		cfg watchConfig
+		cfg watch.Snapshot
 	}
 	jm.mu.Lock()
 	pending := make([]watchRow, 0, len(jm.watches))
@@ -537,15 +388,12 @@ func (jm *jobManager) appendWatchStatusesByRow(rows map[string][]WatchStatusInfo
 		if cfg == nil {
 			continue
 		}
-		row := cfg.receiverSessionID
-		if row == "" {
-			row = jm.sessionID
-		}
+		row := cfg.receiver().Row(jm.sessionID)
 		pending = append(pending, watchRow{row: row, cfg: snapshotWatchConfigForProjection(cfg)})
 	}
 	jm.mu.Unlock()
 	for i := range pending {
-		rows[pending[i].row] = append(rows[pending[i].row], watchStatusInfoFromConfig(&pending[i].cfg))
+		rows[pending[i].row] = append(rows[pending[i].row], watchStatusInfo(&pending[i].cfg))
 	}
 }
 
@@ -555,23 +403,29 @@ func watchStatusInfoFromConfig(cfg *watchConfig) WatchStatusInfo {
 	if cfg == nil {
 		return WatchStatusInfo{}
 	}
+	snapshot := watchProjection(cfg, cfg.accounting)
+	return watchStatusInfo(&snapshot)
+}
+
+func watchStatusInfo(s *watch.Snapshot) WatchStatusInfo {
+	var cadences []WatchCadenceInfo
+	for cadence := range s.Cadences {
+		cadences = append(cadences, WatchCadenceInfo(cadence))
+	}
 	return WatchStatusInfo{
-		ID:             cfg.watchID,
-		Source:         watch.PublicSource(cfg.sourcePublic, cfg.target),
-		Target:         cfg.target,
-		SendTo:         watchSendTo(cfg),
-		Note:           cfg.note,
-		Cadence:        watchCadencesOf(cfg),
-		OutputMatch:    cfg.outputMatch,
-		Events:         append([]string(nil), cfg.events...),
-		WildcardEvents: cfg.wildcardEvents,
-		Deliveries:     cfg.accounting.Deliveries(),
-		DeliveryTimes:  cfg.accounting.DeliveryTimes(),
-		CreatedAt:      cfg.createdAt.Format(time.RFC3339Nano),
-		// A one-shot that has already fired is no longer armed, even while its
-		// durable teardown is still pending: the armed state and the derived next
-		// fire must answer "is it still waiting" the same way.
-		Active: !watchOneShotHasFired(cfg),
+		ID:             s.ID,
+		Source:         watch.PublicSource(s.Source, s.Target),
+		Target:         s.Target,
+		SendTo:         s.SendTo,
+		Note:           s.Note,
+		Cadence:        cadences,
+		OutputMatch:    s.OutputMatch,
+		Events:         append([]string(nil), s.Events...),
+		WildcardEvents: s.WildcardEvents,
+		Deliveries:     s.Accounting.Deliveries(),
+		DeliveryTimes:  s.Accounting.DeliveryTimes(),
+		CreatedAt:      s.CreatedAt.Format(time.RFC3339Nano),
+		Active:         s.Active(),
 	}
 }
 
@@ -580,101 +434,39 @@ func watchOneShotHasFired(cfg *watchConfig) bool {
 	return cfg != nil && cfg.clock.OneShotSpent(cfg.oneShot, cfg.accounting.HasDeliveryTime())
 }
 
-// watchCadencesOf projects a config's orthogonal trigger sources into cadence
-// rows in the same order watchConditionSummary renders them. A timer's
-// progressIntervalMS is timerSeconds*1000, so the timer branch comes first and
-// prevents the timer from also reading as a progress cadence.
-func watchCadencesOf(cfg *watchConfig) []WatchCadenceInfo {
-	var cadences []WatchCadenceInfo
-	if cfg.outputMatch != "" {
-		cadences = append(cadences, WatchCadenceInfo{Kind: "output"})
-	}
-	switch {
-	case cfg.timer && cfg.oneShot:
-		cadences = append(cadences, WatchCadenceInfo{Kind: "after", Seconds: float64(cfg.timerSeconds), DerivedNextFireAt: watchDerivedNextFireAt(cfg, time.Duration(cfg.timerSeconds)*time.Second)})
-	case cfg.timer:
-		cadences = append(cadences, WatchCadenceInfo{Kind: "every", Seconds: float64(cfg.timerSeconds), DerivedNextFireAt: watchDerivedNextFireAt(cfg, time.Duration(cfg.timerSeconds)*time.Second)})
-	case cfg.progressIntervalMS > 0:
-		cadences = append(cadences, WatchCadenceInfo{Kind: "progress", Seconds: float64(cfg.progressIntervalMS) / 1000, DerivedNextFireAt: watchDerivedNextFireAt(cfg, time.Duration(cfg.progressIntervalMS)*time.Millisecond)})
-	}
-	if cfg.wildcardEvents || len(cfg.events) > 0 {
-		// Mirror watchConditionSummary exactly: only a concrete (non-wildcard)
-		// event watch renders its every-Nth throttle and its filter, so only it
-		// carries them on the wire. A wildcard watch has neither.
-		events := WatchCadenceInfo{Kind: "events"}
-		if !cfg.wildcardEvents {
-			events.Every = cfg.triggerEvery
-			events.Filter = watch.EventFilterSummary(cfg.eventFilter)
-		}
-		cadences = append(cadences, events)
-	}
-	return cadences
-}
-
-// The next fire is approximate because the Go ticker can delay or skip ticks.
-func watchDerivedNextFireAt(cfg *watchConfig, interval time.Duration) string {
-	if cfg == nil {
-		return ""
-	}
-	next, ok := cfg.clock.NextFire(cfg.createdAt, interval, cfg.oneShot, cfg.accounting.HasDeliveryTime())
-	if !ok {
-		return ""
-	}
-	return next.Format(time.RFC3339Nano)
-}
-
-// compareWatchListEntries orders watch rows by (Source, ID) — the shared
-// ordering for every receiver-keyed watch projection.
-func compareWatchListEntries(a, b watchListEntry) int {
-	if c := cmp.Compare(a.Source, b.Source); c != 0 {
-		return c
-	}
-	return cmp.Compare(a.ID, b.ID)
-}
-
-func (jm *jobManager) liveWatchSummariesForReceiver(receiverSessionID, receiverDelegateID string) []watchListEntry {
-	receiverSessionID = strings.TrimSpace(receiverSessionID)
-	receiverDelegateID = strings.TrimSpace(receiverDelegateID)
-	if receiverSessionID == "" {
+func (jm *jobManager) liveWatchSummariesForReceiver(receiverSessionID, receiverDelegateID string) []watch.Summary {
+	receiver := watch.NewReceiver(receiverSessionID, receiverDelegateID)
+	if receiver.SessionID == "" {
 		return nil
 	}
-	entries := formatWatchSummaries(jm.watchConfigSnapshotsWhere(func(cfg *watchConfig) bool {
-		return watchConfigMatchesReceiver(cfg, receiverSessionID, receiverDelegateID)
-	}))
+	entries := watch.Summaries(jm.watchConfigSnapshotsWhere(receiver.Matches))
 	if len(entries) == 0 {
 		return nil
 	}
 	return entries
 }
 
+func (cfg *watchConfig) receiver() watch.Receiver {
+	return watch.Receiver{SessionID: cfg.receiverSessionID, DelegateID: cfg.receiverDelegateID}
+}
+
 func watchConfigMatchesReceiver(cfg *watchConfig, receiverSessionID, receiverDelegateID string) bool {
-	if cfg == nil {
-		return false
-	}
-	return cfg.receiverSessionID == receiverSessionID &&
-		cfg.receiverDelegateID == receiverDelegateID
+	return cfg != nil && cfg.receiver().Matches(watch.Receiver{SessionID: receiverSessionID, DelegateID: receiverDelegateID})
 }
 
 func watchConfigVisibleToSession(cfg *watchConfig, sessionID string) bool {
-	if cfg == nil {
-		return false
-	}
-	return cfg.receiverSessionID == "" || cfg.receiverSessionID == sessionID
-}
-
-func watchHistoryMatchesReceiver(h watchHistoryEntry, receiverSessionID, receiverDelegateID string) bool {
-	return h.receiverSessionID == receiverSessionID &&
-		h.receiverDelegateID == receiverDelegateID
-}
-
-func watchHistoryVisibleToSession(h watchHistoryEntry, sessionID string) bool {
-	return h.receiverSessionID == "" || h.receiverSessionID == sessionID
+	return cfg != nil && watch.VisibleTo(sessionID)(cfg.receiver())
 }
 
 func watchConditionSummary(cfg *watchConfig) string {
-	return watch.ConditionSummary(&watch.Condition{
+	condition := watchCondition(cfg)
+	return watch.ConditionSummary(&condition)
+}
+
+func watchCondition(cfg *watchConfig) watch.Condition {
+	return watch.Condition{
 		OutputMatch: cfg.outputMatch, Timer: cfg.timer, OneShot: cfg.oneShot, TimerSeconds: cfg.timerSeconds,
 		ProgressIntervalMS: cfg.progressIntervalMS, Note: cfg.note, WildcardEvents: cfg.wildcardEvents,
 		Events: cfg.events, TriggerEvery: cfg.triggerEvery, EventFilter: cfg.eventFilter,
-	})
+	}
 }

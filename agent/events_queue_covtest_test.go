@@ -217,19 +217,6 @@ func TestCovBuiltinAgents(t *testing.T) {
 	}
 }
 
-// TestCovNewQueueEntryID covers newQueueEntryID.
-func TestCovNewQueueEntryID(t *testing.T) {
-	t.Parallel()
-	id1 := newQueueEntryID()
-	id2 := newQueueEntryID()
-	if id1 == id2 {
-		t.Fatal("two IDs should be different")
-	}
-	if !strings.HasPrefix(id1, "q_") {
-		t.Fatalf("id should start with q_, got %q", id1)
-	}
-}
-
 // TestCovOwnerJobManagerFor_NilSession covers ownerJobManagerFor nil guards.
 func TestCovOwnerJobManagerFor_NilSession(t *testing.T) {
 	t.Parallel()

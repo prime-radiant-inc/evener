@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/appwire"
@@ -422,37 +423,9 @@ type jobListResult struct {
 	// Watches/RecentWatches/DelegationAllowance are supervision signal kept only
 	// when they carry information: no active watches, no recent watch history, and
 	// a no-op delegation allowance (≤ 1, which can only grant 0) are all omitted.
-	Watches             []watchListEntry   `json:"watches,omitempty"`
-	RecentWatches       []recentWatchEntry `json:"recent_watches,omitempty"`
-	DelegationAllowance int                `json:"delegation_allowance,omitempty"`
-}
-
-// watchListEntry is one active watch in job_list's result, projected from the
-// session's live watch configs. condition is a compact one-line summary of the
-// watch's trigger; created_at is the watch's install time as an RFC3339Nano
-// timestamp.
-type watchListEntry struct {
-	ID         string `json:"id"`
-	Source     string `json:"source"`
-	Condition  string `json:"condition"`
-	Deliveries int    `json:"deliveries"`
-	CreatedAt  string `json:"created_at"`
-}
-
-// recentWatchEntry is one watch that has left the active set, surfaced by job_list's
-// bounded recent_watches ring so a fired-then-removed watch stays legible. end_reason
-// is one of auto_removed_terminal, cleared, replaced, budget_exhausted, fired (a
-// one-shot timer retired by its only fire), job_manager_closed — the whole set
-// recordWatchEndedLocked writes. runtime_lost, the reason a restart stamps on the
-// durable watch_cleared events of the watches it could not restore, never appears
-// here: those watches end in the store before this in-memory ring exists.
-type recentWatchEntry struct {
-	ID         string `json:"id"`
-	Source     string `json:"source"`
-	Condition  string `json:"condition"`
-	Deliveries int    `json:"deliveries"`
-	EndReason  string `json:"end_reason"`
-	EndedAt    string `json:"ended_at"`
+	Watches             []watch.Summary       `json:"watches,omitempty"`
+	RecentWatches       []watch.RecentSummary `json:"recent_watches,omitempty"`
+	DelegationAllowance int                   `json:"delegation_allowance,omitempty"`
 }
 
 type jobListEntry struct {

@@ -304,9 +304,9 @@ func onlyWatchIDIn(t *testing.T, jm *jobManager) string {
 // "+N more" line pointing at the JSON state.
 func TestFormatJobStopLiveWatchesCap(t *testing.T) {
 	t.Parallel()
-	stop := jobStopResult{Type: "delegate", LiveWatches: make([]watchListEntry, 7)}
+	stop := jobStopResult{Type: "delegate", LiveWatches: make([]watch.Summary, 7)}
 	for i := range stop.LiveWatches {
-		stop.LiveWatches[i] = watchListEntry{ID: fmt.Sprintf("watch_%d", i), Source: "parent"}
+		stop.LiveWatches[i] = watch.Summary{ID: fmt.Sprintf("watch_%d", i), Source: "parent"}
 	}
 	out := formatJobStop(stop)
 	rows := strings.Count(out, "\n  watch_")

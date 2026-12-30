@@ -20,7 +20,6 @@ import (
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/provenance"
-	"primeradiant.com/evener/agent/transcript"
 )
 
 type stableShellAttentionBootstrapTarget struct {
@@ -40,7 +39,7 @@ func repairStableShellAttentionForBootstrap(c *delegateTreeController) error {
 	c.mu.Lock()
 	stateDir := c.stateDir
 	now := c.now
-	open := c.attentionOpen
+	open := c.attentionOpen.OrDefault()
 	targets := make([]stableShellAttentionBootstrapTarget, 0, len(c.durable))
 	for delegateID, aggregate := range c.durable {
 		if aggregate == nil || !aggregate.Resumable || aggregate.PendingStopSeq != 0 || aggregate.Phase == delegatestore.PhaseClosed {
@@ -57,9 +56,6 @@ func repairStableShellAttentionForBootstrap(c *delegateTreeController) error {
 	slices.SortFunc(targets, func(a, b stableShellAttentionBootstrapTarget) int { return cmp.Compare(a.delegateID, b.delegateID) })
 	if now == nil {
 		now = func() time.Time { return time.Now().UTC() }
-	}
-	if open == nil {
-		open = transcript.OpenWriterForSession
 	}
 	for _, target := range targets {
 		info, err := os.Stat(target.storePath)
@@ -79,7 +75,7 @@ func repairStableShellAttentionForBootstrap(c *delegateTreeController) error {
 	return nil
 }
 
-func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget, stateDir string, now func() time.Time, open delegateAttentionWriterOpener) (err error) {
+func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget, stateDir string, now func() time.Time, open delivery.AttentionWriterOpener) (err error) {
 	store, err := jobstore.Open(target.storePath)
 	if err != nil {
 		return err
@@ -92,7 +88,7 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 		return err
 	}
 	jobIDs := slices.Sorted(maps.Keys(owed))
-	path, sessionID, err := delegateTranscriptPathFromRef(stateDir, target.descriptor.TranscriptRef)
+	path, sessionID, err := delivery.DelegateTranscriptPathFromRef(stateDir, target.descriptor.TranscriptRef)
 	if err != nil {
 		return err
 	}
@@ -109,7 +105,7 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 		}
 		attentionID := stableShellAttentionID(record.JobID, record.TerminalGen)
 		content := stableShellAttentionContent(target.storePath, target.descriptor, record)
-		if _, err := appendColdDelegateNotificationDurablyWithOpen(path, sessionID, attentionID, content, now(), open); err != nil {
+		if _, err := delivery.AppendColdNotification(path, sessionID, attentionID, content, now(), open); err != nil {
 			return err
 		}
 		if err := store.Append(jobstore.Event{
@@ -197,7 +193,7 @@ func collectDelegateReconcileEvidence(stateDir string, requirements delegateReco
 			evidence.shells[delegateID] = shells
 		}
 		if ref := requirements.attentionTranscripts[delegateID]; ref != "" {
-			path, expectedSessionID, err := delegateTranscriptPathFromRef(stateDir, ref)
+			path, expectedSessionID, err := delivery.DelegateTranscriptPathFromRef(stateDir, ref)
 			if err != nil {
 				return delegateReconcileEvidence{}, err
 			}

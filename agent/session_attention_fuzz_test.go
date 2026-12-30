@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
 func FuzzDelegateWatchDelivery(f *testing.F) {
@@ -39,7 +40,7 @@ func FuzzDelegateWatchDelivery(f *testing.F) {
 			t.Fatalf("stable receiver identity = session:%q delegate:%q stable:%t", state.ReceiverSessionID, state.ReceiverDelegateID, state.StableReceiver)
 		}
 
-		attentionID := stableWatchAttentionID(state)
+		attentionID := watch.StableAttentionID(state)
 		result, err := fixture.source.drainJobManagerWatchSends(context.Background(), fixture.sourceJM, "")
 		if err != nil {
 			t.Fatalf("deliver stable watch: %v", err)

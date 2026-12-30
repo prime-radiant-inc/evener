@@ -304,7 +304,7 @@ func TestCovLiveWatchSummaries(t *testing.T) {
 	}
 	jm.mu.Unlock()
 	entries = jm.liveWatchSummaries()
-	want := []watchListEntry{
+	want := []watch.Summary{
 		{ID: "watch_a", Source: "job_a", Condition: "output_match: READY", Deliveries: 1, CreatedAt: createdA.Format(time.RFC3339Nano)},
 		{ID: "watch_b", Source: "job_b", Condition: "progress_interval_ms: 5000", Deliveries: 2, CreatedAt: createdB.Format(time.RFC3339Nano)},
 	}

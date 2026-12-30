@@ -479,7 +479,7 @@ type Session struct {
 	worktreeBeforeStrandedMarkerRelease func(lanePath string)
 	// worktreeRendezvousDir is a test-only seam naming the rendezvous run
 	// directory the owner-liveness probe consults instead of the platform
-	// default (see worktreeOwnerRendezvousDir).
+	// default (see worktreeOwnerProbe).
 	worktreeRendezvousDir string
 
 	// livelockRelease drops this root session's process livelock, taken at

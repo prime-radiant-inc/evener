@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"primeradiant.com/evener/agent/internal/backoff"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
@@ -24,6 +25,37 @@ type parentReportBinding struct {
 	// intent states the newest tool-call intent: a stated line, or the explicit
 	// empty clear at an execution start. A call stating no intent reports nothing.
 	intent func(intent string)
+}
+
+// A delegate's own child session accounts for its jobs and receives their
+// attention even when a different ancestor takes over event forwarding.
+type stableJobBinding struct {
+	started              func()
+	finished             func()
+	armShellAttention    func(attentionID string, n delivery.JobNotification) error
+	coversShellAttention func(delegateID, attentionID string) bool
+	warnForwardFailure   func(error)
+}
+
+func (s *Session) stableJobBinding() *stableJobBinding {
+	return &stableJobBinding{
+		started:  s.managedJobStarted,
+		finished: s.managedJobFinished,
+		armShellAttention: func(attentionID string, n delivery.JobNotification) error {
+			content := s.formatJobNotificationReminder([]deliverableJobNotification{{Notification: n, TerminalGen: n.TerminalGen}})
+			if _, err := s.appendDelegateNotificationDurably(attentionID, content); err != nil {
+				return err
+			}
+			return s.armDelegateAttention(attentionID)
+		},
+		coversShellAttention: func(delegateID, attentionID string) bool {
+			return s.delegateController.delegateAttentionCommittedOrResolved(delegateID, attentionID) ||
+				s.hasPresentedAttentionInActiveTurn(attentionID)
+		},
+		warnForwardFailure: func(err error) {
+			s.emit(warningDataFromError("forward stable shell attention acknowledgement", err))
+		},
+	}
 }
 
 // bindDelegateActivityToOwner points child's reports and job events at lease. The
@@ -52,7 +84,7 @@ func bindDelegateActivityToOwner(child *Session, controller *delegateTreeControl
 	jm := child.jobManager
 	child.mu.Unlock()
 	if jm != nil {
-		jm.bindDelegateParent(controller, lease, forward, child)
+		jm.bindDelegateParent(controller, lease.delegateID, controller.shellAdmission(lease), forward, child.stableJobBinding())
 	}
 }
 

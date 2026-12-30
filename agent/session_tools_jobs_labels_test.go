@@ -17,6 +17,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -246,8 +247,8 @@ func TestJobListLabelFixedContentBudget(t *testing.T) {
 		Items: []jobListEntry{{ID: "job_fixed", Type: "shell", Status: "command_exited_nonzero", Depth: 2,
 			Name: strings.Repeat("界", 201), Description: strings.Repeat("🙂", 201), Reason: &reason, ExitCode: &exit, TotalBytes: 123}},
 		Count: 1, Total: 1, TurnSlots: &turnSlotOccupancy{InUse: 2, Cap: 3, Jobs: 1, Drives: 1}, DelegationAllowance: 4,
-		Watches:       []watchListEntry{{ID: "watch_active", Source: "job_fixed", Condition: strings.Repeat("C", 100)}},
-		RecentWatches: []recentWatchEntry{{ID: "watch_recent", Source: "self", EndReason: strings.Repeat("E", 100), Deliveries: 5}},
+		Watches:       []watch.Summary{{ID: "watch_active", Source: "job_fixed", Condition: strings.Repeat("C", 100)}},
+		RecentWatches: []watch.RecentSummary{{ID: "watch_recent", Source: "self", EndReason: strings.Repeat("E", 100), Deliveries: 5}},
 	}
 	for _, budget := range []int{1200, 500} {
 		text := formatJobList(out, budget)

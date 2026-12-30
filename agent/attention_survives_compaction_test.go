@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/identifier"
@@ -249,7 +250,7 @@ func TestRootDelegateAttentionKeepsDeliveryOrderAcrossCompactionRestart(t *testi
 	attention := func(attentionID, text string) schema.Turn {
 		turn := schema.NewTurn(schema.TurnSteering, llm.User(text))
 		turn.AttentionID = attentionID
-		turn.StableTurnID = newQueueEntryID()
+		turn.StableTurnID = delivery.NewQueueEntryID()
 		return turn
 	}
 	meta := schema.SessionMeta{ID: rootID, ProfileID: "openai", Model: "gpt-5.2"}

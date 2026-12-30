@@ -2,13 +2,10 @@ package agent
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
-	"sync/atomic"
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
@@ -18,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/naming"
 	"primeradiant.com/evener/agent/internal/skillstate"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -263,7 +261,7 @@ func (s *Session) routeStableWatchAttention(receiverSessionID, attentionID, cont
 	if receiver == nil {
 		return false
 	}
-	if _, err := receiver.appendDelegateNotificationDurably(attentionID, stableWatchNotificationContent(content)); err != nil {
+	if _, err := receiver.appendDelegateNotificationDurably(attentionID, watch.NotificationContent(content)); err != nil {
 		receiver.emit(warningDataFromError("record restart watch cancellation attention", err))
 		return false
 	}
@@ -431,18 +429,6 @@ func (s *Session) hookStopText(reason, fallback string) string {
 		return trimmed
 	}
 	return fallback
-}
-
-// queueEntrySeq guarantees queue-entry id uniqueness by construction,
-// mirroring escalationSeq: a process-monotonic counter plus a random suffix.
-var queueEntrySeq atomic.Uint64
-
-// newQueueEntryID mints a unique opaque handle for one queued input entry.
-func newQueueEntryID() string {
-	seq := queueEntrySeq.Add(1)
-	var b [8]byte
-	_, _ = rand.Read(b[:])
-	return fmt.Sprintf("q_%d_%s", seq, hex.EncodeToString(b[:]))
 }
 
 // queueDepth returns the number of messages currently in the input queue.
