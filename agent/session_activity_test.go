@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -25,15 +24,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func newActivitySession(t *testing.T, missingDoc string) *Session {
-	t.Helper()
-	return newSession(t, withConfig(SessionConfig{
-		StateDir:         t.TempDir(),
-		MaxSubagentDepth: 1,
-		AgentsDocPath:    filepath.Join(t.TempDir(), missingDoc),
-	}))
-}
-
 func TestSessionActivityRejectsInvalidInputs(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
@@ -50,6 +40,77 @@ func TestSessionActivityRejectsInvalidInputs(t *testing.T) {
 	}
 	if _, err := s.ActivitySummary(t.Context(), appwire.SessionActivityReadParams{Ref: ref, Scope: "unknown"}); err == nil {
 		t.Fatal("unknown scope accepted")
+	}
+}
+
+// The live and retained list entry points of every resource share one
+// request contract: refuse a malformed request as InvalidParams before any
+// source is touched, and default an unset scope to the session.
+func TestSessionActivityListEntryPointsShareRequestContract(t *testing.T) {
+	t.Parallel()
+	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir()}))
+	ref := encodeRef("", s.ID())
+	stateDir := t.TempDir()
+
+	type listCall func(context.Context, appwire.SessionActivityListParams) (appwire.SessionActivityScope, error)
+	entries := map[string]listCall{
+		"live jobs": func(ctx context.Context, p appwire.SessionActivityListParams) (appwire.SessionActivityScope, error) {
+			r, err := s.ListActivityJobs(ctx, p)
+			return r.Scope, err
+		},
+		"live watches": func(ctx context.Context, p appwire.SessionActivityListParams) (appwire.SessionActivityScope, error) {
+			r, err := s.ListActivityWatches(ctx, p)
+			return r.Scope, err
+		},
+		"live delegates": func(ctx context.Context, p appwire.SessionActivityListParams) (appwire.SessionActivityScope, error) {
+			r, err := s.ListActivityDelegates(ctx, p)
+			return r.Scope, err
+		},
+		"retained jobs": func(ctx context.Context, p appwire.SessionActivityListParams) (appwire.SessionActivityScope, error) {
+			r, err := LoadSessionActivityJobs(ctx, stateDir, s.ID(), p)
+			return r.Scope, err
+		},
+		"retained watches": func(ctx context.Context, p appwire.SessionActivityListParams) (appwire.SessionActivityScope, error) {
+			r, err := LoadSessionActivityWatches(ctx, stateDir, s.ID(), p)
+			return r.Scope, err
+		},
+		"retained delegates": func(ctx context.Context, p appwire.SessionActivityListParams) (appwire.SessionActivityScope, error) {
+			r, err := LoadSessionActivityDelegates(ctx, stateDir, s.ID(), p)
+			return r.Scope, err
+		},
+	}
+	refusals := map[string]appwire.SessionActivityListParams{
+		"malformed ref":  {Ref: "not a ref"},
+		"unknown scope":  {Ref: ref, Scope: "galaxy"},
+		"negative limit": {Ref: ref, Limit: -1},
+	}
+	for name, call := range entries {
+		for refusal, params := range refusals {
+			t.Run(name+"/"+refusal, func(t *testing.T) {
+				_, err := call(t.Context(), params)
+				wire, ok := errors.AsType[appwire.WireError](err)
+				if !ok || wire.Code != appwire.CodeInvalidParams {
+					t.Fatalf("error = %v, want InvalidParams", err)
+				}
+			})
+		}
+	}
+	for _, name := range []string{"live jobs", "live watches", "live delegates"} {
+		t.Run(name+"/default scope", func(t *testing.T) {
+			scope, err := entries[name](t.Context(), appwire.SessionActivityListParams{Ref: ref})
+			if err != nil || scope != appwire.SessionActivityScopeSession {
+				t.Fatalf("scope=%q err=%v, want the session scope", scope, err)
+			}
+		})
+	}
+	for _, name := range []string{"retained jobs", "retained watches", "retained delegates"} {
+		t.Run(name+"/other session", func(t *testing.T) {
+			_, err := entries[name](t.Context(), appwire.SessionActivityListParams{Ref: encodeRef("", "ses_other")})
+			wire, ok := errors.AsType[appwire.WireError](err)
+			if !ok || wire.Code != appwire.CodeInvalidParams {
+				t.Fatalf("error = %v, want InvalidParams", err)
+			}
+		})
 	}
 }
 
@@ -222,37 +283,6 @@ func TestSessionActivityWatchReceiverOwnership(t *testing.T) {
 	if len(page.Watches) != 1 || page.Watches[0].State != appwire.SessionWatchStateEnded || page.Watches[0].Watch.EndReason == "" || page.Watches[0].Watch.Deliveries != 1 {
 		t.Fatalf("end lost: %+v", page)
 	}
-}
-
-func requireSessionActivityInvalidation(t *testing.T, stream <-chan events.SessionEvent, target, owner string, resource appwire.SessionActivityResource) {
-	t.Helper()
-	for {
-		select {
-		case event := <-stream:
-			if payload, ok := event.Data.(events.SessionActivityChangedData); ok && payload.ThreadID == target && payload.SessionID == owner && slices.Contains(payload.Resources, resource) {
-				if payload.Ref != encodeRef("", target) || event.SessionID == "" {
-					t.Fatalf("invalid bridge routing: %+v", event)
-				}
-				return
-			}
-		default:
-			t.Fatalf("missing %s invalidation target=%s owner=%s", resource, target, owner)
-		}
-	}
-}
-
-// dropSessionActivityIndexCache evicts this root's cached session-activity
-// index so a retained read must reconstruct the journals from scratch. The
-// key shape must stay in sync with the acquire sites in session_activity.go
-// and session_activity_events.go.
-func dropSessionActivityIndexCache(stateDir, rootID string) {
-	key := stateDir + "\x00" + rootID
-	sessionActivityIndexes.Lock()
-	if cached := sessionActivityIndexes.entries[key]; cached != nil {
-		delete(sessionActivityIndexes.entries, key)
-		sessionActivityIndexes.order.Remove(cached.element)
-	}
-	sessionActivityIndexes.Unlock()
 }
 
 func TestSessionActivityColdProgressAndWarmReadCost(t *testing.T) {

@@ -3,6 +3,7 @@ package workspace
 import (
 	"context"
 	"errors"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -473,5 +474,162 @@ func TestSnapshotEnvironmentInsideLinkedWorktree(t *testing.T) {
 	inRepo, branch, _, _, _, known, failed := SnapshotGit(t.Context(), env, "", DefaultGitExecTimeout())
 	if !inRepo || branch != "feat" || !known || failed {
 		t.Fatalf("repo=%v branch=%q known=%v failed=%v", inRepo, branch, known, failed)
+	}
+}
+
+// Inside a repository's own metadata directory git exits 0 and answers
+// "false" to --is-inside-work-tree: there is a repository, but no work tree to
+// summarize, so the snapshot reports no repository and stops probing.
+func TestSnapshotGitReportsNoRepositoryWhenGitAnswersNotInsideTheWorkTree(t *testing.T) {
+	t.Parallel()
+	root := gitProbeRoot(t)
+	env := &gitProbeEnv{results: map[string]execenv.ExecResult{
+		"rev-parse --is-inside-work-tree": {Stdout: "false\n"},
+	}}
+
+	inRepo, branch, modified, untracked, commits, statusKnown, probeFailed := SnapshotGit(context.Background(), env, root, DefaultGitExecTimeout())
+	if inRepo || branch != "" || modified != 0 || untracked != 0 || commits != nil || statusKnown || probeFailed {
+		t.Fatalf("snapshot = repo:%v branch:%q modified:%d untracked:%d commits:%v statusKnown:%v probeFailed:%v, want an empty non-repository answer",
+			inRepo, branch, modified, untracked, commits, statusKnown, probeFailed)
+	}
+}
+
+// A git status that dies partway has already printed some entries. Its non-zero
+// exit makes the counts unknown; the partial list is not counted.
+func TestSnapshotGitDoesNotCountStatusOutputFromANonZeroExit(t *testing.T) {
+	t.Parallel()
+	root := gitProbeRoot(t)
+	exitErr := exec.Command("sh", "-c", "exit 128").Run()
+	if _, ok := errors.AsType[*exec.ExitError](exitErr); !ok {
+		t.Fatalf("fixture: a non-zero exit = %v, want an *exec.ExitError", exitErr)
+	}
+	env := &gitProbeEnv{
+		results: map[string]execenv.ExecResult{
+			"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
+			"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
+			"log -n 5 --pretty=format:%h%x20%s":          {Stdout: "abc first\n"},
+			"-c core.fsmonitor=false status --porcelain": {Stdout: " M a\n?? b\n", ExitCode: 128},
+		},
+		errs: map[string]error{"-c core.fsmonitor=false status --porcelain": exitErr},
+	}
+
+	_, _, modified, untracked, _, statusKnown, probeFailed := SnapshotGit(context.Background(), env, root, DefaultGitExecTimeout())
+	if statusKnown || probeFailed || modified != 0 || untracked != 0 {
+		t.Fatalf("status after a failing exit = known:%v failed:%v modified:%d untracked:%d, want unknown and uncounted", statusKnown, probeFailed, modified, untracked)
+	}
+}
+
+// Each probe that never ran is reported as a probe failure, not as an answer of
+// "no branch", "no changes" or "no commits". The other probes' answers are kept.
+func TestSnapshotGitReportsEachUnansweredProbeAsAFailure(t *testing.T) {
+	t.Parallel()
+	root := gitProbeRoot(t)
+	answers := map[string]execenv.ExecResult{
+		"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
+		"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
+		"-c core.fsmonitor=false status --porcelain": {Stdout: " M a\n"},
+		"log -n 5 --pretty=format:%h%x20%s":          {Stdout: "abc first\n"},
+	}
+	for _, unanswered := range []string{
+		"rev-parse --abbrev-ref HEAD",
+		"-c core.fsmonitor=false status --porcelain",
+	} {
+		t.Run(unanswered, func(t *testing.T) {
+			t.Parallel()
+			results := map[string]execenv.ExecResult{}
+			for k, v := range answers {
+				if k != unanswered {
+					results[k] = v
+				}
+			}
+			inRepo, _, _, _, _, _, probeFailed := SnapshotGit(context.Background(), &gitProbeEnv{results: results}, root, DefaultGitExecTimeout())
+			if !inRepo || !probeFailed {
+				t.Fatalf("inRepo = %v, probeFailed = %v; want a repository with a failed probe", inRepo, probeFailed)
+			}
+		})
+	}
+
+	t.Run("truncated log", func(t *testing.T) {
+		t.Parallel()
+		results := maps.Clone(answers)
+		results["log -n 5 --pretty=format:%h%x20%s"] = execenv.ExecResult{Stdout: "abc first\n", StdoutTruncated: true}
+		_, _, _, _, commits, _, probeFailed := SnapshotGit(context.Background(), &gitProbeEnv{results: results}, root, DefaultGitExecTimeout())
+		if !probeFailed || len(commits) != 0 {
+			t.Fatalf("probeFailed = %v, commits = %v; want a failure and no partial commit list", probeFailed, commits)
+		}
+	})
+}
+
+// TestSnapshotGitRefusesATruncatedStatus pins the status parser: a truncated
+// status stream must not be decoded into partial counts (a capped stream
+// reporting 100 modified against a true 300 is the #4568 round-2 defect). Like
+// a failed exec, the truncated capture yields no counts rather than a wrong one.
+func TestSnapshotGitRefusesATruncatedStatus(t *testing.T) {
+	t.Parallel()
+	root := gitProbeRoot(t)
+	env := &gitProbeEnv{results: map[string]execenv.ExecResult{
+		"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
+		"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
+		"-c core.fsmonitor=false status --porcelain": {Stdout: " M a\n?? b\n", StdoutTruncated: true},
+		"log -n 5 --pretty=format:%h%x20%s":          {Stdout: "abc first\n"},
+	}}
+	inRepo, branch, mod, untracked, _, statusKnown, _ := SnapshotGit(context.Background(), env, root, DefaultGitExecTimeout())
+	if !inRepo || branch != "main" {
+		t.Fatalf("snapshotGit on a truncated status = inRepo %v branch %q, want true/main", inRepo, branch)
+	}
+	if mod != 0 || untracked != 0 {
+		t.Fatalf("a truncated status capture yielded %d modified / %d untracked, want 0/0 (refused, not decoded)", mod, untracked)
+	}
+	if statusKnown {
+		t.Fatal("a truncated status capture reported the counts as known: the prompt would render a dirty repo as clean")
+	}
+}
+
+// TestSnapshotGitKeepsCountsWhenOnlyStderrTrippedTheCap is MEDIUM 2 (round 15):
+// the status and log guards read ExecResult.Truncated(), which fires for EITHER
+// stream, so a successful porcelain status whose STDERR overflowed — a noisy hook
+// or warning storm on a perfectly good status — was discarded along with its
+// valid counts, and the prompt rendered a dirty repository as clean. These
+// parsers read stdout only, so the stdout stream is what must be whole.
+func TestSnapshotGitKeepsCountsWhenOnlyStderrTrippedTheCap(t *testing.T) {
+	t.Parallel()
+	root := gitProbeRoot(t)
+	env := &gitProbeEnv{results: map[string]execenv.ExecResult{
+		"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
+		"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
+		"-c core.fsmonitor=false status --porcelain": {Stdout: " M a\n?? b\n", StderrTruncated: true},
+		"log -n 5 --pretty=format:%h%x20%s":          {Stdout: "abc first\n", StderrTruncated: true},
+	}}
+	inRepo, branch, mod, untracked, commits, statusKnown, _ := SnapshotGit(context.Background(), env, root, DefaultGitExecTimeout())
+	if !inRepo || branch != "main" {
+		t.Fatalf("inRepo %v branch %q, want true/main", inRepo, branch)
+	}
+	if !statusKnown || mod != 1 || untracked != 1 {
+		t.Fatalf("a capped STDERR discarded a valid status: statusKnown=%v counts=%d/%d, want true/1/1",
+			statusKnown, mod, untracked)
+	}
+	if len(commits) != 1 || commits[0] != "abc first" {
+		t.Fatalf("a capped STDERR discarded a valid log: %q", commits)
+	}
+}
+
+// TestSnapshotGitReportsStatusKnownWhenTheStatusWasRead pins the other side of
+// the structured state: a status read that succeeded reports its counts as
+// known, so the template renders them.
+func TestSnapshotGitReportsStatusKnownWhenTheStatusWasRead(t *testing.T) {
+	t.Parallel()
+	root := gitProbeRoot(t)
+	env := &gitProbeEnv{results: map[string]execenv.ExecResult{
+		"rev-parse --is-inside-work-tree":            {Stdout: "true\n"},
+		"rev-parse --abbrev-ref HEAD":                {Stdout: "main\n"},
+		"-c core.fsmonitor=false status --porcelain": {Stdout: " M a\n?? b\n"},
+		"log -n 5 --pretty=format:%h%x20%s":          {Stdout: "abc first\n"},
+	}}
+	_, _, mod, untracked, _, statusKnown, _ := SnapshotGit(context.Background(), env, root, DefaultGitExecTimeout())
+	if !statusKnown {
+		t.Fatal("a status read that succeeded reported the counts as unknown")
+	}
+	if mod != 1 || untracked != 1 {
+		t.Fatalf("counts = %d modified / %d untracked, want 1/1", mod, untracked)
 	}
 }
