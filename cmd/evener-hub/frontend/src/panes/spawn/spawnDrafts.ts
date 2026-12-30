@@ -27,7 +27,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { computeTextDigest, type WebInputAttachment } from "../../stores/attachmentHydration";
 import { createSecureUUID } from "../../stores/secureUUID";
 import { createAttachmentStore, removeAttachmentsByStagedId } from "../session/composer/attachments/useAttachments";
-import { patchSelectionText, type SkillEditorValue } from "../session/composer/skillDocument";
+import { patchSelectionText, type SkillEditorValue, submissionMentions } from "../session/composer/skillDocument";
 import type { SessionInstanceSelection } from "./instanceAvailability";
 import { resolveInitialDefaults } from "./spawnDefaults";
 import {
@@ -451,7 +451,14 @@ function messageParts(
   fields: Pick<DraftFields, "prompt" | "skillNames" | "commandNames" | "mentions">,
   stagedIds: readonly string[],
 ): readonly unknown[] {
-  return [fields.prompt, fields.skillNames, fields.commandNames, wireMentions(fields.mentions), stagedIds];
+  const mentions =
+    submissionMentions({
+      text: fields.prompt,
+      skillNames: fields.skillNames,
+      commandNames: fields.commandNames,
+      mentions: fields.mentions,
+    }) ?? [];
+  return [fields.prompt, fields.skillNames, fields.commandNames, mentions, stagedIds];
 }
 
 /** The shared message a launch carried, for clearing every folder's saved copy
