@@ -4,6 +4,14 @@ import Foundation
 import Testing
 @testable import EvenerCore
 
+@MainActor
+private func clearReceipt(_ id: String) -> MutationReceipt {
+    var receipt = receipt(id, projection: .reflected)
+    receipt.threadId = "thread-2"
+    receipt.instanceId = "instance-2"
+    return receipt
+}
+
 /// What a Clear in the outbox means for the messages around it.
 @MainActor
 @Suite(.timeLimit(.minutes(1)))
@@ -174,13 +182,6 @@ struct ClearOutboxTests {
 
     // MARK: Messages behind a Clear
 
-    private func clearReceipt(_ id: String) -> MutationReceipt {
-        var receipt = receipt(id, projection: .reflected)
-        receipt.threadId = "thread-2"
-        receipt.instanceId = "instance-2"
-        return receipt
-    }
-
     @Test func aMessageWrittenAfterAClearGoesToTheNewConversation() async throws {
         let runtime = makeRuntime()
         let answer = Gate()
@@ -259,5 +260,38 @@ struct ClearOutboxTests {
         #expect(await settled { runtime.store.accepted(message.clientMutationId) != nil })
         #expect(runtime.refused(for: testTarget.ref).isEmpty)
         #expect(try connection.params(of: .turnStart).map(\.expectedInstanceId) == ["instance-2"])
+    }
+}
+
+/// What a Clear leaves of the messages that a Stop held before it.
+@MainActor
+@Suite(.timeLimit(.minutes(1)))
+struct HeldBeforeClearTests {
+    let connection = FakeHubConnection()
+    let clock = ManualClock()
+
+    @Test func messagesAStopHeldComeBackWhenTheirConversationIsCleared() async throws {
+        let store = MutationOutboxStore(
+            persistence: InMemoryPersistence(), key: "hub-1", now: { [clock] in clock.wallTime() })
+        let runtime = MutationRuntime(store: store, connection: connection, clock: clock)
+        connection.isConnected = false
+        let written = try runtime.submit(
+            .send, to: testTarget, input: [InputItem(type: InputItemTypeValue.text, text: "written before the clear")],
+            barrier: runtime.stopBarrier(for: testTarget.ref))
+        try runtime.stop(testTarget, runningTurnId: nil)
+        #expect(runtime.heldByStop(for: testTarget.ref).map(\.clientMutationId) == [written.clientMutationId])
+
+        connection.isConnected = true
+        connection.on(.evenerThreadHistoryRead) { _ in historyRead() }
+        connection.on(.turnInterrupt) { TurnInterruptResponse(receipt: receipt($0.clientMutationId, projection: .reflected)) }
+        connection.on(.threadClear) { ThreadClearResponse(receipt: clearReceipt($0.clientMutationId)) }
+        try runtime.clear(testTarget)
+        #expect(await settled { runtime.heldByStop(for: testTarget.ref).isEmpty })
+
+        let back = runtime.refused(for: testTarget.ref)
+        #expect(back.map(\.clientMutationId) == [written.clientMutationId])
+        #expect(back.first?.canRestoreDraft == true)
+        #expect(back.first?.settleRefusal == .instanceChanged)
+        #expect(connection.calls(to: .turnStart).isEmpty)
     }
 }
