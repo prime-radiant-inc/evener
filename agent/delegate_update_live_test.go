@@ -89,7 +89,7 @@ wait:
 		}
 	}
 
-	sawUpdate := slices.ContainsFunc(rootAttentionFold(t, root).order, func(id string) bool { return strings.Contains(id, "/update/") })
+	sawUpdate := slices.ContainsFunc(rootAttentionFold(t, root).Order, func(id string) bool { return strings.Contains(id, "/update/") })
 	answer := classifyParentAnswer(toolCallsAfterQuestion(rootEntries(t, root)), codename)
 	settleCtx, stopSettling := context.WithTimeout(context.Background(), time.Minute)
 	defer stopSettling()
