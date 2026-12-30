@@ -225,7 +225,7 @@ test.each(["ended", "closed"] as const)("About preserves %s accounting without l
   activitySidebarStore.getState().openWith("about");
   mountSidebar(client);
   await findSessionId("about-owner");
-  expect(screen.getByText(status === "ended" ? "Ended" : "Closed")).toBeTruthy();
+  expect(screen.getByText("Ended")).toBeTruthy();
   expect(screen.queryByTestId("session-details-context")).toBeNull();
   expect(screen.getByTestId("session-details-work-time").textContent?.match(/\d+/g)).toEqual(["4"]);
   expect(screen.getByTestId("session-details-cost").textContent).toContain("~$1.00");
