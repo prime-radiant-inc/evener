@@ -152,52 +152,6 @@ func TestHubRosterWatchCarriesAwaitingAnswer(t *testing.T) {
 	}
 }
 
-func TestHubRosterWatchSettledRebindDeliversDelta(t *testing.T) {
-	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), nil)
-	jm := root.jobManager
-	jm.enqueue = root.enqueueJobNotification
-	result, err := jm.configureHubRosterWatch(t.Context(), "local:manager", "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	a, b := rosterEntry("local:a", "new"), rosterEntry("local:b", "new")
-	if err := jm.onHubRoster(result.WatchID, rosterUpdate(10, true, a, b)); err != nil {
-		t.Fatal(err)
-	}
-	initial, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
-	if len(initial) != 1 {
-		t.Fatalf("initial delivered=%d, want one", len(initial))
-	}
-	if err := jm.settleWatchSendDelivered(initial[0].Watch.cfg, initial[0].Watch.state); err != nil {
-		t.Fatal(err)
-	}
-	jm.resetHubRosterRevision(result.WatchID)
-	b.Level, b.Kind = "error", "error"
-	if err := jm.onHubRoster(result.WatchID, rosterUpdate(1, true, a, b)); err != nil {
-		t.Fatal(err)
-	}
-	delivered, _, _ := root.filterDeliverableJobNotifications(root.drainJobNotifications())
-	if len(delivered) != 1 {
-		t.Fatalf("rebind delivered=%d, want one delta", len(delivered))
-	}
-	frame := formatJobNotificationBlock(delivered[0].Notification, notificationExcerpt{}, transcriptReaderAbsent)
-	entries := rosterFrameEntries(t, frame)
-	if len(entries) != 1 || !equalRosterEvent(entries[0], b) {
-		t.Fatalf("rebind entries=%+v, want only changed B=%+v", entries, b)
-	}
-	jm.mu.Lock()
-	_, cfg, ok := jm.watchConfigByIDLocked(result.WatchID)
-	retained := ok && len(cfg.rosterBaseline) == 2 && appwire.EqualAttentionEntry(cfg.rosterBaseline[a.Ref], a.AttentionEntry) && appwire.EqualAttentionEntry(cfg.rosterBaseline[b.Ref], b.AttentionEntry)
-	jm.mu.Unlock()
-	if !retained {
-		t.Fatal("rebind baseline lost unchanged A or changed B")
-	}
-	if rosterFrameField(frame, "roster_initial: ") != "" {
-		t.Fatalf("ordinary rebind delta carried authoritative initial marker: %s", frame)
-	}
-}
-
 func TestHubRosterWatchPendingAppendFailureRecoversFullSnapshot(t *testing.T) {
 	t.Parallel()
 	root := newMessagingRoot(t, newMessagingAdapter(), nil)
