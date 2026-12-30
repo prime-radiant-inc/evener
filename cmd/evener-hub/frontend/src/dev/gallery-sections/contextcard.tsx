@@ -7,10 +7,10 @@ export default function ContextCardGallerySection() {
     <GallerySection title="ContextCard">
       <div className={styles.grid}>
         <ContextCard
-          source="docs/superpowers/specs/2026-08-13-webui-beautiful-ui-retheme-design.md"
-          snippet="Neutral grays replace Fjord (cool blue) and Ledger (warm paper). Dark stays the default. The token-contract enforcement machinery is retained; the visual language is replaced."
+          source="docs/web-ui/design-system.md"
+          snippet="Align user text, agent prose, progress updates and collapsed step counts on one left edge. Show the agent mark once beside the opening byline."
           meta="1.2K chars"
-          href="https://example.internal/docs/retheme-design"
+          href="https://github.com/prime-radiant-inc/evener/blob/main/docs/web-ui/design-system.md"
         />
         <ContextCard
           source="src/widgets/card/index.tsx"

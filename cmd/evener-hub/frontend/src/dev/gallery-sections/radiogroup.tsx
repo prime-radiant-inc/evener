@@ -37,7 +37,7 @@ export default function RadioGroupGallerySection() {
         <LiveRadioGroup />
         <LiveListRadioGroup />
         <RadioGroup
-          label="Loud for (one option disabled)"
+          label="Alert for (one option disabled)"
           value="asks"
           onChange={() => {}}
           options={LOUD_SCOPE_OPTIONS}

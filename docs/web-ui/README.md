@@ -725,7 +725,8 @@ registers these routes in development builds.
 | `/dev/composer-responsive` | A short and a wrapped draft at phone, tablet and desktop widths. Check the action inset and the default action. |
 
 The [gallery test](../../cmd/evener-hub/frontend/src/dev/WidgetGallery.test.tsx)
-matches widget directories to sections and exercises selected Sheet examples.
+matches widget directories to sections. It also checks Sheet controls and
+independent sidebar selections and New session drafts in each theme.
 A new export inside an existing directory still needs a deliberate review.
 Use the [Harbor checklist](design-system.md#review-before-shipping) on the
 real surface. The [full-app fixture](editorial-preview.md) uses in-memory

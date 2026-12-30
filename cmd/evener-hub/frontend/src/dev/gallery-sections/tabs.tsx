@@ -3,7 +3,13 @@ import { SidebarTab, type TabOption, Tabs } from "../../widgets";
 import { GallerySection } from "../GallerySection";
 import styles from "../gallery-section.module.css";
 
-const FILTERS = ["All", "Needs you", "Working", "Waiting", "Idle"];
+const FILTERS = [
+  ["All", null],
+  ["Needs you", 3],
+  ["Working", 12],
+  ["Waiting", 2],
+  ["Idle", 3],
+] as const;
 const OVERVIEW = ["About", "Links", "Agents", "Jobs", "Watches", "Tasks"];
 
 const SIMPLE_OPTIONS: readonly TabOption[] = [
@@ -19,9 +25,9 @@ function SidebarExamples() {
   return (
     <>
       <fieldset aria-label="Session status" className={styles.sidebarTabs}>
-        {FILTERS.map((name) => (
+        {FILTERS.map(([name, count]) => (
           <SidebarTab key={name} aria-pressed={filter === name} onClick={() => setFilter(name)}>
-            {name}
+            {name} {count !== null && <span>{count}</span>}
           </SidebarTab>
         ))}
       </fieldset>
@@ -57,8 +63,10 @@ export default function TabsSection() {
       title="Tabs"
       note="SidebarTab filters Sessions and switches Overview panels. Tabs switches inspector views. Try Left, Right, Home and End."
     >
-      <SidebarExamples />
-      <InteractiveSimpleTabs />
+      <div className={styles.tabExample}>
+        <SidebarExamples />
+        <InteractiveSimpleTabs />
+      </div>
     </GallerySection>
   );
 }

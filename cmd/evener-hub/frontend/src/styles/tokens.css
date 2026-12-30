@@ -265,8 +265,8 @@
    * (spatial in, spatial-exit out), Spatial, Move, the reveal fade, and the
    * attention signal. An exit is plainer and about two thirds of its
    * entrance. Transitions name their properties, never `all`. The shared
-   * recipe classes live in styles/motion.module.css, and
-   * styles/motion.contract.test.ts enforces what can be checked.
+   * recipe classes live in styles/motion.module.css. Check them with
+   * normal and reduced motion in the running app.
    */
   --motion-duration-press: 90ms;
   --motion-duration-exit: 80ms;
