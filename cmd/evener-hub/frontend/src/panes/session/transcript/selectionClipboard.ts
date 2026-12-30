@@ -3,11 +3,11 @@
 // HTML (the selected DOM's semantic markup), and Markdown (the same selection
 // reconstructed from the rendered Markdown widget's tags).
 //
-// Range.cloneContents() omits the common ancestor and its ancestors (selecting
-// the whole contents of a paragraph returns its children, not the <p>). Those
-// missing wrappers are cloned back around the fragment before serializing, so
-// a selection inside a bold word, list item, heading, table, or fenced code
-// block keeps that structure in both rich and Markdown output.
+// Range boundaries can cut through wrappers and list or table positions. The
+// selected source nodes are copied into one fragment in document order,
+// preserving ancestor wrappers, ordered-list starts, and table cell positions,
+// while clipping wrappers touched only at a boundary. Both rich HTML and
+// Markdown serialize from that same fragment.
 
 export interface SelectionFormats {
   text: string;
@@ -132,52 +132,96 @@ function listStartNumber(element: Element): number {
   return start === null ? 1 : Number.parseInt(start, 10);
 }
 
-function wrapSelection(fragment: DocumentFragment, range: Range, messageRoot: Element): Node {
+interface ClonedRowSource {
+  originalRow: Element;
+  firstIndex: number;
+}
+
+interface CloneContext {
+  rowSources: Map<Element, ClonedRowSource>;
+}
+
+function nodeIsFullyWithinRange(node: Node, range: Range): boolean {
+  const doc = node.ownerDocument;
+  if (!doc) return false;
+  const nodeRange = doc.createRange();
+  nodeRange.selectNode(node);
+  return (
+    range.compareBoundaryPoints(Range.START_TO_START, nodeRange) <= 0 &&
+    range.compareBoundaryPoints(Range.END_TO_END, nodeRange) >= 0
+  );
+}
+
+function cloneSelectedNode(node: Node, range: Range, context: CloneContext): Node | null {
+  if (nodeIsFullyWithinRange(node, range)) return node.cloneNode(true);
+  if (node.nodeType === 3) {
+    const text = node as Text;
+    const start = node === range.startContainer ? range.startOffset : 0;
+    const end = node === range.endContainer ? range.endOffset : text.data.length;
+    const value = text.data.slice(start, end);
+    if (value === "") return null;
+    return (text.ownerDocument ?? document).createTextNode(value);
+  }
+  if (!isElement(node)) return null;
+  const tag = tagOf(node);
+  const clone = node.cloneNode(false) as Element;
+  const originalCells = tag === "TR" ? tableCells(node) : [];
+  const originalItems = tag === "OL" ? Array.from(node.children).filter((child) => tagOf(child) === "LI") : [];
+  let firstCellIndex = -1;
+  let includedCells = 0;
+  let firstItemIndex = -1;
+  for (const child of Array.from(node.childNodes)) {
+    if (!range.intersectsNode(child)) continue;
+    const childClone = cloneSelectedNode(child, range, context);
+    if (!childClone) continue;
+    if (tag === "TR" && isElement(child)) {
+      const childTag = tagOf(child);
+      if (childTag === "TD" || childTag === "TH") {
+        if (firstCellIndex === -1) firstCellIndex = originalCells.indexOf(child);
+        includedCells += 1;
+      }
+    }
+    if (tag === "OL" && isElement(child) && tagOf(child) === "LI" && firstItemIndex === -1) {
+      firstItemIndex = originalItems.indexOf(child);
+    }
+    clone.appendChild(childClone);
+  }
+  if (clone.childNodes.length === 0) return null;
+  if (tag === "OL" && firstItemIndex >= 0 && (validListStart(node) !== null || firstItemIndex > 0)) {
+    clone.setAttribute("start", String(listStartNumber(node) + firstItemIndex));
+  }
+  if (tag === "TR" && firstCellIndex >= 0 && includedCells < originalCells.length) {
+    context.rowSources.set(clone, { originalRow: node, firstIndex: firstCellIndex });
+  }
+  if (tag === "TABLE") alignClonedTable(clone, context.rowSources);
+  return clone;
+}
+
+function cloneRangeContents(range: Range, messageRoot: Element): Node {
   const common = range.commonAncestorContainer;
   const commonElement = isElement(common) ? common : common.parentElement;
-  if (!commonElement) return fragment;
-  let current: Node = fragment;
-  let element: Element | null = commonElement;
-  while (element && element !== messageRoot) {
+  const ownerDocument = common.ownerDocument ?? document;
+  if (!commonElement) return ownerDocument.createDocumentFragment();
+  const context: CloneContext = { rowSources: new Map() };
+  const cloned = cloneSelectedNode(commonElement, range, context);
+  if (!cloned) return ownerDocument.createDocumentFragment();
+  let current: Node = cloned;
+  let element = commonElement.parentElement;
+  while (element && element !== messageRoot && messageRoot.contains(element)) {
     const clone = element.cloneNode(false) as Element;
     clone.appendChild(current);
+    if (tagOf(element) === "OL") {
+      const items = Array.from(element.children).filter((child) => tagOf(child) === "LI");
+      const firstIndex = items.findIndex((item) => item.contains(range.startContainer));
+      if (firstIndex >= 0 && (validListStart(element) !== null || firstIndex > 0)) {
+        clone.setAttribute("start", String(listStartNumber(element) + firstIndex));
+      }
+    }
+    if (tagOf(element) === "TABLE") alignClonedTable(clone, context.rowSources);
     current = clone;
     element = element.parentElement;
   }
   return current;
-}
-
-function applySelectedListStarts(container: Element, range: Range, messageRoot: Element): void {
-  const originalLists = Array.from(messageRoot.querySelectorAll("ol"))
-    .map((list) => ({
-      list,
-      selected: Array.from(list.children)
-        .filter((child) => tagOf(child) === "LI")
-        .map((item, originalIndex) => ({ item, originalIndex }))
-        .filter(({ item }) => range.intersectsNode(item)),
-    }))
-    .filter((entry) => entry.selected.length > 0);
-  const clonedLists = Array.from(container.querySelectorAll("ol"));
-  if (originalLists.length !== clonedLists.length) return;
-  originalLists.forEach(({ list, selected }, index) => {
-    const clone = clonedLists[index];
-    if (!clone) return;
-    const cloneItems = Array.from(clone.children).filter((child) => tagOf(child) === "LI");
-    if (cloneItems.length !== selected.length) return;
-    let firstSelected = 0;
-    while (firstSelected < cloneItems.length) {
-      const cloneItem = cloneItems[firstSelected];
-      const originalItem = selected[firstSelected]?.item;
-      if (!cloneItem || !originalItem) break;
-      if (visibleText(cloneItem) !== "" || visibleText(originalItem) === "") break;
-      firstSelected += 1;
-    }
-    const firstOriginalIndex = selected[firstSelected]?.originalIndex;
-    if (firstOriginalIndex === undefined) return;
-    if (validListStart(list) !== null || firstOriginalIndex > 0) {
-      clone.setAttribute("start", String(listStartNumber(list) + firstOriginalIndex));
-    }
-  });
 }
 
 function htmlFromNode(node: Node): string {
@@ -335,70 +379,27 @@ function emptyTableCellLike(cell: Element): Element {
   return empty;
 }
 
-const BOUNDARY_WRAPPER_SELECTORS = [
-  "blockquote",
-  "h1",
-  "h2",
-  "h3",
-  "h4",
-  "h5",
-  "h6",
-  "li",
-  "ol",
-  "p",
-  "pre",
-  "table",
-  "ul",
-];
-
-function dropBoundaryWrapperElements(container: Element, range: Range, messageRoot: Element): void {
-  for (const selector of BOUNDARY_WRAPPER_SELECTORS) {
-    const originals = Array.from(messageRoot.querySelectorAll(selector)).filter((element) =>
-      range.intersectsNode(element),
-    );
-    const clones = Array.from(container.querySelectorAll(selector));
-    if (originals.length !== clones.length) continue;
-    clones.forEach((clone, index) => {
-      if (visibleText(clone) !== "") return;
-      const original = originals[index];
-      if (original && visibleText(original) !== "") clone.remove();
-    });
+function alignClonedTable(table: Element, rowSources: Map<Element, ClonedRowSource>): void {
+  const rows = tableRows(table);
+  const hasMultipleCells = rows.some((row) => tableCells(row).length > 1);
+  if (!tableHeaderRow(table) && rows.length <= 1 && !hasMultipleCells) return;
+  for (const row of rows) {
+    const source = rowSources.get(row);
+    if (!source) continue;
+    const originalCells = tableCells(source.originalRow);
+    const clonedCells = tableCells(row);
+    if (clonedCells.length === 0) continue;
+    const anchor = clonedCells[0];
+    for (let i = 0; i < source.firstIndex; i++) {
+      const originalCell = originalCells[i];
+      if (originalCell) row.insertBefore(emptyTableCellLike(originalCell), anchor ?? null);
+    }
+    const lastIndex = source.firstIndex + clonedCells.length;
+    for (let i = lastIndex; i < originalCells.length; i++) {
+      const originalCell = originalCells[i];
+      if (originalCell) row.appendChild(emptyTableCellLike(originalCell));
+    }
   }
-}
-
-function alignSelectedTableColumns(container: Element, range: Range, messageRoot: Element): void {
-  const originalTables = Array.from(messageRoot.querySelectorAll("table")).filter((table) =>
-    range.intersectsNode(table),
-  );
-  const clonedTables = Array.from(container.querySelectorAll("table"));
-  if (originalTables.length !== clonedTables.length) return;
-  originalTables.forEach((originalTable, tableIndex) => {
-    const clonedTable = clonedTables[tableIndex];
-    if (!clonedTable) return;
-    const clonedRows = tableRows(clonedTable);
-    const hasMultipleCells = clonedRows.some((row) => tableCells(row).length > 1);
-    if (!tableHeaderRow(clonedTable) && clonedRows.length <= 1 && !hasMultipleCells) return;
-    const selectedRows = tableRows(originalTable).filter((row) => range.intersectsNode(row));
-    if (selectedRows.length !== clonedRows.length) return;
-    selectedRows.forEach((originalRow, rowIndex) => {
-      const clonedRow = clonedRows[rowIndex];
-      const originalCells = tableCells(originalRow);
-      const clonedCells = clonedRow ? tableCells(clonedRow) : [];
-      if (!clonedRow || originalCells.length === 0 || clonedCells.length === 0) return;
-      const startIndex = originalCells.findIndex((cell) => cell.contains(range.startContainer));
-      const firstIndex = Math.max(0, startIndex);
-      const anchor = clonedCells[0];
-      for (let i = 0; i < firstIndex; i++) {
-        const source = originalCells[i];
-        if (source) clonedRow.insertBefore(emptyTableCellLike(source), anchor ?? null);
-      }
-      const lastIndex = firstIndex + clonedCells.length;
-      for (let i = lastIndex; i < originalCells.length; i++) {
-        const source = originalCells[i];
-        if (source) clonedRow.appendChild(emptyTableCellLike(source));
-      }
-    });
-  });
 }
 
 function tableCellFragmentMarkdown(cell: Element): string {
@@ -474,7 +475,7 @@ function renderListItem(item: Element, marker: string, indent: string, hasSiblin
       flushInline();
       if (
         tagOf(child) === "OL" &&
-        listStartNumber(child) > 1 &&
+        listStartNumber(child) !== 1 &&
         chunks.length > 0 &&
         chunks[chunks.length - 1] !== ""
       ) {
@@ -533,6 +534,45 @@ function renderList(list: Element, indent: string): string {
   return lines.join("\n");
 }
 
+function emphasisMarker(node: Node): string | null {
+  if (!isElement(node)) return null;
+  const tag = tagOf(node);
+  if (tag === "STRONG" || tag === "B") return "**";
+  if (tag === "EM" || tag === "I") return "*";
+  if (tag === "DEL" || tag === "S") return "~~";
+  return null;
+}
+
+function markdownChildren(node: Element): string {
+  const childNodes = Array.from(node.childNodes);
+  const parts: string[] = [];
+  for (let index = 0; index < childNodes.length; index += 1) {
+    const child = childNodes[index];
+    if (!child) continue;
+    const marker = emphasisMarker(child);
+    if (marker && isElement(child)) {
+      let content = "";
+      let end = index;
+      while (end < childNodes.length) {
+        const candidate = childNodes[end];
+        if (!candidate) break;
+        if (candidate.nodeType === 3 && (candidate.nodeValue ?? "") === "") {
+          end += 1;
+          continue;
+        }
+        if (emphasisMarker(candidate) !== marker || !isElement(candidate)) break;
+        content += markdownChildren(candidate);
+        end += 1;
+      }
+      parts.push(wrapInline(marker, content));
+      index = end - 1;
+      continue;
+    }
+    parts.push(markdownFromNode(child));
+  }
+  return parts.join("");
+}
+
 function markdownBlockquote(element: Element): string {
   const inner = trimCollapsible(Array.from(element.childNodes).map(markdownFromNode).join(""));
   const quoted = inner
@@ -553,7 +593,7 @@ function markdownFromNode(node: Node): string {
     return pre ? markdownCodeBlock(pre, "mermaid") : "";
   }
   const tag = tagOf(node);
-  const children = () => Array.from(node.childNodes).map(markdownFromNode).join("");
+  const children = () => markdownChildren(node);
 
   switch (tag) {
     case "BR":
@@ -617,12 +657,8 @@ function selectionFormatsForRange(range: Range, messageRoot: Element, selectedTe
   const fallback: SelectionFormats = { text, html: escapeHtml(text), markdown: text };
   try {
     const doc = range.startContainer.ownerDocument ?? document;
-    const fragment = range.cloneContents();
     const container = doc.createElement("div");
-    container.appendChild(wrapSelection(fragment, range, messageRoot));
-    applySelectedListStarts(container, range, messageRoot);
-    alignSelectedTableColumns(container, range, messageRoot);
-    dropBoundaryWrapperElements(container, range, messageRoot);
+    container.appendChild(cloneRangeContents(range, messageRoot));
     const html = htmlFromNode(container) || escapeHtml(text);
     const markdown = tidyMarkdown(markdownFromNode(container)) || text;
     return { text, html, markdown };

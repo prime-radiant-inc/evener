@@ -673,3 +673,28 @@ test("serializes multiple selected ranges in document order", () => {
     expect(formats.html).toBe("<p><strong>bold</strong></p>\n<p><em>italic</em></p>");
   });
 });
+
+test("merges adjacent emphasis spans of the same kind", () => {
+  withFixture("<p><em>one</em><em>two</em> and <strong>a</strong><strong>b</strong></p>", (root, messageRoot) => {
+    const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("*onetwo* and **ab**");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelector("em")?.textContent).toBe("onetwo");
+    expect(container.querySelector("strong")?.textContent).toBe("ab");
+    expect(container.querySelector("p")?.textContent).toBe("onetwo and ab");
+  });
+});
+
+test("keeps a blank line before a nested ordered list starting at zero", () => {
+  withFixture('<ul><li><p>Parent</p><ol start="0"><li>zero</li><li>one</li></ol></li></ul>', (root, messageRoot) => {
+    const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("- Parent\n\n  0. zero\n  1. one");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    const nested = container.querySelector("ul > li > ol");
+    expect(nested?.getAttribute("start")).toBe("0");
+    expect(Array.from(nested?.querySelectorAll(":scope > li") ?? []).map((item) => item.textContent)).toEqual([
+      "zero",
+      "one",
+    ]);
+  });
+});
