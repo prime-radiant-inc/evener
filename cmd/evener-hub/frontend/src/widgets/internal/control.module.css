@@ -7,7 +7,7 @@
  * trigger is a button and PathField reads mono. Tokens only. */
 .controlField {
   border-radius: var(--field-radius, var(--radius-control));
-  border: 1px solid var(--edge);
+  border: 1px solid var(--control-edge);
   background: var(--field);
   box-shadow: var(--shadow-inset-field);
   color: var(--ink-hi);
@@ -19,7 +19,7 @@
 
 .controlField:hover:not(:disabled),
 .controlField:focus-within {
-  border-color: var(--edge-strong);
+  border-color: var(--ink-mid);
 }
 
 .controlField:focus-visible {

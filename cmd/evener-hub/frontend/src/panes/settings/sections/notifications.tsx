@@ -30,7 +30,7 @@ export function NotificationsSection() {
   }
 
   return (
-    <div className={CLASS.root}>
+    <div className={CLASS.root} data-switch-layout="trailing">
       {iPhoneAlerts && (
         <section aria-labelledby={nativeHeading} className={CLASS.root}>
           <h2 id={nativeHeading} className={CLASS.heading}>

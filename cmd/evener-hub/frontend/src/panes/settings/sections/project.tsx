@@ -145,8 +145,7 @@ export function ProjectSection({ host = LOCAL_HOST }: ProjectSectionProps) {
       <div className={CLASS.root}>
         <h2 className={PANE_HEADING}>Project launch settings</h2>
         <p className={CLASS.help} data-reason="no-project">
-          No project selected. Open this page via the gear icon next to a project in the sidebar, or navigate here with
-          a <code>?cwd=</code> query parameter.
+          No project selected. Open the project menu in Sessions and choose Project settings.
         </p>
       </div>
     );
@@ -184,12 +183,14 @@ export function ProjectSection({ host = LOCAL_HOST }: ProjectSectionProps) {
             </RefreshErrorNotice>
           )}
           <LaunchConfigForm
+            key={cwd}
+            projectPath={cwd}
             options={load.options}
             layer="project"
             current={load.current}
             globalDefaults={load.globalDefaults}
             resolvedDefaults={resolvedDefaults}
-            successToast="Project launch settings saved"
+            successToast="Project overrides saved"
             validatePath={(path, kind) => store.getState().validatePath(path, kind)}
             paths={paths}
             host={host}

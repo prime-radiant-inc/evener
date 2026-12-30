@@ -1,3 +1,4 @@
+import { ChevronDown, ChevronRight } from "lucide-react";
 // Settings -> Input & shortcuts -> Customize shortcuts.
 // Clicking a row's chord enters capture mode (HotkeyRecorder-style: the
 // prompt shows held modifiers live, the first non-modifier press records the
@@ -756,12 +757,12 @@ export function KeybindingsSection() {
   }
 
   return (
-    <div className={CLASS.root}>
+    <div className={CLASS.root} data-switch-layout="trailing">
       <Switch
         label="Character-key shortcuts"
         checked={characterKeyTriggers}
         onChange={(value) => prefsStore.getState().setCharacterKeyTriggers(value)}
-        description="Press ? outside text fields to show shortcuts. Turning this off leaves custom single-key shortcuts active."
+        description="Saved in this browser. Press ? outside text fields to show shortcuts. Turning this off leaves custom single-key shortcuts active."
       />
 
       {status !== undefined && <SectionStatus reason={status.reason}>{status.text}</SectionStatus>}
@@ -806,12 +807,13 @@ export function KeybindingsSection() {
 
       <div data-keybinding-navigation>
         <Button
-          variant="secondary"
+          variant="quiet"
           aria-expanded={customizeOpen}
           aria-controls={editorId}
           onClick={() => setCustomizeOpen((open) => !open)}
         >
           Customize shortcuts
+          {customizeOpen ? <ChevronDown size={16} aria-hidden /> : <ChevronRight size={16} aria-hidden />}
         </Button>
       </div>
       <div id={editorId} hidden={!customizeOpen}>

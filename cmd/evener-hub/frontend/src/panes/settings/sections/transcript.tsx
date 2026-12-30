@@ -134,7 +134,7 @@ export function TranscriptSection() {
   }
 
   return (
-    <div className={CLASS.root}>
+    <div className={CLASS.root} data-switch-layout="trailing">
       <p className={CLASS.intro}>Changes to the shared default apply to all devices paired with this hub.</p>
 
       {storageWarning !== null && (

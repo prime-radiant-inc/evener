@@ -83,7 +83,10 @@
    */
   --attention-ink: #C6C2FF;
   --alive-ink: var(--accent);
-  --danger-ink: #F17478;
+  --danger-ink: #FF878B;
+  --danger-fill: #F17478;
+  --on-danger: #111214;
+  --control-edge: #777F8D;
   --accent-ink: #A6BDFF;
   --on-accent: #111214;
   /* Theme-invariant brand indigo fill with white ink. */
@@ -130,7 +133,7 @@
   --ansi-bright-white: #FFFFFF;
 
   /* --- type -------------------------------------------------------------
-   * Schibsted Grotesk for UI, Source Serif 4 for prose, JetBrains Mono for code/paths/
+   * Inter for UI and prose, JetBrains Mono for code/paths/
    * timings (never for chrome labels). All variable fonts, self-hosted
    * from @fontsource-variable packages — see src/styles/global.css.
    */
@@ -198,7 +201,7 @@
   --radius-pane: 12px; /* cards, code/diff blocks, menus, dialogs, popovers */
   --radius-panel: 16px; /* prompt card, notes panel, the bottom sheet's top corners */
   --radius-toast: 22px; /* a 44pt capsule that can grow into a multiline notice */
-  --radius-pill: 999px; /* action buttons, chips, badges, tracks, counters */
+  --radius-pill: 999px; /* capsules, chips, badges, tracks, counters */
 
   /* --- focus ring ------------------------------------------------------
    * THE focus treatment: every :focus-visible (or :focus-within proxy) ring
@@ -350,7 +353,10 @@
    * ground, which carries every ink). */
   --attention-ink: #4E419F;
   --alive-ink: var(--accent);
-  --danger-ink: #BD1B21;
+  --danger-ink: #A91B22;
+  --danger-fill: #BD1B21;
+  --on-danger: #FFFFFF;
+  --control-edge: #777F8D;
   --accent-ink: #345CA5;
   /* The light accent is deep enough to carry white. */
   --on-accent: #FFFFFF;
@@ -421,7 +427,7 @@ body {
   /* Activity labels follow the reader's scale without the phone field-size floor. */
   --font-size-activity: calc(14px * var(--font-scale));
   --font-transcript-activity: var(--font-weight-medium) var(--font-size-activity) / var(--line-height-ui) var(--font-sans);
-  --font-size-prose: calc(17px * var(--font-scale)); /* compact reading text in either viewport */
+  --font-size-prose: calc(17px * var(--font-scale)); /* desktop prose, with a phone override below */
   --line-height-prose: calc(1.55 * var(--density-scale, 1));
   --font-size-pane-title: calc(23px * var(--font-scale)); /* pane/sheet/dialog titles: sentence case, semibold */
   --font-size-page-title: calc(26px * var(--font-scale)); /* section headings, section titles */

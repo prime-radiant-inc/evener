@@ -323,3 +323,9 @@
     .topBar:has(> .topBarMark) { padding-left: var(--space-2); }
   }
 }
+
+.stackTitle[data-settings-title]:focus-visible {
+  outline:var(--focus-ring);
+  outline-offset:2px;
+  border-radius:var(--radius-chip);
+}

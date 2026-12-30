@@ -129,7 +129,7 @@ export function SkillsDirsSection({ host = LOCAL_HOST }: SkillsDirsSectionProps)
   return (
     <DirListSetting
       wireField="skillsDirs"
-      label="Skill directories"
+      label="Discovery order"
       copy="Evener scans these locations in order at launch. Later locations take precedence."
       host={host}
       intro={<BuiltInSkillDirs host={host} />}

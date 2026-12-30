@@ -37,7 +37,7 @@ function LoadErrorNotice({ label, error, retrying, onRetry }: LoadErrorNoticePro
         </Button>
       }
     >
-      Failed to load {label}: {error}
+      Couldn’t load {label}.{error && error !== "Something went wrong." ? ` ${error}` : null}
     </InlineNotice>
   );
 }

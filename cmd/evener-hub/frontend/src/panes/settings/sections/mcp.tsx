@@ -77,7 +77,6 @@ const CLASS = {
   dialogActions: requireClass(styles.dialogActions, "mcp.module.css", "dialogActions"),
 };
 
-const PANE_HEADING = `${surfaceStyles.settingsSectionHeading} ${surfaceStyles.settingsSectionHeadingPaneTitle}`;
 const BODY_HEADING = `${surfaceStyles.settingsSectionHeading} ${surfaceStyles.settingsSectionHeadingBody}`;
 
 export interface McpSectionProps {
@@ -534,13 +533,12 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
 
   return (
     <section className={CLASS.page}>
-      <h2 className={PANE_HEADING}>MCP servers</h2>
       <p className={CLASS.help}>
         Choose which MCP servers Evener starts with each session. These settings apply across projects.
       </p>
 
       <section className={CLASS.section} data-section="mcp-discovered">
-        <h3 className={BODY_HEADING}>Discovered servers</h3>
+        <h2 className={BODY_HEADING}>Discovered servers</h2>
         <p className={CLASS.sectionHelp}>Connection and sign-in status from the selected host.</p>
         {overview.error !== null && (
           <InlineNotice
@@ -571,7 +569,7 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
           <ul aria-label="Discovered MCP servers" className={CLASS.list}>
             {discoveredServers.length === 0 ? (
               <li data-testid="mcp-discovered-empty">
-                <EmptyState size="compact" title="No MCP servers yet" />
+                <EmptyState size="compact" title="No servers discovered" />
               </li>
             ) : (
               discoveredServers.map((s) => {
@@ -657,7 +655,7 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
         <>
           {launchLayerError !== null && <InlineNotice tone="danger">{launchLayerError}</InlineNotice>}
           <section className={CLASS.section}>
-            <h3 className={BODY_HEADING}>MCP config files</h3>
+            <h2 className={BODY_HEADING}>MCP config files</h2>
             <PathListEditor
               paths={launchFormPaths(store)}
               label="MCP config files"
@@ -666,7 +664,7 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
               items={layer?.mcpConfigs ?? []}
               onAdd={handleAddConfig}
               onRemove={handleRemoveConfig}
-              emptyMessage="No MCP config files. Add one below."
+              emptyMessage="No files added."
               removeConfirmTitle="Remove config file"
               removeConfirmBody={(path) => `Remove "${path}" from MCP config files?`}
               addPlaceholder="/path/mcp.json"
@@ -674,7 +672,7 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
           </section>
 
           <section className={CLASS.section}>
-            <h3 className={BODY_HEADING}>Inline MCP servers</h3>
+            <h2 className={BODY_HEADING}>Inline MCP servers</h2>
             {/* Removal is index-keyed (MCPServerSpec has no id of its own; the
                 legacy spliced by index too), so the confirm resolves the row's
                 own position rather than filtering every identical spec. */}
@@ -685,7 +683,7 @@ export function McpSection({ host = LOCAL_HOST }: McpSectionProps) {
               renderItem={mcpServerLabel}
               removeLabel={(server) => `Remove ${server.name}`}
               onRemove={(server) => setPendingRemoveServerIndex(mcps.indexOf(server))}
-              emptyMessage="No inline MCP servers. Add one below."
+              emptyMessage="No commands added."
               addPlaceholder="name command args..."
               onAdd={handleAddServer}
             />

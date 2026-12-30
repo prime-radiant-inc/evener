@@ -102,7 +102,7 @@ test("with this hub selected the section issues the plain launch calls and never
   render(<ProjectHostScope sectionId="project" />);
   const user = userEvent.setup();
   await screen.findByLabelText("Agent");
-  await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+  await user.click(screen.getByTestId("save-defaults"));
 
   await waitFor(() => expect(fake.calls.some((call) => call.method === "evener/launch/setLayer")).toBe(true));
   expect(fake.calls.some((call) => call.method === "evener/path/validate")).toBe(true);
@@ -167,7 +167,7 @@ test("a remote save writes that host's project layer through the proxy, never th
   render(<ProjectHostScope sectionId="project" />);
   const user = userEvent.setup();
   await screen.findByLabelText("Agent");
-  await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+  await user.click(screen.getByTestId("save-defaults"));
 
   await waitFor(() =>
     expect(

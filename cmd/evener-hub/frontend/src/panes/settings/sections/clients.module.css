@@ -102,7 +102,6 @@
   color:var(--ink-mid);
   max-width:64ch;
 }
-.root > [data-settings-surface]:not(:first-child) {padding-top:20px;border-top:1px solid var(--edge);}
 .privateLink:not([open]) summary span:last-child,
 .privateLink[open] summary span:first-child {display:none}
-.privateLink summary {min-height:32px;}
+.privateLink summary {min-height:max(32px,var(--tap-min,0px));}

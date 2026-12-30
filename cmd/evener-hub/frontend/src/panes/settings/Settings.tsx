@@ -184,7 +184,8 @@ export default function Settings({ params, paneId }: PaneProps<SettingsPaneParam
     if (!isMobile) return;
     if (!showingList) {
       previousDetail.current = activeId;
-      content.current?.focus({ preventScroll: true });
+      const title = content.current?.ownerDocument.querySelector<HTMLElement>("[data-settings-title]");
+      (title ?? content.current)?.focus({ preventScroll: true });
       return;
     }
     if (!previousDetail.current) return;

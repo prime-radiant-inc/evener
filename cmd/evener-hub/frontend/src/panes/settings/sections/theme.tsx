@@ -58,7 +58,7 @@ export function ThemeSection() {
   const automaticStyle = useDefaultSessionListStyle(layout) === "flat" ? "three lines" : "compact rows";
 
   return (
-    <div className={CLASS.root}>
+    <div className={CLASS.root} data-choice-layout="outlined">
       <p className={CLASS.intro}>Saved in this browser.</p>
 
       <RadioGroup
@@ -95,7 +95,7 @@ export function ThemeSection() {
         description="Reading keeps lines near 90 characters."
       />
 
-      <div data-testid="session-list-style" data-layout={layout}>
+      <div data-testid="session-list-style" className={styles.sessionStyle} data-layout={layout}>
         <RadioGroup
           label="Session list style"
           value={sessionListStyle}

@@ -1234,7 +1234,8 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   // An overlay can suspend edge actions, but only a change of layout moves them into the top bar.
   const actionsAtEdge = systemEdge || !!homeEdge;
   const chromeAtEdge = homeEdge !== null || sessionsEdge;
-  const Title = actionsAtEdge ? "h1" : "span";
+  const settingsTitle = focusedPane?.type === "settings";
+  const Title = actionsAtEdge || settingsTitle ? "h1" : "span";
   const showAttention =
     publishHeader ||
     (tabletSplit && !boardVisible) ||
@@ -1381,7 +1382,12 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
           >
             {!boardVisible && <EvenerMark className={styles.topBarMark} testId="topbar-mark" />}
             {!actionsAtEdge && leading}
-            <Title className={styles.stackTitle} data-testid="topbar-title">
+            <Title
+              className={styles.stackTitle}
+              data-testid="topbar-title"
+              data-settings-title={settingsTitle || undefined}
+              tabIndex={settingsTitle ? -1 : undefined}
+            >
               {sessionHost && <span className="sessionHost">{sessionHost}</span>}
               {paneTitle}
             </Title>

@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import { isIMECompositionKeydown } from "../../keybindings/dispatcher";
 import { iPhoneHost } from "../../shell/iPhoneHost";
 import { useIsMobile } from "../../shell/useIsMobile";
-import { Chevron, EmptyState, Eyebrow, Input, ListRow } from "../../widgets";
+import { Chevron, EmptyState, Input, ListRow } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import {
   matchesSettingsSection,
@@ -79,7 +79,7 @@ export function SettingsNav({ activeId, onNavigate }: SettingsNavProps) {
           aria-label="Filter settings"
           value={filter}
           onChange={(event) => setFilter(event.target.value)}
-          placeholder="Search settings"
+          placeholder="Filter settings"
           onKeyDown={(event) => {
             if (event.defaultPrevented || isIMECompositionKeydown(event.nativeEvent)) return;
             if (event.key === "Enter") {
@@ -104,9 +104,9 @@ export function SettingsNav({ activeId, onNavigate }: SettingsNavProps) {
         if (sections.length === 0) return null;
         return (
           <div key={cluster.id}>
-            <div className={CLASS.clusterHeader} data-section={cluster.id}>
-              <Eyebrow>{cluster.label}</Eyebrow>
-            </div>
+            <h2 className={CLASS.clusterHeader} data-section={cluster.id}>
+              {cluster.label}
+            </h2>
             <div className={isMobile ? CLASS.clusterRowsGrouped : CLASS.clusterRows}>
               {sections.map((section) => (
                 <NavLink

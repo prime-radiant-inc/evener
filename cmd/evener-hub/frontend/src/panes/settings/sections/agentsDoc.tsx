@@ -10,12 +10,12 @@
 // reads as stale.
 
 import { friendlyErrorMessage, LOCAL_HOST } from "@evener/appwire-client";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { agentsDocStoreForHost, useAgentsDocStoreForHost } from "../../../stores/agentsDoc";
-import surfaceStyles from "../../../styles/surface.module.css";
 import { Button, InlineNotice, Textarea, useToasts } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import styles from "./agentsDoc.module.css";
+import { editorDrafts } from "./editorDrafts";
 import { HostScopedSurface } from "./hostScopedSurface";
 import { SectionGate } from "./sectionGate";
 import { Code } from "./settingsField";
@@ -44,8 +44,10 @@ export function AgentsDocSection({ host = LOCAL_HOST }: AgentsDocSectionProps) {
   const doc = useAgentsDocStoreForHost(host, (s) => s.doc);
   const loading = useAgentsDocStoreForHost(host, (s) => s.loading);
   const error = useAgentsDocStoreForHost(host, (s) => s.error);
-  const [draft, setDraft] = useState("");
-  const [baseline, setBaseline] = useState<string | null>(null);
+  const memory = editorDrafts(store);
+  const cached = memory?.instructions;
+  const [draft, setDraft] = useState(cached?.text ?? "");
+  const [baseline, setBaseline] = useState<string | null>(cached?.baseline ?? null);
   const [stale, setStale] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -74,13 +76,24 @@ export function AgentsDocSection({ host = LOCAL_HOST }: AgentsDocSectionProps) {
   // adopts it as the baseline while the reset empties the draft, arming Save
   // over an empty body. Keyed on the store rather than on `doc`, so a `changed`
   // broadcast mid-edit is still not a reason to drop what is being typed.
-  const [editorStore, setEditorStore] = useState(store);
-  if (editorStore !== store) {
-    setEditorStore(store);
-    setDraft("");
-    setBaseline(null);
+  const owner = memory ?? store;
+  const [editorStore, setEditorStore] = useState(owner);
+  if (editorStore !== owner) {
+    setEditorStore(owner);
+    setDraft(cached?.text ?? "");
+    setBaseline(cached?.baseline ?? null);
     setStale(false);
     setSaveError(null);
+  }
+
+  const [path, setPath] = useState(cached?.path);
+  if (doc && doc.path !== path) {
+    setPath(doc.path);
+    if (cached?.path !== doc.path) {
+      setDraft(doc.content);
+      setBaseline(doc.content);
+      setStale(false);
+    }
   }
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: doc is the only trigger; draft and baseline are read at that moment, not watched
@@ -100,9 +113,15 @@ export function AgentsDocSection({ host = LOCAL_HOST }: AgentsDocSectionProps) {
       return;
     }
     if (doc.content !== baseline && doc.content !== draft) setStale(true);
-  }, [doc]);
+  }, [doc, owner]);
 
   const dirty = baseline !== null && draft !== baseline;
+
+  useLayoutEffect(() => {
+    if (!memory || !doc) return;
+    if (baseline !== null && draft !== baseline) memory.instructions = { path: doc.path, text: draft, baseline };
+    else delete memory.instructions;
+  }, [memory, doc, draft, baseline]);
 
   async function handleSave(): Promise<void> {
     const sent = draft;
@@ -120,6 +139,7 @@ export function AgentsDocSection({ host = LOCAL_HOST }: AgentsDocSectionProps) {
       const authoritative = store.getState().doc?.content ?? saved.content;
       setBaseline(authoritative);
       if (authoritative === sent) {
+        if (memory?.instructions?.text === sent && memory.instructions.path === saved.path) delete memory.instructions;
         setStale(false);
         toast.push("success", "Saved AGENTS.md");
       } else {
@@ -156,12 +176,12 @@ export function AgentsDocSection({ host = LOCAL_HOST }: AgentsDocSectionProps) {
 
   return (
     <div className={CLASS.root}>
-      <h2 className={`${surfaceStyles.settingsSectionHeading} ${surfaceStyles.settingsSectionHeadingPaneTitle}`}>
-        AGENTS.md
-      </h2>
       <p className={CLASS.help}>
         New Evener sessions read these instructions before project files. Resuming usually keeps the original prompt.
-        Save replaces the whole file with mode 0644. Keep secrets out. Stored at <Code>{doc.path}</Code>.
+        Save replaces the whole file with mode 0644. Keep secrets out.
+        <span className={styles.path}>
+          Stored at <Code>{doc.path}</Code>
+        </span>
       </p>
       <Textarea
         aria-label="AGENTS.md contents"
@@ -215,7 +235,8 @@ export function AgentsDocSection({ host = LOCAL_HOST }: AgentsDocSectionProps) {
         </InlineNotice>
       )}
       {saveError !== null && <InlineNotice tone="danger">Save failed: {saveError}</InlineNotice>}
-      <div className={CLASS.actions}>
+      <div className={CLASS.actions} data-dirty={dirty || undefined}>
+        {dirty && <span>Unsaved · {host}</span>}
         <Button onClick={() => void handleSave()} disabled={!dirty || saving}>
           Save
         </Button>

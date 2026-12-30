@@ -32,7 +32,6 @@ type Entry = Inventory["entries"][number];
 type Action = keyof typeof verbs;
 type MCPMode = "traditional" | "full";
 
-const PANE_HEADING = `${surfaceStyles.settingsSectionHeading} ${surfaceStyles.settingsSectionHeadingPaneTitle}`;
 const BODY_HEADING = `${surfaceStyles.settingsSectionHeading} ${surfaceStyles.settingsSectionHeadingBody}`;
 
 const modeOptions = [
@@ -626,7 +625,6 @@ function HarnessBody({ host, client }: { host: string; client: AppwireClientLike
   const sheetRefusal = selectedEntry && refusal?.entryId === selectedEntry.id ? refusal.reason : null;
   return (
     <section ref={focusRoot} className={styles.page}>
-      <h2 className={PANE_HEADING}>External harnesses</h2>
       <p className={styles.help}>
         Manage adapters for new sessions. A check opens an ACP session without sending a prompt.
       </p>

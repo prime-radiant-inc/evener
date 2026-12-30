@@ -18,6 +18,7 @@ import {
   rootsToText,
 } from "@evener/appwire-client";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { ResponsiveModal } from "../../../shell/ResponsiveModal";
 import { useIsMobile } from "../../../shell/useIsMobile";
 import { connectionStore, readyConnectionTransition } from "../../../stores/connection";
 import {
@@ -506,7 +507,7 @@ export function HostsSection(_props: HostsSectionProps) {
                     {remnantOpen(row) && <Chip tone="attention">teardown pending</Chip>}
                   </>
                 }
-                meta={rowMeta(row, isConnecting(row), operationView)}
+                meta={<span className={styles.hostDetail}>{rowMeta(row, isConnecting(row), operationView)}</span>}
                 onSelect={() => setSelectedName(row.name)}
               />
             </li>
@@ -970,7 +971,7 @@ function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps)
   const prefix = `hosts-${mode}`;
   const submitLabel = mode === "add" ? "Add & provision" : "Save";
   return (
-    <Dialog
+    <ResponsiveModal
       open
       onClose={() => {
         if (!busy) onClose();
@@ -1086,7 +1087,7 @@ function HostEntryDialog({ mode, row, onClose, onSubmit }: HostEntryDialogProps)
           </InlineNotice>
         )}
       </div>
-    </Dialog>
+    </ResponsiveModal>
   );
 }
 

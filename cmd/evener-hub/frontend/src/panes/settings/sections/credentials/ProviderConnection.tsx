@@ -18,6 +18,7 @@ import {
 import type { EditSupersededReconcile } from "@evener/appwire-client/state/credentials";
 import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { isIMECompositionKeydown, isTextEntryTarget } from "../../../../keybindings/dispatcher";
+import { ResponsiveModal } from "../../../../shell/ResponsiveModal";
 import { connectionStore, useConnectionStore } from "../../../../stores/connection";
 import {
   credentialsStore,
@@ -28,7 +29,6 @@ import {
 import {
   Button,
   Chip,
-  Dialog,
   Disclosure,
   InlineNotice,
   Input,
@@ -458,7 +458,7 @@ export function ProviderConnection(props: ProviderConnectionProps) {
   if (selected)
     return <SelectedConnection key={selected.id} provider={selected} {...props} onChange={clearSelection} />;
   return (
-    <Dialog open onClose={props.onClose} title="Connect a provider">
+    <ResponsiveModal open onClose={props.onClose} title="Connect a provider">
       <div className={styles.body}>
         {store.loading && <Skeleton />}
         {store.error && (
@@ -518,7 +518,7 @@ export function ProviderConnection(props: ProviderConnectionProps) {
           Cancel
         </Button>
       </div>
-    </Dialog>
+    </ResponsiveModal>
   );
 }
 
@@ -2077,7 +2077,7 @@ function SelectedConnection({
     );
   }
   return (
-    <Dialog
+    <ResponsiveModal
       open
       onClose={() => leave(onClose)}
       title={adding ? "New connection" : row?.implicit === false ? name : providerLabel}
@@ -2303,6 +2303,6 @@ function SelectedConnection({
           />
         )}
       </form>
-    </Dialog>
+    </ResponsiveModal>
   );
 }

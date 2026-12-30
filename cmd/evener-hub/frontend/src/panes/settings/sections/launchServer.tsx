@@ -157,7 +157,7 @@ export function LaunchServerSection({ host = LOCAL_HOST }: LaunchServerSectionPr
             layer="global"
             current={load.current}
             resolvedDefaults={resolvedDefaults}
-            successToast="Launch defaults saved"
+            successToast="Session defaults saved"
             validatePath={(path, kind) => store.getState().validatePath(path, kind)}
             paths={paths}
             host={host}

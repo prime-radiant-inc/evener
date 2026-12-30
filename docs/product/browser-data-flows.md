@@ -647,6 +647,11 @@ for the background queue.
   scopes configuration reads and writes. Launch settings, [extensions](../../cmd/evener-hub/frontend/src/stores/extensions.ts)
   and agent instructions keep host-specific views. Change notifications,
   including forwarded host events, and reconnects refresh those views.
+  AGENTS.md, Session defaults and Project overrides retain unsaved edits in
+  memory for the current browser client and host registration. The file path
+  or project directory further scopes each draft. Save or discard clears it.
+  Reloading the page ends this in-memory lifetime. These drafts are never
+  written to web storage.
   The schema-driven [launch settings form](../../cmd/evener-hub/frontend/src/panes/settings/sections/launchServer.tsx)
   saves the global-only `sessionSpawning` Boolean default to the selected host's
   global launch layer with `evener/launch/setLayer`; project settings render no

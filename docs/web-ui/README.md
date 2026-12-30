@@ -153,6 +153,12 @@ Back from a page restores the filter and list position.
 - `project` needs the selected directory and host. Open it from the sidebar
   project menu. It stays out of the global list and remembered selection.
 
+**AGENTS.md**, **Session defaults** and **Project settings** keep unsaved
+changes in memory while you visit other sections or go Back. Return to
+the same host and directory to resume. Save to keep your edits before
+reloading or closing the page. Revert or discard to use the saved values.
+If the host changed while you were away, review the conflict before saving.
+
 Clients offers a browser sign-in link, installation or Add to Home Screen
 instructions, and native app pairing by QR code or sound. Session defaults
 and the New session form offer **Commit provenance** for including the

@@ -108,7 +108,7 @@ describe("save", () => {
     render(<LaunchServerSection sectionId="launch-evener" />);
     await screen.findByLabelText("Agent");
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(screen.getByText("post-save warning")).toBeTruthy());
   });
 
@@ -131,7 +131,7 @@ describe("save", () => {
     expect(select.value).toBe("");
     const user = userEvent.setup();
     await user.selectOptions(select, "false");
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(saved).toHaveLength(1));
     expect(saved[0]).toMatchObject({ cwd: "/", layer: "global", config: { sessionSpawning: false } });
   });
@@ -200,7 +200,29 @@ describe("resolved-default labels", () => {
     await waitFor(() => expect(boolOptionLabels()).toEqual(["On (default)", "On", "Off"]));
 
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(boolOptionLabels()).toEqual(["Off (default)", "On", "Off"]));
   });
+});
+
+test("reopening session defaults restores the draft until a successful save", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("evener/launch/schema", () => SCHEMA);
+  fake.on("evener/launch/getLayer", () => LAYER);
+  fake.on("evener/launch/resolve", () => RESOLVED);
+  fake.on("evener/launch/setLayer", () => RESOLVED);
+  const visit = () => render(<LaunchServerSection sectionId="launch-evener" />);
+  const first = visit();
+  const user = userEvent.setup();
+  const input = await screen.findByDisplayValue(LAYER.agent as string);
+  await user.clear(input);
+  await user.type(input, "custom");
+  first.unmount();
+  const second = visit();
+  await screen.findByDisplayValue("custom");
+  await user.click(screen.getByTestId("save-defaults"));
+  await waitFor(() => expect(screen.getByTestId("launch-config-status").dataset.state).toBe("saved"));
+  second.unmount();
+  visit();
+  await screen.findByDisplayValue(LAYER.agent as string);
 });

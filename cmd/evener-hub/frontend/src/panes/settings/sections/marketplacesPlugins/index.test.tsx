@@ -585,7 +585,13 @@ test.each([
   });
   render(<MarketplacesPluginsSection />);
   await waitFor(() => expect(statusReasons()).toEqual(["unavailable"]));
-  expect(screen.getByRole("status").textContent).toContain(friendlyErrorMessage(err));
+  const status = screen.getByRole("status");
+  if (err instanceof WireError) {
+    expect(status.textContent).toContain(friendlyErrorMessage(err));
+  } else {
+    expect(status.textContent).not.toContain(err.message);
+    expect((within(status).getByRole("button", { name: new RegExp(list) }) as HTMLButtonElement).disabled).toBe(false);
+  }
 });
 
 test("the segment control carries the installed count and defaults to Plugins", async () => {

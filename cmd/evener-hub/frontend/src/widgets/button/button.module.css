@@ -86,11 +86,7 @@
   font-size: var(--font-size-ui);
 }
 
-/* --- variants ------------------------------------------------------
- * danger is the one variant allowlisted (src/styles/token-contract.test.ts)
- * to reach for --danger directly - a destructive action is exactly the
- * "genuine semantic state" that allowlist exists for.
- */
+/* --- variants ------------------------------------------------------ */
 
 .primary {
   /* The one primary action on a surface wears the brand accent, with the
@@ -156,12 +152,12 @@
 }
 
 .danger {
-  background: var(--danger);
-  color: var(--surface-0);
+  background: var(--danger-fill);
+  color: var(--on-danger);
 }
 
 .danger:hover:not(:disabled):not([aria-disabled="true"]) {
-  background: color-mix(in oklab, var(--danger) 78%, var(--ink-hi));
+  background: color-mix(in oklab, var(--danger-fill) 78%, var(--ink-hi));
 }
 
 /* A destructive action that is NOT the primary one on its row (the composer's
@@ -170,7 +166,7 @@
  * attention. The tinted hover/focus surface is where the fill shows up. */
 .dangerQuiet {
   background: transparent;
-  color: var(--danger);
+  color: var(--danger-ink);
 }
 
 .dangerQuiet:hover:not(:disabled):not([aria-disabled="true"]) {

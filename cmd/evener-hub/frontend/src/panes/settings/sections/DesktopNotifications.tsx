@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { prefsStore, usePrefsStore } from "../../../stores/prefs";
-import { Button, InlineNotice, Switch, useToasts } from "../../../widgets";
+import { Button, Switch, useToasts } from "../../../widgets";
+import styles from "./notifications.module.css";
 
 type Permission = NotificationPermission | null;
 type RequestState = "idle" | "pending" | "failed" | "dismissed";
@@ -123,23 +124,26 @@ export function DesktopNotifications({ enabled, saved, permission, request, onCh
         disabled={permission === null || permission === "denied"}
         pending={request === "pending"}
         onChange={onChange}
-        description="Show a system alert when a session needs you or fails while this tab is in the background."
+        description={
+          <>
+            Show a system alert when a session needs you or fails while this tab is in the background.
+            {message && (
+              <span
+                role="status"
+                data-testid="notification-availability"
+                className={request === "failed" ? styles.problem : styles.availability}
+              >
+                {message}
+                {paused && " Alerts will resume when permission is granted."}
+              </span>
+            )}
+          </>
+        }
       />
-      {message && (
-        <InlineNotice
-          data-testid="notification-availability"
-          tone={request === "failed" && permission === "default" ? "danger" : "neutral"}
-          action={
-            paused ? (
-              <Button variant="secondary" onClick={() => onChange(false)}>
-                Keep off
-              </Button>
-            ) : undefined
-          }
-        >
-          {message}
-          {paused && " Alerts will resume when permission is granted."}
-        </InlineNotice>
+      {message && paused && (
+        <Button variant="secondary" onClick={() => onChange(false)}>
+          Keep off
+        </Button>
       )}
     </>
   );

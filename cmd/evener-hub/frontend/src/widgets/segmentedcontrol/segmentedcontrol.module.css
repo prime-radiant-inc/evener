@@ -51,7 +51,7 @@
   position: absolute;
   inset: 0;
   box-sizing: border-box;
-  border: 1px solid var(--edge);
+  border: 1px solid var(--accent-ink);
   border-radius: var(--radius-pill);
   background: var(--surface-1);
   box-shadow: var(--shadow-card);
@@ -186,4 +186,9 @@
   .thumb {
     transition: transform var(--motion-duration-hover) var(--motion-easing-standard);
   }
+}
+
+@media (forced-colors: active) {
+  .option[aria-checked="true"] { border-color: Highlight; }
+  .option:focus-visible { outline-color: CanvasText; }
 }

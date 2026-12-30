@@ -162,7 +162,7 @@ describe("save", () => {
     const user = userEvent.setup();
     await user.type(await screen.findByLabelText("Agent"), "local-agent");
     await waitFor(() => expect(screen.getByTestId("inrepo-status").getAttribute("data-state")).toBe("error"));
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(saved).toHaveLength(1));
     expect(saved[0]).toMatchObject({ cwd: "/repo", layer: "project", config: { agent: "local-agent" } });
   });
@@ -185,7 +185,7 @@ describe("save", () => {
     );
     await screen.findByLabelText("Agent");
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(screen.getByTestId("launch-config-status").getAttribute("data-state")).toBe("saved"));
     expect(getToasts().at(-1)?.kind).toBe("success");
   });
@@ -256,7 +256,7 @@ describe("resolved-default labels", () => {
     await waitFor(() => expect(boolOptionLabels()).toEqual(["On (use global default)", "On", "Off"]));
 
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(boolOptionLabels()).toEqual(["Off (use global default)", "On", "Off"]));
   });
 });

@@ -25,13 +25,17 @@
   flex-wrap: wrap;
 }
 
-/* The phone header already spells out the full title. */
-@media (max-width: 899px) {
-  .root > h2 {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
+.path {display:block; margin-top:var(--space-2);}
+
+.actions[data-dirty] {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--z-sticky-bar);
+  flex-wrap: wrap;
+  align-items: center;
+  font-size: var(--font-size-ui);
+  color: var(--ink-mid);
+  background: var(--paper);
+  border-top: 1px solid var(--edge);
+  padding-block: var(--space-2);
 }

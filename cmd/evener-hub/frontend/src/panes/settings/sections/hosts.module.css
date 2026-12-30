@@ -70,3 +70,5 @@
 @container settingsContent (max-width: 510px) {
   .hostIntro{flex-direction:column;align-items:flex-start}
 }
+
+.hostDetail { white-space:normal; overflow-wrap:anywhere; }

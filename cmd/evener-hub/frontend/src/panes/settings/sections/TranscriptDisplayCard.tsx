@@ -125,7 +125,7 @@ export function TranscriptDisplayCard({
 
   return (
     <article data-testid={cardId} aria-labelledby={`${cardId}-heading`}>
-      <Card>
+      <Card data-settings-surface="">
         <div className={CLASS.content}>
           <header className={CLASS.heading}>
             <h2 id={`${cardId}-heading`}>{name} default</h2>

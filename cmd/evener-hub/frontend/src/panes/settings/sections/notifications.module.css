@@ -24,3 +24,10 @@
   margin: 0;
   font-size: var(--font-size-activity);
 }
+
+.availability, .problem {
+  display:block;
+  color:var(--ink-hi);
+  margin-block-start:var(--space-1);
+}
+.problem { color:var(--danger-ink); }

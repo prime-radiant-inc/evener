@@ -63,7 +63,7 @@ export function AgentsSection({ useOverview = useSettingsOverviewStore }: Agents
                 return (
                   <li className={CLASS.row} key={agent.name}>
                     <strong>{agent.name}</strong>
-                    {role && <p className={CLASS.role}>{role}</p>}
+                    {!agent.editPath && <p className={CLASS.role}>{role || "Built-in · Read-only"}</p>}
                     {agent.editPath && (
                       <span className={CLASS.editor}>
                         <OpenButton

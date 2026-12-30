@@ -40,7 +40,7 @@
    * the track carries its own edge. Edge plus padding is the inset the thumb
    * sits inside. */
   padding: calc(var(--switch-track-inset) - 1px);
-  border: 1px solid var(--edge-strong);
+  border: 1px solid var(--control-edge);
   border-radius: var(--radius-pill);
   background: var(--field);
 }
@@ -142,4 +142,29 @@
 .control[aria-disabled="true"] ~ .label {
   cursor: not-allowed;
   opacity: 0.5;
+}
+
+/* Preference rows keep a trailing control and read top-to-bottom. */
+[data-switch-layout="trailing"] .wrapper {
+  width:100%;
+  grid-template-columns:minmax(0,1fr) auto;
+  column-gap:var(--space-4);
+}
+[data-switch-layout="trailing"] .control {
+  grid-area:1 / 2 / 3;
+  min-width:44px;
+  min-height:44px;
+  justify-self:end;
+}
+[data-switch-layout="trailing"] .label {
+  grid-column:1;
+  font-weight:var(--font-weight-semibold);
+  font-size:calc(16px * var(--font-scale));
+  line-height:1.45;
+}
+[data-switch-layout="trailing"] .description {
+  grid-column:1;
+  font-size:var(--font-size-activity);
+  line-height:1.45;
+  color:var(--ink-mid);
 }

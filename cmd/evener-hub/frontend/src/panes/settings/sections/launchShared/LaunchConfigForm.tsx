@@ -44,9 +44,10 @@ import {
   sameJsonValue,
   schemaPathKind,
 } from "@evener/appwire-client";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Button, Eyebrow, formatAbsoluteTime, InlineNotice, useToasts } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
+import { editorDrafts } from "../editorDrafts";
 import { EnvMapField, McpServerListField, ModelListField, PathListField } from "./collectionFields";
 import { type LaunchFormPaths, PromptCompositeField, ScalarField } from "./fields";
 import styles from "./LaunchConfigForm.module.css";
@@ -91,6 +92,7 @@ export interface LaunchConfigFormProps {
    * rather than written to the new one. A caller with no instance to hand over
    * (a direct render, a test) keeps the host name as the owner. */
   draftOwner?: object;
+  projectPath?: string;
   onSave: (config: LaunchConfigLayer) => Promise<LaunchConfigResolved>;
   onSaved?: (resolved: LaunchConfigResolved) => void;
 }
@@ -125,6 +127,7 @@ export function LaunchConfigForm({
   paths,
   host,
   draftOwner,
+  projectPath,
   onSave,
   onSaved,
 }: LaunchConfigFormProps) {
@@ -135,20 +138,23 @@ export function LaunchConfigForm({
   // built baseline lets an UNTOUCHED draft be told from an edited one by object
   // identity alone - every edit publishes a new LaunchFormState - without
   // re-deriving the baseline on every render.
+  const drafts = editorDrafts(draftOwner)?.defaults;
+  const scope = projectPath ?? layer;
+  const cached = drafts?.get(scope);
   const [seed, setSeed] = useState<{
     owner: object | string | undefined;
     current: LaunchConfigLayer;
     baseline: LaunchFormState;
   }>(() => {
     const baseline = buildFormState(supportedOptions, current);
-    return { owner: draftOwner ?? host, current, baseline };
+    return { owner: drafts ?? draftOwner ?? host, current, baseline };
   });
-  const [state, setState] = useState<LaunchFormState>(seed.baseline);
+  const [state, setState] = useState<LaunchFormState>(cached?.state ?? seed.baseline);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   // Whether the host's values moved under an EDITED draft: the draft stays
   // (it is the user's), and this is what says so instead of leaving a later
   // Save to overwrite the newer values in silence.
-  const [conflict, setConflict] = useState(false);
+  const [conflict, setConflict] = useState(() => !!cached && (cached.conflict || !sameLayer(cached.current, current)));
 
   // The draft belongs to ONE per-host store instance. A host-scoped parent
   // hands this form a different instance - with it a different `current`, a
@@ -168,7 +174,7 @@ export function LaunchConfigForm({
   // what is being typed. The host NAME alone is not the owner either - it is
   // unchanged across a re-registration - so a caller that has the instance hands
   // it over, and one that does not keeps today's name-keyed behavior.
-  const owner: object | string | undefined = draftOwner ?? host;
+  const owner: object | string | undefined = drafts ?? draftOwner ?? host;
   const [status, setSaveStatus] = useState<SaveStatus | null>(null);
   const [busy, setBusy] = useState(false);
   const clearTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -176,10 +182,10 @@ export function LaunchConfigForm({
   if (seed.owner !== owner) {
     const baseline = buildFormState(supportedOptions, current);
     setSeed({ owner, current, baseline });
-    setState(baseline);
+    setState(cached?.state ?? baseline);
     setFieldErrors({});
     setSaveStatus(null);
-    setConflict(false);
+    setConflict(!!cached && (cached.conflict || !sameLayer(cached.current, current)));
   } else if (seed.current !== current) {
     // A same-owner re-read: the pane refreshed this host's layer while the form
     // stayed mounted. When the host's values did not actually move - every read
@@ -189,22 +195,32 @@ export function LaunchConfigForm({
     // the form rather than applied over what they typed.
     if (sameLayer(seed.current, current)) {
       setSeed({ owner, current, baseline: seed.baseline });
-    } else if (state === seed.baseline) {
+    } else if (state === seed.baseline || sameJsonValue(state, seed.baseline)) {
       const baseline = buildFormState(supportedOptions, current);
       setSeed({ owner, current, baseline });
       setState(baseline);
       setConflict(false);
     } else {
-      setSeed({ owner, current, baseline: seed.baseline });
-      setConflict(true);
+      const baseline = buildFormState(supportedOptions, current);
+      setSeed({ owner, current, baseline });
+      setConflict(!sameJsonValue(state, baseline));
     }
   }
+
+  const dirty = state !== seed.baseline && !sameJsonValue(state, seed.baseline);
+  useLayoutEffect(() => {
+    if (!drafts) return;
+    if (dirty) drafts.set(scope, { state, current, conflict });
+    else drafts.delete(scope);
+  }, [drafts, scope, state, current, conflict, dirty]);
 
   /** adoptHostValues drops the draft and shows the host's newest values, the
    * user's own choice from the conflict notice. */
   function adoptHostValues(): void {
-    const baseline = buildFormState(supportedOptions, seed.current);
+    const baseline = seed.baseline;
     setState(baseline);
+    setFieldErrors({});
+    setSaveStatus(null);
     setSeed({ owner, current: seed.current, baseline });
     setConflict(false);
   }
@@ -280,6 +296,9 @@ export function LaunchConfigForm({
     setBusy(true);
     try {
       const resolved = await onSave(collectConfig(supportedOptions, state));
+      if (drafts?.get(scope)?.state === state) drafts.delete(scope);
+      setSeed((previous) => (previous.owner === owner ? { ...previous, baseline: state } : previous));
+      setConflict(false);
       setStatus({ kind: "saved", text: formatSavedAt() });
       toast.push("success", successToast);
       onSaved?.(resolved);
@@ -436,17 +455,22 @@ export function LaunchConfigForm({
           These settings changed on the host while you were editing. Saving will overwrite the newer values.
         </InlineNotice>
       )}
-      <div className={CLASS.actions}>
-        <Button type="button" onClick={() => void handleSubmit()} disabled={busy}>
-          Save launch defaults
+      <div className={CLASS.actions} data-dirty={dirty || undefined}>
+        <Button type="button" data-testid="save-defaults" onClick={() => void handleSubmit()} disabled={busy}>
+          {layer === "project" ? "Save project overrides" : "Save session defaults"}
         </Button>
+        {dirty && (
+          <Button variant="quiet" type="button" disabled={busy} onClick={adoptHostValues}>
+            Discard
+          </Button>
+        )}
         <div className={CLASS.status} aria-live="polite" data-testid="launch-config-status" data-state={status?.kind}>
           {status?.kind === "error" ? (
             <InlineNotice tone="danger" live="off">
               {status.text}
             </InlineNotice>
           ) : (
-            status?.text
+            (status?.text ?? (dirty && `Unsaved · ${host ?? "local"}`))
           )}
         </div>
       </div>
