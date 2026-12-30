@@ -14,7 +14,8 @@ type ContextMetrics struct {
 	// supplied it ("live", "overlay", "config", or "snapshot", which also
 	// covers the refreshed catalog cache) or "assumed".
 	WindowSource string
-	// CompactionThreshold is the active per-model compaction trigger in tokens,
-	// or 0 when the model has no custom compaction threshold.
+	// CompactionThreshold is the active compaction trigger in tokens when the
+	// session's compact_at_percent or the model's compaction_threshold sets
+	// one, or 0 when the window default applies.
 	CompactionThreshold int
 }

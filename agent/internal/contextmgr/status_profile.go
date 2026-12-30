@@ -58,7 +58,10 @@ func (cm *Manager) EstimateStatusForHistory(history []schema.Turn, historyLen, s
 		return schema.ContextMetrics{}, 0, prof, false
 	}
 	compactionThreshold := 0
-	if prof.CompactionThreshold() > 0 {
+	// The meter projects the active trigger whenever the session or model
+	// sets one, even when the model row has no threshold; the window itself
+	// stays the real or assumed one.
+	if cm.HasExplicitCompactConfig(prof) {
 		th := cm.thresholdsFor(prof)
 		compactionThreshold = int(math.Round(th.checkpoint * float64(window)))
 	}

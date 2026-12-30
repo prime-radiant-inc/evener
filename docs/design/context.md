@@ -277,16 +277,23 @@ model's input ceiling):
 
 | Layer | Threshold | Method | Destructiveness |
 |-------|-----------|--------|-----------------|
-| **Checkpoint** | >= `compact_at_percent` (default 90%) or `compaction_threshold / window` | Deterministic state snapshot | Replaces old history with structured summary |
+| **Checkpoint** | >= explicit session `compact_at_percent` when set, otherwise `compaction_threshold / window` (90% default) | Deterministic state snapshot | Replaces old history with structured summary |
 | **LLM Summarize** | >= 95% by default, or scaled proportionally above a custom `compaction_threshold` | LLM-generated narrative summary | Replaces old history with LLM prose |
 
-When a model sets `compaction_threshold` in `providers.toml`, `Manager.thresholdsFor`
-derives the per-profile `checkpoint` fraction as `compaction_threshold / EffectiveWindow(prof)`
-(unless an explicit session `compact_at_percent` sets a tighter fraction), scales `warn`
-below `checkpoint` (`lead = min(0.05, fraction * 0.20)`), and scales `summarize`
-proportionally (`fraction * 0.95 / 0.90`, capped at `max(fraction, 0.95)`). Meanwhile,
-wire token admission in `llm.ApplyTokenBudget` continues reading the physical
-`context_window`, `max_input_tokens`, and `max_output_tokens`. When `context_window` is
+An explicit session `compact_at_percent` sets the `checkpoint` fraction and wins over a
+model `compaction_threshold` in either direction. When the session percentage is unset,
+a model `compaction_threshold` in `providers.toml` derives the per-profile `checkpoint`
+fraction as `compaction_threshold / EffectiveWindow(prof)`; with neither set, the 90%
+default applies. When a model threshold is present, `Manager.thresholdsFor` scales
+`warn` below `checkpoint` (`lead = min(0.05, fraction * 0.20)`) and scales `summarize`
+proportionally (`fraction * 0.95 / 0.90`, capped at `max(fraction, 0.95)`) from the
+winning fraction; without a model threshold, `SetCompactAt` keeps the session default's
+warn and summarize rules. Context status projects the active trigger in tokens as
+`compactionThreshold` whenever the session percentage or model threshold is set,
+including a session-only percentage, while `window` remains the physical or assumed
+context window. Meanwhile, wire token admission in `llm.ApplyTokenBudget` continues
+reading the physical `context_window`, `max_input_tokens`, and `max_output_tokens`.
+When `context_window` is
 unknown (`0`) and `compaction_threshold` is set, `EffectiveWindow` derives an assumed
 window of `max(128000, ceil(compaction_threshold / 0.90))` and suppresses the
 assumed-window warning and unknown-window tripwire.
@@ -442,7 +449,7 @@ estimation uses the stale window size.
 | Field | Default | Description |
 |-------|---------|-------------|
 | `WarnThreshold` | 0.75 | Pressure (0.05 below the trigger when the trigger is at or below 0.75) at which the agent is nudged to self-compact (best-effort, one-shot per compaction cycle) |
-| `CheckpointThreshold` | 0.90 | Pressure threshold for deterministic checkpoint; the `compact_at_percent` setting (`Manager.SetCompactAt` / `SetExplicitCompactAt`), overridden per model when `Profile.CompactionThreshold()` is set |
+| `CheckpointThreshold` | 0.90 | Pressure threshold for deterministic checkpoint; an explicit `compact_at_percent` setting (`Manager.SetCompactAt` / `SetExplicitCompactAt`) wins over `Profile.CompactionThreshold()` in either direction when set |
 | `SummarizeThreshold` | 0.95 | Pressure threshold for LLM summarization; raised to the trigger when the trigger is above 0.95 |
 | `PreserveRecentTurns` | 6 | Turns kept intact during compaction |
 | `CompactionThresholdScale` | 1.0 | Multiplier for all thresholds (test-only; clamped to a 0.20 floor) |

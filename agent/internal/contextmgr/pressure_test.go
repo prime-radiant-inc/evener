@@ -1,6 +1,7 @@
 package contextmgr
 
 import (
+	"context"
 	"strings"
 	"sync"
 	"testing"
@@ -750,6 +751,110 @@ func TestContextManager_EstimateStatusMatchesFixtureValues(t *testing.T) {
 			}
 			if p := cm.EstimatePressure(tc.history, tc.sysPromptChars); p != gotPressure {
 				t.Fatalf("EstimatePressure = %v, want EstimateStatus pressure %v", p, gotPressure)
+			}
+		})
+	}
+}
+
+// TestContextManager_ExplicitCompactAtPrecedenceAndProjectedBudget pins the
+// session percentage as the effective trigger in either direction over the
+// model default, checks that unset sessions keep the model/default behaviour,
+// and requires the projected status budget to match the trigger even when the
+// model has no threshold. The window itself stays the real or assumed one.
+func TestContextManager_ExplicitCompactAtPrecedenceAndProjectedBudget(t *testing.T) {
+	t.Parallel()
+
+	const modelWindow = 1_000_000
+	modelDefault := withCompactionThreshold(testProfile("openai", "test", modelWindow), 900_000)
+	noModelDefault := testProfile("openai", "test", modelWindow)
+	unknownDefault := withCompactionThreshold(unknownGatewayProfile(), 250_000)
+
+	cases := []struct {
+		name                            string
+		profile                         *provider.Profile
+		explicit                        float64
+		wantBudget, wantWindow, trigger int
+		wantAssumed                     bool
+	}{
+		{
+			name:       "unset keeps model default",
+			profile:    modelDefault,
+			wantBudget: 900_000,
+			wantWindow: modelWindow,
+			trigger:    900_000,
+		},
+		{
+			name:       "explicit above model default wins",
+			profile:    modelDefault,
+			explicit:   0.95,
+			wantBudget: 950_000,
+			wantWindow: modelWindow,
+			trigger:    950_000,
+		},
+		{
+			name:       "explicit below model default wins",
+			profile:    modelDefault,
+			explicit:   0.60,
+			wantBudget: 600_000,
+			wantWindow: modelWindow,
+			trigger:    600_000,
+		},
+		{
+			name:       "session only explicit projects its budget",
+			profile:    noModelDefault,
+			explicit:   0.95,
+			wantBudget: 950_000,
+			wantWindow: modelWindow,
+			trigger:    950_000,
+		},
+		{
+			name:        "unknown window with model default uses assumed denominator",
+			profile:     unknownDefault,
+			explicit:    0.60,
+			wantBudget:  166_667,
+			wantWindow:  277_778,
+			wantAssumed: true,
+			trigger:     166_667,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			newManager := func() *Manager {
+				cm := NewManager(tc.profile, nil, newAuxCaller(nil))
+				cm.PreserveRecentTurns = 2
+				if tc.explicit > 0 {
+					cm.SetExplicitCompactAt(tc.explicit)
+				}
+				return cm
+			}
+
+			usage := newManager().EstimateUsage(nil, 0)
+			if usage.Window != tc.wantWindow || usage.Assumed != tc.wantAssumed || usage.CompactionThreshold != tc.wantBudget {
+				t.Fatalf("EstimateUsage = %+v, want Window=%d Assumed=%v CompactionThreshold=%d", usage, tc.wantWindow, tc.wantAssumed, tc.wantBudget)
+			}
+
+			for _, probe := range []struct {
+				tokens   int
+				wantFold bool
+			}{
+				{tokens: tc.trigger - 1},
+				{tokens: tc.trigger, wantFold: true},
+			} {
+				cm := newManager()
+				history := bulkHistory(6, 100)
+				cm.RecordInputTokens(probe.tokens, len(history), "")
+				spy := &emitSpy{}
+				cm.MaybeCompact(context.Background(), &history, 0, spy.fn)
+				layers := spy.layers()
+				if probe.wantFold {
+					if len(layers) != 1 || layers[0] != "checkpoint" {
+						t.Fatalf("at %d tokens: compaction layers = %v, want [checkpoint]", probe.tokens, layers)
+					}
+				} else if len(layers) != 0 {
+					t.Fatalf("at %d tokens: compaction layers = %v, want none", probe.tokens, layers)
+				}
 			}
 		})
 	}

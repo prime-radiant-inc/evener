@@ -80,6 +80,12 @@ func TestCompactAt_DefaultTriggersAboveNinetyPercent(t *testing.T) {
 			t.Errorf("usage %.2f: history before the fold point changed below the trigger", tc.usage)
 		}
 	}
+	s := compactAtSession(t, 0)
+	metrics, pressure := s.ContextStatus()
+	if metrics.Window != millionTokenWindow || metrics.CompactionThreshold != 0 {
+		t.Fatalf("unset session ContextStatus = %+v, want Window=%d CompactionThreshold=0", metrics, millionTokenWindow)
+	}
+	checkContextStatusInvariants(t, metrics, pressure)
 }
 
 func withModelCompactionThreshold(p *provider.Profile, window, threshold int) *provider.Profile {
@@ -176,6 +182,26 @@ func TestCompactAt_ModelCompactionThresholdGovernsNudgeElicitationAndPrecedence(
 		t.Fatal("expected checkpoint at 0.21 when CompactAtPercent=20 overrides 920,000")
 	}
 
+	// Explicit CompactAtPercent = 95 (950,000) is looser than 900,000 and wins.
+	prof900 := withModelCompactionThreshold(NewOpenAIProfile("gpt-5.2"), 1_000_000, 900_000)
+	s95 := newSession(t,
+		withProfile(prof900),
+		withConfig(SessionConfig{MaxSubagentDepth: 1, StateDir: t.TempDir(), CompactAtPercent: 95}),
+	)
+	muteNoteElicitation(s95)
+	seedNumberedSessionHistory(t, s95, 12)
+	metrics95, pressure95 := s95.ContextStatus()
+	if metrics95.CompactionThreshold != 950_000 || metrics95.Window != 1_000_000 || metrics95.Assumed {
+		t.Fatalf("with CompactAtPercent=95, ContextStatus = %+v, want CompactionThreshold=950000 Window=1000000 Assumed=false", metrics95)
+	}
+	checkContextStatusInvariants(t, metrics95, pressure95)
+	if _, after90 := requestRound(t, s95, 0.90); hasCheckpoint(after90) {
+		t.Fatal("checkpoint fired at 0.90 when CompactAtPercent=95 overrides model 900,000")
+	}
+	if _, after95 := requestRound(t, s95, 0.95); !hasCheckpoint(after95) {
+		t.Fatal("expected checkpoint at 0.95 when CompactAtPercent=95 overrides model 900,000")
+	}
+
 	// Small threshold edge case: 4096 on 1,048,576 does not nudge on zero tokens.
 	prof4096 := withModelCompactionThreshold(NewOpenAIProfile("gpt-5.2"), millionTokenWindow, 4096)
 	s4096 := newSession(t,
@@ -252,6 +278,9 @@ func TestCompactAt_SetModelEmitsThresholdContextAndMarkerWarning(t *testing.T) {
 					},
 					"model-1m-250k": {
 						Caps: registry.Caps{ContextWindow: new(1_000_000), CompactionThreshold: new(250_000)},
+					},
+					"model-1m-900k": {
+						Caps: registry.Caps{ContextWindow: new(1_000_000), CompactionThreshold: new(900_000)},
 					},
 					"model-0w-250k": {
 						Caps: registry.Caps{CompactionThreshold: new(250_000)},
@@ -348,6 +377,47 @@ drain2:
 	if switchedBack.CompactionThreshold != 0 || switchedBack.ContextWindow != 1_000_000 || switchedBack.ContextAssumed {
 		t.Fatalf("EventModelChanged on switch back = %+v, want CompactionThreshold=0 ContextWindow=1000000 ContextAssumed=false", *switchedBack)
 	}
+
+	// An explicit session CompactAtPercent wins over the model threshold in
+	// either direction, and still projects its budget without a model threshold.
+	s95 := newSession(t,
+		withClient(client),
+		withProfile(unthresholded),
+		withConfig(SessionConfig{
+			StateDir:         t.TempDir(),
+			CompactAtPercent: 95,
+			ResolveProfile:   func(ref string) (*provider.Profile, error) { return provider.Resolve(r, ref) },
+			testOnly:         testConfig{skipGitSnapshot: true},
+		}),
+	)
+	for _, tc := range []struct {
+		ref           string
+		wantThreshold int
+	}{
+		{ref: "work/model-1m-900k", wantThreshold: 950_000},
+		{ref: "work/model-1m-none", wantThreshold: 950_000},
+	} {
+		if err := s95.SetModel("", tc.ref); err != nil {
+			t.Fatalf("SetModel(%s): %v", tc.ref, err)
+		}
+		var switched *events.ModelChangedData
+		for _, ev := range drainPendingEvents(s95) {
+			if d, ok := ev.Data.(events.ModelChangedData); ok {
+				switched = &d
+			}
+		}
+		if switched == nil {
+			t.Fatalf("no EventModelChanged emitted for %s", tc.ref)
+		}
+		if switched.CompactionThreshold != tc.wantThreshold || switched.ContextWindow != 1_000_000 || switched.ContextAssumed {
+			t.Fatalf("EventModelChanged for %s = %+v, want CompactionThreshold=%d ContextWindow=1000000 ContextAssumed=false", tc.ref, *switched, tc.wantThreshold)
+		}
+		metrics, pressure := s95.ContextStatus()
+		if metrics.CompactionThreshold != tc.wantThreshold || metrics.Window != 1_000_000 || metrics.Assumed {
+			t.Fatalf("ContextStatus for %s = %+v, want CompactionThreshold=%d Window=1000000 Assumed=false", tc.ref, metrics, tc.wantThreshold)
+		}
+		checkContextStatusInvariants(t, metrics, pressure)
+	}
 }
 
 func TestCompactAt_FallbackProfileGovernsNudgeAndNoteElicitation(t *testing.T) {
@@ -403,6 +473,11 @@ func TestCompactAt_FallbackProfileGovernsNudgeAndNoteElicitation(t *testing.T) {
 func TestCompactAt_ConfiguredPercentMovesTheTrigger(t *testing.T) {
 	t.Parallel()
 	s := compactAtSession(t, 70)
+	metrics, pressure := s.ContextStatus()
+	if metrics.Window != millionTokenWindow || metrics.CompactionThreshold != 734_003 {
+		t.Fatalf("session-only compact_at_percent ContextStatus = %+v, want Window=%d CompactionThreshold=734003", metrics, millionTokenWindow)
+	}
+	checkContextStatusInvariants(t, metrics, pressure)
 	_, after := requestRound(t, s, 0.75)
 	if !hasCheckpoint(after) {
 		t.Fatal("0.75 usage with compact_at_percent 70 should publish a checkpoint")

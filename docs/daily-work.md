@@ -192,9 +192,9 @@ header. Type `/status` to go straight to **About** for the session's
 goal, usage, and launch settings.
 
 **About** shows the live context meter: tokens used against the model's
-context window, or its auto-compact threshold when set, with percentage
-and remaining headroom. A `~` on the window marks an assumed window; ended
-sessions omit the meter.
+context window, or the configured auto-compact threshold when set, with
+percentage and remaining headroom. A `~` on the window marks an assumed
+window; ended sessions omit the meter.
 
 - **Agents** shows the selected session's descendants. Start at
   the root session to see the whole team. Use the arrow to expand
