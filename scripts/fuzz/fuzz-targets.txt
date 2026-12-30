@@ -218,7 +218,7 @@ native:agent:.:FuzzShellNotificationRenderProgram
 native:agent:.:FuzzShellMarshalProgram
 native:agent:.:FuzzSessionQueueLifecycleProgram
 native:.:./cmd/evener-hub:FuzzAppWireDispatch
-native:agent:.:FuzzToolExecution:./internal/tool,.
+native:agent:.:FuzzToolExecution:./internal/tool,./internal/filetool,.
 native:llm:./providers/anthropic:FuzzAnthropicProtocolBuildBody
 native:llm:./providers/anthropic:FuzzAnthropicComplete
 native:llm:./providers/google:FuzzGoogleProtocolBuildBody
@@ -338,7 +338,7 @@ native:agent:./execenv:FuzzExfsInjectLocalVenvPath
 native:agent:.:FuzzWobsBuildWatchFrame
 native:agent:.:FuzzWobsRestoreWatchSendPending
 native:agent:.:FuzzWobsConfigureWatchSession
-native:agent:.:FuzzStoolDispatch
+native:agent:.:FuzzStoolDispatch:./internal/tasktool,.
 native:agent:.:FuzzStoolWebFetch
 native:agent:.:FuzzLcyc_DrainAsSteer
 native:agent:.:FuzzLcyc_DiscardRestoredCandidate

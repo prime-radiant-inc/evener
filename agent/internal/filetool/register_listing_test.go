@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/internal/testfs"
 	"primeradiant.com/evener/llm"
 )
 
@@ -75,7 +76,7 @@ func TestListDirFooterUsesProviderNameAtExecutionTime(t *testing.T) {
 // its files. The warning check runs for each change, including creation.
 func TestFileToolsRunOverACallerBoundScopeWithoutASession(t *testing.T) {
 	t.Parallel()
-	scope := t.TempDir()
+	scope := testfs.CanonicalTempDir(t)
 	page := filepath.Join(scope, "MEMORY.md")
 	if err := os.WriteFile(page, []byte("old\n"), 0o644); err != nil {
 		t.Fatal(err)
