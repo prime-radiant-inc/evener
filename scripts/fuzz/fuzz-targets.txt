@@ -68,7 +68,8 @@ native:agent:.:FuzzTranscriptReplay
 native:agent:.:FuzzTranscriptReplayStructured
 native:agent:.:FuzzTranscriptReadersAgree
 native:agent:.:FuzzAcPartialJSONStringField
-native:agent:.:FuzzTurnFallbackLifecycleProgram
+native:agent:.:FuzzTurnFallbackLifecycleProgram:./internal/model,.
+native:agent:./internal/model/replay:FuzzNotesURLRemovalSelfEcho
 native:agent:.:FuzzSandboxEscalationLifecycleProgram
 native:agent:.:FuzzSessionLoopRecoveryProgram
 native:agent:.:FuzzLxClassifyDurableNotifications
