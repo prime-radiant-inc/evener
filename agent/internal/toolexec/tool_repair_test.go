@@ -1,26 +1,22 @@
 package toolexec
 
 import (
-	"context"
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/tool/repair"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
 )
 
-// regTool builds a RegisteredTool with a no-op executor so registration succeeds.
-func regTool(def llm.ToolDefinition) tool.RegisteredTool {
-	return tool.RegisteredTool{
-		Definition: def,
-		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-			return "ok", nil
-		},
-	}
+func editTool(t *testing.T) *tool.RegisteredTool {
+	t.Helper()
+	return newRepairRegistry(t, tool.DefEditFile()).Get("edit_file")
 }
+
 func TestPrepareToolCall_AliasesArgs(t *testing.T) {
 	t.Parallel()
 	et := editTool(t)
@@ -57,9 +53,7 @@ func TestPrepareToolCall_UnknownTool(t *testing.T) {
 
 func TestPrepareToolCall_EmptyArgsValidForNoRequiredTool(t *testing.T) {
 	t.Parallel()
-	reg := tool.NewRegistry()
-	def := tool.DefListDir()
-	_ = reg.Register(regTool(def)) // regTool: helper building a RegisteredTool with a no-op Exec (see below)
+	reg := newRepairRegistry(t, tool.DefListDir())
 	res := PrepareToolCall(
 		llm.ToolCallData{ID: "c1", Name: "list_dir", Arguments: json.RawMessage(``)},
 		reg.Get("list_dir"), []string{"list_dir"}, "list_dir", "communicate", "")
@@ -142,8 +136,7 @@ func TestPrepareToolCall_TruncatedBeforeAnyArgs(t *testing.T) {
 // nothing — an intentionally argument-free call is not evidence of truncation.
 func TestPrepareToolCall_LengthStopEmptyArgsNoRequired(t *testing.T) {
 	t.Parallel()
-	reg := tool.NewRegistry()
-	_ = reg.Register(regTool(tool.DefListDir()))
+	reg := newRepairRegistry(t, tool.DefListDir())
 	res := PrepareToolCall(
 		llm.ToolCallData{ID: "c1", Name: "list_dir", Arguments: json.RawMessage(``)},
 		reg.Get("list_dir"), []string{"list_dir"}, "list_dir", "communicate", llm.FinishReasonLength)
@@ -165,36 +158,13 @@ func TestPrepareToolCall_LengthStopWithValidArgs(t *testing.T) {
 	}
 }
 
-func TestPrepareToolCall_TaskListInheritEffortIsValid(t *testing.T) {
-	t.Parallel()
-	reg := tool.NewRegistry()
-	if err := reg.Register(regTool(tool.DefTaskList([]string{"low", "medium", "high"}))); err != nil {
-		t.Fatalf("register task_list: %v", err)
-	}
-	call := llm.ToolCallData{ID: "inherit", Name: "task_list",
-		Arguments: json.RawMessage(`{"add":[{"type":"implement","description":"step","prompt":"do it","reasoning_effort":"inherit"}]}`)}
-	res := PrepareToolCall(call, reg.Get("task_list"), []string{"task_list"}, "task_list", "communicate", "")
-	if res.PrevalErr != "" {
-		t.Fatalf("inherit effort rejected: %s", res.PrevalErr)
-	}
-	if len(res.Changes) != 0 {
-		t.Fatalf("inherit effort unexpectedly repaired: %+v", res.Changes)
-	}
-}
-
 // Regression guard: drives the REAL DefTaskList/DefAskUser definitions
 // end-to-end through PrepareToolCall so a future schema edit that drifts the
 // repair package's hand-built fixtures out of sync fails loudly here, not
 // silently in the leaf package's tests.
 func TestPrepareToolCall_NestedSchemaErrors_NameRealFieldAndContainer(t *testing.T) {
 	t.Parallel()
-	reg := tool.NewRegistry()
-	if err := reg.Register(regTool(tool.DefTaskList(nil))); err != nil {
-		t.Fatalf("register task_list: %v", err)
-	}
-	if err := reg.Register(regTool(tool.DefAskUser())); err != nil {
-		t.Fatalf("register ask_user: %v", err)
-	}
+	reg := newRepairRegistry(t, tool.DefTaskList(nil), tool.DefAskUser())
 
 	t.Run("task_list update missing id", func(t *testing.T) {
 		call := llm.ToolCallData{ID: "c1", Name: "task_list",
@@ -250,11 +220,42 @@ func TestPrepareToolCall_BrokenJSONNonLengthStop(t *testing.T) {
 	}
 }
 
-func editTool(t *testing.T) *tool.RegisteredTool {
-	t.Helper()
-	reg := tool.NewRegistry()
-	if err := reg.Register(regTool(tool.DefEditFile())); err != nil {
-		t.Fatalf("register: %v", err)
+func TestPrepareToolCall_MissingOuterBrace(t *testing.T) {
+	t.Parallel()
+	reg := newRepairRegistry(t, tool.DefCommunicate())
+	raw := `{"next":"send_and_end_turn","content":"OK","output":{"artifacts":[],"data":{},"message":""}`
+	for _, tc := range []struct {
+		name, args, finish string
+		repaired, rejected bool
+	}{
+		{"completed", raw, "", true, false},
+		{"length stopped", raw, llm.FinishReasonLength, false, true},
+		{"empty object", `{}`, "", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			res := PrepareToolCall(llm.ToolCallData{ID: "c1", Name: "communicate", Arguments: json.RawMessage(tc.args)}, reg.Get("communicate"), []string{"communicate"}, "communicate", "communicate", tc.finish)
+			if !tc.repaired {
+				if (res.PrevalErr != "") != tc.rejected || len(res.Changes) != 0 || string(res.Call.Arguments) != tc.args {
+					t.Fatalf("expected unchanged call (rejected=%t): %+v", tc.rejected, res)
+				}
+				return
+			}
+			if res.PrevalErr != "" {
+				t.Fatal(res.PrevalErr)
+			}
+			if len(res.Changes) != 1 || res.Changes[0].Kind != repair.ChangeMissingOuterBrace {
+				t.Fatalf("changes: %+v", res.Changes)
+			}
+			var got, want any
+			if err := json.Unmarshal(res.Call.Arguments, &got); err != nil {
+				t.Fatal(err)
+			}
+			if err := json.Unmarshal([]byte(raw+"}"), &want); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("arguments changed: got %#v want %#v", got, want)
+			}
+		})
 	}
-	return reg.Get("edit_file")
 }

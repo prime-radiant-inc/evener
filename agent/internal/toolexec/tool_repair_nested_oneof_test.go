@@ -18,11 +18,7 @@ func registerSchemaTool(t *testing.T, name string, params map[string]any) *tool.
 		Description: "probe",
 		Parameters:  params,
 	}
-	reg := tool.NewRegistry()
-	if err := reg.Register(regTool(def)); err != nil {
-		t.Fatalf("register: %v", err)
-	}
-	return reg.Get(name)
+	return newRepairRegistry(t, def).Get(name)
 }
 
 // nestedOneOfParams is the issue #624 shape: a oneOf nested inside a property

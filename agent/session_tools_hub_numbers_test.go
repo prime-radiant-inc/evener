@@ -9,26 +9,45 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/modelavailability"
+	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
 
-func TestManagerAskRevisionSurvivesJSONRepair(t *testing.T) {
-	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
+func newManagerNumberSession(t *testing.T, pluginDirs []string) (*Session, *managerQuestionClient) {
+	t.Helper()
+	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) {
+		cfg.Manager = true
+		cfg.PluginDirs = pluginDirs
+	})
 	client := &managerQuestionClient{}
 	root.SetHubClient(client)
+	return root, client
+}
+
+func managerCallAndRevisionUpdate(t *testing.T, name string, revision any) (llm.ToolCallData, map[string]any) {
+	t.Helper()
+	call, _ := numberHookOriginalCall(t, name)
+	var args map[string]any
+	if err := json.Unmarshal(call.Arguments, &args); err != nil {
+		t.Fatal(err)
+	}
+	fields := args
+	if name == "job_status" {
+		fields = args["hub"].(map[string]any)
+	}
+	fields["expected_ask_revision"] = revision
+	return call, args
+}
+
+func TestManagerAskRevisionSurvivesJSONRepair(t *testing.T) {
+	t.Parallel()
+	root, client := newManagerNumberSession(t, nil)
 	for _, revision := range []uint64{0, 1<<53 + 1, ^uint64(0)} {
 		t.Run(strconv.FormatUint(revision, 10), func(t *testing.T) {
-			args := map[string]any{"hub": map[string]any{
-				"ref": "local:worker", "expected_ask_revision": revision,
-				"expected_ask_boot_generation": "boot-sentinel",
-			}}
-			raw, err := json.Marshal(args)
-			if err != nil {
-				t.Fatal(err)
-			}
+			_, args := managerCallAndRevisionUpdate(t, "job_status", revision)
+			raw := []byte(numberHookJSON(t, args))
 			call := llm.ToolCallData{ID: "repaired-revision", Name: "job_status", Arguments: raw[:len(raw)-1]}
 			prepared := toolexec.PrepareToolCall(call, root.reg.Get(call.Name), []string{call.Name}, call.Name, "communicate", "")
 			if prepared.PrevalErr != "" || len(prepared.Changes) == 0 {
@@ -145,26 +164,12 @@ func TestManagerQuestionNumberDecoderIsScoped(t *testing.T) {
 
 func TestManagerAskRevisionPreparationRefusesUnrepresentableValues(t *testing.T) {
 	t.Parallel()
-	root := newMessagingRoot(t, newMessagingAdapter(), func(cfg *SessionConfig) { cfg.Manager = true })
-	client := &managerQuestionClient{}
-	root.SetHubClient(client)
+	root, client := newManagerNumberSession(t, nil)
 	for _, name := range []string{"delegate_send", "job_status"} {
 		for _, revision := range []json.Number{"-1", "18446744073709551616", "1.5", "9007199254740993.5"} {
 			t.Run(name+"/"+revision.String(), func(t *testing.T) {
-				pair := map[string]any{"expected_ask_revision": revision, "expected_ask_boot_generation": "boot-sentinel"}
-				args := pair
-				if name == "job_status" {
-					pair["ref"] = "local:worker"
-					args = map[string]any{"hub": pair}
-				} else {
-					args["to"], args["input_mode"], args["content"] = "local:worker", "queue", "answer-sentinel"
-					args["client_mutation_id"], args["expected_instance_id"] = "mutation-sentinel", "instance-sentinel"
-				}
-				raw, err := json.Marshal(args)
-				if err != nil {
-					t.Fatal(err)
-				}
-				call := llm.ToolCallData{ID: "invalid-prepared-revision", Name: name, Arguments: raw}
+				_, args := managerCallAndRevisionUpdate(t, name, revision)
+				call := llm.ToolCallData{ID: "invalid-prepared-revision", Name: name, Arguments: []byte(numberHookJSON(t, args))}
 				prepared := toolexec.PrepareToolCall(call, root.reg.Get(name), []string{name}, name, "communicate", "")
 				if prepared.PrevalErr == "" {
 					result := root.reg.ExecutePreparedCall(t.Context(), root.currentEnv(), prepared.Call)
@@ -176,6 +181,54 @@ func TestManagerAskRevisionPreparationRefusesUnrepresentableValues(t *testing.T)
 					t.Fatalf("unrepresentable revision reached the hub: %+v", client.requests)
 				}
 			})
+		}
+	}
+}
+
+func TestManagerQuestionSchemaExponentBoundary(t *testing.T) {
+	for _, name := range []string{"delegate_send", "job_status"} {
+		for _, number := range []json.Number{"1e1000001", "1e-1000001"} {
+			for _, route := range []string{"registered", "prepared", "repaired", "hook"} {
+				t.Run(name+"/"+number.String()+"/"+route, func(t *testing.T) {
+					call, args := managerCallAndRevisionUpdate(t, name, number)
+					var pluginDirs []string
+					if route == "hook" {
+						pluginDir, _ := numberHookPlugin(t, args)
+						pluginDirs = []string{pluginDir}
+					} else {
+						call.Arguments = []byte(numberHookJSON(t, args))
+					}
+					root, client := newManagerNumberSession(t, pluginDirs)
+					defer func() {
+						if p := recover(); p != nil {
+							t.Errorf("selected number panicked on %s: %T", route, p)
+						}
+						if len(client.requests) != 0 {
+							t.Errorf("invalid selected number forwarded: %s", numberHookJSON(t, client.requests))
+						}
+					}()
+					registered := root.reg.Get(name)
+					var result tool.ExecResult
+					switch route {
+					case "registered":
+						result = root.reg.ExecuteCall(t.Context(), root.currentEnv(), call)
+					case "prepared", "repaired":
+						if route == "repaired" {
+							call.Arguments = call.Arguments[:len(call.Arguments)-1]
+						}
+						prepared := toolexec.PrepareToolCall(call, registered, []string{name}, name, "communicate", "")
+						if prepared.PrevalErr != "" {
+							return
+						}
+						result = root.reg.ExecutePreparedCall(t.Context(), root.currentEnv(), prepared.Call)
+					case "hook":
+						result = root.execTool(t.Context(), call, "")
+					}
+					if !result.IsError {
+						t.Errorf("invalid selected number was not refused on %s", route)
+					}
+				})
+			}
 		}
 	}
 }
