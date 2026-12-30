@@ -2572,12 +2572,17 @@ test("a display change that keeps an expanded run open clears the restore", asyn
     port.scrollTop = 900;
     fireEvent.scroll(port);
   });
+  await act(async () => mounted.notify(() => false));
   expect(captureTranscriptView("open-change")).toMatchObject({ anchorId: "run:a", anchorOffset: -900 });
   setDisclosureOpen(scopedDisclosureId("open-change", "run:a"), true);
-  transitionTranscriptViews(() => {
-    mounted.rerender({ config: makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }) });
-  }, "Transcript display tools");
+  // Publish and arm the restore in one React update, before the new layout commits.
+  await act(async () => {
+    transitionTranscriptViews(() => {
+      mounted.rerender({ config: makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }) });
+    }, "Transcript display tools");
+  });
   await act(async () => mounted.notify());
+  expect(port.querySelector<HTMLDetailsElement>('[data-view-anchor-id="run:a"] > details')?.open).toBe(true);
   expect(port.scrollTop).toBe(900);
   await act(async () => {
     port.scrollTop = 1200;
