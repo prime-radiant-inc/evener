@@ -36,6 +36,7 @@ import {
   promptField,
   readyClient,
   renderSpawn,
+  replacePrompt,
   settled,
   setupUser,
   setWorkingDir,
@@ -63,7 +64,7 @@ test("draft survives unmount and bare /new return before any successful start", 
   expect(localStorage.getItem(LAST_WORKING_DIR_KEY)).toBeNull();
 });
 
-test("project navigation isolates drafts and ignores non-new URL prefill", async () => {
+test("project navigation keeps the shared prompt and isolates launch settings and ignores non-new URL prefill", async () => {
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/draft-a");
   renderSpawn(readyClient());
@@ -74,11 +75,28 @@ test("project navigation isolates drafts and ignores non-new URL prefill", async
   expectWorkingDir("/tmp/draft-a");
   expect((screen.getByRole("textbox", { name: "Prompt" }) as HTMLDivElement).textContent).toBe("draft-a-sentinel");
   await visitSpawnURL("/new?dir=/tmp/draft-b");
-  expect((screen.getByRole("textbox", { name: "Prompt" }) as HTMLDivElement).textContent).toBe("");
-  await fillPrompt(user, "draft-b-sentinel");
+  expect(promptField().textContent).toBe("draft-a-sentinel");
+  expect((effortControl() as HTMLSelectElement).value).toBe("");
+  await replacePrompt(user, "draft-b-sentinel");
   await visitSpawnURL("/new?dir=/tmp/draft-a");
-  expect((screen.getByRole("textbox", { name: "Prompt" }) as HTMLDivElement).textContent).toBe("draft-a-sentinel");
+  expect(promptField().textContent).toBe("draft-b-sentinel");
   expect((effortControl() as HTMLSelectElement).value).toBe("high");
+});
+
+test("project switches keep one saved prompt across the composer", async () => {
+  const user = setupUser();
+  window.history.pushState({}, "", "/new?dir=/tmp/shared-prompt-a");
+  renderSpawn(readyClient());
+  await settled();
+  await fillPrompt(user, "shared-prompt-sentinel");
+
+  await visitSpawnURL("/new?dir=/tmp/shared-prompt-b");
+  await settled();
+  expect(promptField().textContent).toBe("shared-prompt-sentinel");
+
+  await setWorkingDir(user, "/tmp/shared-prompt-c");
+  await settled();
+  expect(promptField().textContent).toBe("shared-prompt-sentinel");
 });
 
 test("re-entering the same /new URL after leaving /new re-applies its explicit prefill", async () => {
@@ -91,19 +109,20 @@ test("re-entering the same /new URL after leaving /new re-applies its explicit p
   // The picker switches drafts without touching the URL, so the prefill
   // marker still names this same URL.
   await setWorkingDir(user, "/tmp/reentry-b");
-  await fillPrompt(user, "sentinel-b");
+  await replacePrompt(user, "sentinel-b");
   expectWorkingDir("/tmp/reentry-b");
   expect(window.location.search).toBe("?dir=/tmp/reentry-a");
   // Leaving /new can unmount the pane (mobile StackHost mounts only the
   // active route). Returning to the identical explicit URL is a fresh
-  // request: it selects draft A again, and B's draft persists in the map.
+  // request: it selects draft A again, and B's draft persists in the map with
+  // the same shared prompt.
   mounted.unmount();
   await visitSpawnURL("/settings");
   await visitSpawnURL("/new?dir=/tmp/reentry-a");
   renderSpawn(client);
   await settled();
   expectWorkingDir("/tmp/reentry-a");
-  expect(promptField().textContent).toBe("sentinel-a");
+  expect(promptField().textContent).toBe("sentinel-b");
   expect(completionDraft("/tmp/reentry-b").fields.getState().prompt).toBe("sentinel-b");
 });
 
@@ -141,7 +160,7 @@ test.each(["unchanged", "picker", "picker return", "away", "route return", "remo
     const origin = completionDraft("/tmp/completion-a");
     if (scenario.startsWith("picker")) {
       await setWorkingDir(user, "/tmp/completion-b");
-      await fillPrompt(user, "unsent-b");
+      await replacePrompt(user, "unsent-b");
       expect(window.location.search).toBe("?dir=/tmp/completion-a");
       if (scenario === "picker return") await setWorkingDir(user, "/tmp/completion-a");
     } else if (scenario === "away" || scenario === "route return") {
@@ -164,7 +183,9 @@ test.each(["unchanged", "picker", "picker return", "away", "route return", "remo
     }
     await act(async () => started.resolve(startResponse("local:completion-a")));
     await waitFor(() => expect(origin.fields.getState().busy).toBe(false));
-    expect(origin.fields.getState().prompt).toBe("");
+    // A newer shared prompt edit outlives the completed launch's snapshot.
+    const expectedPrompt = scenario.startsWith("picker") ? "unsent-b" : "";
+    expect(origin.fields.getState().prompt).toBe(expectedPrompt);
     expect(origin.fields.getState().busyStartedAt).toBeNull();
     expect(origin.busyRef.current).toBe(false);
     if (scenario.startsWith("picker"))
@@ -188,7 +209,7 @@ test.each(["A first", "B first"])("completion ownership: concurrent launches fin
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
   await setWorkingDir(user, "/tmp/completion-b");
-  await fillPrompt(user, "submitted-b");
+  await replacePrompt(user, "submitted-b");
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(2));
   expect(fake.calls.filter((call) => call.method === "thread/start").map((call) => call.params)).toMatchObject([
@@ -763,11 +784,11 @@ test("directory picker assigns the unscoped draft and restores each project's la
   await user.selectOptions(screen.getByLabelText("Access mode"), "Read-only");
   await user.selectOptions(screen.getByLabelText("Harness"), "evener");
   await setWorkingDir(user, "/tmp/draft-b");
-  expect(promptField().textContent).toBe("");
-  expect((effortControl() as HTMLSelectElement).value).toBe("");
-  await fillPrompt(user, "draft-b-sentinel");
-  await setWorkingDir(user, "/tmp/draft-a");
   expect(promptField().textContent).toBe("unscoped-sentinel");
+  expect((effortControl() as HTMLSelectElement).value).toBe("");
+  await replacePrompt(user, "draft-b-sentinel");
+  await setWorkingDir(user, "/tmp/draft-a");
+  expect(promptField().textContent).toBe("draft-b-sentinel");
   expect((effortControl() as HTMLSelectElement).value).toBe("high");
   expect(modelValue().textContent).toBe("openai/gpt-5");
   expect((screen.getByLabelText("Access mode") as HTMLSelectElement).value).toBe("read-only");
@@ -776,7 +797,7 @@ test("directory picker assigns the unscoped draft and restores each project's la
   expect(promptField().textContent).toBe("draft-b-sentinel");
 });
 
-test("URL prefill is applied to its project but not replayed over edits on remount", async () => {
+test("URL prefill applies to the shared prompt and is not replayed over edits on remount", async () => {
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/draft-a&prompt=seed");
   const fake = readyClient();
@@ -792,7 +813,7 @@ test("URL prefill is applied to its project but not replayed over edits on remou
   await visitSpawnURL("/new?dir=/tmp/draft-b&prompt=other-seed");
   expect(promptField().textContent).toBe("other-seed");
   await visitSpawnURL("/new?dir=/tmp/draft-a");
-  expect(promptField().textContent).toBe("seed-edited");
+  expect(promptField().textContent).toBe("other-seed");
   await visitSpawnURL("/new?prompt=replacement");
   expect(promptField().textContent).toBe("replacement");
 });
@@ -810,7 +831,7 @@ test("unchanged URL directory prefill does not replace a picker-selected draft o
   expect(promptField().textContent).toBe("picker-draft");
   await visitSpawnURL("/new?dir=/tmp/review-a");
   expectWorkingDir("/tmp/review-a");
-  expect(promptField().textContent).toBe("");
+  expect(promptField().textContent).toBe("picker-draft");
 });
 
 test.each(["unrelated field", "newer same field", "other project"])(
@@ -940,19 +961,22 @@ test("late missing-directory preflight keeps Create and start with its originati
   await fillPrompt(user, "draft-a-sentinel");
   await user.click(screen.getByTestId("spawn-submit"));
   await visitSpawnURL("/new?dir=/tmp/draft-b");
-  await fillPrompt(user, "draft-b-sentinel");
+  await replacePrompt(user, "draft-b-sentinel");
   await act(async () => validation.resolve({ path: "/tmp/draft-a", valid: false }));
   expect(screen.queryByRole("dialog")).toBeNull();
   await visitSpawnURL("/new?dir=/tmp/draft-a");
   fireEvent.click(await screen.findByRole("button", { name: "Create & start" }));
   await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Aabc123"));
   expect(fake.calls.find((call) => call.method === "evener/dirs/create")?.params).toEqual({ path: "/tmp/draft-a" });
+  // Confirming creation launches the current shared prompt with the draft that
+  // preflighted the missing directory.
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
     cwd: "/tmp/draft-a",
-    input: [{ type: "text", text: "draft-a-sentinel" }],
+    input: [{ type: "text", text: "draft-b-sentinel" }],
   });
   await visitSpawnURL("/new?dir=/tmp/draft-b");
-  expect(promptField().textContent).toBe("draft-b-sentinel");
+  // The successful start consumed the shared prompt snapshot it launched.
+  expect(promptField().textContent).toBe("");
 });
 
 test("late successful creation clears only the originating draft across remount and project navigation", async () => {
@@ -991,7 +1015,7 @@ test("late successful creation clears only the originating draft across remount 
   renderSpawn(fake);
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(true);
   await visitSpawnURL("/new?dir=/tmp/draft-b");
-  await fillPrompt(user, "other-project-sentinel");
+  await replacePrompt(user, "other-project-sentinel");
   deliver("/new");
   expect(completionDraft("/tmp/draft-b").fields.getState().prompt).toBe("other-project-sentinel");
   act(() => pastePngInto(promptField(), "other.png"));
@@ -1002,11 +1026,13 @@ test("late successful creation clears only the originating draft across remount 
     path: "/new",
     id: share.id,
   });
-  expect(promptField().textContent).toBe("other-project-sentinel[image 1]");
+  expect(promptField().textContent).toBe("other-project-sentinel[image 2]");
   expect(screen.getByRole("button", { name: "View other.png" })).toBeTruthy();
   await visitSpawnURL("/new?dir=/tmp/draft-a");
-  expect(promptField().textContent).toBe("");
-  expect(screen.queryByTestId("attachment-tile")).toBeNull();
+  // The late success removed only the submitted tile and kept the newer shared
+  // prompt and its attachment across the project switch.
+  expect(promptField().textContent).toBe("other-project-sentinel[image 2]");
+  expect(screen.getByRole("button", { name: "View other.png" })).toBeTruthy();
   expect((effortControl() as HTMLSelectElement).value).toBe("high");
   expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
   expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1);
@@ -1022,7 +1048,7 @@ test("late successful creation clears only the originating draft across remount 
 });
 
 test.each(["desktop", "mobile"])(
-  "%s directory pick carries the pending share without merging the projects' drafts",
+  "%s directory pick keeps the shared prompt and pending share while projects keep their launch settings",
   async (surface) => {
     const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("EvenerNative/1");
     const postMessage = vi.fn();
@@ -1040,7 +1066,7 @@ test.each(["desktop", "mobile"])(
     const projectA = completionDraft("/tmp/share-owner-a");
     act(() => projectA.fields.setState({ manager: true }));
     await visitSpawnURL("/new?dir=/tmp/share-owner-b");
-    await fillPrompt(user, "project-b-draft");
+    expect(promptField().textContent).toBe("project-a-draft\n\nextension-content");
     const projectB = completionDraft("/tmp/share-owner-b");
     act(() => projectB.fields.setState({ manager: false, harness: "external" }));
     await visitSpawnURL("/new?dir=/tmp/share-owner-a");
@@ -1070,17 +1096,18 @@ test.each(["desktop", "mobile"])(
     await settled();
 
     expect(projectA.fields.getState()).toMatchObject({
-      prompt: "project-a-draft\n\nextension-content\n\nlocal-edit",
-      pendingShares: [],
+      prompt: "project-a-draft\n\nextension-content\n\nextension-content\n\nlocal-edit",
+      pendingShares: [{ id: share.id }],
       manager: true,
     });
     expect(projectB.fields.getState()).toMatchObject({
-      prompt: "project-b-draft\n\nextension-content",
+      prompt: "project-a-draft\n\nextension-content\n\nextension-content\n\nlocal-edit",
       pendingShares: [{ id: share.id }],
       manager: false,
       harness: "external",
     });
-    expect([...pendingShareIds(projectA), ...pendingShareIds(projectB)]).toEqual([share.id]);
+    expect(pendingShareIds(projectA)).toEqual([share.id]);
+    expect(pendingShareIds(projectB)).toEqual([share.id]);
     expect(
       postMessage.mock.calls.map(([value]) => JSON.parse(value)).filter((message) => message.type === "sharePlaced"),
     ).toEqual([]);
@@ -1132,7 +1159,7 @@ test("an explicit prompt prefill detaches a pending share and stale redelivery c
   expect(pendingShareIds(completionDraft("/tmp/reoffer-target"))).toEqual([share.id]);
 });
 
-test("edited share edges travel with their project while unrelated identical text stays behind", async () => {
+test("edited shared share edges survive a project switch", async () => {
   installCanvasStubs();
   const postMessage = stubIPhoneHost();
   const user = setupUser();
@@ -1143,7 +1170,7 @@ test("edited share edges travel with their project while unrelated identical tex
   await fillPrompt(user, "project-a-draft\n\nextension-content");
   const projectA = completionDraft("/tmp/edited-share-a");
   await visitSpawnURL("/new?dir=/tmp/edited-share-b");
-  await fillPrompt(user, "project-b-draft");
+  expect(promptField().textContent).toBe("project-a-draft\n\nextension-content");
   const projectB = completionDraft("/tmp/edited-share-b");
   await visitSpawnURL("/new?dir=/tmp/edited-share-a");
 
@@ -1160,12 +1187,13 @@ test("edited share edges travel with their project while unrelated identical tex
   expect(promptField().textContent).toBe("project-a-draft\n\nextension-content\n\nExtension-conten!");
 
   await setWorkingDir(user, "/tmp/edited-share-b");
+  const editedPrompt = "project-a-draft\n\nextension-content\n\nExtension-conten!";
   expect(projectA.fields.getState()).toMatchObject({
-    prompt: "project-a-draft\n\nextension-content",
-    pendingShares: [],
+    prompt: editedPrompt,
+    pendingShares: [{ id: share.id, text: "Extension-conten!" }],
   });
   expect(projectB.fields.getState()).toMatchObject({
-    prompt: "project-b-draft\n\nExtension-conten!",
+    prompt: editedPrompt,
     pendingShares: [{ id: share.id, text: "Extension-conten!" }],
   });
 
@@ -1193,7 +1221,7 @@ test("edited share edges travel with their project while unrelated identical tex
     postMessage.mock.calls.map(([value]) => JSON.parse(value)).filter((message) => message.type === "sharePlaced"),
   ).toEqual([{ type: "sharePlaced", path: "/new", id: share.id }]);
   expect(fake.calls.find((call) => call.method === "thread/start")?.params).toMatchObject({
-    input: [{ type: "text", text: "project-b-draft\n\nExtension-conten!" }],
+    input: [{ type: "text", text: editedPrompt }],
   });
   expect(projectB.fields.getState()).toMatchObject({
     pendingShares: [{ id: "newer-share", text: "newer-share-content" }],
@@ -1641,7 +1669,7 @@ test("two staged text shares each get acknowledged when the new session starts",
 
 // A newline-ended caption must reach the launch byte for byte, and the
 // separator a later block inserts may replace only the whitespace it trimmed.
-test("a newline-ended caption reaches the launch verbatim and still travels with a later caption", async () => {
+test("a newline-ended caption reaches the launch verbatim and survives a later caption", async () => {
   const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/share-verbatim-a");
@@ -1688,7 +1716,8 @@ test("a newline-ended caption reaches the launch verbatim and still travels with
   const projectB = completionDraft("/tmp/share-verbatim-b");
   expect(projectB.fields.getState().prompt).toBe("first line\n\nsecond line");
   expect(pendingShareIds(projectB)).toEqual(["newline-caption", "later-caption"]);
-  expect(projectA.fields.getState().prompt.endsWith("first line\n\nsecond line")).toBe(false);
+  expect(projectA.fields.getState().prompt).toBe("first line\n\nsecond line");
+  expect(pendingShareIds(projectA)).toEqual(["newline-caption", "later-caption"]);
 });
 
 test("a carried caption keeps its final newline in the launch prompt", async () => {
@@ -1895,9 +1924,9 @@ test("an attachment that reuses a removed share tile's marker does not acknowled
 });
 
 // A tile removed from a two-file share still means the share is not fully
-// placed, so the carry must not report completeness it no longer has: the App
-// Group copy of the removed file would be deleted with the surviving one.
-test("a carried share that lost one of its tiles is not acknowledged as complete", async () => {
+// placed: the App Group copy of the removed file would be deleted with the
+// surviving one.
+test("a share that lost one of its tiles is not acknowledged as complete", async () => {
   const postMessage = stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/share-partial-carry-a");
@@ -1932,7 +1961,7 @@ test("a carried share that lost one of its tiles is not acknowledged as complete
   // The dropped tile never rides the launch, so the share is not placed and
   // its App Group copy survives instead of being deleted with the survivor.
   expect(sharePlacedMessages(postMessage)).toEqual([]);
-  expect(pendingShareIds(projectA)).toEqual([]);
+  expect(pendingShareIds(projectA)).toEqual(["partial-carry-share"]);
   expect(projectB.fields.getState().pendingShares).toMatchObject([
     {
       id: "partial-carry-share",
@@ -1942,9 +1971,9 @@ test("a carried share that lost one of its tiles is not acknowledged as complete
   ]);
 });
 
-// A caption-only share is still carried when the file share beside it has no
-// tile left to move: one share without a tile must not strand another's text.
-test("a caption-only share travels beside a file share with no tile left", async () => {
+// A caption-only share stays pending when the file share beside it has no
+// tile left: one share without a tile must not strand another's text.
+test("a caption-only share stays pending beside a file share with no tile left", async () => {
   stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/share-tileless-a");
@@ -1971,8 +2000,9 @@ test("a caption-only share travels beside a file share with no tile left", async
   await setWorkingDir(user, "/tmp/share-tileless-b");
   await settled();
 
-  expect(pendingShareIds(projectB)).toEqual(["travelling-caption"]);
+  expect(pendingShareIds(projectB)).toEqual(["tileless-file-share", "travelling-caption"]);
   expect(projectB.fields.getState().prompt).toContain("travelling-caption");
+  expect(projectA.fields.getState().prompt).toBe(projectB.fields.getState().prompt);
 });
 
 // The share whose only tile was removed keeps a surviving caption, but it must
@@ -2127,18 +2157,20 @@ test("deleting a file share's caption keeps the share and its markers across a p
   expect(sharePlacedMessages(postMessage)).toEqual([]);
 
   await setWorkingDir(user, "/tmp/share-caption-b");
-  expect(projectA.fields.getState()).toMatchObject({ pendingShares: [] });
-  expect(projectB.fields.getState()).toMatchObject({
-    pendingShares: [
-      {
-        id: "caption-share",
-        text: null,
-        start: null,
-        stagedIds: [projectB.attachments.getState().items[0]?.stagedId],
-        filesBrought: 1,
-      },
-    ],
-  });
+  for (const draft of [projectA, projectB]) {
+    expect(draft.fields.getState()).toMatchObject({
+      pendingShares: [
+        {
+          id: "caption-share",
+          text: null,
+          start: null,
+          stagedIds: [captionTile?.stagedId],
+          filesBrought: 1,
+        },
+      ],
+    });
+    expect(draft.attachments.getState().items).toMatchObject([{ stagedId: captionTile?.stagedId, name: "notes.txt" }]);
+  }
 
   await user.click(screen.getByTestId("spawn-submit"));
   await waitFor(() => expect(fake.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
@@ -2149,7 +2181,7 @@ test("deleting a file share's caption keeps the share and its markers across a p
   );
 });
 
-test("a project switch carries a shared file into a draft that already holds an attachment", async () => {
+test("a project switch keeps the shared file beside an existing attachment", async () => {
   installCanvasStubs();
   const postMessage = stubIPhoneHost();
   const user = setupUser();
@@ -2173,7 +2205,7 @@ test("a project switch carries a shared file into a draft that already holds an 
   await screen.findByText("shared-notes.txt");
   const projectA = completionDraft("/tmp/carry-occupied-a");
   await waitFor(() => expect(projectA.attachments.getState().items.every((item) => !item.pending)).toBe(true));
-  const occupiedTile = projectA.attachments.getState().items[0];
+  const occupiedTile = projectA.attachments.getState().items.find((item) => item.name === "shared-notes.txt");
   expect(projectA.fields.getState()).toMatchObject({
     pendingShares: [{ id: "occupied-share", stagedIds: [occupiedTile?.stagedId], filesBrought: 1 }],
   });
@@ -2181,21 +2213,17 @@ test("a project switch carries a shared file into a draft that already holds an 
   await setWorkingDir(user, "/tmp/carry-occupied-b");
   await settled();
 
-  expect(projectA.fields.getState()).toMatchObject({ pendingShares: [] });
-  expect(projectA.attachments.getState().items).toEqual([]);
-  const carriedTile = projectB.attachments.getState().items.find((item) => item.name === "shared-notes.txt");
-  // The destination renumbered the carried tile against its own attachment, so
-  // the share follows the tile's identity, never its number.
-  expect(carriedTile?.stagedId).toBe(occupiedTile?.stagedId);
-  expect(projectB.fields.getState()).toMatchObject({
-    pendingShares: [{ id: "occupied-share", stagedIds: [carriedTile?.stagedId], filesBrought: 1 }],
-  });
-  expect(projectB.attachments.getState().items.map(({ marker, name }) => ({ marker, name }))).toEqual([
-    { marker: 1, name: "existing.png" },
-    { marker: 2, name: "shared-notes.txt" },
-  ]);
-  expect(projectB.fields.getState().prompt).toContain("[image 1]");
-  expect(projectB.fields.getState().prompt).toContain("[file 2]");
+  for (const draft of [projectA, projectB]) {
+    expect(draft.fields.getState()).toMatchObject({
+      pendingShares: [{ id: "occupied-share", stagedIds: [occupiedTile?.stagedId], filesBrought: 1 }],
+    });
+    expect(draft.attachments.getState().items.map(({ marker, name }) => ({ marker, name }))).toEqual([
+      { marker: 1, name: "existing.png" },
+      { marker: 2, name: "shared-notes.txt" },
+    ]);
+    expect(draft.fields.getState().prompt).toContain("[image 1]");
+    expect(draft.fields.getState().prompt).toContain("[file 2]");
+  }
   expect(screen.getByRole("button", { name: "View existing.png" })).toBeTruthy();
   expect(screen.getByText("shared-notes.txt")).toBeTruthy();
 
@@ -2208,7 +2236,7 @@ test("a project switch carries a shared file into a draft that already holds an 
   );
 });
 
-test("a project switch keeps a shared file on its draft and says so when the destination is full", async () => {
+test("a shared file at the attachment cap is rejected and not acknowledged", async () => {
   stubIPhoneHost();
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/carry-full-b");
@@ -2217,7 +2245,7 @@ test("a project switch keeps a shared file on its draft and says so when the des
   await settled();
 
   const projectB = completionDraft("/tmp/carry-full-b");
-  // The destination draft is already at the attachment cap before the share
+  // The shared composer is already at the attachment cap before the share
   // arrives, so there is no room for the shared file's tile.
   const occupied = Array.from({ length: MAX_ATTACHMENTS }, (_, index) => ({
     marker: index + 1,
@@ -2238,24 +2266,22 @@ test("a project switch keeps a shared file on its draft and says so when the des
     mediaType: "text/plain",
     data: btoa("shared bytes"),
   });
-  await screen.findByText("shared-notes.txt");
   const projectA = completionDraft("/tmp/carry-full-a");
-  await waitFor(() => expect(projectA.attachments.getState().items.every((item) => !item.pending)).toBe(true));
+  expect(getToasts().some((toast) => toast.kind === "error" && toast.reason === "attachment-rejected")).toBe(true);
 
   await setWorkingDir(user, "/tmp/carry-full-b");
   await settled();
 
-  expect(getToasts().some((toast) => toast.kind === "info" && toast.reason === "share-carry")).toBe(true);
-  expect(projectB.attachments.getState().items.map((item) => item.marker)).toEqual(occupied.map((item) => item.marker));
-  expect(projectB.fields.getState()).toMatchObject({ pendingShares: [] });
-  const fullTile = projectA.attachments.getState().items[0];
-  expect(projectA.fields.getState()).toMatchObject({
-    pendingShares: [{ id: "full-share", stagedIds: [fullTile?.stagedId], filesBrought: 1 }],
-  });
-  expect(projectA.attachments.getState().items.map((item) => item.marker)).toEqual([1]);
+  for (const draft of [projectA, projectB]) {
+    expect(draft.attachments.getState().items.map((item) => item.marker)).toEqual(occupied.map((item) => item.marker));
+    expect(draft.fields.getState()).toMatchObject({
+      pendingShares: [{ id: "full-share", stagedIds: [], filesBrought: 1 }],
+    });
+  }
+  expect(screen.queryByText("shared-notes.txt")).toBeNull();
 });
 
-test("a project switch keeps a pending shared image on its draft and says so", async () => {
+test("a project switch keeps the pending shared image and caption in the shared composer", async () => {
   const user = setupUser();
   window.history.pushState({}, "", "/new?dir=/tmp/carry-pending-a");
   renderSpawn(readyClient());
@@ -2290,19 +2316,19 @@ test("a project switch keeps a pending shared image on its draft and says so", a
   await setWorkingDir(user, "/tmp/carry-pending-b");
   await settled();
 
-  expect(getToasts().some((toast) => toast.kind === "info" && toast.reason === "share-carry")).toBe(true);
-  expect(projectA.fields.getState()).toMatchObject({
-    pendingShares: [{ id: "pending-share", stagedIds: ["pending-share-tile"], filesBrought: 1 }],
-  });
-  expect(projectA.attachments.getState().items).toMatchObject([{ marker: 1, name: "shared.png", pending: true }]);
   const projectB = completionDraft("/tmp/carry-pending-b");
-  // The pending file keeps its draft, but its caption's text is not a file:
-  // leaving it behind would strand text the person already has in hand.
-  expect(projectB.fields.getState()).toMatchObject({
-    prompt: "shared caption",
-    pendingShares: [{ id: "caption-share", text: "shared caption", stagedIds: [] }],
-  });
-  expect(projectB.attachments.getState().items).toEqual([]);
+  for (const draft of [projectA, projectB]) {
+    expect(draft.fields.getState()).toMatchObject({
+      prompt: "draft text\n\nshared caption",
+      pendingShares: [
+        { id: "caption-share", text: "shared caption", start: 12, stagedIds: [], filesBrought: 0 },
+        { id: "pending-share", text: null, start: null, stagedIds: ["pending-share-tile"], filesBrought: 1 },
+      ],
+    });
+    expect(draft.attachments.getState().items).toMatchObject([
+      { marker: 1, stagedId: "pending-share-tile", name: "shared.png", pending: true },
+    ]);
+  }
 });
 
 test("a file share appends its marker instead of inserting over the selected prompt text", async () => {

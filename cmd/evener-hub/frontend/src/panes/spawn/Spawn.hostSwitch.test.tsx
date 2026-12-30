@@ -31,6 +31,7 @@ import {
   settled,
   setupUser,
   setWorkingDir,
+  visitSpawnURL,
   workingDir,
 } from "./spawnTestUtils";
 
@@ -747,6 +748,38 @@ test("a host switch moves the draft's typed state to the selected host's directo
   expect(spawnDraftsStore.getState().drafts.has("/tmp/typed-before-switch")).toBe(false);
 });
 
+test("switching to another host's project keeps the saved prompt", async () => {
+  const user = setupUser();
+  seedSources([
+    { id: "local", label: "Local", kind: "local", online: true },
+    { id: "buildbox", label: "buildbox", kind: "ssh", online: true },
+  ]);
+  const fake = readyClient((f) => {
+    f.on("evener/host/request", (params) => {
+      const forwarded = params as HostRequestParams;
+      if (forwarded.method === "evener/path/validate") {
+        const path = (forwarded.params as { path?: string } | undefined)?.path;
+        return { path: path ?? "", valid: true };
+      }
+      return routedDiscoveryDefault(forwarded.method);
+    });
+  });
+  window.history.pushState({}, "", "/new?dir=/tmp/host-prompt-local");
+  renderSpawn(fake);
+  await settled();
+  await fillPrompt(user, "host-prompt-sentinel");
+
+  await visitSpawnURL("/new?dir=/tmp/host-prompt-buildbox&host=buildbox");
+  await settled();
+  expect(selectedHost()).toBe("Host: buildbox");
+  expectWorkingDir("/tmp/host-prompt-buildbox");
+  expect(promptField().textContent).toBe("host-prompt-sentinel");
+
+  await visitSpawnURL("/new?dir=/tmp/host-prompt-local&host=local");
+  await settled();
+  expect(promptField().textContent).toBe("host-prompt-sentinel");
+});
+
 test("a same-host re-read neither re-resolves nor discards the working directory", async () => {
   const sources = [
     { id: "local", label: "Local", kind: "local", online: true },
@@ -957,7 +990,7 @@ test("a re-seed onto an occupied directory keeps the live draft", async () => {
   const fake = readyClientWithRemoteHome("/home/buildbox");
   // An earlier visit's draft for the host's home directory...
   const displaced = selectSpawnDirectory("/home/buildbox");
-  setDraftField(displaced, "prompt", "stale home draft");
+  setDraftField(displaced, "manager", true);
   window.history.pushState({}, "", "/new?dir=/tmp/collide-a");
   renderSpawn(fake);
   await settled();
@@ -969,7 +1002,7 @@ test("a re-seed onto an occupied directory keeps the live draft", async () => {
 
   expectWorkingDir("/home/buildbox");
   expect(promptField().textContent).toBe("live work");
-  expect(completionDraft("/home/buildbox").fields.getState().prompt).toBe("live work");
+  expect(completionDraft("/home/buildbox").fields.getState()).toMatchObject({ prompt: "live work", manager: false });
   expect(spawnDraftsStore.getState().drafts.get("/home/buildbox")).toBe(spawnDraftsStore.getState().current);
   // The displaced draft is unreachable: no key resolves to it any more.
   expect([...spawnDraftsStore.getState().drafts.values()]).not.toContain(displaced);

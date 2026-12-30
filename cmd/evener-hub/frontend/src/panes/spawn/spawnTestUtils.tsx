@@ -26,6 +26,7 @@ import { resetThreadsStoreForTests } from "../../stores/threads";
 import { enterText } from "../../textEntryTestUtils";
 import { Toast } from "../../widgets";
 import { resetToastStoreForTests } from "../../widgets/toast/store";
+import { selectEditorText } from "../session/testing/editor";
 import Spawn from "./Spawn";
 import { resetSpawnDraftsForTests, spawnDraftsStore } from "./spawnDrafts";
 
@@ -196,6 +197,14 @@ export async function setWorkingDir(user: ReturnType<typeof userEvent.setup>, pa
  * behavior (the slash menu) type with `user.type` instead. */
 export async function fillPrompt(user: ReturnType<typeof userEvent.setup>, text: string): Promise<void> {
   await enterText(user, promptField(), text);
+}
+
+/** Replaces the composer's shared prompt, as selecting all and pasting does. */
+export async function replacePrompt(user: ReturnType<typeof userEvent.setup>, text: string): Promise<void> {
+  const field = promptField();
+  await user.click(field);
+  selectEditorText(field, 0, field.textContent?.length ?? 0);
+  await user.paste(text);
 }
 
 // The pane debounces its catalog, slash-catalog and plugin-preview loads by

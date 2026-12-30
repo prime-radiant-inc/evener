@@ -622,7 +622,7 @@ test("successful submitted snapshot clears only its images and preserves newer e
   expect(screen.getByRole("button", { name: "View newer.png" })).toBeTruthy();
   expect((effortControl() as HTMLSelectElement).value).toBe("high");
   await visitSpawnURL("/new?dir=/tmp/draft-b");
-  expect(screen.queryByTestId("attachment-tile")).toBeNull();
+  expect(screen.getByRole("button", { name: "View newer.png" })).toBeTruthy();
   await visitSpawnURL("/new?dir=/tmp/draft-a");
   expect(screen.getByRole("button", { name: "View newer.png" })).toBeTruthy();
 });
@@ -711,7 +711,7 @@ test.each([
   { outcome: "success", remount: true },
   { outcome: "failure", remount: true },
 ])(
-  "pending image encode $outcome stays with its project across navigation (remount: $remount)",
+  "pending image encode $outcome stays with the shared composer across navigation (remount: $remount)",
   async ({ outcome, remount }) => {
     installCanvasStubs();
     const images: { onload: (() => void) | null; onerror: (() => void) | null }[] = [];
@@ -744,35 +744,40 @@ test.each([
     selectEditorText(promptField(), promptField().textContent?.length ?? 0);
     await user.type(promptField(), "-newer", { skipClick: true });
     await visitSpawnURL("/new?dir=/tmp/draft-b");
-    await fillPrompt(user, "draft-b-sentinel");
+    expect(promptField().textContent).toBe("draft-a-sentinel[image 1]-newer");
+    expect(screen.getByRole("img", { name: "a.png (still processing)" })).toBeTruthy();
     act(() => pastePngInto(promptField(), "b.png"));
-    expect(images).toHaveLength(2);
-    selectEditorText(promptField(), promptField().textContent?.length ?? 0);
+    // The shared attachment pipeline encodes one image at a time, so b.png
+    // waits behind the still-pending a.png.
+    expect(images).toHaveLength(1);
+    expect(promptField().textContent).toBe("draft-a-sentinel[image 1]-newer[image 2]");
     await act(async () => {
       if (outcome === "success") images[0]?.onload?.();
       else images[0]?.onerror?.();
     });
-    expect(promptField().textContent).toBe("draft-b-sentinel[image 1]");
+    await waitFor(() => expect(images).toHaveLength(2));
     expect(screen.getByRole("img", { name: "b.png (still processing)" })).toBeTruthy();
-    if (outcome === "failure") {
-      act(() => pastePngInto(promptField(), "b2.png"));
-      expect(promptField().textContent).toBe("draft-b-sentinel[image 1][image 2]");
-    }
+    const expectedPrompt =
+      outcome === "success" ? "draft-a-sentinel[image 1]-newer[image 2]" : "draft-a-sentinel[file 1]-newer[image 2]";
+    expect(promptField().textContent).toBe(expectedPrompt);
     await visitSpawnURL("/new?dir=/tmp/draft-a");
     if (outcome === "success") {
       await screen.findByRole("button", { name: "View a.png" });
-      expect(promptField().textContent).toBe("draft-a-sentinel[image 1]-newer");
     } else {
       // A failed decode settles as a file when it is within the file cap, so
-      // the tile and its kind-qualified marker survive in project A.
-      await screen.findByTestId("attachment-tile");
-      expect(promptField().textContent).toBe("draft-a-sentinel[file 1]-newer");
+      // the tile and its kind-qualified marker survive in the shared composer.
+      await screen.findByText("a.png");
     }
-    expect((screen.getByTestId("spawn-submit") as HTMLButtonElement).disabled).toBe(false);
+    expect(promptField().textContent).toBe(expectedPrompt);
+    // b.png is still pending in the shared composer, so a submit attempt here
+    // cannot fire even though the selected project differs from where it was
+    // staged.
+    await user.click(screen.getByTestId("spawn-submit"));
+    expect(fake.calls.some((call) => call.method === "thread/start")).toBe(false);
     await act(async () => images[1]?.onload?.());
-    if (outcome === "failure") await act(async () => images[2]?.onload?.());
     await visitSpawnURL("/new?dir=/tmp/draft-b");
     await screen.findByRole("button", { name: "View b.png" });
+    expect(promptField().textContent).toBe(expectedPrompt);
   },
 );
 

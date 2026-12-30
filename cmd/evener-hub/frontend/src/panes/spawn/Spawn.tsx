@@ -145,7 +145,6 @@ import {
 } from "./spawnDefaults";
 import {
   applySpawnURL,
-  carryPendingShare,
   controllerDefaultDirectory,
   markModelChoice,
   prepareShareAppend,
@@ -943,13 +942,9 @@ function SpawnForm({
   useIPhoneShare(focused && !busy ? "/new" : null, (id, text, files) => {
     if (draft.busyRef.current) return;
     const detached = spawnDraftsStore.getState().detachedShares;
-    if (detached?.ids.includes(id) && detached.cwd === draft.cwd && detached.url === window.location.href) return;
-    // Every project launcher shares the /new destination. A redelivery
-    // belongs to the draft that already accepted it, even while another is open.
-    for (const retained of spawnDraftsStore.getState().drafts.values()) {
-      if (retained.fields.getState().pendingShares.some((share) => share.id === id)) return;
-    }
+    if (detached?.ids.includes(id) && detached.url === window.location.href) return;
     const current = draft.fields.getState();
+    if (current.pendingShares.some((share) => share.id === id)) return;
     if (files.length === 0) {
       const { prompt, start } = prepareShareAppend(draft, text);
       updatePrompt(prompt);
@@ -2385,16 +2380,7 @@ function SpawnForm({
   }
 
   function changeWorkingDirectory(path: string): void {
-    const outcome = carryPendingShare(draft, setCwd(path));
-    if (outcome === "pending") {
-      toasts.push("info", "Shared files stayed on the previous project while images finish preparing.", "share-carry");
-    } else if (outcome === "destination-full") {
-      toasts.push(
-        "info",
-        "Shared files stayed on the previous project because this draft is at the attachment limit.",
-        "share-carry",
-      );
-    }
+    setCwd(path);
   }
   // The ACP-held row shows the retained mode; the native row shows the
   // resolved effective access. Both stay derived once, read where the row and

@@ -893,7 +893,6 @@ test.each(["draft", "harness", "host"])(
 
     if (kind === "draft") {
       await visitSpawnURL("/new?dir=/tmp/auto-round-b");
-      await act(async () => setDraftField(completionDraft("/tmp/auto-round-b"), "prompt", "round-b"));
       await visitSpawnURL("/new?dir=/tmp/auto-round-a");
     } else if (kind === "harness") {
       await act(async () => setDraftField(origin, "harness", "external"));
@@ -953,7 +952,6 @@ test("navigation during a pending connection check dismisses its dialog and a fr
 
   // The check is still pending: the person visits another draft and returns.
   await visitSpawnURL("/new?dir=/tmp/revoke-b");
-  await act(async () => setDraftField(completionDraft("/tmp/revoke-b"), "prompt", "revoke-b"));
   await visitSpawnURL("/new?dir=/tmp/revoke-a");
 
   // The originating dialog is dismissed with the revoked ownership.

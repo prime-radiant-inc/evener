@@ -265,9 +265,10 @@ for the background queue.
 ## Sending and recovering work
 
 - **Start.** [New session](../../cmd/evener-hub/frontend/src/panes/spawn/Spawn.tsx)
-  keeps prompt and attachments in page memory by working directory. Defaults,
-  provider, model and plugin discovery and directory checks follow the selected
-  host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
+  keeps one first-message composition in page memory across working directories
+  and hosts: the prompt, staged attachments and pending shares stay together,
+  while launch settings stay keyed by working directory. Defaults, provider,
+  model and plugin discovery and directory checks follow the selected host. [thread/start](../../cmd/evener-hub/frontend/src/panes/spawn/startThread.ts)
   carries launch choices and input directly. Where supported, an unchanged
   retry reuses the launch ID. Success returns the ref to open. [Git lookups](../../cmd/evener-hub/frontend/src/shell/gitLocation.ts)
   supply branch details for launch and local sessions when available.
