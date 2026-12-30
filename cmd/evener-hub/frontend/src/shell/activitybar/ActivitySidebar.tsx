@@ -21,7 +21,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { canUseAgentShortcut } from "../../keybindings/dispatcher";
-import { m, ReducedMotionPresence, spatialExitTransition, spatialTransition } from "../../motion";
+import { m, ReducedMotionPresence, spatialExitTransition, spatialTransition, useReducedMotion } from "../../motion";
 import { ActivityBodyClock } from "../../panes/session/chrome/activityTime";
 import { popAgentCascade } from "../../panes/zoom/actions";
 import { focusAgentColumn } from "../../panes/zoom/agentName";
@@ -78,7 +78,6 @@ const CLASS = {
   pending: requireClass(styles.pending, "activitybar.module.css", "pending"),
   head: requireClass(styles.head, "activitybar.module.css", "head"),
   scopeBar: requireClass(styles.scopeBar, "activitybar.module.css", "scopeBar"),
-  sidebarExiting: requireClass(styles.sidebarExiting, "activitybar.module.css", "sidebarExiting"),
   body: requireClass(styles.body, "activitybar.module.css", "body"),
   focusBody: requireClass(styles.focusBody, "activitybar.module.css", "focusBody"),
   mobilePortal: requireClass(styles.mobilePortal, "activitybar.module.css", "mobilePortal"),
@@ -119,10 +118,7 @@ function ActivitySidebarFrame({
   edgeGutter?: ReactNode;
   children: ReactNode;
 }) {
-  // With motion, presence replays the captured element while exiting;
-  // subscribing here lifts the leaving pane out of the row on its first exit
-  // frame, so the Show control and the workspace settle immediately (RailHost's
-  // DesktopRailFrame does the same for the rail).
+  const reduced = useReducedMotion();
   const open = useActivitySidebarStore((state) => state.open);
   const portalHost = useMobileOverlayPortalHost();
   if (mobile && edgeGutter !== undefined) {
@@ -155,18 +151,17 @@ function ActivitySidebarFrame({
     );
   }
   const exiting = !mobile && !open;
-  const baseClass = mobile ? CLASS.sidebarMobile : CLASS.sidebar;
+  // Only a docked sidebar participates in workspace sizing.
+  const closed = mobile || overlay ? { x: "100%" } : { marginRight: -width };
   return (
     <m.aside
       ref={sidebarRef}
-      className={exiting ? `${baseClass} ${CLASS.sidebarExiting}` : baseClass}
+      className={mobile ? CLASS.sidebarMobile : CLASS.sidebar}
       style={mobile ? undefined : ({ [OVERVIEW_WIDTH_PROPERTY]: `${width}px` } as CSSProperties)}
       inert={exiting || undefined}
-      // The Slide recipe: in from the right edge it lives on and back out
-      // to it, by the sidebar's own width.
-      initial={{ x: "100%" }}
-      animate={{ x: 0 }}
-      exit={{ x: "100%", transition: exitTransition }}
+      initial={reduced ? false : closed}
+      animate={{ x: 0, marginRight: 0 }}
+      exit={{ ...closed, transition: exitTransition }}
       transition={transition}
       data-testid="activity-sidebar"
       data-overview-overlay={overlay || undefined}

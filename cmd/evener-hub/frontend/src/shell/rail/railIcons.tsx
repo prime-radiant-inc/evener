@@ -1,6 +1,5 @@
 import Clock from "lucide-react/icons/clock";
 import Ellipsis from "lucide-react/icons/ellipsis";
-import FileSearch from "lucide-react/icons/file-search";
 import PanelLeft from "lucide-react/icons/panel-left";
 import PanelRight from "lucide-react/icons/panel-right";
 import Plus from "lucide-react/icons/plus";
@@ -50,10 +49,6 @@ export function PlusIcon() {
 
 export function SearchIcon() {
   return <Search {...RAIL_ICON} className={symbolStyles.symbol} aria-hidden="true" focusable="false" />;
-}
-
-export function FindIcon() {
-  return <FileSearch {...RAIL_ICON} className={symbolStyles.symbol} aria-hidden="true" focusable="false" />;
 }
 
 export function SidebarIcon() {

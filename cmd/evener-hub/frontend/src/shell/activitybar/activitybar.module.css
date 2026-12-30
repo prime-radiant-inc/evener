@@ -26,18 +26,6 @@
   box-shadow: none;
 }
 
-/* Lift the leaving pane out of the content row on its first exit frame. The
- * compound selector keeps the frame absolute even though .sidebar's own
- * position: relative (the resize handle's anchor) has equal specificity. */
-.sidebarExiting {
-  composes: frameExiting from "../../styles/dockedEdge.module.css";
-  right: 0;
-}
-
-.sidebar.sidebarExiting {
-  position: absolute;
-}
-
 /* Full-viewport portaled modal host for mobile Overview with an edge gutter:
  * mounted directly on document.body (outside .content's overflow-x: clip and
  * .activityOverlay's stacking context) so WebKit paints the fixed gutter rail

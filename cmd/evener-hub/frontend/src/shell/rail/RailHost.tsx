@@ -33,7 +33,6 @@ import { SidebarIcon } from "./railIcons";
 const CLASS = {
   chipBar: requireClass(styles.chipBar, "RailHost.module.css", "chipBar"),
   railFrame: requireClass(styles.railFrame, "RailHost.module.css", "railFrame"),
-  railFrameExiting: requireClass(styles.railFrameExiting, "RailHost.module.css", "railFrameExiting"),
 };
 
 interface DesktopRailFrameProps {
@@ -43,7 +42,7 @@ interface DesktopRailFrameProps {
   drawer: { close: () => void; dismiss: () => void } | undefined;
 }
 
-// A leaving frame gives up its layout slot and focus immediately. Keep the
+// A leaving frame gives up focus immediately and releases its width as it slides. Keep the
 // same presence key on a quick reversal so there is only one session tree.
 function DesktopRailFrame({
   sidebarWidth,
@@ -57,7 +56,10 @@ function DesktopRailFrame({
   const reduced = useReducedMotion();
   const enter = useMemo(spatialTransition, []);
   const leave = useMemo(spatialExitTransition, []);
-  const frame = offscreen ? `${CLASS.railFrame} ${CLASS.railFrameExiting}` : CLASS.railFrame;
+  // The rail keeps its measured width. Moving its outer margin lets flex
+  // place the workspace against the moving edge on every frame.
+  const closed = drawer ? { x: "-100%" } : { marginLeft: -sidebarWidth };
+  const opened = drawer ? { x: 0 } : { marginLeft: 0 };
   const rail = (
     <Rail
       shellBrand={!drawer}
@@ -93,14 +95,14 @@ function DesktopRailFrame({
         </m.div>
       )}
       <m.aside
-        className={drawer ? styles.overlay : frame}
+        className={drawer ? styles.overlay : CLASS.railFrame}
         data-rail-overlay={drawer && present ? "" : undefined}
         aria-label="Sessions"
         aria-hidden={offscreen || undefined}
         inert={offscreen || undefined}
-        initial={reduced ? false : { x: "-100%" }}
-        animate={{ x: yielded ? "-100%" : 0 }}
-        exit={reduced ? undefined : { x: "-100%", transition: leave }}
+        initial={reduced ? false : closed}
+        animate={yielded ? closed : opened}
+        exit={reduced ? undefined : { ...closed, transition: leave }}
         transition={reduced ? { duration: 0 } : yielded ? leave : enter}
       >
         <PaneVisibilityContext.Provider value={!offscreen}>

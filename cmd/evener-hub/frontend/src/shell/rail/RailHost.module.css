@@ -22,11 +22,6 @@
   height: 100%;
 }
 
-/* Keep the yielded rail mounted to preserve the session list scroll position. */
-.railFrameExiting {
-  composes: frameExiting from "../../styles/dockedEdge.module.css";
-}
-
 .backdrop {
   position: absolute;
   inset: 0;

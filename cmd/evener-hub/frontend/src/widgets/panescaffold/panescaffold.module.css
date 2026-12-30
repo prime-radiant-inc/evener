@@ -61,6 +61,7 @@
  * The leading inset also accounts for the logo when Sessions is closed. */
 .pane[data-pane-scaffold-root^="session:"] > .header {
   padding-right: max(var(--collapsed-overview-inset, 0px), var(--sidebar-toggle-inset, var(--space-3)));
+  transition: padding-left var(--rail-motion, 0s), padding-right var(--overview-motion, 0s);
 }
 
 /* The launch page has no panel toggles of its own. */

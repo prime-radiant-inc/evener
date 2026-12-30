@@ -49,6 +49,8 @@
   --rail-brand-inset: calc(var(--collapsed-chip-inset) + var(--speaker-avatar-size) + var(--space-2));
   --collapsed-rail-inset: 0px;
   --collapsed-overview-inset: 0px;
+  --rail-motion: var(--motion-duration-spatial) var(--motion-easing-standard);
+  --overview-motion: var(--motion-duration-spatial) var(--motion-easing-standard);
 }
 
 .overviewToggle {
@@ -60,10 +62,12 @@
 
 .content:has(> [data-rail-chip][data-collapsed]) {
   --collapsed-rail-inset: var(--rail-brand-inset);
+  --rail-motion: var(--motion-duration-spatial-exit) var(--motion-easing-exit);
 }
 
 .content:has(> [data-overview-chip] [aria-pressed="false"]) {
   --collapsed-overview-inset: var(--collapsed-chip-inset);
+  --overview-motion: var(--motion-duration-spatial-exit) var(--motion-easing-exit);
 }
 
 @media (any-pointer: coarse) {

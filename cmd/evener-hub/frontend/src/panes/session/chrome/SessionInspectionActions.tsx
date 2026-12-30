@@ -15,7 +15,7 @@ import { OverviewToggleHost } from "../../../shell/overviewToggleHost";
 import { openSearchPaletteFromTrigger } from "../../../shell/palette/paletteController";
 import { usePaneDocument } from "../../../shell/paneDocument";
 import { usePaneVisible } from "../../../shell/paneVisibility";
-import { FindIcon, OverviewIcon, SearchIcon } from "../../../shell/rail/railIcons";
+import { OverviewIcon, SearchIcon } from "../../../shell/rail/railIcons";
 import { useIsMobile } from "../../../shell/useIsMobile";
 import { useWorkspaceStore, workspaceStore } from "../../../shell/workspace";
 import { IconButton } from "../../../widgets";
@@ -50,7 +50,7 @@ function FindInSessionButton({
     <IconButton
       label="Find in session"
       title="Find in this conversation"
-      icon={<FindIcon />}
+      icon={<SearchIcon />}
       variant={variant}
       data-pane-id={paneId}
       onClick={() => requestFindInSession(sessionRef, { target: paneId })}

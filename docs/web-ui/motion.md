@@ -38,7 +38,7 @@ Six principles follow from that.
 - **One vocabulary.** There are six recipes. Every animated thing uses one of them, with the
   recipe's tokens. Two things that behave the same way move the same way.
 - **Cheap properties.** Animate `transform`, `opacity` and color. Layout properties
-  (`height`, `width`, `top`, `margin`, `padding`) are animated only by the three geometry
+  (`height`, `width`, `top`, `margin`, `padding`) are animated only by the geometry
   surfaces listed under [Spatial](#5-spatial).
 - **Reduced motion is honored everywhere.** Under `prefers-reduced-motion: reduce` every
   transform, fade and scroll animation becomes an instant change to the end state. Harbor also applies hover and focus colors immediately.
@@ -156,6 +156,7 @@ place. These are the only places a layout property is animated.
 - The composer animates its height when folding. It opens immediately so the first
   line and caret stay visible above the controls.
 - The inline Goal editor in Overview → About unfolding and folding its action bar (height, keeping the goal text itself stationary at zero shift while its field border responds on `--motion-duration-hover` and its action row reveals via `bodyReveal`).
+- A docked desktop sidebar slides by its outer margin so the workspace follows its edge. Overlay drawers use translation and leave the workspace in place.
 - A zoom column opening, or narrowing into its spine (width).
 - `--motion-duration-spatial`, `--motion-easing-standard`, both directions.
 - Spatial motion runs through the `src/motion` wrapper, which reads the tokens. Components
