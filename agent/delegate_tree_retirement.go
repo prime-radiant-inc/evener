@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/retirement"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -103,8 +104,10 @@ func (c *delegateTreeController) retirementEvidence() ([]RetirementBlocker, []*S
 			if meta.Goal != nil && meta.Goal.Status == "active" {
 				blockers = append(blockers, RetirementBlocker{Category: "autonomous", SessionID: d.ChildSessionID, DelegateID: id})
 			}
-			local, err := retirementColdEvidence(c.stateDir, d.ChildSessionID, id)
-			blockers = append(blockers, local...)
+			local, err := retirement.ColdEvidence(c.stateDir, d.ChildSessionID, id)
+			for _, blocker := range local {
+				blockers = append(blockers, RetirementBlocker(blocker))
+			}
 			if err != nil {
 				return blockers, nil, err
 			}
@@ -259,7 +262,7 @@ func (c *delegateTreeController) retirementWakeBlockersLocked() []RetirementBloc
 // every live member's non-blocking Session obligations. It deliberately skips the
 // durable-only member validation the full read performs after dropping mu:
 // schema.LoadSessionMeta, os.Stat, readExistingDelegateAttentionFold and
-// retirementColdEvidence (including its background-context jobs.jsonl scan) all do
+// retirement.ColdEvidence (including its background-context jobs.jsonl scan) all do
 // unbounded filesystem I/O, which an attempt may not wait on while work is
 // admitted. The in-memory owner state is kept because it carries obligations that
 // are not lease-backed (reconciliation, stop, owed admission, in-use turns and

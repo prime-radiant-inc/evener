@@ -4184,14 +4184,12 @@ func stableSupervisionState(root *Session, sub *subagent) string {
 		c.mu.Unlock()
 		// childStopGated: ok && delegateRowStopGated(row).
 		stop = strconv.FormatBool(ok && delegateRowStopGated(row))
-		if root.delegateDrain.mu.TryLock() {
-			abandoned, abandonedOK := root.delegateDrain.abandoned[id]
-			grace, graceOK := root.delegateDrain.grace[id]
-			root.delegateDrain.mu.Unlock()
-			// childDrainAbandoned: exists && abandoned.generation == row.generation.
-			drainAbandoned = strconv.FormatBool(ok && abandonedOK && abandoned.generation == row.generation)
-			// childDrainGracePending: row.currentRunOpen && delegateDrainPolicy.graceForRow(id, row) matched.
-			drainGrace = strconv.FormatBool(ok && row.currentRunOpen && graceOK && grace.delegateID == row.id && grace.generation == row.generation)
+		if root.delegateDrain.TryLock() {
+			abandoned := ok && root.delegateDrain.AbandonedAtGenerationLocked(id, row.generation)
+			pending := ok && root.delegateDrain.GracePendingLocked(id, row.drainRow())
+			root.delegateDrain.Unlock()
+			drainAbandoned = strconv.FormatBool(abandoned)
+			drainGrace = strconv.FormatBool(pending)
 		} else {
 			drainAbandoned, drainGrace = "drain_lock_busy", "drain_lock_busy"
 		}

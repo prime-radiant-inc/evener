@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/filecheck"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
@@ -320,7 +321,7 @@ func sessionActivitySourceCurrent(path string, source *activityquery.Source) boo
 	if source.Info == nil {
 		return errors.Is(err, os.ErrNotExist)
 	}
-	return err == nil && journalUnchangedAtEOF(source.Info, info, source.Offset)
+	return err == nil && filecheck.JournalUnchangedAtEOF(source.Info, info, source.Offset)
 }
 
 // expireRetainedJobs withdraws completeness from each folded job source whose

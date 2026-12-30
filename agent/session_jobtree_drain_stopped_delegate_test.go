@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/llm"
 )
 
@@ -705,14 +706,17 @@ func TestDrainNeverAbandonsADelegateWhoseRunFinished(t *testing.T) {
 	f := newWedgedDelegateFixture(t, "dlg_finished_under_stop")
 	f.requestStop(t)
 	drainStartedAt := f.clk.Now()
+	advance := func(row delegateSnapshot) children.GraceResult {
+		return f.root.delegateDrain.AdvanceGrace(f.child.ID(), row.drainRow(), f.clk.Now(), drainStartedAt, DrainStallTimeout, f.root.cfg.TurnEndsProcess)
+	}
 
 	open := f.snapshot(t)
 	if !open.currentRunOpen {
 		t.Fatal("precondition: the run must be open before the finish")
 	}
 	f.clk.Advance(DrainStallTimeout * 10)
-	if !delegateFirstGraceWindowComplete(open, f.clk.Now(), drainStartedAt) {
-		t.Fatal("precondition: an open run under a long-unanswered stop completed window one, or this test proves nothing")
+	if got := advance(open); got != children.GracePending {
+		t.Fatalf("open run under a long-unanswered stop: grace = %v, want second window armed", got)
 	}
 
 	f.reportAndLeaveStopPending(t)
@@ -720,8 +724,8 @@ func TestDrainNeverAbandonsADelegateWhoseRunFinished(t *testing.T) {
 	if finished.currentRunOpen {
 		t.Fatal("the finish did not close the run")
 	}
-	if delegateFirstGraceWindowComplete(finished, f.clk.Now(), drainStartedAt) {
-		t.Fatal("a delegate whose run has FINISHED was abandoned: its terminal packet is deliverable work, not a wedge")
+	if got := advance(finished); got != children.GraceWalkChild {
+		t.Fatalf("finished run: grace = %v, want its terminal packet to remain deliverable", got)
 	}
 }
 
@@ -804,16 +808,8 @@ func TestServeSessionAbandonsAStopRequestedDelegateAfterBound(t *testing.T) {
 	}
 }
 
-func TestDrainGraceDoesNotFenceSuccessorGeneration(t *testing.T) {
-	f := newWedgedDelegateFixture(t, "dlg_grace_successor")
-	f.requestStop(t)
-	drainStartedAt := f.clk.Now()
-	f.clk.Advance(DrainStallTimeout)
-	f.root.markDrainAbandonedDelegates(f.clk.Now(), drainStartedAt)
-	if !f.root.childDrainGracePending(f.child.ID()) {
-		t.Fatal("precondition: generation one must be in its second window")
-	}
-
+func (f *wedgedDelegateFixture) startSuccessor(t *testing.T) {
+	t.Helper()
 	result, err := f.root.delegateController.FinishGeneration(f.lease, delegateFinish{
 		outcome: delegatestore.OutcomeStopped,
 		reason:  "stopped_by_parent",
@@ -846,9 +842,22 @@ func TestDrainGraceDoesNotFenceSuccessorGeneration(t *testing.T) {
 	}
 
 	row := f.snapshot(t)
-	if row.generation != started.lease.generation || !row.currentRunOpen || row.pendingStopSeq != 0 {
+	if row.generation == f.lease.generation || row.generation != started.lease.generation || !row.currentRunOpen || row.pendingStopSeq != 0 {
 		t.Fatalf("successor row = %#v, want a new running generation", row)
 	}
+}
+
+func TestDrainGraceDoesNotFenceSuccessorGeneration(t *testing.T) {
+	f := newWedgedDelegateFixture(t, "dlg_grace_successor")
+	f.requestStop(t)
+	drainStartedAt := f.clk.Now()
+	f.clk.Advance(DrainStallTimeout)
+	f.root.markDrainAbandonedDelegates(f.clk.Now(), drainStartedAt)
+	if !f.root.childDrainGracePending(f.child.ID()) {
+		t.Fatal("precondition: generation one must be in its second window")
+	}
+
+	f.startSuccessor(t)
 	if f.root.childDrainGracePending(f.child.ID()) || f.root.childDrainAbandoned(f.child.ID()) {
 		t.Fatal("generation-one phase fenced the resumed generation")
 	}
@@ -873,41 +882,7 @@ func TestDrainAbandonmentDoesNotFenceSuccessorGeneration(t *testing.T) {
 		t.Fatal("precondition: generation one must be abandoned")
 	}
 
-	result, err := f.root.delegateController.FinishGeneration(f.lease, delegateFinish{
-		outcome: delegatestore.OutcomeStopped,
-		reason:  "stopped_by_parent",
-		endedAt: f.clk.Now(),
-	})
-	if err != nil {
-		t.Fatalf("FinishGeneration: %v", err)
-	}
-	if err := f.root.executeDelegateMutationPlans(result); err != nil {
-		t.Fatalf("execute finish plans: %v", err)
-	}
-	reportFinalizeTailDone(t, f.root.delegateController, f.lease, f.child)
-	if _, err := f.root.delegateController.Reconcile(emptyDelegateReconcileEvidence(f.root.delegateController)); err != nil {
-		t.Fatalf("Reconcile stop completion: %v", err)
-	}
-
-	reservation, err := f.root.delegateController.ReserveStart(rootDelegateActor(f.root.ID()), f.delegateID)
-	if err != nil {
-		t.Fatalf("ReserveStart successor: %v", err)
-	}
-	started, err := f.root.delegateController.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart successor: %v", err)
-	}
-	if err := f.root.delegateController.AttachRuntime(started.lease, f.child); err != nil {
-		t.Fatalf("AttachRuntime successor: %v", err)
-	}
-	if _, err := f.root.delegateController.BeginStartInput(started.lease); err != nil {
-		t.Fatalf("BeginStartInput successor: %v", err)
-	}
-
-	row := f.snapshot(t)
-	if row.generation != started.lease.generation || !row.currentRunOpen || row.pendingStopSeq != 0 {
-		t.Fatalf("successor row = %#v, want a new running generation", row)
-	}
+	f.startSuccessor(t)
 	if f.root.childDrainAbandoned(f.child.ID()) {
 		t.Fatal("generation-one abandonment fenced the resumed generation")
 	}
@@ -1026,21 +1001,6 @@ func TestQuietYieldDrainArmsAbandonmentAfterAcceptedTerminalTurn(t *testing.T) {
 	}
 	if !f.root.childDrainAbandoned(f.child.ID()) {
 		t.Fatal("drain returned without recording the unstopped delegate's abandonment")
-	}
-}
-
-func TestDelegateAbandonedByDrainExplicitStopStillWorksWithoutDrainReference(t *testing.T) {
-	base := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
-	open := delegateSnapshot{currentRunOpen: true, pendingStopSeq: 1, pendingStopAt: base}
-	if !delegateFirstGraceWindowComplete(open, base.Add(DrainStallTimeout), time.Time{}) {
-		t.Fatal("explicit stop did not abandon after the stall window without a drain reference")
-	}
-	if delegateFirstGraceWindowComplete(open, base.Add(DrainStallTimeout-time.Nanosecond), time.Time{}) {
-		t.Fatal("explicit stop abandoned before the stall window")
-	}
-	unstopped := delegateSnapshot{currentRunOpen: true, latestProductiveActivityAt: base}
-	if delegateFirstGraceWindowComplete(unstopped, base.Add(DrainStallTimeout*10), time.Time{}) {
-		t.Fatal("unstopped delegate abandoned without a terminal drain reference")
 	}
 }
 

@@ -8,26 +8,141 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
 )
 
-// AdmitStartInput is the test-only callback adapter used by controller fuzz
-// programs that exercise transcript success and failure as one operation. It
-// runs the callback only after BeginStartInput releases the controller mutex.
-func (c *delegateTreeController) AdmitStartInput(lease delegateLease, admitInput func() error) (delegateMutationPlans, error) {
-	claim, err := c.BeginStartInput(lease)
-	if err != nil {
-		return delegateMutationPlans{}, err
+// ---------------------------------------------------------------------------
+// delegateControllerRunStartedEvent
+// ---------------------------------------------------------------------------
+
+func TestDelegateControllerRunStartedEvent(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2025, 6, 15, 10, 30, 0, 0, time.UTC)
+	event := delegateControllerRunStartedEvent("dlg_1", 5, delegatestore.TriggerAttention, now)
+	if event.Kind != delegatestore.EventDelegateRunStarted {
+		t.Fatalf("kind = %v", event.Kind)
 	}
-	inputErr := admitInput()
-	if inputErr == nil {
-		return c.CompleteStartInput(claim, true, delegateFinish{})
+	if event.DelegateID != "dlg_1" {
+		t.Fatalf("delegateID = %q", event.DelegateID)
 	}
-	plans, finishErr := c.CompleteStartInput(claim, false, delegatePermanentStartFailure(inputErr, delegatestore.ReasonInputPersistFailed))
-	return plans, errors.Join(inputErr, finishErr)
+	if event.RunStarted == nil {
+		t.Fatalf("expected RunStarted")
+	}
+	if event.RunStarted.Generation != 5 {
+		t.Fatalf("generation = %d", event.RunStarted.Generation)
+	}
+	if event.RunStarted.Trigger != delegatestore.TriggerAttention {
+		t.Fatalf("trigger = %v", event.RunStarted.Trigger)
+	}
+	if !event.RunStarted.StartedAt.Equal(now) {
+		t.Fatalf("startedAt = %v", event.RunStarted.StartedAt)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// cloneDelegateStartDescriptor
+// ---------------------------------------------------------------------------
+
+func TestCloneDelegateStartDescriptor(t *testing.T) {
+	t.Parallel()
+	t.Run("basic", func(t *testing.T) {
+		desc := delegatestore.Descriptor{
+			Task:       "do something",
+			AgentType:  "default",
+			Resumable:  true,
+			WorkingDir: "/path",
+		}
+		clone := cloneDelegateStartDescriptor(desc)
+		if clone.Task != "do something" || clone.AgentType != "default" {
+			t.Fatalf("clone fields wrong: %+v", clone)
+		}
+	})
+	t.Run("slices deep-copied", func(t *testing.T) {
+		desc := delegatestore.Descriptor{
+			TaskTemplates:      []taskpkg.TaskTemplate{{Title: "t1"}},
+			ToolNameCeiling:    []string{"tool1"},
+			FrozenSkillNames:   []string{"skill1"},
+			FrozenSkillBodies:  []string{"body1"},
+			ResultSchema:       json.RawMessage(`{"type":"object"}`),
+			ExplicitToolGrants: []string{"grant1"},
+		}
+		clone := cloneDelegateStartDescriptor(desc)
+		// Modify original
+		desc.TaskTemplates[0] = taskpkg.TaskTemplate{Title: "modified"}
+		desc.ToolNameCeiling[0] = "modified"
+		desc.FrozenSkillNames[0] = "modified"
+		desc.FrozenSkillBodies[0] = "modified"
+		desc.ExplicitToolGrants[0] = "modified"
+		// Verify clone is unaffected
+		if clone.TaskTemplates[0].Title != "t1" {
+			t.Fatalf("TaskTemplates not deep-copied")
+		}
+		if clone.ToolNameCeiling[0] != "tool1" {
+			t.Fatalf("ToolNameCeiling not deep-copied")
+		}
+		if clone.FrozenSkillNames[0] != "skill1" {
+			t.Fatalf("FrozenSkillNames not deep-copied")
+		}
+		if clone.FrozenSkillBodies[0] != "body1" {
+			t.Fatalf("FrozenSkillBodies not deep-copied")
+		}
+		if clone.ExplicitToolGrants[0] != "grant1" {
+			t.Fatalf("ExplicitToolGrants not deep-copied")
+		}
+	})
+	t.Run("sandbox deep-copied", func(t *testing.T) {
+		network := true
+		desc := delegatestore.Descriptor{
+			Sandbox: &delegatestore.SandboxSnapshot{
+				Network:            &network,
+				DenylistAdd:        []string{"x"},
+				DenylistRemove:     []string{"y"},
+				ExtraWritableRoots: []string{"/w"},
+				ExtraReadRoots:     []string{"/r"},
+			},
+		}
+		clone := cloneDelegateStartDescriptor(desc)
+		if clone.Sandbox == nil {
+			t.Fatalf("expected sandbox to be cloned")
+		}
+		if clone.Sandbox.Network == nil {
+			t.Fatalf("expected network to be cloned")
+		}
+		// Modify original
+		desc.Sandbox.DenylistAdd[0] = "modified"
+		*desc.Sandbox.Network = false
+		// Verify clone is unaffected
+		if clone.Sandbox.DenylistAdd[0] != "x" {
+			t.Fatalf("DenylistAdd not deep-copied")
+		}
+		if *clone.Sandbox.Network != true {
+			t.Fatalf("Network not deep-copied")
+		}
+	})
+	t.Run("nil sandbox", func(t *testing.T) {
+		desc := delegatestore.Descriptor{}
+		clone := cloneDelegateStartDescriptor(desc)
+		if clone.Sandbox != nil {
+			t.Fatalf("expected nil sandbox preserved")
+		}
+	})
+	t.Run("provenance cloned", func(t *testing.T) {
+		desc := delegatestore.Descriptor{
+			Provenance: &provenance.Causal{ChainTruncated: true},
+		}
+		clone := cloneDelegateStartDescriptor(desc)
+		if clone.Provenance == nil {
+			t.Fatalf("expected provenance to be cloned")
+		}
+		if !clone.Provenance.ChainTruncated {
+			t.Fatalf("expected ChainTruncated to be preserved")
+		}
+	})
 }
 
 func TestDelegateControllerCreatedAppendFailurePublishesNothing(t *testing.T) {
@@ -59,8 +174,7 @@ func TestDelegateControllerCreatedAppendFailurePublishesNothing(t *testing.T) {
 }
 
 func TestDelegateControllerRunStartedAppendFailureDoesNotInstallBinding(t *testing.T) {
-	c, path := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	c, path := newControllerWithIdleDelegate(t, "dlg_target")
 	reservation, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_target")
 	if err != nil {
 		t.Fatalf("ReserveStart: %v", err)
@@ -228,8 +342,7 @@ func TestDelegateControllerCrashAfterCreateCommitReconcilesOwnedPartialArtifacts
 }
 
 func TestDelegateControllerCommittedUnreadyStartAdmitsOnlyStopOrFinish(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
 	reservation, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_target")
 	if err != nil {
 		t.Fatalf("ReserveStart: %v", err)
@@ -261,8 +374,7 @@ func TestDelegateControllerCommittedUnreadyStartAdmitsOnlyStopOrFinish(t *testin
 }
 
 func TestDelegateControllerExactFinishSettlesStoppingGeneration(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
 	reservation, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_target")
 	if err != nil {
 		t.Fatalf("ReserveStart: %v", err)
@@ -299,245 +411,8 @@ func TestDelegateControllerExactFinishSettlesStoppingGeneration(t *testing.T) {
 	}
 }
 
-func TestDelegateControllerInputAndCompensatingFinishFailureKeepsExactBinding(t *testing.T) {
-	c, path := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	started, runtime := commitAttachedDelegateControllerStart(t, c, "dlg_target")
-	beforeBytes := readDelegateControllerFile(t, path)
-	inputErr := errors.New("injected input persistence failure")
-	if err := c.store.Close(); err != nil {
-		t.Fatalf("Close store: %v", err)
-	}
-	plan, err := c.AdmitStartInput(started.lease, func() error { return inputErr })
-	if !errors.Is(err, inputErr) || !errors.Is(err, delegatestore.ErrStoreClosed) {
-		t.Fatalf("AdmitStartInput error = %v, want input and compensating append failures", err)
-	}
-	if row := plan.updates[0].rows[0]; row.lifecycle != delegateLifecycleRunning || row.lastOutcome != nil {
-		t.Fatalf("double-failure plan = %#v, want captured running state", row)
-	}
-	live := c.live["dlg_target"]
-	if live == nil || live.binding == nil || live.binding.lease != started.lease || live.binding.runtime != runtime || !live.recoveryRequired {
-		t.Fatalf("double-failure live state = %#v, want exact latched binding", live)
-	}
-	if turns, _ := c.capacityInUse(); turns != 1 {
-		t.Fatalf("double-failure capacity = %d, want 1", turns)
-	}
-	if aggregate := c.durable["dlg_target"]; aggregate.Phase != delegatestore.PhaseRunning || !aggregate.CurrentRunOpen {
-		t.Fatalf("double-failure aggregate = %#v, want durable running", aggregate)
-	}
-	if got := readDelegateControllerFile(t, path); !bytes.Equal(got, beforeBytes) {
-		t.Fatalf("double-failure bytes changed:\n got %q\nwant %q", got, beforeBytes)
-	}
-	if _, err := c.BeginModelRequest(started.lease); !errors.Is(err, errDelegateTargetBusy) {
-		t.Fatalf("recovery-required model admission error = %v, want busy", err)
-	}
-}
-
-func TestDelegateControllerStopCanSettleRecoveryRequiredStart(t *testing.T) {
-	c, path := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	started, _ := commitAttachedDelegateControllerStart(t, c, "dlg_target")
-	inputErr := errors.New("injected input persistence failure")
-	if err := c.store.Close(); err != nil {
-		t.Fatalf("Close store: %v", err)
-	}
-	if _, err := c.AdmitStartInput(started.lease, func() error { return inputErr }); err == nil {
-		t.Fatal("AdmitStartInput double failure returned nil")
-	}
-	reopened, err := delegatestore.Open(path)
-	if err != nil {
-		t.Fatalf("reopen store: %v", err)
-	}
-	t.Cleanup(func() { _ = reopened.Close() })
-	c.mu.Lock()
-	c.store = reopened
-	c.mu.Unlock()
-
-	plan, err := c.FinishGeneration(started.lease, delegateFinish{outcome: delegatestore.OutcomeStopped, reason: "stopped_for_recovery"})
-	if err != nil {
-		t.Fatalf("FinishGeneration recovery-required lease: %v", err)
-	}
-	if row := plan.updates[0].rows[0]; row.lifecycle != delegateLifecycleIdle || row.lastOutcome == nil || row.lastOutcome.Status != delegatestore.OutcomeStopped {
-		t.Fatalf("recovery stop plan = %#v, want idle stopped", row)
-	}
-	if live := c.live["dlg_target"]; live == nil || live.binding != nil || live.recoveryRequired {
-		t.Fatalf("live state after recovery stop = %#v, want resident without binding or latch", live)
-	}
-	if turns, _ := c.capacityInUse(); turns != 0 {
-		t.Fatalf("capacity after recovery stop = %d, want zero", turns)
-	}
-}
-
-func TestDelegateControllerInputPersistFailureUsesCanonicalAtomicFinish(t *testing.T) {
-	c, path := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	started, _ := commitAttachedDelegateControllerStart(t, c, "dlg_target")
-	inputErr := errors.New("injected input persistence failure")
-	plan, err := c.AdmitStartInput(started.lease, func() error { return inputErr })
-	if !errors.Is(err, inputErr) {
-		t.Fatalf("AdmitStartInput error = %v, want input failure", err)
-	}
-	row := plan.updates[0].rows[0]
-	if row.lifecycle != delegateLifecycleIdle || row.lastOutcome == nil || row.lastOutcome.Status != delegatestore.OutcomeFailed || row.lastOutcome.Reason != "input_persist_failed" {
-		t.Fatalf("input-failure plan = %#v", row)
-	}
-	if turns, _ := c.capacityInUse(); turns != 0 {
-		t.Fatalf("capacity after input failure = %d, want zero", turns)
-	}
-	if live := c.live["dlg_target"]; live == nil || live.binding != nil {
-		t.Fatalf("binding after settled input failure = %#v, want released resident", live)
-	}
-	raw := readDelegateControllerFile(t, path)
-	lines := bytes.Split(bytes.TrimSuffix(raw, []byte{'\n'}), []byte{'\n'})
-	if len(lines) != 4 {
-		t.Fatalf("store lines = %d, want version/create/start/input-failure batches\n%s", len(lines), raw)
-	}
-	if !bytes.Contains(lines[3], []byte(`"delegate_terminal_prepared"`)) || !bytes.Contains(lines[3], []byte(`"delegate_run_finished"`)) {
-		t.Fatalf("input-failure batch is not canonical terminal+finish: %s", lines[3])
-	}
-}
-
-func TestDelegateControllerInputPersistFailureClaimsWaiterAndReturnsDelivery(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	reservation, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_target")
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	waiter, err := c.RegisterInlineWaiter(reservation)
-	if err != nil {
-		t.Fatalf("RegisterInlineWaiter: %v", err)
-	}
-	started, err := c.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
-	if err := c.AttachRuntime(started.lease, &Session{}); err != nil {
-		t.Fatalf("AttachRuntime: %v", err)
-	}
-	inputErr := errors.New("injected input persistence failure")
-	plans, err := c.AdmitStartInput(started.lease, func() error { return inputErr })
-	if !errors.Is(err, inputErr) {
-		t.Fatalf("AdmitStartInput error = %v, want input failure", err)
-	}
-	if len(plans.updates) != 1 || len(plans.deliveries) != 1 || plans.deliveries[0].waiter != waiter {
-		t.Fatalf("input-failure plans = %#v, want exact claimed waiter", plans)
-	}
-	c.mu.Lock()
-	remaining := c.live["dlg_target"].waiters[started.lease.generation]
-	c.mu.Unlock()
-	if remaining != nil {
-		t.Fatalf("claimed waiter remains registered: %#v", remaining)
-	}
-	if _, err := deliverDelegatePacket(plans.deliveries[0], nil); err != nil {
-		t.Fatalf("deliverDelegatePacket: %v", err)
-	}
-	resolution := <-waiter.resolution
-	if resolution.fallback || resolution.packet == nil || resolution.packet.Kind != delegatestore.PacketTerminalError || resolution.commit == nil {
-		t.Fatalf("input-failure waiter resolution = %#v", resolution)
-	}
-	var packetMessage string
-	if err := json.Unmarshal(resolution.packet.Message, &packetMessage); err != nil || packetMessage != inputErr.Error() {
-		t.Fatalf("input-failure packet message = %q (decode err %v), want the input error text %q", packetMessage, err, inputErr.Error())
-	}
-	if _, err := resolution.commit.Complete(false); err != nil {
-		t.Fatalf("Complete(false): %v", err)
-	}
-}
-
-func TestDelegateControllerInputPersistFinishAppendFailureDoesNotClaimWaiter(t *testing.T) {
-	c, path := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	reservation, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_target")
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	waiter, err := c.RegisterInlineWaiter(reservation)
-	if err != nil {
-		t.Fatalf("RegisterInlineWaiter: %v", err)
-	}
-	started, err := c.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
-	if err := c.AttachRuntime(started.lease, &Session{}); err != nil {
-		t.Fatalf("AttachRuntime: %v", err)
-	}
-	before := readDelegateControllerFile(t, path)
-	if err := c.store.Close(); err != nil {
-		t.Fatalf("Close store: %v", err)
-	}
-	inputErr := errors.New("injected input persistence failure")
-	plans, err := c.AdmitStartInput(started.lease, func() error { return inputErr })
-	if !errors.Is(err, inputErr) || !errors.Is(err, delegatestore.ErrStoreClosed) {
-		t.Fatalf("AdmitStartInput error = %v, want input and append failures", err)
-	}
-	if len(plans.deliveries) != 0 {
-		t.Fatalf("failed append published delivery plans: %#v", plans.deliveries)
-	}
-	c.mu.Lock()
-	live := c.live["dlg_target"]
-	remaining := live.waiters[started.lease.generation]
-	recoveryRequired := live.recoveryRequired
-	c.mu.Unlock()
-	if remaining != waiter || !recoveryRequired {
-		t.Fatalf("failed append waiter=%#v recovery=%t, want original waiter and recovery latch", remaining, recoveryRequired)
-	}
-	select {
-	case resolution := <-waiter.resolution:
-		t.Fatalf("failed append resolved waiter: %#v", resolution)
-	default:
-	}
-	if got := readDelegateControllerFile(t, path); !bytes.Equal(got, before) {
-		t.Fatalf("failed append changed bytes:\n got %q\nwant %q", got, before)
-	}
-}
-
-func TestDelegateControllerFinishGenerationUsesCanonicalAtomicTerminalBatch(t *testing.T) {
-	c, path := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	reservation, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_target")
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	started, err := c.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
-	if _, err := c.FinishGeneration(started.lease, delegateFinish{outcome: delegatestore.OutcomeFailed, reason: "construction_failed"}); err != nil {
-		t.Fatalf("FinishGeneration: %v", err)
-	}
-	raw := readDelegateControllerFile(t, path)
-	lines := bytes.Split(bytes.TrimSuffix(raw, []byte{'\n'}), []byte{'\n'})
-	if len(lines) != 4 || !bytes.Contains(lines[3], []byte(`"delegate_terminal_prepared"`)) || !bytes.Contains(lines[3], []byte(`"delegate_run_finished"`)) {
-		t.Fatalf("finish batch is not canonical terminal+finish:\n%s", raw)
-	}
-}
-
-func TestDelegateControllerFinishGenerationEscapesArbitraryReasonAsJSON(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	reservation, err := c.ReserveStart(rootDelegateActor("root-session"), "dlg_target")
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	started, err := c.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
-	reason := "construction failed: \x01"
-	plan, err := c.FinishGeneration(started.lease, delegateFinish{outcome: delegatestore.OutcomeFailed, reason: reason})
-	if err != nil {
-		t.Fatalf("FinishGeneration arbitrary reason: %v", err)
-	}
-	if got := plan.updates[0].rows[0].lastOutcome; got == nil || got.Reason != reason {
-		t.Fatalf("last outcome = %#v, want exact reason %q", got, reason)
-	}
-}
-
 func TestDelegateControllerAdmitStartInputSuccessMarksReady(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
 	started, _ := commitAttachedDelegateControllerStart(t, c, "dlg_target")
 	calls := 0
 	plan, err := c.AdmitStartInput(started.lease, func() error {
@@ -562,8 +437,7 @@ func TestDelegateControllerAdmitStartInputSuccessMarksReady(t *testing.T) {
 }
 
 func TestDelegateControllerStartInputClaimStopWinsBeforeCompletion(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
 	started, _ := commitAttachedDelegateControllerStart(t, c, "dlg_target")
 	claim, err := c.BeginStartInput(started.lease)
 	if err != nil {
@@ -594,42 +468,9 @@ func TestDelegateControllerStartInputClaimStopWinsBeforeCompletion(t *testing.T)
 	}
 }
 
-func TestDelegateControllerCommittedStartFailureStopWins(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	started, _ := commitAttachedDelegateControllerStart(t, c, "dlg_target")
-	_, cancelPlan, _, err := c.StopSubtree(rootDelegateActor("root-session"), "dlg_target")
-	if err != nil {
-		t.Fatalf("StopSubtree: %v", err)
-	}
-	executeDelegateCancelPlan(cancelPlan)
-
-	plans, claimedForClose, err := c.FailCommittedStart(started.lease, delegatePermanentStartFailure(errors.New("construction failed"), "construction_failed"), "construction_failed", nil)
-	if !errors.Is(err, errDelegateTargetBusy) {
-		t.Fatalf("FailCommittedStart after stop error = %v, want target busy", err)
-	}
-	if claimedForClose {
-		t.Fatal("FailCommittedStart claimed a runtime without an exact close candidate")
-	}
-	if len(plans.updates) != 1 {
-		t.Fatalf("FailCommittedStart after stop plans = %#v, want stopped update", plans)
-	}
-	aggregate := c.durable["dlg_target"]
-	if aggregate == nil || aggregate.CurrentRunOpen || aggregate.LatestOutcome == nil || aggregate.LatestOutcome.Status != delegatestore.OutcomeStopped || !aggregate.Resumable {
-		t.Fatalf("committed-failure stop aggregate = %#v, want stopped and resumable", aggregate)
-	}
-	if live := c.live["dlg_target"]; live == nil || live.binding != nil {
-		t.Fatalf("committed-failure stop live state = %#v, want released binding", live)
-	}
-	if turns, _ := c.capacityInUse(); turns != 0 {
-		t.Fatalf("committed-failure stop retained capacity = %d, want zero", turns)
-	}
-}
-
 func TestDelegateControllerRuntimeAttachmentIsOneToOne(t *testing.T) {
 	t.Run("retained runtime is not replaced", func(t *testing.T) {
-		c, _ := newDelegateControllerTestHarness(t, 1, 1)
-		seedDelegateControllerIdle(t, c, "dlg_target", "")
+		c, _ := newControllerWithIdleDelegate(t, "dlg_target")
 		first, retained := commitAttachedDelegateControllerStart(t, c, "dlg_target")
 		if _, err := c.AdmitStartInput(first.lease, func() error { return nil }); err != nil {
 			t.Fatalf("AdmitStartInput: %v", err)
@@ -713,8 +554,7 @@ func TestDelegateControllerRuntimeAttachmentIsOneToOne(t *testing.T) {
 }
 
 func TestDelegateControllerReserveAttentionRequiresResidentRuntime(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
 	started, runtime := commitAttachedDelegateControllerStart(t, c, "dlg_target")
 	if _, err := c.AdmitStartInput(started.lease, func() error { return nil }); err != nil {
 		t.Fatalf("AdmitStartInput: %v", err)
@@ -845,34 +685,6 @@ func TestDelegateControllerReservationReceiptCannotRedirectCommit(t *testing.T) 
 	}
 }
 
-func delegateControllerCreateDescriptor() delegatestore.Descriptor {
-	return delegatestore.Descriptor{
-		Task:            "create a dormant delegate",
-		Description:     "controller test",
-		AgentType:       "general",
-		ToolNameCeiling: []string{"communicate"},
-		Isolation:       "worktree",
-		Resumable:       true,
-	}
-}
-
-func commitAttachedDelegateControllerStart(t *testing.T, c *delegateTreeController, delegateID string) (delegateStartCommit, *Session) {
-	t.Helper()
-	reservation, err := c.ReserveStart(rootDelegateActor("root-session"), delegateID)
-	if err != nil {
-		t.Fatalf("ReserveStart: %v", err)
-	}
-	started, err := c.CommitStart(reservation)
-	if err != nil {
-		t.Fatalf("CommitStart: %v", err)
-	}
-	runtime := &Session{}
-	if err := c.AttachRuntime(started.lease, runtime); err != nil {
-		t.Fatalf("AttachRuntime: %v", err)
-	}
-	return started, runtime
-}
-
 func assertDelegateControllerPathAbsent(t *testing.T, path string) {
 	t.Helper()
 	if path == "" {
@@ -883,60 +695,13 @@ func assertDelegateControllerPathAbsent(t *testing.T, path string) {
 	}
 }
 
-// TestDelegateControllerCommittedStartFailureAppendFailureIsNotAStopWin pins the
-// distinction FailCommittedStart exists to make. A pre-attach stop race has two
-// outcomes, and they are not interchangeable: the stop WON (the stopped-finish
-// landed durably, the generation is closed, and the caller may dispose the
-// unadopted child), or the stopped-finish APPEND FAILED (the generation is still
-// durably open, recovery is fenced, and the child must be retained).
-//
-// Both exits of finishStoppedStartLocked are errDelegateTargetBusy-shaped -- the
-// failure path returns errors.Join(errDelegateTargetBusy, appendErr) -- so
-// classifying them with errors.Is matches the joined error too and reports a
-// failed durable write as a won race.
-func TestDelegateControllerCommittedStartFailureAppendFailureIsNotAStopWin(t *testing.T) {
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
-	started, _ := commitAttachedDelegateControllerStart(t, c, "dlg_target")
-	_, cancelPlan, _, err := c.StopSubtree(rootDelegateActor("root-session"), "dlg_target")
-	if err != nil {
-		t.Fatalf("StopSubtree: %v", err)
-	}
-	executeDelegateCancelPlan(cancelPlan)
-
-	// The generation is durably open and the store now refuses every write, so
-	// the stopped-finish append cannot land. A closed store is the real failure
-	// this path must survive, not an injected one.
-	if err := c.store.Close(); err != nil {
-		t.Fatalf("close store: %v", err)
-	}
-
-	_, claimedForClose, failErr := c.FailCommittedStart(
-		started.lease,
-		delegatePermanentStartFailure(errors.New("construction failed"), "construction_failed"),
-		"construction_failed",
-		nil,
-	)
-	if got := committedStartFailureDisposition(failErr); got != delegateCommittedStartFailureAppendFailed {
-		t.Fatalf("disposition = %d, want %d (append failed); err = %v",
-			got, delegateCommittedStartFailureAppendFailed, failErr)
-	}
-	if claimedForClose {
-		t.Fatal("a failed durable append claimed the runtime for close")
-	}
-	if live := c.live["dlg_target"]; live == nil || !live.recoveryRequired {
-		t.Fatalf("live state = %#v, want recoveryRequired after a failed append", live)
-	}
-}
-
 // A recovered legacy owed generation whose identity a pre-queue journal never
 // carried is queued in the same batch that commits its start. The journal then
 // governs its later resolution, hold, or transient-failure retry even though
 // the transcript still holds the old consumed marker.
 func TestOwedLegacyCommitQueuesItsAttentionRowInTheStartBatch(t *testing.T) {
 	t.Parallel()
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_owed", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_owed")
 	path := transcriptPath(c.stateDir, "child-dlg_owed")
 	writeDelegateAttentionTranscript(t, c.stateDir, "child-dlg_owed", "att_legacy")
 	appendColdConsumedClaim(t, path, "child-dlg_owed", "att_legacy", 1)
@@ -987,8 +752,7 @@ func TestOwedLegacyCommitQueuesItsAttentionRowInTheStartBatch(t *testing.T) {
 // the commit batch leaves the existing row as it was.
 func TestOwedLegacyCommitDoesNotRequeueAPendingRow(t *testing.T) {
 	t.Parallel()
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_owed", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_owed")
 	c.mu.Lock()
 	if _, err := c.appendLocked(attentionQueuedEvent("dlg_owed", "att_legacy", true)); err != nil {
 		c.mu.Unlock()

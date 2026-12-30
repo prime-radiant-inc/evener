@@ -1205,7 +1205,7 @@ directory symlink traversal even when the resolved target is inside its allowed
 tree. Browsing can map that refusal to not-exist and omit usable content. The
 agent may fail to discover ordinary linked project data.
 
-**Evidence.** [Derived delegate scope](../../agent/sandbox_delegate.go#L230),
+**Evidence.** [Derived delegate scope](../../agent/internal/supervision/delegatebox/role.go#L77),
 [secure path traversal](../../agent/execenv/securepath_fdops_unix.go#L107), and
 [browse error translation](../../agent/execenv/securepath_browse_fdops_unix.go#L80).
 This is separate from the existing useful fallback when an automatic derived

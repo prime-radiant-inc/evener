@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"os"
-	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -267,69 +265,5 @@ func TestManualRetireSnapshotCautionsWhenJobStateIsBusy(t *testing.T) {
 	}
 	if !hasRetirementBlockerFor(snapshot.Blockers, "job", root.ID()) {
 		t.Fatalf("refusal snapshot lost the unreadable job-state caution: %+v", snapshot.Blockers)
-	}
-}
-
-// TestRetirementNonBlockingJournalPendingBoundedRead pins the bounded journal
-// read itself: it sees only this session's complete Pending records, and an
-// empty, incomplete or oversized journal contributes no evidence, keeping the
-// retire's wait.
-func TestRetirementNonBlockingJournalPendingBoundedRead(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	jm := &jobManager{dir: dir}
-	path := filepath.Join(dir, "jobs.jsonl")
-	const sessionID = "02wMz5Txv1C3Hut0M8GCeB"
-	if err := os.WriteFile(path, nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if jm.retirementNonBlockingJournalPending(sessionID) {
-		t.Fatal("empty journal reported evidence")
-	}
-
-	store, err := jobstore.Open(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	now := time.Now()
-	startedAt := now
-	for _, event := range []jobstore.Event{
-		{Kind: jobstore.EventJobStarted, TS: now, JobID: "job-bounded", Type: jobstore.JobShell, OwnerSessionID: sessionID, StartedAt: &startedAt},
-		{Kind: jobstore.EventJobFinished, TS: now, JobID: "job-bounded", Status: jobstore.StatusCompleted, TerminalGen: "gen-bounded"},
-		{Kind: jobstore.EventJobNotificationPending, TS: now, JobID: "job-bounded", TerminalGen: "gen-bounded"},
-	} {
-		if err := store.Append(event); err != nil {
-			t.Fatalf("append journal event %s: %v", event.Kind, err)
-		}
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if !jm.retirementNonBlockingJournalPending(sessionID) {
-		t.Fatal("journal-only Pending record was not read")
-	}
-	if jm.retirementNonBlockingJournalPending("another-session") {
-		t.Fatal("another session's Pending record counted as evidence")
-	}
-
-	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := file.WriteString(`{"kind":"job_notification_delivered","job_id":"job-bounded","terminal_generation":"gen-bounded"`); err != nil {
-		t.Fatal(err)
-	}
-	if err := file.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if jm.retirementNonBlockingJournalPending(sessionID) {
-		t.Fatal("an incomplete trailing line was read as a settled journal")
-	}
-
-	if err := os.WriteFile(path, make([]byte, retirementNonBlockingJournalMaxBytes+1), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if jm.retirementNonBlockingJournalPending(sessionID) {
-		t.Fatal("an oversized journal reported evidence")
 	}
 }

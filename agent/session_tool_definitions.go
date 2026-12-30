@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/plugin"
@@ -88,8 +89,8 @@ func (s *Session) delegateCapabilityRoster() string {
 	if s.reg != nil {
 		registered = s.reg.RegisteredNames()
 	}
-	parentMode, _, parentWriteBlocked := parentSandboxFloorForEnv(s.env)
-	parentReadOnly := parentMode == sandbox.ModeReadOnly || parentWriteBlocked
+	parent := delegatebox.Parent(s.env)
+	parentReadOnly := parent.Mode == sandbox.ModeReadOnly || parent.WriteBlocked
 	capabilities := make([]string, 0, len(names))
 	for _, name := range names {
 		canonical := s.canonicalToolsForAgent(registered, s.pluginAgents[name])
@@ -123,7 +124,7 @@ func (s *Session) roleCapabilitySummary(canonical []string, parentReadOnly bool)
 		}
 	}
 	tags := make([]string, 0, 6+len(custom))
-	if parentReadOnly || subagentToolScopeIsReadOnly(false, canonical) {
+	if parentReadOnly || delegatebox.ReadOnlyScope(false, canonical) {
 		tags = append(tags, "read-only")
 	} else {
 		tags = append(tags, "read/write")

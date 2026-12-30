@@ -97,6 +97,14 @@ transcript, environment and lane ownership can be preserved; the delegate's
 worktree is kept so a later resume finds it, and so is its scratch. A missing runtime
 pointer is never treated as proof of eligibility — uncertain state blocks.
 
+The [full evidence check](../../agent/internal/retirement/evidence.go) reads
+`jobs.jsonl` through the last byte without repairing it. A live job manager
+requires a complete journal whose identity, size and modification time stay
+the same throughout the read. A delegate without a live runtime can lack the
+journal only if its `jobs/` output directory is also absent. The check also
+reads that delegate's saved client mutations and tasks so corrupt snapshots
+block retirement before the next restore.
+
 ## Recovery
 
 The next message to a retired session resumes the same saved root. The retry

@@ -6,6 +6,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/agent/internal/supervision/children"
 )
 
 // These tests enforce the rule stated on EnvelopeSampling
@@ -139,9 +141,9 @@ var envelopeSamplingForbiddenLocks = []envelopeSamplingLock{
 		s.outputReductionMu.Lock()
 		return s.outputReductionMu.Unlock
 	}},
-	{owner: "delegateDrainPolicy", field: "mu", hold: func(s *Session) func() {
-		s.delegateDrain.mu.Lock()
-		return s.delegateDrain.mu.Unlock
+	{owner: "children.Drain", field: "Mutex", hold: func(s *Session) func() {
+		s.delegateDrain.Lock()
+		return s.delegateDrain.Unlock
 	}},
 	{owner: "Session", field: "laneEvidenceMu", hold: func(s *Session) func() {
 		s.laneEvidenceMu.Lock()
@@ -257,7 +259,7 @@ func TestEverySamplingRelevantMutexIsClassified(t *testing.T) {
 	}{
 		{"Session", reflect.TypeFor[Session]()},
 		{"closeDeadline", reflect.TypeFor[closeDeadline]()},
-		{"delegateDrainPolicy", reflect.TypeFor[delegateDrainPolicy]()},
+		{"children.Drain", reflect.TypeFor[children.Drain]()},
 		{"eventStream", reflect.TypeFor[eventStream]()},
 		{"executionAnnouncements", reflect.TypeFor[executionAnnouncements]()},
 		{"subagent", reflect.TypeFor[subagent]()},

@@ -2,11 +2,55 @@ package agent
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/worktree"
 )
+
+// The branch keeps its commit even though the clean checkout is back at base.
+func (r *wtRepo) seedOffHeadLane(t *testing.T, foreign bool) (delegateID, lanePath string) {
+	t.Helper()
+	var baseSHA string
+	if foreign {
+		delegateID, lanePath, baseSHA = r.seedForeignUnlockedLaneOnBranch(t, canaryLaneBranch)
+	} else {
+		delegateID, lanePath, baseSHA = r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
+	}
+	commitStableLaneChange(t, lanePath)
+	wtGit(t, lanePath, "checkout", "--detach", baseSHA)
+	return delegateID, lanePath
+}
+
+// A lane kept for its branch's commits must report them, though its HEAD is at
+// the base.
+func TestLaneAheadCountIncludesBranchCommitsNotCheckedOut(t *testing.T) {
+	t.Parallel()
+	t.Run("list", func(t *testing.T) {
+		r := newWorktreeRepo(t)
+		delegateID, _ := r.seedOffHeadLane(t, false)
+		res, err := r.s.worktreeList(context.Background())
+		if err != nil {
+			t.Fatalf("list: %v", err)
+		}
+		for _, e := range res.Entries {
+			if e.DelegateID == delegateID {
+				if e.AheadCommits != 1 {
+					t.Errorf("AheadCommits = %d, want 1", e.AheadCommits)
+				}
+				return
+			}
+		}
+		t.Fatalf("lane %s not listed", delegateID)
+	})
+	t.Run("delegate result", func(t *testing.T) {
+		r := newWorktreeRepo(t)
+		_, lanePath := r.seedOffHeadLane(t, false)
+		report := r.s.delegateWorktreeReport("worktree", lanePath)
+		if report == nil || report.Ahead != 1 {
+			t.Errorf("report = %+v, want Ahead 1", report)
+		}
+	})
+}
 
 // A delegate that commits on its lane branch and then checks out the base
 // leaves a clean lane whose HEAD has nothing new. Every collector deletes the
@@ -39,22 +83,15 @@ func TestLaneBranchCommitsSurviveCollectorsWhenHeadIsAtBase(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newWorktreeRepo(t)
-			var delegateID, lanePath, baseSHA string
-			if tc.foreign {
-				delegateID, lanePath, baseSHA = r.seedForeignUnlockedLaneOnBranch(t, canaryLaneBranch)
-			} else {
-				delegateID, lanePath, baseSHA = r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
-			}
-			commitStableLaneChange(t, lanePath)
-			tip := strings.TrimSpace(wtGit(t, lanePath, "rev-parse", "HEAD"))
-			wtGit(t, lanePath, "checkout", "--detach", baseSHA)
+			delegateID, lanePath := r.seedOffHeadLane(t, tc.foreign)
+			tip := laneTip(t, r, canaryLaneBranch)
 
 			tc.collect(t, r, delegateID, lanePath)
 
 			if !r.branchExists(t, canaryLaneBranch) {
 				t.Fatal("the branch holding unmerged commits was deleted")
 			}
-			if got := strings.TrimSpace(wtGit(t, r.mainRoot, "rev-parse", canaryLaneBranch)); got != tip {
+			if got := laneTip(t, r, canaryLaneBranch); got != tip {
 				t.Errorf("branch tip = %s, want %s", got, tip)
 			}
 			if !worktree.CheckoutPresent(lanePath) {

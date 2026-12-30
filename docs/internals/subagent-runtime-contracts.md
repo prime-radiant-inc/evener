@@ -109,6 +109,17 @@ still watch its own jobs if `job_watch` is available. A positive
 allowance permits delegation only within the role's tool policy.
 See [delegation allowance](job-control.md#delegation-allowance-recursive-delegation).
 
+[Tool preparation](../../agent/internal/toolexec/prepare.go) and the
+[delegate registry check](../../agent/session_tools_delegate.go) share the
+[sandbox guard](../../agent/internal/supervision/delegatebox/request.go).
+Preparation rejects unavailable controls before argument repair can drop them.
+The [delegate sandbox policy](../../agent/internal/supervision/delegatebox/role.go)
+checks each request against the parent's limits and the child's tool ceiling.
+[Restore](../../agent/internal/supervision/delegatebox/restore.go) checks the
+saved policy and derives any missing [read-only boundary](../sandboxing.md#delegates)
+on the current host. The [session](../../agent/sandbox_delegate.go) owns the
+execution environment, sandbox wrapper and scratch directory.
+
 Once a session or subtree starts closing or stopping,
 [`delegateTreeController`](../../agent/delegate_tree_controller.go)
 and [`delegateRuntime`](../../agent/delegate_runtime.go) block new
