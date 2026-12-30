@@ -178,23 +178,13 @@ function ActivitySidebarFrame({
   );
 }
 
-function visibleInAgentTree(element: HTMLElement, tree: Element): boolean {
-  for (
-    let details = element.closest<HTMLDetailsElement>("details");
-    details;
-    details = details.parentElement?.closest<HTMLDetailsElement>("details") ?? null
-  ) {
-    if (!details.open && !details.querySelector(":scope > summary")?.contains(element)) return false;
-  }
-  return tree.contains(element);
-}
-
-function agentTreeTarget(panel: HTMLElement | null): HTMLElement | null {
+function agentTreeTarget(panel: HTMLElement | null) {
   const tree = panel?.querySelector("[data-agent-tree]");
-  if (!tree) return null;
-  const visible = (selector: string) =>
-    Array.from(tree.querySelectorAll<HTMLElement>(selector)).find((element) => visibleInAgentTree(element, tree));
-  return visible("button[aria-current]") ?? visible("button") ?? visible("details > summary") ?? null;
+  return (
+    tree?.querySelector<HTMLButtonElement>("button[aria-current]") ??
+    tree?.querySelector<HTMLButtonElement>("button") ??
+    tree?.querySelector<HTMLElement>("summary")
+  );
 }
 
 export function ActivitySidebar({

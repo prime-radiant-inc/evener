@@ -357,71 +357,10 @@ test("a fresh sidebar case starts with inactive delegates folded after a prior r
   expect(activitySidebarStore.getState().open).toBe(false);
 });
 
-function sixCompletedAgents() {
-  const client = activityClient();
-  client.on("evener/thread/activity/read", ({ ref, scope }) => ({
-    ...activitySummary(ref, scope),
-    delegates: { known: true, active: 0, total: 6, failed: 0, completed: 6 },
-  }));
-  client.on("evener/thread/delegates/list", ({ ref, scope }) => ({
-    context: activityContext(ref),
-    scope: scope ?? "session",
-    delegates: Array.from({ length: 6 }, (_, index) =>
-      activityDelegate({
-        delegateId: `completed-${index}`,
-        childRef: `remote:completed-${index}`,
-        description: `completed agent ${index}`,
-        terminal: true,
-        status: "completed",
-        phase: "done",
-        lifecycle: "idle",
-      }),
-    ),
-    page: { complete: true, issues: [] },
-  }));
-  return client;
-}
-
-test.each(["arrow", "shortcut"] as const)(
-  "keyboard entry focuses the folded Agents summary without opening its history (%s)",
-  async (entry) => {
-    connectionStore.getState().connect(sixCompletedAgents());
-    installFocusedScope(ref);
-    const foldedDisclosure = async () => {
-      return await waitFor(() => {
-        const root = document.querySelector<HTMLElement>("[data-agent-tree]");
-        const details = root?.querySelector<HTMLDetailsElement>("details");
-        expect(details).toBeTruthy();
-        if (!details) throw new Error("Missing folded disclosure");
-        const summary = details.querySelector<HTMLElement>(":scope > summary");
-        expect(summary).toBeTruthy();
-        if (!summary) throw new Error("Missing folded summary");
-        return { details, summary };
-      });
-    };
-    if (entry === "arrow") {
-      activitySidebarStore.getState().openWith("agents");
-      mount();
-      const { details, summary } = await foldedDisclosure();
-      const tab = screen.getByRole("tab", { name: /^Agents/, selected: true });
-      tab.focus();
-      fireEvent.keyDown(tab, { key: "ArrowDown" });
-      expect(document.activeElement).toBe(summary);
-      expect(details.open).toBe(false);
-    } else {
-      mount();
-      fireEvent.keyDown(window, { key: "A", code: "KeyA", altKey: true, shiftKey: true });
-      const { details, summary } = await foldedDisclosure();
-      await waitFor(() => expect(document.activeElement).toBe(summary));
-      expect(details.open).toBe(false);
-    }
-  },
-);
-
-function currentAgentAmongFoldedCompletions() {
+function foldedAgentsClient(current: boolean) {
   const client = activityClient();
   const context = (value: string) =>
-    value === "remote:child"
+    current && value === "remote:child"
       ? {
           ...activityContext(value),
           rootRef: ref,
@@ -429,48 +368,45 @@ function currentAgentAmongFoldedCompletions() {
           ancestors: [{ ref, sessionId: "owner", title: "Root" }],
         }
       : activityContext(value);
+  const delegates = [
+    ...(current ? [activityDelegate({ ownerRef: ref, rootRef: ref, childRef: "remote:child" })] : []),
+    ...Array.from({ length: 6 }, (_, index) =>
+      activityDelegate({
+        ownerRef: ref,
+        rootRef: ref,
+        delegateId: `completed-${index}`,
+        childRef: `remote:completed-${index}`,
+        terminal: true,
+        status: "completed",
+        phase: "done",
+        lifecycle: "idle",
+      }),
+    ),
+  ];
   client.on("evener/thread/activity/read", ({ ref: asked, scope }) => ({
     ...activitySummary(asked, scope),
     context: context(asked),
-    delegates: { known: true, active: 1, total: 7, failed: 0, completed: 6 },
+    delegates: { known: true, active: Number(current), total: delegates.length, failed: 0, completed: 6 },
   }));
   client.on("evener/thread/delegates/list", ({ ref: asked, scope }) => ({
     context: context(asked),
     scope: scope ?? "session",
-    delegates:
-      asked === ref
-        ? [
-            activityDelegate({
-              ownerRef: ref,
-              rootRef: ref,
-              childRef: "remote:child",
-              description: "Current active agent",
-            }),
-            ...Array.from({ length: 6 }, (_, index) =>
-              activityDelegate({
-                ownerRef: ref,
-                rootRef: ref,
-                delegateId: `completed-${index}`,
-                childRef: `remote:completed-${index}`,
-                description: `completed agent ${index}`,
-                terminal: true,
-                status: "completed",
-                phase: "done",
-                lifecycle: "idle",
-              }),
-            ),
-          ]
-        : [],
+    delegates: asked === ref ? delegates : [],
     page: { complete: true, issues: [] },
   }));
   return client;
 }
 
-test.each(["arrow", "shortcut"] as const)(
-  "keyboard entry keeps a visible current agent row ahead of the folded history summary (%s)",
-  async (entry) => {
-    connectionStore.getState().connect(currentAgentAmongFoldedCompletions());
-    installFocusedScope("remote:child");
+test.each([
+  ["arrow", false],
+  ["arrow", true],
+  ["shortcut", false],
+  ["shortcut", true],
+] as const)(
+  "keyboard entry into folded Agents focuses the visible target without opening history (%s, current %s)",
+  async (entry, current) => {
+    connectionStore.getState().connect(foldedAgentsClient(current));
+    installFocusedScope(current ? "remote:child" : ref);
     if (entry === "arrow") {
       activitySidebarStore.getState().openWith("agents");
       mount();
@@ -478,23 +414,24 @@ test.each(["arrow", "shortcut"] as const)(
       mount();
       fireEvent.keyDown(window, { key: "A", code: "KeyA", altKey: true, shiftKey: true });
     }
-    const current = await waitFor(() => {
-      const button = document.querySelector<HTMLButtonElement>("[data-agent-tree] button[aria-current]");
-      expect(button).toBeTruthy();
-      if (!button) throw new Error("Missing current agent row");
-      return button;
+    const { tree, details } = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>("[data-agent-tree]");
+      const folded = found?.querySelector<HTMLDetailsElement>("details");
+      expect(folded?.querySelector(":scope > summary")).toBeTruthy();
+      if (!found || !folded) throw new Error("Missing folded Agents history");
+      return { tree: found, details: folded };
     });
-    const details = document.querySelector<HTMLDetailsElement>("[data-agent-tree] details");
-    expect(details).toBeTruthy();
+    const target = current
+      ? tree.querySelector<HTMLElement>("button[aria-current]")
+      : details.querySelector<HTMLElement>(":scope > summary");
+    if (!target) throw new Error("Missing visible Agents target");
     if (entry === "arrow") {
-      const tab = screen.getByRole("tab", { name: /^Agents/, selected: true });
+      const tab = screen.getByRole("tab", { selected: true });
       tab.focus();
       fireEvent.keyDown(tab, { key: "ArrowDown" });
-      expect(document.activeElement).toBe(current);
-    } else {
-      await waitFor(() => expect(document.activeElement).toBe(current));
     }
-    expect(details?.open).toBe(false);
+    await waitFor(() => expect(document.activeElement).toBe(target));
+    expect(details.open).toBe(false);
   },
 );
 
