@@ -141,6 +141,23 @@ interface CloneContext {
   rowSources: Map<Element, ClonedRowSource>;
 }
 
+const SELECTION_WRAPPER_ATTR = "data-selection-wrapper";
+
+function ensureSpeakerHeaderSpacing(element: Element): void {
+  const headers = element.hasAttribute("data-speaker-header")
+    ? [element]
+    : Array.from(element.querySelectorAll("[data-speaker-header]"));
+  for (const header of headers) {
+    const name = header.querySelector("[data-speaker-name]");
+    const meta = header.querySelector("[data-speaker-meta]");
+    if (!name || !meta) continue;
+    const previous = meta.previousSibling;
+    if (previous && previous.nodeType === 3 && /[ \t\n\f\r]/.test(previous.nodeValue ?? "")) continue;
+    const parent = meta.parentElement;
+    if (parent) parent.insertBefore(parent.ownerDocument.createTextNode(" "), meta);
+  }
+}
+
 function nodeIsFullyWithinRange(node: Node, range: Range): boolean {
   const doc = node.ownerDocument;
   if (!doc) return false;
@@ -153,7 +170,11 @@ function nodeIsFullyWithinRange(node: Node, range: Range): boolean {
 }
 
 function cloneSelectedNode(node: Node, range: Range, context: CloneContext): Node | null {
-  if (nodeIsFullyWithinRange(node, range)) return node.cloneNode(true);
+  if (nodeIsFullyWithinRange(node, range)) {
+    const clone = node.cloneNode(true);
+    if (isElement(clone)) ensureSpeakerHeaderSpacing(clone);
+    return clone;
+  }
   if (node.nodeType === 3) {
     const text = node as Text;
     const start = node === range.startContainer ? range.startOffset : 0;
@@ -194,6 +215,7 @@ function cloneSelectedNode(node: Node, range: Range, context: CloneContext): Nod
     context.rowSources.set(clone, { originalRow: node, firstIndex: firstCellIndex });
   }
   if (tag === "TABLE") alignClonedTable(clone, context.rowSources);
+  ensureSpeakerHeaderSpacing(clone);
   return clone;
 }
 
@@ -218,6 +240,8 @@ function cloneRangeContents(range: Range, messageRoot: Element): Node {
       }
     }
     if (tagOf(element) === "TABLE") alignClonedTable(clone, context.rowSources);
+    if (tagOf(element) === "LI") clone.setAttribute(SELECTION_WRAPPER_ATTR, "");
+    ensureSpeakerHeaderSpacing(clone);
     current = clone;
     element = element.parentElement;
   }
@@ -524,7 +548,7 @@ function renderListItem(item: Element, marker: string, indent: string, hasSiblin
     const nested = chunks.join("\n").replace(/^\n+|\n+$/g, "");
     if (nested === "") return [`${indent}${marker.trimEnd()}`];
     const nestedLines = nested.split("\n");
-    if (!hasSiblings) return nestedLines;
+    if (!hasSiblings && item.hasAttribute(SELECTION_WRAPPER_ATTR)) return nestedLines;
     const lines = [`${indent}${marker.trimEnd()}`];
     for (const line of nestedLines) {
       lines.push(line === "" ? "" : `${continuation}${line}`);

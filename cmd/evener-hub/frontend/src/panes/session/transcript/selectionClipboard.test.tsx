@@ -1,6 +1,7 @@
 import { render } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { Markdown } from "../../../widgets";
+import { SpeakerHeader } from "./messages/SpeakerHeader";
 import { selectionFormats, selectionFormatsForRanges } from "./selectionClipboard";
 
 function withFixture(markup: string, run: (root: Element, messageRoot: Element) => void): void {
@@ -700,15 +701,24 @@ test("keeps a blank line before a nested ordered list starting at zero", () => {
 });
 
 test("separates a selected speaker header from the following markdown heading", () => {
-  withFixture(
-    "<div><div><span>Agent</span> <span>10:00</span></div><div><h1>Heading</h1></div></div>",
-    (root, messageRoot) => {
-      const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
-      expect(formats.markdown).toBe("Agent 10:00\n\n# Heading");
-      const { container } = render(<Markdown source={formats.markdown} />);
-      expect(container.querySelector("h1")?.textContent).toBe("Heading");
-    },
+  const { container } = render(
+    <div data-message-body="">
+      <div>
+        <SpeakerHeader name="Agent" meta="10:00" />
+        <h1>Heading</h1>
+      </div>
+    </div>,
   );
+  const messageRoot = container.querySelector("[data-message-body]");
+  if (!messageRoot) throw new Error("fixture has no message root");
+  const formats = selectionFormats(
+    selectRange(messageRoot, 0, messageRoot, messageRoot.childNodes.length),
+    messageRoot,
+  );
+  expect(formats.html).toContain("Agent 10:00");
+  expect(formats.markdown).toBe("Agent 10:00\n\n# Heading");
+  const rendered = render(<Markdown source={formats.markdown} />);
+  expect(rendered.container.querySelector("h1")?.textContent).toBe("Heading");
 });
 
 test("merges adjacent emphasis runs inside list items and table cells", () => {
@@ -733,5 +743,14 @@ test("uses a tilde fence when a code language label contains a backtick", () => 
     expect(formats.markdown).toBe("~~~~foo`bar\na~~~b\n~~~~");
     const { container } = render(<Markdown source={formats.markdown} />);
     expect(container.querySelector("code")?.textContent).toContain("a~~~b");
+  });
+});
+
+test("keeps the numbered parent marker when selection covers a list with only a sublist", () => {
+  withFixture("<ol><li><ul><li>Run tests</li></ul></li></ol>", (root, messageRoot) => {
+    const formats = selectionFormats(selectRange(root, 0, root, root.childNodes.length), messageRoot);
+    expect(formats.markdown).toBe("1.\n   - Run tests");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelector("ol > li > ul > li")?.textContent).toBe("Run tests");
   });
 });
