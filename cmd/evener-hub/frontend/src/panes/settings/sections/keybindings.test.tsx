@@ -1993,12 +1993,13 @@ test.each([
 });
 
 test.each([
-  ["1", "!", "Digit1"],
-  [".", ">", "Period"],
-  ["/", "?", "Slash"],
+  ["1", "!", "Digit1", "Digit1"],
+  [".", ">", "Period", "Period"],
+  ["/", "?", "Slash", "Slash"],
+  ["с", "С", "KeyC", "с"],
 ])(
-  "hardware Ctrl + %s then tapped Shift saves and dispatches the physical shifted key",
-  async (label, shiftedKey, code) => {
+  "hardware Ctrl + %s then tapped Shift saves and dispatches the shifted key",
+  async (label, shiftedKey, code, storedKey) => {
     vi.stubGlobal("matchMedia", () => ({ matches: true, addEventListener() {}, removeEventListener() {} }));
     try {
       await wireEditableClient();
@@ -2018,7 +2019,7 @@ test.each([
           fireEvent.keyDown(document.body, { key: shiftedKey, code, ctrlKey: true, shiftKey: true });
           expect(focusSpy).toHaveBeenCalledTimes(1);
           expect(keybindingsStore.getState().rawOverrides).toEqual([
-            { action: ACTIONS.composerFocus, chord: `Control+Shift+${code}` },
+            { action: ACTIONS.composerFocus, chord: `Control+Shift+${storedKey}` },
           ]);
         });
       } finally {

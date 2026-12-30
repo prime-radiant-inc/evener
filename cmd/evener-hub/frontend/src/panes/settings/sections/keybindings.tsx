@@ -111,16 +111,6 @@ const KEY_OPTIONS = [
 // the capture seam on purpose: keybindingChord.ts's parser stays grammar-pure.
 const CAPTURE_KEY_NAMES: Record<string, string> = { " ": "Space" };
 
-// A printable key whose event.key changes under Shift needs its physical code
-// as the chord key: the touch modifier buttons edit the chord without a
-// keydown, so a captured Ctrl+1 that then gains Shift must carry Digit1 (the
-// shifted event is key "!" code "Digit1"). Letters match tinykeys
-// case-insensitively and named keys are stable under Shift, so they keep their
-// key value.
-function capturedPhysicalKey(event: ReactKeyboardEvent, key: string): string | null {
-  return event.code !== "" && key.length === 1 && !/[a-z]/i.test(key) ? event.code : null;
-}
-
 /** The held modifiers of a key event, in the chord module's canonical order
  * (keybindingChord.ts's MODIFIER_ORDER), so a recorded chord serializes canonically. */
 function eventModifiers(event: ReactKeyboardEvent): string[] {
@@ -212,7 +202,7 @@ function isShortcutNavigation(target: EventTarget | null): boolean {
  * change the chord, cancel and re-capture. */
 function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
   const [held, setHeld] = useState<string[]>([]);
-  const [captured, setCaptured] = useState<Chord | null>(null);
+  const [captured, setCaptured] = useState<(Chord & { physicalKey?: string }) | null>(null);
   const [error, setError] = useState<string | null>(null);
   const writable = useKeybindingsStore(canWriteOverrides);
   const boxRef = useRef<HTMLDivElement>(null);
@@ -234,10 +224,6 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
   // A save is a hub round trip; keypresses that land while it is in flight
   // are ignored rather than queued into a second patch.
   const savingRef = useRef(false);
-  // The physical code of a hardware-captured printable key, kept alongside
-  // the recorded key so touch modifier edits use the code spelling tinykeys
-  // matches for shifted events.
-  const physicalKeyRef = useRef<string | null>(null);
 
   useEffect(() => {
     const box = boxRef.current;
@@ -325,14 +311,13 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
   const availableKeys = selected.length
     ? KEY_OPTIONS
     : KEY_OPTIONS.filter(({ value }) => value !== "Escape" && value !== "Enter");
-  function chooseKey(key: string, modifiers: string[], physicalKey: string | null) {
+  function chooseKey(key: string, modifiers: string[]) {
     setError(null);
     setSelectedModifiers(modifiers);
-    const resolvedKey = physicalKey ?? key;
     // Removing the last modifier also removes an Enter/Escape assignment:
     // unmodified, those are the recorder's own Save and Cancel controls.
-    const allowed = resolvedKey && (modifiers.length > 0 || (resolvedKey !== "Escape" && resolvedKey !== "Enter"));
-    setCaptured(allowed ? { key: resolvedKey, modifiers, optionalModifiers: [] } : null);
+    const allowed = key && (modifiers.length > 0 || (key !== "Escape" && key !== "Enter"));
+    setCaptured(allowed ? { key, modifiers, optionalModifiers: [] } : null);
   }
 
   function handleKeyDown(event: ReactKeyboardEvent<HTMLDivElement>): void {
@@ -373,12 +358,13 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
     // purpose: String.toUpperCase can CHANGE LENGTH on non-ASCII input
     // ("ß".toUpperCase() === "SS"), which would corrupt the chord.
     const key = /^[a-z]$/.test(event.key) ? event.key.toUpperCase() : event.key;
-    const normalizedKey = CAPTURE_KEY_NAMES[key] ?? key;
-    physicalKeyRef.current = capturedPhysicalKey(event, normalizedKey);
     setCaptured({
       modifiers,
       optionalModifiers: [],
-      key: normalizedKey,
+      key: CAPTURE_KEY_NAMES[key] ?? key,
+      // Tapping Shift doesn't produce a new keydown. Keep Digit1 for both
+      // "1" and "!"; letters already match case-insensitively across layouts.
+      physicalKey: key.length === 1 && !/\p{L}/u.test(key) ? event.code : undefined,
     });
   }
 
@@ -449,9 +435,8 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
                 aria-pressed={selected.includes(modifier)}
                 onClick={() =>
                   chooseKey(
-                    selectedKey,
+                    captured?.physicalKey || selectedKey,
                     MODIFIERS.filter((m) => (m === modifier ? !selected.includes(m) : selected.includes(m))),
-                    physicalKeyRef.current,
                   )
                 }
               >
@@ -468,10 +453,7 @@ function CaptureBox({ title, active, onSave, onCancel }: CaptureBoxProps) {
                 ? [...availableKeys, { value: selectedKey, label: selectedKey }]
                 : availableKeys
             }
-            onChange={(event) => {
-              physicalKeyRef.current = null;
-              chooseKey(event.target.value, selected, null);
-            }}
+            onChange={(event) => chooseKey(event.target.value, selected)}
           />
         </div>
       )}
