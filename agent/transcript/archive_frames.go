@@ -1,6 +1,7 @@
 package transcript
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -114,12 +115,7 @@ func parseArchiveLayout(src io.ReaderAt, physical int64) (int64, []archiveEntry,
 	if _, err := src.ReadAt(header, 0); err != nil {
 		return 0, nil, archiveReadError(err)
 	}
-	if binary.LittleEndian.Uint32(header[0:4]) != archiveMagic ||
-		binary.LittleEndian.Uint32(header[4:8]) != payloadLen ||
-		string(header[8:16]) != archiveTag ||
-		binary.LittleEndian.Uint32(header[16:20]) != archiveVersion ||
-		binary.LittleEndian.Uint64(header[20:28]) != logical ||
-		binary.LittleEndian.Uint32(header[28:32]) != count {
+	if !bytes.Equal(header[:len(prefix)], prefix[:]) {
 		return 0, nil, archiveInvalidError()
 	}
 	digestOffset := len(header) - archiveDigestSize
@@ -208,7 +204,7 @@ func (a *archiveReader) decodeFrame(idx int) error {
 		return archiveInvalidError()
 	}
 	frameLen := min(int64(archiveFrameSize), a.size-int64(idx)*archiveFrameSize)
-	if frameLen <= 0 || frameLen > archiveFrameSize {
+	if frameLen <= 0 {
 		return archiveInvalidError()
 	}
 	expected := int(frameLen)
@@ -221,17 +217,19 @@ func (a *archiveReader) decodeFrame(idx int) error {
 		}
 		a.compressed = make([]byte, largest)
 	}
+	fail := func(err error) error {
+		a.resetCache()
+		return err
+	}
 	compressed := a.compressed[:entry.length]
 	if _, err := a.src.ReadAt(compressed, entry.offset); err != nil {
 		if errors.Is(err, io.EOF) {
 			err = io.ErrUnexpectedEOF
 		}
-		a.resetCache()
-		return archiveReadError(err)
+		return fail(archiveReadError(err))
 	}
 	if err := validateArchiveFrame(compressed, expected); err != nil {
-		a.resetCache()
-		return err
+		return fail(err)
 	}
 	if a.decoder == nil {
 		dec, err := zstd.NewReader(nil,
@@ -241,8 +239,7 @@ func (a *archiveReader) decodeFrame(idx int) error {
 			zstd.WithDecodeAllCapLimit(true),
 		)
 		if err != nil {
-			a.resetCache()
-			return archiveReadError(err)
+			return fail(archiveReadError(err))
 		}
 		a.decoder = dec
 	}
@@ -253,12 +250,10 @@ func (a *archiveReader) decodeFrame(idx int) error {
 	}
 	out, err := a.decoder.DecodeAll(compressed, a.block[:0:expected])
 	if err != nil {
-		a.resetCache()
-		return archiveReadError(err)
+		return fail(archiveReadError(err))
 	}
 	if len(out) != expected || sha256.Sum256(out) != entry.digest {
-		a.resetCache()
-		return archiveInvalidError()
+		return fail(archiveInvalidError())
 	}
 	a.block = out
 	a.cached = idx
