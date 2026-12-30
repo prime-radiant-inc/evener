@@ -8,6 +8,8 @@
 // preserving ancestor wrappers, ordered-list starts, and table cell positions,
 // while clipping wrappers touched only at a boundary. Both rich HTML and
 // Markdown serialize from that same fragment.
+import { ownerDocumentOf } from "../../../widgets/internal/documentRealm";
+import type { MessageContentRange } from "./selectionQuoteLogic";
 
 export interface SelectionFormats {
   text: string;
@@ -47,6 +49,24 @@ const BLOCK_TAGS = new Set([
   "THEAD",
   "TR",
   "UL",
+]);
+
+const PLAIN_TEXT_BLOCK_TAGS = new Set([
+  ...BLOCK_TAGS,
+  "ADDRESS",
+  "ARTICLE",
+  "ASIDE",
+  "DD",
+  "DIV",
+  "DL",
+  "DT",
+  "FIGCAPTION",
+  "FIGURE",
+  "FOOTER",
+  "HEADER",
+  "MAIN",
+  "NAV",
+  "SECTION",
 ]);
 
 function isElement(node: Node): node is Element {
@@ -734,14 +754,50 @@ function tidyMarkdown(value: string): string {
   return trimCollapsible(value);
 }
 
+function isPlainTextBlock(node: Node | null): boolean {
+  return node !== null && isElement(node) && PLAIN_TEXT_BLOCK_TAGS.has(tagOf(node));
+}
+
+function plainTextFromNode(node: Node): string {
+  if (node.nodeType === 3) {
+    const value = node.nodeValue ?? "";
+    if (
+      trimCollapsible(value) === "" &&
+      (isPlainTextBlock(node.previousSibling) || isPlainTextBlock(node.nextSibling))
+    ) {
+      return "";
+    }
+    return normalizeInlineText(value);
+  }
+  if (!isElement(node) || shouldSkip(node)) return "";
+  if (node.hasAttribute("data-mermaid-diagram")) {
+    const pre = node.querySelector("pre");
+    return pre ? plainTextFromNode(pre) : "";
+  }
+  const tag = tagOf(node);
+  if (tag === "BR" || tag === "HR") return "\n";
+  if (tag === "PRE") return `${visibleText(node)}\n`;
+  const content = Array.from(node.childNodes).map(plainTextFromNode).join("");
+  if (PLAIN_TEXT_BLOCK_TAGS.has(tag)) {
+    const trimmed = content.replace(/^\n+|\n+$/g, "");
+    return trimmed === "" ? "" : `${trimmed}\n`;
+  }
+  return content;
+}
+
+function tidyPlainText(value: string): string {
+  return value.replace(/^\n+|\n+$/g, "");
+}
+
 function selectionFormatsForRange(range: Range, messageRoot: Element, selectedText?: string): SelectionFormats {
-  const text = selectedText ?? range.toString();
-  const fallback: SelectionFormats = { text, html: escapeHtml(text), markdown: text };
+  const fallbackText = selectedText ?? range.toString();
+  const fallback: SelectionFormats = { text: fallbackText, html: escapeHtml(fallbackText), markdown: fallbackText };
   try {
-    const doc = range.startContainer.ownerDocument ?? document;
+    const doc = ownerDocumentOf(range.startContainer);
     const container = doc.createElement("div");
     container.appendChild(cloneRangeContents(range, messageRoot));
     clipNestedListWrappers(container);
+    const text = selectedText ?? tidyPlainText(Array.from(container.childNodes).map(plainTextFromNode).join(""));
     const html = htmlFromNode(container) || escapeHtml(text);
     const markdown = tidyMarkdown(markdownFromNode(container)) || text;
     return { text, html, markdown };
@@ -750,38 +806,24 @@ function selectionFormatsForRange(range: Range, messageRoot: Element, selectedTe
   }
 }
 
-/** Reads the selected ranges in document order. `messageRoot` bounds the cloned
- * ancestor chain to the selected message, or resolves one per range when ranges
- * span separate messages; `selectedText` keeps the browser's plain-text form. */
-export function selectionFormatsForRanges(
-  ranges: Range[],
-  messageRoot: Element | ((range: Range) => Element | null),
+export type MessageSelectionRanges = readonly [MessageContentRange, ...MessageContentRange[]];
+
+/** Reads clipped message ranges in document order. Each range carries its
+ * message root so serialization neither searches for roots nor re-sorts them;
+ * `selectedText` preserves the browser's plain-text form for single-message
+ * selections. */
+export function selectionFormatsForMessageRanges(
+  fragments: MessageSelectionRanges,
   selectedText?: string,
 ): SelectionFormats {
-  const rootFor = (range: Range): Element | null =>
-    typeof messageRoot === "function" ? messageRoot(range) : messageRoot;
-  if (ranges.length === 0) {
-    const text = selectedText ?? "";
-    return { text, html: escapeHtml(text), markdown: text };
-  }
-  const ordered = [...ranges].sort((a, b) => a.compareBoundaryPoints(a.START_TO_START, b));
-  const only = ordered[0];
-  if (ordered.length === 1 && only) {
-    const root = rootFor(only);
-    if (root) return selectionFormatsForRange(only, root, selectedText);
-    const text = selectedText ?? only.toString();
-    return { text, html: escapeHtml(text), markdown: text };
-  }
-  const parts: SelectionFormats[] = [];
-  for (const range of ordered) {
-    const root = rootFor(range);
-    if (root) parts.push(selectionFormatsForRange(range, root));
-  }
-  const text =
-    selectedText ??
-    (parts.length > 0
-      ? parts.map((part) => part.text).join("\n")
-      : ordered.map((range) => range.toString()).join("\n"));
+  const ordered = [...fragments].sort((a, b) => a.range.compareBoundaryPoints(Range.START_TO_START, b.range)) as [
+    MessageContentRange,
+    ...MessageContentRange[],
+  ];
+  const [first, ...rest] = ordered;
+  if (rest.length === 0) return selectionFormatsForRange(first.range, first.messageRoot, selectedText);
+  const parts = ordered.map((fragment) => selectionFormatsForRange(fragment.range, fragment.messageRoot));
+  const text = selectedText ?? parts.map((part) => part.text).join("\n");
   const html =
     parts
       .map((part) => part.html)

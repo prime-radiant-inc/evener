@@ -36,10 +36,16 @@ import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useSta
 import { keybindingsRegistry } from "../../../keybindings/appRegistry";
 import { installKeybindings } from "../../../shell/installKeybindings";
 import { Button } from "../../../widgets";
+import { ownerDocumentOf } from "../../../widgets/internal/documentRealm";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { usePresence } from "../../../widgets/internal/usePresence";
-import { type SelectionFormats, selectionFormatsForRanges } from "./selectionClipboard";
-import { clampToBounds, messageContentElement, messageContentRanges } from "./selectionQuoteLogic";
+import { type SelectionFormats, selectionFormatsForMessageRanges } from "./selectionClipboard";
+import {
+  clampToBounds,
+  type MessageContentRange,
+  messageContentElement,
+  messageContentRanges,
+} from "./selectionQuoteLogic";
 import styles from "./selectionquote.module.css";
 
 export interface SelectionAction {
@@ -51,6 +57,7 @@ export interface SelectionAction {
 
 export interface SelectionQuoteProps {
   containerRef: React.RefObject<HTMLElement | null>;
+  ownerDocument?: Document;
   actions: SelectionAction[];
 }
 
@@ -73,7 +80,7 @@ interface CapturedSelection extends SelectionFormats {
   rect: DOMRect;
 }
 
-export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
+export function SelectionQuote({ containerRef, ownerDocument, actions }: SelectionQuoteProps) {
   const [selection, setSelection] = useState<CapturedSelection | null>(null);
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -146,7 +153,8 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
       setSelection(null);
       return;
     }
-    const sel = window.getSelection();
+    const doc = ownerDocument ?? ownerDocumentOf(container);
+    const sel = doc.defaultView?.getSelection() ?? null;
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
       setSelection(null);
       return;
@@ -158,36 +166,46 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
     }
     const selectionRanges: Range[] = [];
     for (let index = 0; index < sel.rangeCount; index += 1) selectionRanges.push(sel.getRangeAt(index));
-    const firstRange = selectionRanges[0];
-    if (!firstRange) {
-      setSelection(null);
-      return;
-    }
-    const fragments: Range[] = [];
-    let needsFragmentText = false;
+    const fragments: MessageContentRange[] = [];
+    let anchorRange: Range | null = null;
+    let containedRoot: HTMLElement | null = null;
+    let preserveSelectionText = true;
     for (const selectionRange of selectionRanges) {
-      if (!messageContentElement(selectionRange.commonAncestorContainer, container)) needsFragmentText = true;
+      if (!container.contains(selectionRange.startContainer) || !container.contains(selectionRange.endContainer)) {
+        preserveSelectionText = false;
+        continue;
+      }
+      if (anchorRange === null) anchorRange = selectionRange;
+      const root = messageContentElement(selectionRange.commonAncestorContainer, container);
+      if (root === null) {
+        preserveSelectionText = false;
+      } else if (containedRoot === null) {
+        containedRoot = root;
+      } else if (containedRoot !== root) {
+        preserveSelectionText = false;
+      }
       fragments.push(...messageContentRanges(selectionRange, container));
     }
-    if (fragments.length === 0) {
+    if (!anchorRange || fragments.length === 0) {
       setSelection(null);
       return;
     }
-    fragments.sort((a, b) => a.compareBoundaryPoints(a.START_TO_START, b));
-    const selectedText = needsFragmentText ? fragments.map((fragment) => fragment.toString()).join("\n") : text;
+    const [firstFragment, ...remainingFragments] = fragments;
+    if (!firstFragment) {
+      setSelection(null);
+      return;
+    }
+    const selectedText = preserveSelectionText && containedRoot !== null ? text : undefined;
     setSelection({
-      ...selectionFormatsForRanges(
-        fragments,
-        (candidate) => messageContentElement(candidate.commonAncestorContainer, container),
-        selectedText,
-      ),
-      rect: firstRange.getBoundingClientRect(),
+      ...selectionFormatsForMessageRanges([firstFragment, ...remainingFragments], selectedText),
+      rect: anchorRange.getBoundingClientRect(),
     });
-  }, [containerRef]);
+  }, [containerRef, ownerDocument]);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return undefined;
+    const doc = ownerDocument ?? ownerDocumentOf(container);
 
     let debounceTimer: ReturnType<typeof setTimeout> | undefined;
     const debouncedEvaluate = () => {
@@ -208,20 +226,20 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
     const handleScroll = () => setSelection(null);
 
     container.addEventListener("pointerup", evaluate);
-    document.addEventListener("selectionchange", debouncedEvaluate);
-    document.addEventListener("keydown", handleKeyDown);
+    doc.addEventListener("selectionchange", debouncedEvaluate);
+    doc.addEventListener("keydown", handleKeyDown);
     // Capture phase: a scroll inside any nested scroller (not just document)
     // still fires here on the way down, so the bar dismisses regardless of
     // which element actually scrolled.
-    document.addEventListener("scroll", handleScroll, true);
+    doc.addEventListener("scroll", handleScroll, true);
     return () => {
       if (debounceTimer !== undefined) clearTimeout(debounceTimer);
       container.removeEventListener("pointerup", evaluate);
-      document.removeEventListener("selectionchange", debouncedEvaluate);
-      document.removeEventListener("keydown", handleKeyDown);
-      document.removeEventListener("scroll", handleScroll, true);
+      doc.removeEventListener("selectionchange", debouncedEvaluate);
+      doc.removeEventListener("keydown", handleKeyDown);
+      doc.removeEventListener("scroll", handleScroll, true);
     };
-  }, [containerRef, evaluate]);
+  }, [containerRef, evaluate, ownerDocument]);
 
   // Positions the bar above the selection, centered on it, clamped so it
   // never spills outside the pane's own container rect. Runs after the

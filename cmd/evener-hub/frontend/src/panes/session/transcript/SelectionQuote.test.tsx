@@ -1,6 +1,9 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef } from "react";
+import { createPortal } from "react-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { appendPopout } from "../../../widgets/internal/popoutTestUtils";
+import { SpeakerHeader } from "./messages/SpeakerHeader";
 import { SelectionQuote } from "./SelectionQuote";
 import type { SelectionFormats } from "./selectionClipboard";
 
@@ -25,6 +28,20 @@ function fakeRect(overrides: Partial<DOMRect> = {}): DOMRect {
     toJSON: () => ({}),
     ...overrides,
   } as DOMRect;
+}
+
+function withRect(range: Range, rect = fakeRect()): Range {
+  Object.defineProperty(range, "getBoundingClientRect", { value: () => rect });
+  return range;
+}
+
+function fakeSelection(ranges: Range[], text = ranges.map((range) => range.toString()).join("\n")): Selection {
+  return {
+    isCollapsed: false,
+    rangeCount: ranges.length,
+    toString: () => text,
+    getRangeAt: (index: number) => ranges[index] ?? ranges[0],
+  } as unknown as Selection;
 }
 
 function installFakeSelection(options: { anchorNode: Text; rect?: DOMRect } | null) {
@@ -584,7 +601,7 @@ test("captures selected ranges across separate messages", () => {
 
   expect(onInvoke).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({
-      text: "bold italic",
+      text: "bold\nitalic",
       html: "<p><strong>bold</strong></p>\n<p><em>italic</em></p>",
       markdown: "**bold**\n\n*italic*",
     }),
@@ -632,4 +649,146 @@ test("offers copy for one continuous range spanning separate messages and exclud
       markdown: "first\n\nsecond",
     }),
   );
+});
+
+test("separates a speaker header from the following reply in cross-message plain text", () => {
+  const onInvoke = vi.fn();
+  const containerRef = createRef<HTMLDivElement>();
+  render(
+    <div ref={containerRef} data-testid="transcript-container">
+      <div data-view-anchor-message="true">
+        <p data-testid="user-message">Question</p>
+      </div>
+      <div data-view-anchor-message="true">
+        <SpeakerHeader name="Agent" meta="10:00" />
+        <div data-message-body="">
+          <p data-testid="agent-message">Reply text</p>
+        </div>
+      </div>
+      <SelectionQuote containerRef={containerRef} actions={[{ label: "Copy", onInvoke }]} />
+    </div>,
+  );
+  const question = screen.getByTestId("user-message").firstChild;
+  const reply = screen.getByTestId("agent-message").firstChild;
+  if (!question || !reply) throw new Error("fixture has no message text");
+  const range = withRect(document.createRange());
+  range.setStart(question, 0);
+  range.setEnd(reply, 5);
+  vi.spyOn(window, "getSelection").mockReturnValue(fakeSelection([range], "QuestionAgent 10:00Reply"));
+
+  act(() => {
+    containerRef.current?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+
+  expect(onInvoke).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: "Question\nAgent 10:00\nReply" }));
+});
+
+test.each(["start", "end"] as const)(
+  "stays hidden when a selection's %s endpoint is outside the transcript container",
+  (outsideEnd) => {
+    const { messageNode, containerRef } = renderHarness(() => {});
+    const outside = document.createElement("p");
+    outside.textContent = "outside";
+    if (outsideEnd === "start") {
+      document.body.insertBefore(outside, containerRef.current?.parentElement ?? null);
+    } else {
+      document.body.appendChild(outside);
+    }
+    const outsideText = outside.firstChild as Text;
+    const range = withRect(document.createRange());
+    if (outsideEnd === "start") {
+      range.setStart(outsideText, 0);
+      range.setEnd(messageNode, messageNode.length);
+    } else {
+      range.setStart(messageNode, 0);
+      range.setEnd(outsideText, outsideText.length);
+    }
+    vi.spyOn(window, "getSelection").mockReturnValue(fakeSelection([range], "outside quoted prose"));
+    try {
+      act(() => {
+        containerRef.current?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true }));
+      });
+      expect(screen.queryByRole("toolbar", { name: "Selection actions" })).toBeNull();
+    } finally {
+      outside.remove();
+    }
+  },
+);
+
+test("captures selections from the pane's popout document", () => {
+  vi.useFakeTimers();
+  const { frame, doc, win } = appendPopout();
+  const onInvoke = vi.fn();
+  const openerText = document.createElement("p");
+  openerText.textContent = "opener selection";
+  document.body.appendChild(openerText);
+  let view: ReturnType<typeof render> | undefined;
+  try {
+    const containerRef = createRef<HTMLDivElement>();
+    view = render(
+      createPortal(
+        <div ref={containerRef} data-testid="popout-transcript">
+          <div data-view-anchor-message="true">
+            <p data-testid="popout-message">quoted prose</p>
+          </div>
+          <SelectionQuote containerRef={containerRef} ownerDocument={doc} actions={[{ label: "Copy", onInvoke }]} />
+        </div>,
+        doc.body,
+      ),
+    );
+    const message = doc.querySelector('[data-testid="popout-message"]')?.firstChild;
+    if (!message) throw new Error("fixture has no popout message text");
+    const openerRange = withRect(document.createRange());
+    const openerTextNode = openerText.firstChild as Text;
+    openerRange.setStart(openerTextNode, 0);
+    openerRange.setEnd(openerTextNode, 6);
+    vi.spyOn(window, "getSelection").mockReturnValue(fakeSelection([openerRange], "opener"));
+    const popoutRange = withRect(doc.createRange());
+    popoutRange.setStart(message, 0);
+    popoutRange.setEnd(message, 12);
+    vi.spyOn(win, "getSelection").mockReturnValue(fakeSelection([popoutRange], "quoted prose"));
+
+    act(() => {
+      doc.dispatchEvent(new win.Event("selectionchange"));
+      vi.advanceTimersByTime(150);
+    });
+    expect(doc.querySelector('[role="toolbar"]')).toBeTruthy();
+    const button = doc.querySelector("button");
+    if (!button) throw new Error("popout action button did not render");
+    act(() => {
+      button.dispatchEvent(new win.MouseEvent("click", { bubbles: true }));
+    });
+
+    expect(onInvoke).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: "quoted prose" }));
+  } finally {
+    view?.unmount();
+    openerText.remove();
+    frame.remove();
+    vi.useRealTimers();
+  }
+});
+
+test("rebinds selection listeners when the pane moves documents", () => {
+  const { frame, doc } = appendPopout();
+  try {
+    const containerRef = createRef<HTMLDivElement>();
+    const tree = (ownerDocument: Document) => (
+      <div ref={containerRef} data-testid="transcript-container">
+        <div data-view-anchor-message="true">quoted prose</div>
+        <SelectionQuote containerRef={containerRef} ownerDocument={ownerDocument} actions={[]} />
+      </div>
+    );
+    const view = render(tree(document));
+    const add = vi.spyOn(doc, "addEventListener");
+    const remove = vi.spyOn(document, "removeEventListener");
+    view.rerender(tree(doc));
+    const added = add.mock.calls.map(([type]) => type);
+    const removed = remove.mock.calls.map(([type]) => type);
+    expect(added).toEqual(expect.arrayContaining(["selectionchange", "keydown", "scroll"]));
+    expect(removed).toEqual(expect.arrayContaining(["selectionchange", "keydown", "scroll"]));
+    view.unmount();
+  } finally {
+    frame.remove();
+  }
 });

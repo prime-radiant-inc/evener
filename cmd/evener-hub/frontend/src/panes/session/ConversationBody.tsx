@@ -787,6 +787,7 @@ function LiveConversationBody({
     <div className={styles.transcript} ref={transcriptContainerRef}>
       <SelectionQuote
         containerRef={transcriptContainerRef}
+        ownerDocument={ownerDocument}
         actions={[
           ...(recoveryOwnerRef === undefined
             ? [

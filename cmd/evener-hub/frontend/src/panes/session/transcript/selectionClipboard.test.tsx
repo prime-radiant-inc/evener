@@ -2,7 +2,18 @@ import { render } from "@testing-library/react";
 import { expect, test } from "vitest";
 import { Markdown } from "../../../widgets";
 import { SpeakerHeader } from "./messages/SpeakerHeader";
-import { selectionFormatsForRanges } from "./selectionClipboard";
+import { selectionFormatsForMessageRanges } from "./selectionClipboard";
+import type { MessageContentRange } from "./selectionQuoteLogic";
+
+function selectionFormatsForRanges(ranges: Range[], messageRoot: Element, selectedText?: string) {
+  const [first, ...rest] = ranges;
+  if (!first) throw new Error("test requires at least one range");
+  const fragments: [MessageContentRange, ...MessageContentRange[]] = [
+    { range: first, messageRoot },
+    ...rest.map((range) => ({ range, messageRoot })),
+  ];
+  return selectionFormatsForMessageRanges(fragments, selectedText);
+}
 
 function withFixture(markup: string, run: (root: Element, messageRoot: Element) => void): void {
   const host = document.createElement("div");
@@ -824,6 +835,31 @@ test("keeps the list item marker when selecting inline text inside it", () => {
     expect(formats.markdown).toBe("7. **Retry**");
     expect(formats.html).toBe('<ol start="7"><li><strong>Retry</strong></li></ol>');
   });
+});
+
+test("builds cross-message plain text with block and br line breaks", () => {
+  const firstMessage = document.createElement("div");
+  firstMessage.setAttribute("data-view-anchor-message", "true");
+  firstMessage.innerHTML = "<p>First<br>Second</p>";
+  const secondMessage = document.createElement("div");
+  secondMessage.setAttribute("data-view-anchor-message", "true");
+  secondMessage.innerHTML = "<p>Third</p>";
+  document.body.append(firstMessage, secondMessage);
+  try {
+    const firstParagraph = firstMessage.querySelector("p");
+    const firstStart = firstParagraph?.firstChild;
+    const firstEnd = firstParagraph?.lastChild;
+    const secondText = secondMessage.querySelector("p")?.firstChild;
+    if (!firstStart || !firstEnd || !secondText) throw new Error("fixture has no cross-message text");
+    const formats = selectionFormatsForMessageRanges([
+      { range: selectRange(firstStart, 0, firstEnd, firstEnd.textContent?.length ?? 0), messageRoot: firstMessage },
+      { range: selectRange(secondText, 0, secondText, 5), messageRoot: secondMessage },
+    ]);
+    expect(formats.text).toBe("First\nSecond\nThird");
+  } finally {
+    firstMessage.remove();
+    secondMessage.remove();
+  }
 });
 
 test("escapes literal pipe-table syntax in prose", () => {
