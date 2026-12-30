@@ -1460,7 +1460,7 @@ func (s *Session) runPreCompactHook(ctx context.Context, history *[]schema.Turn,
 			})
 		}
 	}
-	for _, m := range s.goalCompactionSteering() {
+	for _, m := range s.getOrCreateGoalStore().CompactionSteering() {
 		messages = append(messages, preCompactMessage{text: m, kind: events.SteeringKindGoalObjective})
 	}
 	records = appendSteeringMessagesToHistory(history, messages)

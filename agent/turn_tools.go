@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/plugin"
@@ -175,7 +176,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 	}
 	if done {
 		// The worker delivered a reply or asked — it stopped on purpose.
-		s.noteGoalBoundary(wouldStop)
+		s.noteGoalBoundary(goal.WouldStop)
 		return text, true, nil
 	}
 	// The round did not produce a reply or a question, so the recorded stop
@@ -218,7 +219,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 	}
 	if yieldToObserverCallback || sessionLifecycleFault(ctx, "yield_observer") != nil {
 		// A scheduling cut: the worker was still doing tools.
-		s.noteGoalBoundary(moreWork)
+		s.noteGoalBoundary(goal.MoreWork)
 		s.finishProcessingAtFailureBoundary(ctx)
 		return "", true, nil //nolint:nilerr // an observer yield is a scheduling cut, not an error
 	}
@@ -228,7 +229,7 @@ func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out stri
 	// delivery already: it folds the arrival in at the start of its next
 	// round, once that round is certain to make a model request.
 	if run.kind != EntryNotification && s.peekNotifications() > 0 {
-		s.noteGoalBoundary(moreWork)
+		s.noteGoalBoundary(goal.MoreWork)
 		s.finishProcessingAtFailureBoundary(ctx)
 		return "", true, nil
 	}

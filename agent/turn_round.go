@@ -9,6 +9,7 @@ import (
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
@@ -229,7 +230,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		if done || err != nil {
 			if err == nil {
 				// The worker chose to stop and say something.
-				s.noteGoalBoundary(wouldStop)
+				s.noteGoalBoundary(goal.WouldStop)
 			}
 			return reply, true, false, false, err
 		}
@@ -240,12 +241,12 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		s.emit(run.finishRoundTimings(s.since(run.roundStart), false))
 		if yieldToObserverCallback || sessionLifecycleFault(ctx, "yield_observer") != nil {
 			// A scheduling cut: the worker was still doing tools.
-			s.noteGoalBoundary(moreWork)
+			s.noteGoalBoundary(goal.MoreWork)
 			s.finishProcessingAtFailureBoundary(ctx)
 			return "", true, false, false, nil //nolint:nilerr // an observer yield is a scheduling cut, not an error
 		}
 		if run.kind != EntryNotification && s.peekNotifications() > 0 {
-			s.noteGoalBoundary(moreWork)
+			s.noteGoalBoundary(goal.MoreWork)
 			s.finishProcessingAtFailureBoundary(ctx)
 			return "", true, false, false, nil
 		}
@@ -259,13 +260,13 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 			return "", true, false, false, err
 		}
 		if done {
-			s.noteGoalBoundary(wouldStop)
+			s.noteGoalBoundary(goal.WouldStop)
 			return reply, true, false, false, nil
 		}
 	}
 	if len(calls) == 0 {
 		if turn.RouteNoToolCalls(run.kind == EntryNotification, s.hasAcceptedTerminalCommunicate()) == turn.FinishIdle {
-			s.noteGoalBoundary(wouldStop)
+			s.noteGoalBoundary(goal.WouldStop)
 			s.finishProcessingAtBoundary(ctx, SessionIdle)
 			return "", true, false, false, nil
 		}
@@ -286,7 +287,7 @@ func (s *Session) finalizeInputRounds(ctx context.Context, run *turnRun) (out st
 	_, goalLive := s.getOrCreateGoalStore().EvaluationSnapshot()
 	finished, err := run.finishRounds(goalLive)
 	if finished.GoalBoundary {
-		s.noteGoalBoundary(moreWork)
+		s.noteGoalBoundary(goal.MoreWork)
 	} else {
 		s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeTurnLimit, TurnLimit: &schema.TurnLimitNotice{MaxToolRoundsPerInput: finished.Limit}})
 		s.emit(events.TurnLimitData{MaxToolRoundsPerInput: finished.Limit})

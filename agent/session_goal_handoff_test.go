@@ -220,15 +220,15 @@ func enqueueFilteredWatchTick(sess *Session) {
 	})
 }
 
-// newHandoffSession builds a fresh session on a scripted adapter, mirroring
-// TestNotification_InterleavesWithActiveGoal's setup, with the drain attached.
+// Capture long handoffs synchronously. The best-effort channel can drop
+// events, and an authoritative reader requires a durable turn journal.
 func newHandoffSession(t *testing.T, steps ...func(req llm.Request) llm.Response) (*Session, *fakeAdapter, func() []events.SessionEvent) {
 	t.Helper()
-	c := llm.NewClient()
 	adapter := newFakeAdapter("openai", steps...)
-	c.Register(adapter)
-	sess := newSession(t, withClient(c), withDir(t.TempDir()), withConfig(SessionConfig{}))
-	return sess, adapter, drainEvents(sess)
+	var recorder sessionEventRecorder
+	cfg := SessionConfig{spawn: spawnConfig{descendantEvent: recorder.record}}
+	sess := newSession(t, withClient(llm.NewClient()), withAdapter(adapter), withDir(t.TempDir()), withConfig(cfg))
+	return sess, adapter, recorder.snapshot
 }
 
 func setObjective(t *testing.T, sess *Session, objective string) {

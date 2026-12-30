@@ -192,10 +192,10 @@ func FuzzSessionGoalCompactState(f *testing.F) {
 				t.Fatalf("non-empty goal result=(%v,%v,kicks=%d)", started, err, kicks)
 			}
 			status, iterations, ok := goalSession.GoalStatus()
-			if !ok || status != "active" || iterations != 0 || len(goalSession.goalCompactionSteering()) != 1 {
+			if !ok || status != "active" || iterations != 0 || len(goalSession.getOrCreateGoalStore().CompactionSteering()) != 1 {
 				t.Fatalf("active goal projection=(%q,%d,%v)", status, iterations, ok)
 			}
-			if prompt, ok := goalSession.currentGoalContinuation(); !ok || strings.TrimSpace(prompt) == "" {
+			if prompt, ok := goalSession.getOrCreateGoalStore().CurrentContinuation(); !ok || strings.TrimSpace(prompt) == "" {
 				t.Fatalf("active continuation=(%q,%v)", prompt, ok)
 			}
 			if err := goalSession.ClearGoal(); err != nil {

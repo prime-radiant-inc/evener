@@ -1202,8 +1202,8 @@ type Session struct {
 	// per-continuation turn state from admission to armGoalContinuation.
 	// goalHandoff carries the drain-local stop-versus-cut decision to the next
 	// admission attempt (see session_goal.go). Guarded by s.mu.
-	contGoalIdentity goalIdentity
-	goalHandoff      goalHandoff
+	contGoalIdentity goal.Identity
+	goalHandoff      goal.Handoff
 	contLoopBefore   int
 	contLoopTracked  bool
 	contStoodDown    bool
