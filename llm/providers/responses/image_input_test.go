@@ -13,6 +13,7 @@ import (
 	"golang.org/x/image/bmp"
 
 	"primeradiant.com/evener/llm"
+	"primeradiant.com/evener/llm/registry"
 )
 
 // bitmapFixture encodes a 2x2 BMP — a raster OpenAI's image input does not
@@ -195,6 +196,13 @@ func TestNormalizeImageInput_FlattensAnimatedGIF(t *testing.T) {
 	}
 	if _, format, err := image.Decode(bytes.NewReader(data)); err != nil || format != "png" {
 		t.Fatalf("flattened bytes decode as (%q, %v), want png", format, err)
+	}
+	wireBytes := llm.ImageWireBytes(registry.ProtocolOpenAIResponses, frames, "image/gif")
+	if wireBytes != len(data) {
+		t.Fatalf("llm.ImageWireBytes(animated gif) = %d, want the Responses encoder's %d bytes", wireBytes, len(data))
+	}
+	if wireBytes == len(frames) {
+		t.Fatalf("fixture no longer changes size through the Responses encoder: source %d bytes, wire %d bytes", len(frames), wireBytes)
 	}
 }
 
