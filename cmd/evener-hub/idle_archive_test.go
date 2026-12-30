@@ -162,6 +162,15 @@ func TestIdleArchiveSearchDamage(t *testing.T) {
 	}
 	refresh(transcript.ErrArchiveRead)
 	checkHit()
+	// A valid archive can contain a header that is not v2 JSONL.
+	if err := os.WriteFile(path, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	transcripttest.Archive(t, path)
+	for range 2 {
+		refresh(transcript.ErrArchiveRead)
+		checkHit()
+	}
 	if err := os.Truncate(path, 0); err != nil {
 		t.Fatal(err)
 	}

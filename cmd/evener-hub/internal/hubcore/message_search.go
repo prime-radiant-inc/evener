@@ -287,7 +287,7 @@ func (x *MessageSearch) Refresh(ctx context.Context, sessions []MessageSearchSes
 		read, err := x.read(session.TranscriptPath, since)
 		if err != nil {
 			switch {
-			case errors.Is(err, transcript.ErrUnsupportedFormat):
+			case errors.Is(err, transcript.ErrUnsupportedFormat) && !errors.Is(err, transcript.ErrArchiveRead):
 				// Not a failure: record it as read, with no messages, so a
 				// transcript no reader opens is not tried again until it
 				// changes.

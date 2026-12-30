@@ -268,7 +268,8 @@ resolve:
 		targets = append(targets, target)
 		stateDirs[entry.Row().ID] = entry.StateDir
 	}
-	releaseAdmission, waited, admissionErr := admitDeletion(ctx, stateDirs)
+	admissionFailures := make(map[string]*projectDeletionOwnershipError)
+	releaseAdmission, waited, admissionErr := admitDeletion(ctx, stateDirs, admissionFailures)
 	if admissionErr != nil {
 		return appwire.ProjectDeleteResponse{}, admissionErr.Err
 	}
@@ -277,7 +278,7 @@ resolve:
 		goto resolve
 	}
 	defer releaseAdmission()
-	ownedTargets, skipped, releaseOwnership := s.acquireProjectDeletionCandidates(ctx, targets, stateDirs)
+	ownedTargets, skipped, releaseOwnership := s.acquireProjectDeletionCandidates(ctx, targets, stateDirs, admissionFailures)
 	defer func() {
 		if releaseOwnership != nil {
 			releaseOwnership()
@@ -426,7 +427,8 @@ type projectDeletionCleanupResult struct {
 // A publisher claims every member, including the root. Admission for the
 // entire deletion must precede even the first resume mutex or API reservation.
 // Only a committed generation can reuse its fixed bindings after a wait.
-func admitDeletion(ctx context.Context, dirs map[string]string) (func(), bool, *projectDeletionOwnershipError) {
+// Only fresh project deletion supplies failures to skip individual candidates.
+func admitDeletion(ctx context.Context, dirs map[string]string, failures map[string]*projectDeletionOwnershipError) (func(), bool, *projectDeletionOwnershipError) {
 	ids := make([]string, 0, len(dirs))
 	for id, dir := range dirs {
 		if dir != "" {
@@ -445,16 +447,21 @@ func admitDeletion(ctx context.Context, dirs map[string]string) (func(), bool, *
 	var waited bool
 	for _, id := range ids {
 		unlock, blocked, err := schema.AdmitTranscript(ctx, dirs[id], id)
+		waited = waited || blocked
 		if errors.Is(err, os.ErrNotExist) {
 			// A missing sessions directory has no publishable history.
 			continue
 		}
 		if err != nil {
+			failure := &projectDeletionOwnershipError{ThreadID: id, Err: err}
+			if failures != nil && ctx.Err() == nil {
+				failures[id] = failure
+				continue
+			}
 			release()
-			return nil, false, &projectDeletionOwnershipError{ThreadID: id, Err: err}
+			return nil, false, failure
 		}
 		releases = append(releases, unlock)
-		waited = waited || blocked
 	}
 	return release, waited, nil
 }
@@ -463,6 +470,7 @@ func (s *WebServer) acquireProjectDeletionCandidates(
 	ctx context.Context,
 	targets []hubcore.DeletionTarget,
 	stateDirs map[string]string,
+	admissionFailures map[string]*projectDeletionOwnershipError,
 ) ([]hubcore.DeletionTarget, []projectDeleteSkip, func()) {
 	targets = append([]hubcore.DeletionTarget(nil), targets...)
 	slices.SortFunc(targets, func(a, b hubcore.DeletionTarget) int { return cmp.Compare(a.ThreadID, b.ThreadID) })
@@ -475,6 +483,10 @@ func (s *WebServer) acquireProjectDeletionCandidates(
 		}
 	}
 	for _, target := range targets {
+		if err := admissionFailures[target.ThreadID]; err != nil {
+			skipped = append(skipped, ownershipSkip(target.ThreadID, err))
+			continue
+		}
 		record := hubcore.DeletionRecord{ProjectID: "", Targets: []hubcore.DeletionTarget{target}}
 		releaseTarget, err := s.acquireAdmittedDeletionOwnership(ctx, record, stateDirs, stateDirs)
 		if err == nil {
@@ -531,7 +543,7 @@ func (s *WebServer) acquireProjectDeletionOwnership(
 		}
 		dirs[id] = dir
 	}
-	releaseAdmission, waited, err := admitDeletion(ctx, dirs)
+	releaseAdmission, waited, err := admitDeletion(ctx, dirs, nil)
 	if err != nil {
 		return nil, err
 	}
