@@ -966,10 +966,16 @@ func (h *sessionCodeAgentHost) withdrawAndAbortHandle(handle *InlineDelegateHand
 			// before draining it: a publication already in flight completes
 			// and is aborted here, while a later publication loses the
 			// resolveOnce and aborts its own receipt.
-			resolveDelegateInlineClaim(waiter, delegateInlineResolution{fallback: true})
+			fallback := delegateInlineResolution{fallback: true}
+			resolveDelegateInlineClaim(waiter, fallback)
 			select {
 			case res := <-waiter.resolution:
 				abortResolutionCommits(res)
+				// An agents.send wait does not register on the handle, so
+				// leave the fallback signal for one that starts after teardown.
+				// The drain freed the single slot and resolveOnce is spent, so
+				// no other producer can refill it before this send.
+				waiter.resolution <- fallback
 			default:
 			}
 		}

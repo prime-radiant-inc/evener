@@ -1421,6 +1421,20 @@ func reconcileInlineTeardownStop(t *testing.T, c *delegateTreeController, stop d
 	}
 }
 
+func requireCanceledSendWaitFallback(t *testing.T, c *delegateTreeController, waiter *delegateInlineWaiter) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	done := make(chan delegateInlineResolution, 1)
+	go func() {
+		done <- (delegateRuntime{owner: &Session{delegateController: c}}).waitInline(ctx, waiter, 0)
+	}()
+	resolution := testwait.Receive(t, "canceled agents.send inline wait to return fallback", done)
+	if !resolution.fallback || resolution.packet != nil || resolution.commit != nil {
+		t.Fatalf("canceled send wait resolution = %#v, want fallback", resolution)
+	}
+}
+
 func TestInlineTeardownBetweenDeliveryAdmissionAndResolutionAbandonsReceipt(t *testing.T) {
 	c, plan, waiter, lease, token := beginInlineDeliveryWithAdmittedReceipt(t)
 	host, handle := inlineTeardownHost(c, lease, waiter)
@@ -1429,9 +1443,7 @@ func TestInlineTeardownBetweenDeliveryAdmissionAndResolutionAbandonsReceipt(t *t
 	resolveDelegateInlineClaim(waiter, c.inlineDeliveryResolution(plan, token))
 
 	reconcileInlineTeardownStop(t, c, stop)
-	if got := len(waiter.resolution); got != 0 {
-		t.Fatalf("abandoned waiter holds %d resolution(s), want none", got)
-	}
+	requireCanceledSendWaitFallback(t, c, waiter)
 	if pending := pendingDeliveryIDs(c, lease.delegateID); len(pending) != 0 {
 		t.Fatalf("PendingDeliveries after abandoned teardown = %v, want empty", pending)
 	}
@@ -1444,9 +1456,7 @@ func TestInlineTeardownAfterPublishedResolutionAbortsReceipt(t *testing.T) {
 	stop := abortInlineTeardownHandle(t, c, host, handle)
 
 	reconcileInlineTeardownStop(t, c, stop)
-	if got := len(waiter.resolution); got != 0 {
-		t.Fatalf("teardown left %d published resolution(s), want none", got)
-	}
+	requireCanceledSendWaitFallback(t, c, waiter)
 	if pending := pendingDeliveryIDs(c, lease.delegateID); len(pending) != 0 {
 		t.Fatalf("PendingDeliveries after published teardown = %v, want empty", pending)
 	}
@@ -1476,9 +1486,7 @@ func TestInlineTeardownBetweenAdmissionAndResolutionHandlesCarriedReceipts(t *te
 	resolveDelegateInlineClaim(waiter, resolution)
 
 	reconcileInlineTeardownStop(t, c, stop)
-	if got := len(waiter.resolution); got != 0 {
-		t.Fatalf("abandoned waiter holds %d resolution(s), want none", got)
-	}
+	requireCanceledSendWaitFallback(t, c, waiter)
 }
 
 func TestInlineTeardownBetweenAdmissionAndResolutionLetsConcurrentWaitComplete(t *testing.T) {
