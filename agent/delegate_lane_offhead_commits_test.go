@@ -2,14 +2,13 @@ package agent
 
 import (
 	"context"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/worktree"
 )
 
 // The branch keeps its commit even though the clean checkout is back at base.
-func (r *wtRepo) seedOffHeadLane(t *testing.T, foreign bool) (delegateID, lanePath, tip string) {
+func (r *wtRepo) seedOffHeadLane(t *testing.T, foreign bool) (delegateID, lanePath string) {
 	t.Helper()
 	var baseSHA string
 	if foreign {
@@ -18,9 +17,8 @@ func (r *wtRepo) seedOffHeadLane(t *testing.T, foreign bool) (delegateID, lanePa
 		delegateID, lanePath, baseSHA = r.seedStableIsolationLaneOpts(t, canaryLaneBranch)
 	}
 	commitStableLaneChange(t, lanePath)
-	tip = strings.TrimSpace(wtGit(t, lanePath, "rev-parse", "HEAD"))
 	wtGit(t, lanePath, "checkout", "--detach", baseSHA)
-	return delegateID, lanePath, tip
+	return delegateID, lanePath
 }
 
 // A lane kept for its branch's commits must report them, though its HEAD is at
@@ -29,7 +27,7 @@ func TestLaneAheadCountIncludesBranchCommitsNotCheckedOut(t *testing.T) {
 	t.Parallel()
 	t.Run("list", func(t *testing.T) {
 		r := newWorktreeRepo(t)
-		delegateID, _, _ := r.seedOffHeadLane(t, false)
+		delegateID, _ := r.seedOffHeadLane(t, false)
 		res, err := r.s.worktreeList(context.Background())
 		if err != nil {
 			t.Fatalf("list: %v", err)
@@ -46,7 +44,7 @@ func TestLaneAheadCountIncludesBranchCommitsNotCheckedOut(t *testing.T) {
 	})
 	t.Run("delegate result", func(t *testing.T) {
 		r := newWorktreeRepo(t)
-		_, lanePath, _ := r.seedOffHeadLane(t, false)
+		_, lanePath := r.seedOffHeadLane(t, false)
 		report := r.s.delegateWorktreeReport("worktree", lanePath)
 		if report == nil || report.Ahead != 1 {
 			t.Errorf("report = %+v, want Ahead 1", report)
@@ -85,14 +83,15 @@ func TestLaneBranchCommitsSurviveCollectorsWhenHeadIsAtBase(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newWorktreeRepo(t)
-			delegateID, lanePath, tip := r.seedOffHeadLane(t, tc.foreign)
+			delegateID, lanePath := r.seedOffHeadLane(t, tc.foreign)
+			tip := laneTip(t, r, canaryLaneBranch)
 
 			tc.collect(t, r, delegateID, lanePath)
 
 			if !r.branchExists(t, canaryLaneBranch) {
 				t.Fatal("the branch holding unmerged commits was deleted")
 			}
-			if got := strings.TrimSpace(wtGit(t, r.mainRoot, "rev-parse", canaryLaneBranch)); got != tip {
+			if got := laneTip(t, r, canaryLaneBranch); got != tip {
 				t.Errorf("branch tip = %s, want %s", got, tip)
 			}
 			if !worktree.CheckoutPresent(lanePath) {
