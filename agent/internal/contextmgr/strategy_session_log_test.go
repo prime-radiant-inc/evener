@@ -232,19 +232,7 @@ func TestSessionLogStrategy_AfterAction_CallsForkSummarizeAndAppendsToLog(t *tes
 			return llm.Response{Message: llm.Assistant(string(entryJSON))}, nil
 		},
 	}
-	client := llm.NewClient()
-	client.Register(adapter)
-
-	profile := testOpenAIProfileWithContextWindow(1000)
-
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "test.log.jsonl")
-
-	sls := &SessionLogStrategy{
-		cm:      NewManager(profile, client, newAuxCaller(client)),
-		log:     mustNewSessionLog(t, logPath),
-		session: &fakeStrategyHost{profile: profile},
-	}
+	sls, client := newAfterActionStrategy(t, adapter)
 
 	turns := []schema.Turn{
 		{Kind: schema.TurnAssistant, Message: llm.Message{
@@ -289,19 +277,7 @@ func TestSessionLogStrategy_AfterAction_SurfacesLLMErrorWithoutAppending(t *test
 			return llm.Response{}, errors.New("rate limited")
 		},
 	}
-	client := llm.NewClient()
-	client.Register(adapter)
-
-	profile := testOpenAIProfileWithContextWindow(1000)
-
-	dir := t.TempDir()
-	logPath := filepath.Join(dir, "test.log.jsonl")
-
-	sls := &SessionLogStrategy{
-		cm:      NewManager(profile, client, newAuxCaller(client)),
-		log:     mustNewSessionLog(t, logPath),
-		session: &fakeStrategyHost{profile: profile},
-	}
+	sls, client := newAfterActionStrategy(t, adapter)
 
 	turns := []schema.Turn{
 		{Kind: schema.TurnAssistant, Message: llm.Assistant("hello")},
@@ -805,14 +781,7 @@ func TestSessionLogStrategy_AfterAction_SummarizesOnlyTheRecentTurns(t *testing.
 			return llm.Response{Message: llm.Assistant(string(entryJSON))}, nil
 		},
 	}
-	client := llm.NewClient()
-	client.Register(adapter)
-	profile := testOpenAIProfileWithContextWindow(1000)
-	sls := &SessionLogStrategy{
-		cm:      NewManager(profile, client, newAuxCaller(client)),
-		log:     mustNewSessionLog(t, filepath.Join(t.TempDir(), "test.log.jsonl")),
-		session: &fakeStrategyHost{profile: profile},
-	}
+	sls, client := newAfterActionStrategy(t, adapter)
 	const turnCount = 12
 	history := make([]schema.Turn, turnCount)
 	for i := range history {
@@ -849,5 +818,53 @@ func TestSessionLogStrategy_SessionLogCheckpoint_NoSafeFoldPointLeavesTheHistory
 
 	if !reflect.DeepEqual(result, history) {
 		t.Fatalf("checkpoint changed a history with no safe fold point: %+v", result)
+	}
+}
+
+// errAuxProviderDown is the scripted auxiliary-provider failure an opt-in
+// memory strategy must surface to its caller instead of swallowing.
+var errAuxProviderDown = errors.New("aux provider down")
+
+// failingAuxAdapter fails every completion, standing in for an auxiliary
+// cheap-model outage at the LLM boundary.
+func failingAuxAdapter() *stubSummarizeAdapter {
+	return &stubSummarizeAdapter{
+		name: "openai",
+		respFn: func(llm.Request) (llm.Response, error) {
+			return llm.Response{}, errAuxProviderDown
+		},
+	}
+}
+
+func newAfterActionStrategy(t *testing.T, adapter *stubSummarizeAdapter) (*SessionLogStrategy, *llm.Client) {
+	t.Helper()
+	client := llm.NewClient()
+	client.Register(adapter)
+	profile := testOpenAIProfileWithContextWindow(1000)
+	sls := &SessionLogStrategy{
+		cm:      NewManager(profile, client, newAuxCaller(client)),
+		log:     mustNewSessionLog(t, filepath.Join(t.TempDir(), "test.log.jsonl")),
+		session: &fakeStrategyHost{profile: profile},
+	}
+	return sls, client
+}
+
+// TestSessionLogStrategy_AfterAction_SurfacesForkSummarizeFailure proves the
+// opt-in session-log strategy reports its auxiliary summarization failure to
+// the caller (which surfaces it as a warning) instead of swallowing it as a
+// silent success, while still not appending a bogus log entry.
+func TestSessionLogStrategy_AfterAction_SurfacesForkSummarizeFailure(t *testing.T) {
+	sls, client := newAfterActionStrategy(t, failingAuxAdapter())
+
+	turns := []schema.Turn{
+		{Kind: schema.TurnAssistant, Message: llm.Assistant("hello")},
+	}
+
+	err := sls.AfterAction(context.Background(), turns, client)
+	if !errors.Is(err, errAuxProviderDown) {
+		t.Fatalf("AfterAction must surface the auxiliary failure, got %v", err)
+	}
+	if sls.log.Len() != 0 {
+		t.Errorf("a failed summarize must not append, got %d entries", sls.log.Len())
 	}
 }

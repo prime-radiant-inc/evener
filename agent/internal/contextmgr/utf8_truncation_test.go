@@ -153,3 +153,13 @@ func TestSummarizeFoldCapsKeepRunesWhole(t *testing.T) {
 		}
 	}
 }
+
+// TestTruncate covers both branches of truncate.
+func TestTruncate(t *testing.T) {
+	if got := truncate("short", 10); got != "short" {
+		t.Errorf("truncate under limit = %q, want unchanged", got)
+	}
+	if got := truncate("abcdef", 3); got != "abc..." {
+		t.Errorf("truncate over limit = %q, want %q", got, "abc...")
+	}
+}

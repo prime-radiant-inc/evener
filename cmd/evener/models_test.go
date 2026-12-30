@@ -169,12 +169,8 @@ func TestModelsListExplicitInstanceKeepsItsOwnHiddenFlag(t *testing.T) {
 	modelsFixture(t)
 	t.Setenv("AZURE_RESOURCE_NAME", "")
 	os.Unsetenv("AZURE_RESOURCE_NAME")
-	path := filepath.Join(t.TempDir(), "providers.toml")
 	cfg := "[providers.azure]\n[providers.azure.vars]\n\"AZURE_RESOURCE_NAME\" = \"contoso-prod\"\n"
-	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("EVENER_PROVIDERS_CONFIG", path)
+	setModelsProvidersConfig(t, cfg)
 	var stdout, stderr bytes.Buffer
 	if err := runModels([]string{"list", "--provider", "azure"}, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatalf("list --provider azure: %v (%s)", err, stderr.String())
@@ -187,12 +183,8 @@ func TestModelsListExplicitInstanceKeepsItsOwnHiddenFlag(t *testing.T) {
 func TestModelsInspectMasksLiteralAuthHeaders(t *testing.T) {
 	modelsTestEnv(t)
 	modelsFixture(t)
-	path := filepath.Join(t.TempDir(), "providers.toml")
 	cfg := "[providers.gw]\nbase = \"openai\"\nbase_url = \"" + gatewayModelsServer(t, 0) + "\"\nheaders = { \"Authorization\" = \"Bearer literal\", \"x-api-key\" = \"literal2\" }\n"
-	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("EVENER_PROVIDERS_CONFIG", path)
+	setModelsProvidersConfig(t, cfg)
 	var stdout, stderr bytes.Buffer
 	if err := runModels([]string{"inspect", "gw/gpt-5.5"}, strings.NewReader(""), &stdout, &stderr); err != nil {
 		t.Fatalf("inspect: %v (%s)", err, stderr.String())
@@ -205,16 +197,22 @@ func TestModelsInspectMasksLiteralAuthHeaders(t *testing.T) {
 	}
 }
 
+func setModelsProvidersConfig(t *testing.T, cfg string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "providers.toml")
+	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("EVENER_PROVIDERS_CONFIG", path)
+	return path
+}
+
 // Flag day (spec §14.1): an old-schema providers.toml is not downgraded to a
 // note any more. The command exits with the pointer at the section that says
 // what to do about the file.
 func TestModelsOldSchemaIsTheFlagDayError(t *testing.T) {
 	modelsTestEnv(t)
-	path := filepath.Join(t.TempDir(), "providers.toml")
-	if err := os.WriteFile(path, []byte("[instances.openai]\ntype = \"openai\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("EVENER_PROVIDERS_CONFIG", path)
+	path := setModelsProvidersConfig(t, "[instances.openai]\ntype = \"openai\"\n")
 	var stdout, stderr bytes.Buffer
 	err := runModels([]string{"inspect", "anthropic/claude-opus-5"}, strings.NewReader(""), &stdout, &stderr)
 	if err == nil {
@@ -234,11 +232,7 @@ func TestModelsOldSchemaIsTheFlagDayError(t *testing.T) {
 // old-schema providers.toml must fail it the same way (spec §14.1).
 func TestModelsListOldSchemaIsTheFlagDayError(t *testing.T) {
 	modelsTestEnv(t)
-	path := filepath.Join(t.TempDir(), "providers.toml")
-	if err := os.WriteFile(path, []byte("[instances.openai]\ntype = \"openai\"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("EVENER_PROVIDERS_CONFIG", path)
+	path := setModelsProvidersConfig(t, "[instances.openai]\ntype = \"openai\"\n")
 	var stdout, stderr bytes.Buffer
 	err := runModels([]string{"list"}, strings.NewReader(""), &stdout, &stderr)
 	if err == nil {
@@ -327,12 +321,8 @@ func TestModelsReadOnlyCommandsNeedNoStateHome(t *testing.T) {
 func TestModelsCompactionThreshold(t *testing.T) {
 	modelsTestEnv(t)
 	modelsFixture(t)
-	path := filepath.Join(t.TempDir(), "providers.toml")
 	cfg := "[providers.anthropic]\n[providers.anthropic.models.\"claude-opus-5\"]\ncompaction_threshold = 250000\n"
-	if err := os.WriteFile(path, []byte(cfg), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("EVENER_PROVIDERS_CONFIG", path)
+	setModelsProvidersConfig(t, cfg)
 
 	var stdout, stderr bytes.Buffer
 	if err := runModels([]string{"list", "--provider", "anthropic"}, strings.NewReader(""), &stdout, &stderr); err != nil {
@@ -359,5 +349,29 @@ func TestModelsCompactionThreshold(t *testing.T) {
 	prov, _ := out["provenance"].(map[string]any)
 	if prov["CompactionThreshold"] != "config/row" {
 		t.Fatalf("inspect provenance.CompactionThreshold = %v, want config/row", prov["CompactionThreshold"])
+	}
+}
+
+func TestModelsListDisabled(t *testing.T) {
+	modelsTestEnv(t)
+	modelsFixture(t)
+	t.Setenv("ANTHROPIC_API_KEY", "sk")
+	t.Setenv("ANTHROPIC_BASE_URL", gatewayModelsServer(t, 0))
+	cfg := "[providers.anthropic]\napi_key = \"sk\"\n[providers.anthropic.models.\"claude-opus-4-6\"]\ndisabled = true\n"
+	setModelsProvidersConfig(t, cfg)
+	const ref = "anthropic/claude-opus-4-6"
+	var stdout, stderr bytes.Buffer
+	if err := runModels([]string{"list", "--provider", "anthropic"}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("list: %v (%s)", err, stderr.String())
+	}
+	if listedRow(stdout.String(), ref) != "" {
+		t.Fatalf("a disabled model must not list by default:\n%s", stdout.String())
+	}
+	stdout.Reset()
+	if err := runModels([]string{"list", "--provider", "anthropic", "--all"}, strings.NewReader(""), &stdout, &stderr); err != nil {
+		t.Fatalf("list --all: %v (%s)", err, stderr.String())
+	}
+	if fields := strings.Fields(listedRow(stdout.String(), ref)); len(fields) != 2 || fields[1] != "disabled" {
+		t.Fatalf("--all must show the disabled row flagged:\n%s", stdout.String())
 	}
 }

@@ -12,6 +12,12 @@ import (
 	"primeradiant.com/evener/llm/registry"
 )
 
+func newElicitManager(adapter *stubSummarizeAdapter) *Manager {
+	client := llm.NewClient()
+	client.Register(adapter)
+	return NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
+}
+
 // TestElicitNote_ListsLoadedSkills proves the typed loaded-skill metadata from
 // successful session inventory crosses the real provider wire: the elicitation
 // request carries each skill's canonical name and description, plus the
@@ -34,9 +40,7 @@ func TestElicitNote_ListsLoadedSkills(t *testing.T) {
 			return llm.Response{Message: llm.Assistant("- keep it")}, nil
 		},
 	}
-	client := llm.NewClient()
-	client.Register(adapter)
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
+	cm := newElicitManager(adapter)
 
 	got, err := cm.ElicitNote(context.Background(),
 		[]schema.Turn{{Kind: schema.TurnUserInput, Message: llm.User("work in progress")}},
@@ -63,9 +67,7 @@ func TestElicitNote_NoLoadedSkillsOmitsSelectionProtocol(t *testing.T) {
 			return llm.Response{Message: llm.Assistant("- keep it")}, nil
 		},
 	}
-	client := llm.NewClient()
-	client.Register(adapter)
-	cm := NewManager(NewOpenAIProfile("gpt-5.2"), client, newAuxCaller(client))
+	cm := newElicitManager(adapter)
 
 	if _, err := cm.ElicitNote(context.Background(), nil, nil); err != nil {
 		t.Fatalf("ElicitNote: %v", err)
@@ -111,5 +113,143 @@ func TestElicitNote_ProviderFailureIsReturned(t *testing.T) {
 	note, err := cm.ElicitNote(context.Background(), []schema.Turn{schema.NewTurn(schema.TurnUserInput, llm.User("remember"))}, nil)
 	if !errors.Is(err, providerErr) || note != "" {
 		t.Fatalf("ElicitNote = %q, %v, want the provider's error and no note", note, err)
+	}
+}
+
+// TestElicitNote_RequiresClient covers the no-client guard in ElicitNote.
+func TestElicitNote_RequiresClient(t *testing.T) {
+	cm := NewManager(testProfile("openai", "gpt-5.2", 1_000), nil, newAuxCaller(nil))
+	if _, err := cm.ElicitNote(context.Background(), nil, nil); err == nil {
+		t.Fatal("ElicitNote with no client: want an error")
+	}
+}
+
+// TestElicitNote_Success covers the happy path of ElicitNote: the model's bullet
+// list is returned trimmed, and the rendered history reaches the prompt.
+func TestElicitNote_Success(t *testing.T) {
+	adapter := &stubSummarizeAdapter{
+		name: "openai",
+		respFn: func(req llm.Request) (llm.Response, error) {
+			if !strings.Contains(req.Messages[0].Text(), "secret-token-XYZ") {
+				t.Errorf("prompt missing the history detail; got %q", req.Messages[0].Text())
+			}
+			return llm.Response{Message: llm.Assistant("  - keep secret-token-XYZ\n")}, nil
+		},
+	}
+	cm := newElicitManager(adapter)
+
+	history := []schema.Turn{
+		{Kind: schema.TurnToolResults, Message: llm.ToolResultNamed("c1", "shell", "API key is secret-token-XYZ", false)},
+	}
+	got, err := cm.ElicitNote(context.Background(), history, nil)
+	if err != nil {
+		t.Fatalf("ElicitNote: %v", err)
+	}
+	if got != "- keep secret-token-XYZ" {
+		t.Errorf("note = %q, want the trimmed bullet list", got)
+	}
+}
+
+// TestElicitNote_FallsBackAcrossModels covers the model-fallback loop: a configured cheap route that returns a
+// fallback-eligible error (HTTP 400) is retried on the active route.
+func TestElicitNote_FallsBackAcrossModels(t *testing.T) {
+	cheapCalled, activeCalled := false, false
+	cheap := &stubSummarizeAdapter{
+		name: "anthropic",
+		respFn: func(req llm.Request) (llm.Response, error) {
+			cheapCalled = true
+			if !req.DisablePromptCache {
+				t.Errorf("cheap ElicitNote DisablePromptCache = false, want true")
+			}
+			return llm.Response{}, llm.ErrorFromHTTPStatus("anthropic", 400, "bad request", nil, nil)
+		},
+	}
+	active := &stubSummarizeAdapter{
+		name: "openai",
+		respFn: func(req llm.Request) (llm.Response, error) {
+			activeCalled = true
+			if !req.DisablePromptCache {
+				t.Errorf("fallback ElicitNote DisablePromptCache = false, want true")
+			}
+			return llm.Response{Message: llm.Assistant("- survived")}, nil
+		},
+	}
+	client := llm.NewClient()
+	client.Register(cheap)
+	client.Register(active)
+
+	profile := WithCheapModel(NewOpenAIProfile("gpt-5.2"), "anthropic/claude-haiku-4-5-20251001")
+	cm := NewManager(profile, client, newAuxCaller(client))
+
+	got, err := cm.ElicitNote(context.Background(), []schema.Turn{
+		{Kind: schema.TurnUserInput, Message: llm.User("do the thing")},
+	}, nil)
+	if err != nil {
+		t.Fatalf("ElicitNote: %v", err)
+	}
+	if !cheapCalled || !activeCalled {
+		t.Errorf("fallback not exercised: cheapCalled=%v activeCalled=%v", cheapCalled, activeCalled)
+	}
+	if got != "- survived" {
+		t.Errorf("note = %q, want the active-route result", got)
+	}
+}
+
+func TestElicitNoteRemembersARefusedCheapModel(t *testing.T) {
+	cheapCalls, activeCalls := 0, 0
+	cheap := &stubSummarizeAdapter{name: "anthropic", respFn: func(llm.Request) (llm.Response, error) {
+		cheapCalls++
+		return llm.Response{}, llm.ErrorFromHTTPStatus("anthropic", 400, "The provided model identifier is invalid.", nil, nil)
+	}}
+	active := &stubSummarizeAdapter{name: "openai", respFn: func(llm.Request) (llm.Response, error) {
+		activeCalls++
+		return llm.Response{Message: llm.Assistant("- survived")}, nil
+	}}
+	client := llm.NewClient()
+	client.Register(cheap)
+	client.Register(active)
+	cm := NewManager(WithCheapModel(NewOpenAIProfile("gpt-5.2"), "anthropic/haiku"), client, newAuxCaller(client))
+
+	for range 2 {
+		if _, err := cm.ElicitNote(context.Background(), nil, nil); err != nil {
+			t.Fatalf("ElicitNote: %v", err)
+		}
+	}
+	if cheapCalls != 1 || activeCalls != 2 {
+		t.Fatalf("calls = cheap:%d active:%d, want cheap:1 active:2", cheapCalls, activeCalls)
+	}
+}
+
+// TestElicitNoteDoesNotRepeatARouteTheCheapCallerAlreadyRan pins the seam
+// between the two fallback ladders: once the cheap model is latched as refused,
+// the cheap caller runs the session model itself, so a fallback-eligible failure
+// there is terminal. Re-running the summarizer's own session-model route on top
+// would bill the same doomed request twice.
+func TestElicitNoteDoesNotRepeatARouteTheCheapCallerAlreadyRan(t *testing.T) {
+	activeCalls := 0
+	cheap := &stubSummarizeAdapter{name: "anthropic", respFn: func(llm.Request) (llm.Response, error) {
+		return llm.Response{}, llm.ErrorFromHTTPStatus("anthropic", 400, "The provided model identifier is invalid.", nil, nil)
+	}}
+	active := &stubSummarizeAdapter{name: "openai", respFn: func(llm.Request) (llm.Response, error) {
+		activeCalls++
+		if activeCalls == 1 {
+			return llm.Response{Message: llm.Assistant("- survived")}, nil
+		}
+		return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 400, "active unavailable", nil, nil)
+	}}
+	client := llm.NewClient()
+	client.Register(cheap)
+	client.Register(active)
+	cm := NewManager(WithCheapModel(NewOpenAIProfile("gpt-5.2"), "anthropic/haiku"), client, newAuxCaller(client))
+
+	// First call latches the cheap refusal by succeeding on the session model.
+	if _, err := cm.ElicitNote(context.Background(), nil, nil); err != nil {
+		t.Fatalf("first ElicitNote: %v", err)
+	}
+	if _, err := cm.ElicitNote(context.Background(), nil, nil); err == nil {
+		t.Fatal("second ElicitNote succeeded, want the session-model failure")
+	}
+	if activeCalls != 2 {
+		t.Fatalf("session-model calls = %d, want 2 (one per elicitation)", activeCalls)
 	}
 }

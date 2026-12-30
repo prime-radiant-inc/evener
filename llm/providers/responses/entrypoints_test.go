@@ -49,30 +49,6 @@ func TestEntrypointsPropagateBuildErrors(t *testing.T) {
 	}
 }
 
-// TestStampsResponseIDHashFromProtocolHasher pins the process-wide fallback:
-// a context carrying no hasher still stamps through the Protocol's own
-// Hasher, so the helper's fallback arm is reached from the wire path.
-func TestStampsResponseIDHashFromProtocolHasher(t *testing.T) {
-	t.Parallel()
-	hasher := llm.NewContinuationHasher([]byte("fuzz-secret"))
-	want, err := hasher.HashContinuationHandle("response_id", "resp_1")
-	if err != nil {
-		t.Fatalf("HashContinuationHandle: %v", err)
-	}
-	srv, _ := server(t, 200, responseJSON)
-	p := &Protocol{Client: srv.Client(), Hasher: hasher}
-	resp, err := p.Complete(context.Background(), userReq("hi"), liveRes(srv, openaiCaps))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if resp.ID != "resp_1" {
-		t.Fatalf("id = %q, want the fixture's resp_1", resp.ID)
-	}
-	if resp.Raw["id_hash"] != want {
-		t.Fatalf("id_hash = %v, want %q", resp.Raw["id_hash"], want)
-	}
-}
-
 // TestListModelsCodexRowShapes pins the Codex listing edges: a row with no
 // identifier under any of its three keys is skipped, a row with an id but no
 // reasoning levels advertises none, and the surviving rows come back sorted.

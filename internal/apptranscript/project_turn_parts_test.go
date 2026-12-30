@@ -2,8 +2,10 @@ package apptranscript
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -52,5 +54,75 @@ func TestProjectTurnPartsReportsTheContentPartOfEachItem(t *testing.T) {
 	empty := schema.NewTurn(schema.TurnModelSwitch, llm.User(""))
 	if items, parts := ProjectTurnParts("turn_4", 4, empty, nil, nil, nil); len(items) != 0 || len(parts) != 0 {
 		t.Fatalf("empty model switch projected %v / %v", items, parts)
+	}
+}
+
+// TestTurnItemIDsMatchSprintf pins the byte-identical IDs the projection has
+// always minted: item IDs are wire contract tokens the client uses for stable
+// identity across projections.
+func TestTurnItemIDsMatchSprintf(t *testing.T) {
+	t.Parallel()
+	for _, n := range []int{0, 1, 7, 12, 99, 100, 999, 123456} {
+		if got, want := turnItemID("item_user_", n), fmt.Sprintf("item_user_%d", n); got != want {
+			t.Fatalf("turnItemID(%d) = %q, want %q", n, got, want)
+		}
+		if got, want := turnItemID("turn_", n), fmt.Sprintf("turn_%d", n); got != want {
+			t.Fatalf("turnItemID turn(%d) = %q, want %q", n, got, want)
+		}
+		for _, m := range []int{0, 3, 42, 1000} {
+			if got, want := turnPartItemID("item_assistant_", n, m), fmt.Sprintf("item_assistant_%d_%d", n, m); got != want {
+				t.Fatalf("turnPartItemID(%d, %d) = %q, want %q", n, m, got, want)
+			}
+		}
+	}
+	if got, want := turnPartItemID(quietYieldItemIDPrefix, 5, 2), fmt.Sprintf("item_%s_%d_%d", "quiet_yield", 5, 2); got != want {
+		t.Fatalf("quiet-yield item ID = %q, want %q", got, want)
+	}
+}
+
+func TestSessionActorInputAndSteeringProjection(t *testing.T) {
+	manager := schema.SessionActor{Kind: "manager", ManagerRef: "local:manager"}
+	for _, kind := range []schema.TurnKind{schema.TurnUserInput, schema.TurnSteering} {
+		turn := schema.NewTurn(kind, llm.User("same text"))
+		turn.Actor = &manager
+		turn.SteeringSource = "user"
+		projected, _ := ProjectTurnParts("turn_1", 1, turn, nil, nil, nil)
+		if len(projected) != 1 || projected[0].Actor == nil || projected[0].Actor.Kind != "manager" || projected[0].Actor.ManagerRef != manager.ManagerRef {
+			t.Fatalf("%s projection lost actor: %+v", kind, projected)
+		}
+		turn.Actor = &schema.SessionActor{Kind: "human"}
+		human, _ := ProjectTurnParts("turn_1", 1, turn, nil, nil, nil)
+		if len(human) != 1 || human[0].Actor == nil || human[0].Actor.Kind != "human" || human[0].Actor.ManagerRef != "" {
+			t.Fatalf("%s projection changed human actor: %+v", kind, human)
+		}
+	}
+}
+
+func TestMessageTimestampsFromTranscript(t *testing.T) {
+	at := time.Unix(1700000000, 0).UTC()
+	for _, turn := range []schema.Turn{
+		{Kind: schema.TurnUserInput, Message: llm.User("hello")},
+		{Kind: schema.TurnSteering, SteeringSource: "user", Message: llm.User("adjust")},
+		{Kind: schema.TurnAssistant, Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
+			{Kind: llm.ContentText, Text: "reply"},
+			{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "call", Name: "communicate", Arguments: []byte(`{"message":"another reply"}`)}},
+		}}},
+	} {
+		for _, stamp := range []time.Time{at, {}} {
+			turn.Timestamp = stamp
+			items, _ := ProjectTurnParts("turn", 1, turn, nil, nil, nil)
+			if len(items) == 0 {
+				t.Fatal("no messages projected")
+			}
+			for _, item := range items {
+				if stamp.IsZero() {
+					if item.StartedAt != nil {
+						t.Fatalf("missing timestamp became %v", *item.StartedAt)
+					}
+				} else if item.StartedAt == nil || *item.StartedAt != at.UnixMilli() {
+					t.Fatalf("%s timestamp = %v, want %d", item.Type, item.StartedAt, at.UnixMilli())
+				}
+			}
+		}
 	}
 }

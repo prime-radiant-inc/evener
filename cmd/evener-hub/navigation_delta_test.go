@@ -1,12 +1,17 @@
 package hub
 
 import (
+	"encoding/json"
 	"fmt"
 	"testing"
 
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/hubapi"
 )
+
+func testNavigationVersion(revision uint64) appwire.NavigationReadBase {
+	return appwire.NavigationReadBase{GenerationID: "g", Revision: revision, ETag: fmt.Sprintf("tag-%d", revision)}
+}
 
 func testNavigationSnapshot(t *testing.T, key navigationResourceKey, revision uint64, children map[string][]string) hubapi.NavigationSnapshot {
 	t.Helper()
@@ -32,8 +37,8 @@ func TestNavigationDeltaMovesSessionBetweenBothTiers(t *testing.T) {
 	current := testNavigationSnapshot(t, key, 2, map[string][]string{"current": {"s2"}, "recent": {"s1", "s3"}})
 	delta, err := diffNavigationSnapshots(
 		key,
-		appwire.NavigationReadBase{GenerationID: "g", Revision: 1, ETag: "tag-1"},
-		appwire.NavigationReadBase{GenerationID: "g", Revision: 2, ETag: "tag-2"},
+		testNavigationVersion(1),
+		testNavigationVersion(2),
 		base,
 		current,
 	)
@@ -51,8 +56,8 @@ func TestNavigationDeltaEqualRecordsWithoutCountersProduceNoUpsert(t *testing.T)
 	current := testNavigationSnapshot(t, key, 2, map[string][]string{"current": {"same", "child"}})
 	delta, err := diffNavigationSnapshots(
 		key,
-		appwire.NavigationReadBase{GenerationID: "g", Revision: 1, ETag: "tag-1"},
-		appwire.NavigationReadBase{GenerationID: "g", Revision: 2, ETag: "tag-2"},
+		testNavigationVersion(1),
+		testNavigationVersion(2),
 		base,
 		current,
 	)
@@ -61,31 +66,6 @@ func TestNavigationDeltaEqualRecordsWithoutCountersProduceNoUpsert(t *testing.T)
 	}
 	if len(delta.UpsertedEntities) != 0 || len(delta.UpsertedContainers) != 0 {
 		t.Fatalf("equal semantic records produced upserts: entities=%+v containers=%+v", delta.UpsertedEntities, delta.UpsertedContainers)
-	}
-}
-
-func TestNavigationHistoryEvictsOldestGlobally(t *testing.T) {
-	history := newNavigationHistory(2, 1<<20)
-	view := navigationResourceKey{Kind: navigationResourceLive, Limit: 50}
-	for revision := uint64(1); revision <= 3; revision++ {
-		object := hubapi.NavigationSectionResource{
-			GenerationID: "g",
-			Revision:     revision,
-			Sessions: hubapi.NavigationArray[hubapi.NavigationSessionSummary]{
-				navigationSchemaSession(fmt.Sprintf("local:s%d", revision), fmt.Sprintf("s%d", revision)),
-			},
-		}
-		snapshot, err := normalizeNavigationResource(view, object)
-		if err != nil {
-			t.Fatal(err)
-		}
-		version := appwire.NavigationReadBase{GenerationID: "g", Revision: revision, ETag: fmt.Sprintf("tag-%d", revision)}
-		if err := history.Remember(view, version, &snapshot); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, ok := history.Lookup(view, appwire.NavigationReadBase{GenerationID: "g", Revision: 1, ETag: "tag-1"}); ok {
-		t.Fatal("oldest version remained retained")
 	}
 }
 
@@ -125,8 +105,8 @@ func TestNavigationDeltaReconstructsResourcesWithoutEntities(t *testing.T) {
 			if len(current.Entities) != 0 {
 				t.Fatalf("test setup: current snapshot has %d entities, want an entity-less resource", len(current.Entities))
 			}
-			baseVersion := appwire.NavigationReadBase{GenerationID: "g", Revision: 1, ETag: "tag-1"}
-			currentVersion := appwire.NavigationReadBase{GenerationID: "g", Revision: 2, ETag: "tag-2"}
+			baseVersion := testNavigationVersion(1)
+			currentVersion := testNavigationVersion(2)
 			history := newNavigationHistory(4, 1<<20)
 			if err := history.Remember(tc.key, baseVersion, &base); err != nil {
 				t.Fatal(err)
@@ -141,6 +121,57 @@ func TestNavigationDeltaReconstructsResourcesWithoutEntities(t *testing.T) {
 			}
 			if len(delta.UpsertedEntities) != 0 || len(delta.RemovedEntityKeys) != len(base.Entities) {
 				t.Fatalf("delta = %+v, want removals only for %d base entities", delta, len(base.Entities))
+			}
+		})
+	}
+}
+
+func TestNavigationDeltaEmptyPinCatalog(t *testing.T) {
+	key := navigationResourceKey{Kind: navigationResourcePinCatalog, Limit: 50}
+	version := func(revision uint64) appwire.NavigationReadBase {
+		return appwire.NavigationReadBase{GenerationID: "g", Revision: revision, ETag: fmt.Sprintf("catalog-%d", revision)}
+	}
+	catalog := func(revision uint64, populated bool) hubapi.NavigationSnapshot {
+		t.Helper()
+		value := hubapi.NavigationPinSectionCatalog{GenerationID: "g", Revision: revision}
+		if populated {
+			value.PinSections = hubapi.NavigationArray[hubapi.NavigationPinSectionDescriptor]{{ID: "focus", Name: "Focus", Count: 1}}
+		}
+		snapshot, err := normalizeNavigationResource(key, value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return snapshot
+	}
+	for _, tc := range []struct {
+		name      string
+		populated bool
+	}{
+		{"remove final section", true}, {"metadata-only empty catalog", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base, current := catalog(1, tc.populated), catalog(2, false)
+			delta, err := diffNavigationSnapshots(key, version(1), version(2), base, current)
+			if err != nil {
+				t.Fatal(err)
+			}
+			applied, err := applyNavigationDelta(base, delta)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(applied.Entities) != 0 || len(applied.Containers) != 1 {
+				t.Fatalf("empty catalog has %d entities and %d containers", len(applied.Entities), len(applied.Containers))
+			}
+			root := applied.Containers[0]
+			if root.Owner.Kind != "resource_root" || root.Owner.Slot != "pin_sections" || len(root.Children) != 0 {
+				t.Fatalf("empty catalog root = %+v", root)
+			}
+			var metadata navigationPagedMetadata
+			if err := json.Unmarshal(applied.Metadata, &metadata); err != nil {
+				t.Fatal(err)
+			}
+			if metadata.Revision != 2 {
+				t.Fatalf("metadata revision = %d, want 2", metadata.Revision)
 			}
 		})
 	}

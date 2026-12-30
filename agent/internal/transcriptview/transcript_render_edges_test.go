@@ -753,3 +753,97 @@ func TestRawLinesForRange(t *testing.T) {
 		}
 	})
 }
+
+func TestS3Cov_ScalarStringAndFormatNumber(t *testing.T) {
+	t.Parallel()
+	cases := map[any]string{
+		"str":               "str",
+		true:                "true",
+		float64(42):         "42",
+		float64(3.5):        "3.5",
+		json.Number("1000"): "1000",
+	}
+	for v, want := range cases {
+		if got := scalarString(v); got != want {
+			t.Errorf("scalarString(%v) = %q, want %q", v, got, want)
+		}
+	}
+	// Objects/arrays/null render empty.
+	if scalarString(map[string]any{"a": 1}) != "" || scalarString(nil) != "" {
+		t.Fatal("structured values should render empty")
+	}
+	if formatNumber(5.0) != "5" || formatNumber(2.25) != "2.25" {
+		t.Fatalf("formatNumber wrong")
+	}
+}
+
+func TestS3Cov_HostOf(t *testing.T) {
+	t.Parallel()
+	cases := map[string]string{
+		"":                        "",
+		"https://example.com/a/b": "example.com",
+		"not a url":               "not a url",
+		"https://host:8080/path":  "host:8080",
+	}
+	for in, want := range cases {
+		if got := hostOf(in); got != want {
+			t.Errorf("hostOf(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestRenderMarkdown_FailureAndHookAndUnknownTurnKinds covers the compact
+// render branches for TurnFailure, TurnHookCompleted, and the default
+// (unknown) turn kind case — all uncovered by existing render tests.
+func TestRenderMarkdown_FailureAndHookAndUnknownTurnKinds(t *testing.T) {
+	t.Parallel()
+	entries := []transcript.Entry{
+		makeEntry(schema.Turn{Kind: schema.TurnFailure, Message: llm.Assistant("something broke")}),
+		makeEntry(schema.Turn{Kind: schema.TurnHookCompleted, Message: llm.User("hook note")}),
+		makeEntry(schema.Turn{Kind: "unknown_kind", Message: llm.Assistant("mystery turn")}),
+	}
+	out := renderMarkdown(transcript.Header{}, entries, 0, renderOpts{})
+	for _, want := range []string{
+		"## Turn 0 — Turn failed",
+		"## Turn 1 — Hook",
+		"[unknown_kind turn omitted]",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected %q in output:\n%s", want, out)
+		}
+	}
+}
+
+// TestRenderMarkdown_FailureAndHookFullTurn covers the full-turn (exact) render
+// path for TurnFailure and TurnHookCompleted, via fullResultFor pin.
+func TestRenderMarkdown_FailureAndHookFullTurn(t *testing.T) {
+	t.Parallel()
+	entries := []transcript.Entry{
+		makeEntry(schema.Turn{Kind: schema.TurnFailure, Message: llm.Assistant("full failure text")}),
+		makeEntry(schema.Turn{Kind: schema.TurnHookCompleted, Message: llm.User("full hook text")}),
+	}
+	for i := range entries {
+		seq := i
+		opt := renderOpts{fullResultFor: &seq}
+		out := renderMarkdown(transcript.Header{}, entries, 0, opt)
+		wantLabel := []string{"[Turn failed — exact]", "[Hook — exact]"}[i]
+		if !strings.Contains(out, wantLabel) {
+			t.Errorf("expected %q in output:\n%s", wantLabel, out)
+		}
+	}
+}
+
+// TestRenderMarkdown_UnknownTurnKindFullTurn covers the default-case full-turn
+// path for an unknown turn kind, via fullResultFor pin.
+func TestRenderMarkdown_UnknownTurnKindFullTurn(t *testing.T) {
+	t.Parallel()
+	entries := []transcript.Entry{
+		makeEntry(schema.Turn{Kind: "custom_kind", Message: llm.Assistant("custom text")}),
+	}
+	seq := 0
+	opt := renderOpts{fullResultFor: &seq}
+	out := renderMarkdown(transcript.Header{}, entries, 0, opt)
+	if !strings.Contains(out, "custom text") {
+		t.Errorf("expected custom text in full-turn output:\n%s", out)
+	}
+}

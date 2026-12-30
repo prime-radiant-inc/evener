@@ -334,3 +334,38 @@ func TestBuildSummarizePrompt_CarriesToolCallsAndFlagsFailedResults(t *testing.T
 		t.Fatal("a failed tool result renders the same as a successful one")
 	}
 }
+
+// TestBuildSummarizePrompt_RendersUserAndSteering pins the user-input and
+// steering branches plus truncation in buildSummarizePrompt.
+func TestBuildSummarizePrompt_RendersUserAndSteering(t *testing.T) {
+	longText := strings.Repeat("x", 600)
+	turns := []schema.Turn{
+		{Kind: schema.TurnUserInput, Message: llm.User(longText)},
+		{Kind: schema.TurnSteering, Message: llm.User("be careful with deletes")},
+	}
+	out := buildSummarizePrompt(turns)
+	if readHelperPromptLayout(out).count("User") != 1 {
+		t.Error("prompt missing the User entry")
+	}
+	if !strings.Contains(out, helperEntry("System", "be careful with deletes")) {
+		t.Error("prompt missing the steering System entry")
+	}
+	if !strings.Contains(out, "...") {
+		t.Error("long user text was not truncated")
+	}
+	// The 600-char body must be truncated to the 500-char limit + ellipsis.
+	if strings.Contains(out, longText) {
+		t.Error("untruncated 600-char body leaked into the prompt")
+	}
+}
+
+// TestStripCodeFence covers stripCodeFence including the fenced branch.
+func TestStripCodeFence(t *testing.T) {
+	if got := StripCodeFence("{\"a\":1}"); got != `{"a":1}` {
+		t.Errorf("unfenced input = %q, want unchanged", got)
+	}
+	fenced := "```json\n{\"a\":1}\n```"
+	if got := StripCodeFence(fenced); got != `{"a":1}` {
+		t.Errorf("fenced input = %q, want the inner JSON", got)
+	}
+}

@@ -127,3 +127,49 @@ func TestStrategies_LeaveHistoryByteIdenticalBelowTheTrigger(t *testing.T) {
 		}
 	}
 }
+
+// TestApplyThresholdScale pins ApplyThresholdScale: scaling multiplies every
+// threshold by the factor and clamps the result to a 0.20 floor; scale 0 or 1
+// is a no-op.
+func TestApplyThresholdScale(t *testing.T) {
+	const eps = 1e-9
+
+	t.Run("scales every threshold, no clamp needed", func(t *testing.T) {
+		cm := NewManager(testProfile("openai", "gpt-5.2", 1_000), nil, newAuxCaller(nil))
+		ApplyThresholdScale(cm, 0.5)
+		for _, c := range []struct {
+			name string
+			got  float64
+			want float64
+		}{
+			{"Warn", cm.WarnThreshold, 0.375},
+			{"Checkpoint", cm.CheckpointThreshold, 0.45},
+			{"Summarize", cm.SummarizeThreshold, 0.475},
+		} {
+			if d := c.got - c.want; d > eps || d < -eps {
+				t.Errorf("%s = %v, want %v", c.name, c.got, c.want)
+			}
+		}
+	})
+
+	t.Run("clamps thresholds below the 0.20 floor", func(t *testing.T) {
+		cm := NewManager(testProfile("openai", "gpt-5.2", 1_000), nil, newAuxCaller(nil))
+		ApplyThresholdScale(cm, 0.25) // 0.75*0.25=0.1875 -> floor, 0.95*0.25=0.2375 stays
+		if d := cm.WarnThreshold - 0.20; d > eps || d < -eps {
+			t.Errorf("Warn = %v, want clamped to 0.20", cm.WarnThreshold)
+		}
+		if d := cm.SummarizeThreshold - 0.2375; d > eps || d < -eps {
+			t.Errorf("Summarize = %v, want 0.2375 (above floor, unclamped)", cm.SummarizeThreshold)
+		}
+	})
+
+	for _, scale := range []float64{0, 1.0} {
+		t.Run("no-op", func(t *testing.T) {
+			cm := NewManager(testProfile("openai", "gpt-5.2", 1_000), nil, newAuxCaller(nil))
+			ApplyThresholdScale(cm, scale)
+			if cm.CheckpointThreshold != DefaultCompactAt || cm.SummarizeThreshold != 0.95 {
+				t.Errorf("scale %v changed thresholds: checkpoint=%v sum=%v", scale, cm.CheckpointThreshold, cm.SummarizeThreshold)
+			}
+		})
+	}
+}
