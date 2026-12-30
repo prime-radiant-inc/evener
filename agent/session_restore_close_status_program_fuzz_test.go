@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -332,11 +333,11 @@ func srspRuntimeAndStatus(t *testing.T, draw byte) {
 	}
 
 	records := []*jobstore.JobRecord{{JobID: "active", Type: jobstore.JobShell, Status: jobstore.StatusRunning}}
-	for i := 0; i < detailedStatusTerminalJobsLimit+2; i++ {
+	for i := 0; i < wantDetailedStatusTerminalJobs+2; i++ {
 		records = append(records, &jobstore.JobRecord{JobID: "terminal-" + string(rune('a'+i)), Type: jobstore.JobShell, Status: jobstore.StatusCompleted, OutputBytes: int64(i)})
 	}
-	bounded := detailedStatusJobRecords(records)
-	if len(bounded) != detailedStatusTerminalJobsLimit+1 || bounded[0].JobID != "active" {
+	bounded := jobview.DetailedStatus(records)
+	if len(bounded) != wantDetailedStatusTerminalJobs+1 || bounded[0].JobID != "active" {
 		t.Fatalf("bounded status records = %d first=%+v", len(bounded), bounded[0])
 	}
 	projected := projectJobStatusInfos(bounded)

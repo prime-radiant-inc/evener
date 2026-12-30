@@ -673,18 +673,7 @@ func TestSession_DetailedStatus_Jobs(t *testing.T) {
 	}
 }
 
-func TestDetailedStatusJobRecords_OmitsLegacyDelegateActivations(t *testing.T) {
-	t.Parallel()
-	records := detailedStatusJobRecords([]*jobstore.JobRecord{{
-		JobID:  "job_exhausted",
-		Type:   jobstore.JobType(delegateResourceType),
-		Status: jobstore.StatusExhausted,
-		Reason: "tool_round_budget_exhausted",
-	}})
-	if len(records) != 0 {
-		t.Fatalf("legacy delegate activation records = %+v, want none", records)
-	}
-}
+const wantDetailedStatusTerminalJobs = 50
 
 func TestSession_DetailedStatus_JobsKeepsActiveAndBoundsTerminal(t *testing.T) {
 	t.Parallel()
@@ -715,7 +704,7 @@ func TestSession_DetailedStatus_JobsKeepsActiveAndBoundsTerminal(t *testing.T) {
 		StartedAt:        &runningStartedAt,
 	}}
 
-	for i := range detailedStatusTerminalJobsLimit + 2 {
+	for i := range wantDetailedStatusTerminalJobs + 2 {
 		startedAt := base.Add(time.Duration(i) * time.Second)
 		endedAt := startedAt.Add(time.Second)
 		jobID := fmt.Sprintf("job_terminal_%02d", i)
@@ -756,13 +745,13 @@ func TestSession_DetailedStatus_JobsKeepsActiveAndBoundsTerminal(t *testing.T) {
 	if _, ok := seen[runningJobID]; !ok {
 		t.Fatalf("active job %q missing from DetailedStatus jobs: %+v", runningJobID, ds.Jobs)
 	}
-	if terminal != detailedStatusTerminalJobsLimit {
-		t.Fatalf("terminal jobs = %d, want %d", terminal, detailedStatusTerminalJobsLimit)
+	if terminal != wantDetailedStatusTerminalJobs {
+		t.Fatalf("terminal jobs = %d, want %d", terminal, wantDetailedStatusTerminalJobs)
 	}
 	if _, ok := seen["job_terminal_00"]; ok {
 		t.Fatalf("oldest terminal job should be excluded from bounded DetailedStatus jobs: %+v", ds.Jobs)
 	}
-	if _, ok := seen[fmt.Sprintf("job_terminal_%02d", detailedStatusTerminalJobsLimit+1)]; !ok {
+	if _, ok := seen[fmt.Sprintf("job_terminal_%02d", wantDetailedStatusTerminalJobs+1)]; !ok {
 		t.Fatalf("newest terminal job missing from DetailedStatus jobs: %+v", ds.Jobs)
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -1701,7 +1702,7 @@ func TestDelegateResourceCreate_RegisteredToolUsesRootController(t *testing.T) {
 	if aggregate.Descriptor.OwnerSessionID != root.ID() {
 		t.Fatalf("registered owner session = %q, want root %q", aggregate.Descriptor.OwnerSessionID, root.ID())
 	}
-	for _, record := range root.jobManager.list(listFilter{IncludeNested: true}) {
+	for _, record := range root.jobManager.list(jobview.Filter{IncludeNested: true}) {
 		if string(record.Type) == delegateResourceType {
 			t.Fatalf("registered stable create wrote delegate JobRecord %#v", record)
 		}

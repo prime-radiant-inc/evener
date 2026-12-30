@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	tooldefs "primeradiant.com/evener/agent/internal/tool"
 )
@@ -521,7 +522,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		if res.Status != string(jobstore.StatusFailed) || res.Reason != "start_failed" || res.JobID != "" || res.RunningInBackground {
 			t.Fatalf("start error result = %+v", res)
 		}
-		if jobs := jm.list(listFilter{}); len(jobs) != 0 {
+		if jobs := jm.list(jobview.Filter{}); len(jobs) != 0 {
 			t.Fatalf("start error left durable jobs: %+v", jobs)
 		}
 	})
@@ -558,7 +559,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		if got := exec.signals.Load(); got != 1 {
 			t.Fatalf("foreground cancellation signal count = %d, want 1", got)
 		}
-		if jobs := jm.list(listFilter{}); len(jobs) != 0 {
+		if jobs := jm.list(jobview.Filter{}); len(jobs) != 0 {
 			t.Fatalf("foreground cancellation left durable jobs: %+v", jobs)
 		}
 	})
@@ -585,7 +586,7 @@ func jrrpAssertShellFailureEdges(t *testing.T, p jrrpProgram) {
 		if got := exec.signals.Load(); got != 1 {
 			t.Fatalf("background start persistence signal count = %d, want 1", got)
 		}
-		if jobs := jm.list(listFilter{}); len(jobs) != 0 {
+		if jobs := jm.list(jobview.Filter{}); len(jobs) != 0 {
 			t.Fatalf("background start persistence left durable jobs: %+v", jobs)
 		}
 	})

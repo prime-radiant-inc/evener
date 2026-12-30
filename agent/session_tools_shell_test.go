@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision/job"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
@@ -160,7 +161,7 @@ func TestShellDetachedBypassesJobManager(t *testing.T) {
 	if env.calls != 1 || env.command != "serve" || env.workingDir != workDir {
 		t.Fatalf("DetachCommand calls = %d command = %q cwd = %q, want 1, serve, %q", env.calls, env.command, env.workingDir, workDir)
 	}
-	if jobs := s.jobManager.list(listFilter{}); len(jobs) != 0 {
+	if jobs := s.jobManager.list(jobview.Filter{}); len(jobs) != 0 {
 		t.Fatalf("detached shell created jobs: %+v", jobs)
 	}
 	events, err := s.jobManager.store.LoadEvents()
@@ -252,7 +253,7 @@ func TestShellToolIntentLandsOnJobRecord(t *testing.T) {
 		waitForShellDone(t, s.jobManager, out.JobID)
 	})
 
-	jobs := s.jobManager.list(listFilter{})
+	jobs := s.jobManager.list(jobview.Filter{})
 	if len(jobs) != 1 {
 		t.Fatalf("jobs = %d, want 1", len(jobs))
 	}
@@ -302,7 +303,7 @@ func TestShellToolBackgroundReturnsJobID(t *testing.T) {
 		waitForShellDone(t, s.jobManager, out.JobID)
 	})
 
-	jobs := s.jobManager.list(listFilter{})
+	jobs := s.jobManager.list(jobview.Filter{})
 	if len(jobs) != 1 || jobs[0].JobID != out.JobID || jobs[0].Status != jobstore.StatusRunning {
 		t.Fatalf("jobs = %+v, want one running shell job %q", jobs, out.JobID)
 	}

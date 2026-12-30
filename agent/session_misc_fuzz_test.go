@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/turn"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm/registry"
@@ -72,13 +73,13 @@ func FuzzSessionMetadataHelpers(f *testing.F) {
 			t.Fatal("nil live-model profile must remain nil")
 		}
 
-		recs := make([]*jobstore.JobRecord, 0, detailedStatusTerminalJobsLimit+4)
+		recs := make([]*jobstore.JobRecord, 0, wantDetailedStatusTerminalJobs+4)
 		recs = append(recs, &jobstore.JobRecord{JobID: "running", Type: jobstore.JobShell, Status: jobstore.StatusRunning})
-		for i := 0; i < detailedStatusTerminalJobsLimit+3; i++ {
+		for i := 0; i < wantDetailedStatusTerminalJobs+3; i++ {
 			recs = append(recs, &jobstore.JobRecord{JobID: string(rune(i + 1)), Type: jobstore.JobShell, Status: jobstore.StatusCompleted, Reason: text})
 		}
-		kept := detailedStatusJobRecords(recs)
-		if len(kept) != detailedStatusTerminalJobsLimit+1 || kept[0].JobID != "running" {
+		kept := jobview.DetailedStatus(recs)
+		if len(kept) != wantDetailedStatusTerminalJobs+1 || kept[0].JobID != "running" {
 			t.Fatalf("terminal retention mismatch: kept=%d first=%q", len(kept), kept[0].JobID)
 		}
 		projected := projectJobStatusInfos(kept)

@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/mcpconfig"
 	"primeradiant.com/evener/agent/plugin"
@@ -236,8 +237,6 @@ type DetailedStatus struct {
 	// held; nil when idle.
 	TurnSlots *turnSlotOccupancy `json:"turn_slots,omitempty"`
 }
-
-const detailedStatusTerminalJobsLimit = 50
 
 func (s *Session) mcpServerInfos() []mcpconfig.ServerInfo {
 	if s.mcpMgr == nil {
@@ -687,7 +686,7 @@ func delegateUpdatedDataFromStatus(info DelegateStatusInfo) events.DelegateUpdat
 // statusJobs returns the job rows a status snapshot shows, preserving live
 // running jobs from memory when the store cannot be read.
 func (jm *jobManager) statusJobs() []*jobstore.JobRecord {
-	jobs, err := jm.selectListedJobs(listFilter{}, detailedStatusJobRecords)
+	jobs, err := jm.selectListedJobs(jobview.Filter{}, jobview.DetailedStatus)
 	if err == nil {
 		return jobs
 	}
@@ -695,32 +694,7 @@ func (jm *jobManager) statusJobs() []*jobstore.JobRecord {
 	if len(liveMap) == 0 {
 		return nil
 	}
-	live := make([]*jobstore.JobRecord, 0, len(liveMap))
-	for _, rec := range liveMap {
-		if keepListedJobRow(rec, listFilter{}, jm.sessionID) {
-			live = append(live, rec)
-		}
-	}
-	slices.SortFunc(live, newestJobFirst)
-	return detailedStatusJobRecords(live)
-}
-
-func detailedStatusJobRecords(records []*jobstore.JobRecord) []*jobstore.JobRecord {
-	jobs := make([]*jobstore.JobRecord, 0, len(records))
-	terminal := 0
-	for _, rec := range records {
-		if rec == nil || rec.Type != jobstore.JobShell {
-			continue
-		}
-		if rec.Status.IsTerminal() {
-			if terminal >= detailedStatusTerminalJobsLimit {
-				continue
-			}
-			terminal++
-		}
-		jobs = append(jobs, rec)
-	}
-	return jobs
+	return jobview.DetailedStatus(jobview.Filter{}.Records(nil, liveMap, jm.sessionID))
 }
 
 func projectJobStatusInfos(records []*jobstore.JobRecord) []JobStatusInfo {

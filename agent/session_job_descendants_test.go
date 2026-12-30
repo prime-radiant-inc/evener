@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 )
 
 // adoptDescendant tracks child as a live direct subagent of parent.
@@ -60,20 +61,20 @@ func TestWalkDescendantJobsOrdersAndPagesAcrossTheTree(t *testing.T) {
 
 	for _, tc := range []struct {
 		name   string
-		filter listFilter
+		filter jobview.Filter
 		want   []string
 	}{
 		{name: "all", want: []string{"child_newest", "root_new", "root_old"}},
-		{name: "limit", filter: listFilter{Limit: 2}, want: []string{"child_newest", "root_new"}},
-		{name: "offset_and_limit", filter: listFilter{Offset: 1, Limit: 1}, want: []string{"root_new"}},
-		{name: "offset_past_end", filter: listFilter{Offset: 9}, want: nil},
+		{name: "limit", filter: jobview.Filter{Limit: 2}, want: []string{"child_newest", "root_new"}},
+		{name: "offset_and_limit", filter: jobview.Filter{Offset: 1, Limit: 1}, want: []string{"root_new"}},
+		{name: "offset_past_end", filter: jobview.Filter{Offset: 9}, want: nil},
 	} {
 		jobs, total, err := root.walkDescendantJobs(tc.filter)
 		if err != nil || total != 3 || !slices.Equal(listedJobIDs(jobs), tc.want) {
 			t.Fatalf("%s: walk = %v of %d, %v; want %v of 3", tc.name, listedJobIDs(jobs), total, err, tc.want)
 		}
 	}
-	jobs, _, err := root.walkDescendantJobs(listFilter{})
+	jobs, _, err := root.walkDescendantJobs(jobview.Filter{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +93,7 @@ func TestWalkDescendantJobsPrefersTheOwnersRecordOverForwardedCopy(t *testing.T)
 	journalJob(t, root.jobManager, "shared", child.ID(), "parent_job", frozenTestTime)
 	journalJob(t, child.jobManager, "shared", child.ID(), "parent_job", frozenTestTime)
 
-	jobs, total, err := root.walkDescendantJobs(listFilter{})
+	jobs, total, err := root.walkDescendantJobs(jobview.Filter{})
 	if err != nil || total != 1 || len(jobs) != 1 || jobs[0].Depth != 1 || jobs[0].OwnerSessionID != child.ID() {
 		t.Fatalf("walk = %+v of %d, %v; want one row at depth 1 owned by the child", jobs, total, err)
 	}
@@ -111,7 +112,7 @@ func TestWalkDescendantJobsKeepsOneRowForAJobForwardedThroughSeveralLevels(t *te
 		journalJob(t, jm, "deep", grandchild.ID(), "delegate_job", frozenTestTime)
 	}
 
-	jobs, total, err := root.walkDescendantJobs(listFilter{})
+	jobs, total, err := root.walkDescendantJobs(jobview.Filter{})
 	if err != nil || total != 1 || len(jobs) != 1 || jobs[0].Depth != 2 || jobs[0].OwnerSessionID != grandchild.ID() {
 		t.Fatalf("walk = %+v of %d, %v; want one row at depth 2 owned by the grandchild", jobs, total, err)
 	}
@@ -120,7 +121,7 @@ func TestWalkDescendantJobsKeepsOneRowForAJobForwardedThroughSeveralLevels(t *te
 // A caller with no job manager cannot list at all.
 func TestWalkDescendantJobsRefusesASessionWithoutAJobManager(t *testing.T) {
 	t.Parallel()
-	if jobs, _, err := (&Session{}).walkDescendantJobs(listFilter{}); err == nil || jobs != nil {
+	if jobs, _, err := (&Session{}).walkDescendantJobs(jobview.Filter{}); err == nil || jobs != nil {
 		t.Fatalf("walk without a job manager = %v, %v; want an error and no rows", jobs, err)
 	}
 }
@@ -152,7 +153,7 @@ func TestWalkDescendantJobsSurfacesOwnStoreFaultAndSkipsUnreadableDescendants(t 
 	})
 	journalJob(t, root.jobManager, "dead_descendant_copy", "gone_session", "parent_job", frozenTestTime.Add(-time.Second))
 
-	jobs, total, err := root.walkDescendantJobs(listFilter{})
+	jobs, total, err := root.walkDescendantJobs(jobview.Filter{})
 	if err != nil || total != 2 || !slices.Equal(listedJobIDs(jobs), []string{"root_job", "dead_descendant_copy"}) {
 		t.Fatalf("walk = %v of %d, %v; want the caller's job and the dead descendant's forwarded copy", listedJobIDs(jobs), total, err)
 	}
@@ -160,7 +161,7 @@ func TestWalkDescendantJobsSurfacesOwnStoreFaultAndSkipsUnreadableDescendants(t 
 	if err := root.jobManager.store.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if jobs, _, err := root.walkDescendantJobs(listFilter{}); !errors.Is(err, jobstore.ErrStoreClosed) || jobs != nil {
+	if jobs, _, err := root.walkDescendantJobs(jobview.Filter{}); !errors.Is(err, jobstore.ErrStoreClosed) || jobs != nil {
 		t.Fatalf("walk with the caller's store closed = %v, %v; want ErrStoreClosed and no rows", jobs, err)
 	}
 }
@@ -405,7 +406,7 @@ func TestWalkDescendantJobsShowsAGoneOwnersJobOnceAtTheShallowestCopy(t *testing
 	journalJob(t, root.jobManager, "orphan", "gone_session", "delegate_job", frozenTestTime)
 	journalJob(t, child.jobManager, "orphan", "gone_session", "delegate_job", frozenTestTime)
 
-	jobs, total, err := root.walkDescendantJobs(listFilter{})
+	jobs, total, err := root.walkDescendantJobs(jobview.Filter{})
 	if err != nil || total != 1 || len(jobs) != 1 || jobs[0].Depth != 0 {
 		t.Fatalf("walk = %+v of %d, %v; want one row at depth 0", jobs, total, err)
 	}

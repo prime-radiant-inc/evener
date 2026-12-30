@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/tasktool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -415,7 +416,7 @@ func sessionRunningJobIDs(s *Session) []string {
 	if err != nil {
 		return nil
 	}
-	recs := jm.list(listFilter{Status: jobstore.StatusRunning})
+	recs := jm.list(jobview.Filter{Status: jobstore.StatusRunning})
 	if len(recs) == 0 {
 		return nil
 	}

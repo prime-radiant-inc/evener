@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 )
 
@@ -167,7 +168,7 @@ func TestJobManagerCreateAndList(t *testing.T) {
 	if rec.JobID == "" || rec.Type != jobstore.JobShell || rec.Status != jobstore.StatusRunning {
 		t.Fatalf("bad record: %+v", rec)
 	}
-	jobs := jm.list(listFilter{})
+	jobs := jm.list(jobview.Filter{})
 	if len(jobs) != 1 || jobs[0].JobID != rec.JobID {
 		t.Fatalf("list = %+v", jobs)
 	}
@@ -190,7 +191,7 @@ func TestJobListReportsLiveOutputBytesForRunningJob(t *testing.T) {
 		t.Fatalf("append output: %v", err)
 	}
 
-	jobs := jm.list(listFilter{})
+	jobs := jm.list(jobview.Filter{})
 	listed := findListedJob(jobs, rec.JobID)
 	if listed == nil {
 		t.Fatalf("job %q not listed: %+v", rec.JobID, jobs)
@@ -200,6 +201,47 @@ func TestJobListReportsLiveOutputBytesForRunningJob(t *testing.T) {
 	}
 	if listed.OutputBytes != int64(len(payload)) {
 		t.Fatalf("output_bytes = %d, want %d (live retained bytes)", listed.OutputBytes, len(payload))
+	}
+}
+
+// A job that starts while a listing is being selected is in the store but not
+// in the live snapshot the listing began with. It is still listed with the
+// fields only its live record carries.
+func TestListingOverlaysAJobThatStartsDuringSelection(t *testing.T) {
+	jm := newTestJM(t)
+	const jobID = "job_started_mid_listing"
+	started := jm.now()
+	if err := jm.store.Append(jobstore.Event{
+		Kind: jobstore.EventJobStarted, TS: started, JobID: jobID, Type: jobstore.JobShell,
+		OwnerSessionID: jm.sessionID, VisibleToSession: jm.sessionID, StartedAt: &started,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stored, err := jm.store.LoadJob(jobID)
+	if err != nil || stored == nil {
+		t.Fatalf("LoadJob = %v, %v", stored, err)
+	}
+
+	const phase = "phase only the live record knows"
+	run := &runningJob{rec: stored.Clone(), done: make(chan struct{})}
+	jm.mu.Lock()
+	jm.running[jobID] = run
+	jm.mu.Unlock()
+	jobs, err := jm.selectListedJobs(jobview.Filter{}, func(jobs []*jobstore.JobRecord) []*jobstore.JobRecord {
+		// This test owns the only goroutine using run. Publish the durable
+		// start between snapshots without taking jm.mu under the store lock.
+		run.rec.Phase = phase
+		run.durableStarted = true
+		return jobs
+	})
+	jm.mu.Lock()
+	delete(jm.running, jobID)
+	jm.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(jobs) != 1 || jobs[0].JobID != jobID || jobs[0].Phase != phase {
+		t.Fatalf("listing = %+v, want %s with its live phase", jobs, jobID)
 	}
 }
 
@@ -741,10 +783,10 @@ func TestJobManagerListWithErrorSurfacesLoadFailure(t *testing.T) {
 		t.Fatalf("close store: %v", err)
 	}
 
-	if _, _, err := jm.listWithError(listFilter{}); err == nil {
+	if _, _, err := jm.listWithError(jobview.Filter{}); err == nil {
 		t.Fatal("listWithError returned nil error")
 	}
-	if jobs := jm.list(listFilter{}); jobs != nil {
+	if jobs := jm.list(jobview.Filter{}); jobs != nil {
 		t.Fatalf("list = %+v, want nil on load error", jobs)
 	}
 }
@@ -897,7 +939,7 @@ func TestJobManagerFinalizePendingAppendFailureCanRetryWithSameGeneration(t *tes
 	if got.NotifyState != jobstore.NotifyNotArmed {
 		t.Fatalf("notify state = %q, want not_armed", got.NotifyState)
 	}
-	jobs := jm.list(listFilter{})
+	jobs := jm.list(jobview.Filter{})
 	if len(jobs) != 1 || jobs[0].Status != jobstore.StatusCompleted {
 		t.Fatalf("list during retry window = %+v", jobs)
 	}
