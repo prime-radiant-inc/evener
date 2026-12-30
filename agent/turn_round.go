@@ -67,7 +67,7 @@ func (r *turnRun) finishRoundTimings(elapsed time.Duration, includeToolPhases bo
 	return r.timings
 }
 
-func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out string, returnNow, continueRound, retrySameRound bool, retErr error) {
+func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.RoundResult {
 	// The round settled, so its staged attention is now covered. A round
 	// that failed — or was retried after compaction folded the steering
 	// turn away — never reaches here, so coverage always means
@@ -75,7 +75,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 	s.promoteStagedAttentionCoverage(run.accepted.request)
 
 	if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
-		return "", true, false, false, abortErr
+		return turn.End("", abortErr)
 	}
 
 	if run.accepted.kept == nil {
@@ -91,7 +91,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 	}
 
 	if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
-		return "", true, false, false, abortErr
+		return turn.End("", abortErr)
 	}
 
 	if strip, anchor, stripped := run.stripLiveRollover(); stripped {
@@ -180,7 +180,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 				profile: run.accepted.profile, usedProfile: run.accepted.usedProfile, systemPrompt: run.accepted.system, hook: bareStop,
 			}}
 		}
-		return "", true, false, false, abortErr
+		return turn.End("", abortErr)
 	}
 	if googleTerminalSettlement {
 		settlementErr := &googleInteractionSettlementError{
@@ -195,7 +195,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		}
 		s.emitTurnFailure(errData)
 		s.finishProcessingAtFailureBoundary(ctx)
-		return "", true, false, false, settlementErr
+		return turn.End("", settlementErr)
 	}
 	// pause_turn: model needs another turn (e.g. server-side web search still running).
 	if pauseTurn {
@@ -210,9 +210,9 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 		s.emit(run.finishRoundTimings(s.since(run.roundStart), false))
 		if exhausted != nil {
 			s.emitBudgetExhaustionFailure(exhausted)
-			return run.lastText, true, false, false, exhausted
+			return turn.End(run.lastText, exhausted)
 		}
-		return "", false, true, true, nil
+		return turn.RetrySameRound()
 	}
 	run.rounds.ResetPauses()
 
@@ -232,55 +232,55 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) (out s
 				// The worker chose to stop and say something.
 				s.noteGoalBoundary(goal.WouldStop)
 			}
-			return reply, true, false, false, err
+			return turn.End(reply, err)
 		}
 		yieldToObserverCallback, steerErr := s.injectPostToolSteering(ctx, nil, nil, &run.toolSigs, &run.toolSigFailed)
 		if steerErr != nil {
-			return "", true, false, false, steerErr
+			return turn.End("", steerErr)
 		}
 		s.emit(run.finishRoundTimings(s.since(run.roundStart), false))
 		if yieldToObserverCallback || sessionLifecycleFault(ctx, "yield_observer") != nil {
 			// A scheduling cut: the worker was still doing tools.
 			s.noteGoalBoundary(goal.MoreWork)
 			s.finishProcessingAtFailureBoundary(ctx)
-			return "", true, false, false, nil //nolint:nilerr // an observer yield is a scheduling cut, not an error
+			return turn.End("", nil)
 		}
 		if run.kind != EntryNotification && s.peekNotifications() > 0 {
 			s.noteGoalBoundary(goal.MoreWork)
 			s.finishProcessingAtFailureBoundary(ctx)
-			return "", true, false, false, nil
+			return turn.End("", nil)
 		}
-		return "", false, true, false, nil
+		return turn.NextRound()
 	}
 	if bareQuiet {
 		s.beginCommunicateRound()
 		s.recordQuietYield()
 		done, reply, err := s.deliverIfCommunicated(roundCtx, false)
 		if err != nil {
-			return "", true, false, false, err
+			return turn.End("", err)
 		}
 		if done {
 			s.noteGoalBoundary(goal.WouldStop)
-			return reply, true, false, false, nil
+			return turn.End(reply, nil)
 		}
 	}
 	if len(calls) == 0 {
 		if turn.RouteNoToolCalls(run.kind == EntryNotification, s.hasAcceptedTerminalCommunicate()) == turn.FinishIdle {
 			s.noteGoalBoundary(goal.WouldStop)
 			s.finishProcessingAtBoundary(ctx, SessionIdle)
-			return "", true, false, false, nil
+			return turn.End("", nil)
 		}
 		decision := run.rounds.DecideNoToolCalls(content.NoContent, s.resultToolName())
 		retry, ferr := s.applyNoToolCallsDecision(decision)
 		if !retry {
-			return "", true, false, false, ferr
+			return turn.End("", ferr)
 		}
 		// Don't count empty/bare-text retries as tool rounds.
 		s.emit(run.finishRoundTimings(s.since(run.roundStart), false))
-		return "", false, true, true, nil
+		return turn.RetrySameRound()
 	}
 	run.calls = calls
-	return "", false, false, false, nil
+	return s.executeRoundTools(ctx, run)
 }
 
 func (s *Session) finalizeInputRounds(ctx context.Context, run *turnRun) (out string, progressed bool, err error) {

@@ -1,51 +1,75 @@
 package turn
 
 import (
+	"context"
+	"slices"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/goal"
 )
 
 func TestTurnRunRoundProgression(t *testing.T) {
+	t.Parallel()
 	t.Run("user rounds subtract spent execution rounds", func(t *testing.T) {
 		rounds := NewRounds(false, 3, 1)
-		if got := rounds.Index(); got != 0 {
-			t.Fatalf("starting round = %d, want 0", got)
-		}
-		for want := range 2 {
-			if !rounds.More() {
-				t.Fatalf("round %d: rounds ended early", want)
+		var indices []int
+		text, atLimit, err := rounds.Run(func() RoundResult {
+			indices = append(indices, rounds.Index())
+			switch len(indices) {
+			case 1:
+				return RetrySameRound()
+			case 2, 3:
+				return NextRound()
+			default:
+				t.Fatalf("unexpected round after %v", indices)
+				return End("", nil)
 			}
-			if got := rounds.Index(); got != want {
-				t.Fatalf("round index = %d, want %d", got, want)
-			}
-			rounds.Advance()
-		}
-		if rounds.More() {
-			t.Fatal("rounds continued past the configured cap minus spent rounds")
+		})
+		if !slices.Equal(indices, []int{0, 0, 1}) || !atLimit || text != "" || err != nil {
+			t.Fatalf("rounds %v returned %q, atLimit=%t, err=%v", indices, text, atLimit, err)
 		}
 	})
 
 	t.Run("spent rounds clamp the cap at zero", func(t *testing.T) {
 		rounds := NewRounds(false, 2, 5)
-		if rounds.More() {
+		_, atLimit, err := rounds.Run(func() RoundResult {
 			t.Fatal("a cap exhausted by earlier rounds still ran a round")
+			return End("", nil)
+		})
+		if !atLimit || err != nil {
+			t.Fatalf("spent cap: atLimit=%t, err=%v", atLimit, err)
 		}
 	})
 
 	t.Run("an unbounded user cap keeps running", func(t *testing.T) {
-		rounds := NewRounds(false, -1, 0)
-		for range 100 {
-			if !rounds.More() {
-				t.Fatal("unbounded user rounds ended")
-			}
-			rounds.Advance()
-		}
-		if got := rounds.Index(); got != 100 {
-			t.Fatalf("round index = %d, want 100", got)
-		}
+		checkUnboundedRounds(t, NewRounds(false, -1, 0))
 	})
 
+	t.Run("stop on the last round preserves partial output", func(t *testing.T) {
+		rounds := NewRounds(false, 1, 0)
+		text, atLimit, err := rounds.Run(func() RoundResult { return End("partial", context.Canceled) })
+		if atLimit || text != "partial" || err != context.Canceled {
+			t.Fatalf("stop returned %q, atLimit=%t, err=%v", text, atLimit, err)
+		}
+	})
+}
+
+func checkUnboundedRounds(t *testing.T, rounds Rounds) {
+	t.Helper()
+	calls := 0
+	text, atLimit, err := rounds.Run(func() RoundResult {
+		calls++
+		if calls <= 100 {
+			return NextRound()
+		}
+		if calls > 101 {
+			t.Fatal("ran another round after the answer")
+		}
+		return End("answer", nil)
+	})
+	if atLimit || rounds.Index() != 100 || text != "answer" || err != nil {
+		t.Fatalf("unbounded round %d returned %q, atLimit=%t, err=%v", rounds.Index(), text, atLimit, err)
+	}
 }
 
 func TestTurnRunNoToolCallsRetryBudget(t *testing.T) {
@@ -130,12 +154,7 @@ func TestRoundCapSelection(t *testing.T) {
 				t.Fatalf("reported limit = %d, want the configured %d", got, tc.cfg)
 			}
 			if tc.wantCap < 0 {
-				for range 100 {
-					rounds.Advance()
-				}
-				if !rounds.More() {
-					t.Fatalf("configured %d ended after 100 rounds, want unbounded", tc.cfg)
-				}
+				checkUnboundedRounds(t, rounds)
 				return
 			}
 			if NewRounds(tc.continuation, tc.cfg, tc.wantCap).More() {

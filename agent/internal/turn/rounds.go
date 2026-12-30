@@ -1,8 +1,7 @@
-// Package turn owns the decisions of one native input turn that depend only on
-// counts and response shape: the tool-round cap, the pause_turn continuation
-// budget, the degenerate-response retry budgets, and round-content
-// classification. The agent Session keeps every effect: model calls, hooks,
-// private errors, timing, dispatch and the order they run in.
+// Package turn drives the rounds of one admitted native input. It owns round
+// progression, response classification and retry budgets. The agent Session
+// keeps every effect: model calls, hooks, private errors, timing, dispatch
+// and the order they run in.
 package turn
 
 import (
@@ -72,6 +71,47 @@ func NewRounds(continuation bool, configuredCap, spent int) Rounds {
 		roundCap:     roundCap,
 		goalControls: goalControls,
 	}
+}
+
+type roundAction uint8
+
+const (
+	endTurn roundAction = iota
+	nextRound
+	retrySameRound
+)
+
+// RoundResult tells the driver how the live round settled. Only a terminal
+// result carries the text and error returned to the caller.
+type RoundResult struct {
+	action roundAction
+	text   string
+	err    error
+}
+
+func End(text string, err error) RoundResult {
+	return RoundResult{action: endTurn, text: text, err: err}
+}
+
+func NextRound() RoundResult { return RoundResult{action: nextRound} }
+
+func RetrySameRound() RoundResult { return RoundResult{action: retrySameRound} }
+
+// Run invokes one live round at a time. Only a budget cut needs the caller
+// to sample the live goal and finalize the input through Finish.
+func (r *Rounds) Run(one func() RoundResult) (text string, atLimit bool, err error) {
+	for r.More() {
+		result := one()
+		switch result.action {
+		case endTurn:
+			return result.text, false, result.err
+		case nextRound:
+			r.Advance()
+		case retrySameRound:
+			continue
+		}
+	}
+	return "", true, nil
 }
 
 // More reports whether the turn runs another round.
