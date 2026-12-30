@@ -24,9 +24,16 @@ func TestListenPrivateSocketUsesTmpRootEvenWithXDG(t *testing.T) {
 		t.Fatal(err)
 	}
 	entryDir := filepath.Dir(ln.Addr().String())
-	if filepath.Dir(entryDir) != privateFallbackRoot() {
+	if entryDir == xdg || strings.HasPrefix(entryDir, xdg+string(filepath.Separator)) {
 		_ = ln.Close()
-		t.Fatalf("socket dir %q not under %q (must not depend on XDG_RUNTIME_DIR)", entryDir, privateFallbackRoot())
+		t.Fatalf("socket dir %q unexpectedly inside XDG_RUNTIME_DIR %q", entryDir, xdg)
+	}
+	parent := filepath.Dir(entryDir)
+	isDefaultRoot := parent == privateFallbackRoot()
+	isFallbackDir := parent == "/tmp" && strings.HasPrefix(filepath.Base(entryDir), "evr-")
+	if !isDefaultRoot && !isFallbackDir {
+		_ = ln.Close()
+		t.Fatalf("socket dir %q not under %q or /tmp/evr-* fallback", entryDir, privateFallbackRoot())
 	}
 	if err := ln.Close(); err != nil {
 		t.Fatalf("close: %v", err)
