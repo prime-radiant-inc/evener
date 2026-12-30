@@ -1,10 +1,79 @@
 package agent
 
 import (
+	"encoding/json"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
 )
+
+func newDelegateControllerTestHarness(t testing.TB, turnLimit, driveLimit int) (*delegateTreeController, string) {
+	t.Helper()
+	root := t.TempDir()
+	path := filepath.Join(root, "delegate-events.jsonl")
+	store, err := delegatestore.Open(path)
+	if err != nil {
+		t.Fatalf("delegatestore.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = store.Close() })
+	c, err := openDelegateTreeController(delegateTreeControllerConfig{
+		store:         store,
+		rootSessionID: "root-session",
+		stateDir:      root,
+		worktreeRoot:  filepath.Join(root, "worktrees"),
+		turnLimit:     turnLimit,
+		driveLimit:    driveLimit,
+		now:           func() time.Time { return time.Unix(100, 0).UTC() },
+	})
+	if err != nil {
+		t.Fatalf("openDelegateTreeController: %v", err)
+	}
+	return c, path
+}
+
+func seedDelegateControllerIdle(t *testing.T, c *delegateTreeController, id, parentID string) {
+	t.Helper()
+	created := delegateControllerCreatedEvent(id, parentID)
+	created.Created.Descriptor.OwnerSessionID = c.rootSessionID
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, err := c.appendLocked(created)
+	if err != nil {
+		t.Fatalf("seed delegate %s: %v", id, err)
+	}
+}
+
+func delegateControllerCreatedEvent(id, parentID string) delegatestore.Event {
+	return delegatestore.Event{
+		Kind:       delegatestore.EventDelegateCreated,
+		DelegateID: id,
+		Created: &delegatestore.DelegateCreated{Descriptor: delegatestore.Descriptor{
+			ChildSessionID:   "child-" + id,
+			TranscriptRef:    "local:child-" + id,
+			ParentDelegateID: parentID,
+			OwnerSessionID:   "root-session",
+			Task:             "test task",
+			AgentType:        "general",
+			ToolNameCeiling:  []string{"communicate"},
+			Resumable:        true,
+		}},
+	}
+}
+
+func delegateControllerReportedPacket(message string) delegatestore.TerminalPacket {
+	valid := false
+	return delegatestore.TerminalPacket{
+		Kind:                   delegatestore.PacketReported,
+		Message:                json.RawMessage(`"` + message + `"`),
+		StructuredResult:       json.RawMessage(`null`),
+		StructuredResultValid:  &valid,
+		StructuredResultReason: "schema mismatch",
+		Warnings:               []string{"warning"},
+		Metadata:               json.RawMessage(`{"source":"test"}`),
+	}
+}
 
 func startHarnessDelegateGeneration(t *testing.T, c *delegateTreeController, actor delegateActor, id string, runtime *Session) delegateLease {
 	t.Helper()
