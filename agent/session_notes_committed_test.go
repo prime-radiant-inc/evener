@@ -498,7 +498,7 @@ func TestNotesMetadataFailureCannotEscapeAutosave(t *testing.T) {
 							continue
 						}
 						caller := i + 2
-						for caller < len(lines) && strings.HasPrefix(lines[caller], "primeradiant.com/evener/agent.(*tracedMutex).") {
+						for caller < len(lines) && strings.HasPrefix(lines[caller], "primeradiant.com/evener/agent/internal/locktrace.(*Mutex).") {
 							caller += 2
 						}
 						if caller < len(lines) && strings.HasPrefix(lines[caller], "primeradiant.com/evener/agent.(*Session)."+frame+"(") {

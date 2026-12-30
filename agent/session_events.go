@@ -660,7 +660,7 @@ func (s *Session) sendEventContext(ctx context.Context, data events.EventData, p
 		// The introduction must reach every synchronous route before held
 		// first-record signals can follow it. An unread child channel may drop
 		// even though its parent received the start. Release before job fan-out.
-		s.announcements.releaseStartup(s.sessionContext(), open && (delivered || forwarded))
+		s.announcements.ReleaseStartup(s.sessionContext(), open && (delivered || forwarded))
 	}
 	return data, ev, open && delivered
 }

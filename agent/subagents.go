@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/internal/supervision/delegatebox"
@@ -94,7 +95,7 @@ type subagent struct {
 	id   string
 	sess *Session
 
-	mu                    tracedMutex
+	mu                    locktrace.Mutex
 	running               bool
 	status                SubagentStatus
 	turnsUsed             int

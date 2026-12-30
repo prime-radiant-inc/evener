@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/internal/testwait"
 
@@ -27,7 +28,7 @@ func (l *tracedRWMutex) TryLock() bool {
 	if !l.mu.TryLock() {
 		return false
 	}
-	l.acquired(lockWrite, l)
+	l.Acquired(locktrace.Write, l)
 	return true
 }
 
@@ -140,13 +141,13 @@ var lockOrderRules = []lockOrderRule{
 
 // lockOrderPair is one acquisition of inner while the same goroutine held outer.
 type lockOrderPair struct {
-	outer *lockIdentity
-	inner *lockIdentity
+	outer *locktrace.Identity
+	inner *locktrace.Identity
 }
 
 type lockHold struct {
-	*lockIdentity
-	mode lockAccess
+	*locktrace.Identity
+	mode locktrace.Access
 }
 
 // lockObservation identifies a nesting path independently of any rule.
@@ -157,7 +158,7 @@ type lockObservation struct {
 	production bool // both locks acquired from production files
 }
 
-// lockRecorder implements lockObserver for the lock-order tests. It records,
+// lockRecorder implements locktrace.Observer for the lock-order tests. It records,
 // for each goroutine, the locks that goroutine holds, and for each lock, the
 // writer or set of readers. On an acquire it walks the acquiring goroutine's
 // held set and records each nesting path, even when no rule names it. It
@@ -172,7 +173,7 @@ type lockObservation struct {
 // check probes each lock directly.
 type lockRecorder struct {
 	mu         sync.Mutex
-	seen       map[*lockIdentity]sync.Locker
+	seen       map[*locktrace.Identity]sync.Locker
 	held       map[string]map[lockHold][]bool // goroutine -> hold -> production flag per acquisition
 	holders    map[lockHold]map[string]bool   // hold -> writer or readers
 	acquired   map[string]int                 // acquisitions by lock name
@@ -186,9 +187,9 @@ type lockRecorder struct {
 // lockRecorderSnapshot is the recorder's state at one moment. A test reads it
 // for its assertions and does not keep it past the scenario it describes.
 type lockRecorderSnapshot struct {
-	goroutines int                        // distinct goroutines attributed a lock
-	held       map[string][]*lockIdentity // goroutine -> locks, once per hold; empty sets omitted
-	seen       map[*lockIdentity]sync.Locker
+	goroutines int                              // distinct goroutines attributed a lock
+	held       map[string][]*locktrace.Identity // goroutine -> locks, once per hold; empty sets omitted
+	seen       map[*locktrace.Identity]sync.Locker
 	acquired   map[string]int
 	observed   map[lockObservation]int
 	ordered    []lockOrderPair
@@ -199,7 +200,7 @@ type lockRecorderSnapshot struct {
 
 func newLockRecorder() *lockRecorder {
 	return &lockRecorder{
-		seen:     map[*lockIdentity]sync.Locker{},
+		seen:     map[*locktrace.Identity]sync.Locker{},
 		held:     map[string]map[lockHold][]bool{},
 		holders:  map[lockHold]map[string]bool{},
 		acquired: map[string]int{},
@@ -209,16 +210,16 @@ func newLockRecorder() *lockRecorder {
 
 // observe installs the recorder as the observer of every lock built against
 // tracer and fails the test when the tracer already holds an observer.
-func (r *lockRecorder) observe(t *testing.T, tracer *lockTracer) *lockRecorder {
+func (r *lockRecorder) observe(t *testing.T, tracer *locktrace.Tracer) *lockRecorder {
 	t.Helper()
-	var observer lockObserver = r
-	if !tracer.observer.CompareAndSwap(nil, &observer) {
+	var observer locktrace.Observer = r
+	if !tracer.Observer.CompareAndSwap(nil, &observer) {
 		t.Fatal("the tracer already holds an observer")
 	}
 	return r
 }
 
-func (r *lockRecorder) lockAcquired(lock *lockIdentity, mode lockAccess, locker sync.Locker) {
+func (r *lockRecorder) Acquired(lock *locktrace.Identity, mode locktrace.Access, locker sync.Locker) {
 	goroutine, err := lockOrderGoroutineID()
 	frames, production := lockCallers()
 	r.mu.Lock()
@@ -228,11 +229,11 @@ func (r *lockRecorder) lockAcquired(lock *lockIdentity, mode lockAccess, locker 
 		r.faults = append(r.faults, err)
 		return
 	}
-	r.acquired[lock.rule]++
+	r.acquired[lock.Rule]++
 	hold := lockHold{lock, mode}
 	held := r.held[goroutine]
 	for other, sites := range held {
-		if other.lockIdentity == lock || other.tracer != lock.tracer {
+		if other.Identity == lock || other.Tracer != lock.Tracer {
 			continue
 		}
 		r.observed[lockObservation{
@@ -240,10 +241,10 @@ func (r *lockRecorder) lockAcquired(lock *lockIdentity, mode lockAccess, locker 
 			production: production && slices.Contains(sites, true),
 		}]++
 		switch {
-		case slices.Contains(lockOrderRules, lockOrderRule{other.rule, lock.rule}):
-			r.ordered = append(r.ordered, lockOrderPair{outer: other.lockIdentity, inner: lock})
-		case slices.Contains(lockOrderRules, lockOrderRule{lock.rule, other.rule}):
-			r.violations = append(r.violations, lockOrderPair{outer: lock, inner: other.lockIdentity})
+		case slices.Contains(lockOrderRules, lockOrderRule{other.Rule, lock.Rule}):
+			r.ordered = append(r.ordered, lockOrderPair{outer: other.Identity, inner: lock})
+		case slices.Contains(lockOrderRules, lockOrderRule{lock.Rule, other.Rule}):
+			r.violations = append(r.violations, lockOrderPair{outer: lock, inner: other.Identity})
 		}
 	}
 	if held == nil {
@@ -259,7 +260,7 @@ func (r *lockRecorder) lockAcquired(lock *lockIdentity, mode lockAccess, locker 
 
 func lockCallers() ([3]string, bool) {
 	var pcs [32]uintptr
-	// Skip runtime.Callers, lockCallers, lockAcquired, acquired and the wrapper.
+	// Skip runtime.Callers, lockCallers, the observer, Identity.Acquired and the wrapper.
 	n := runtime.Callers(5, pcs[:])
 	frames := runtime.CallersFrames(pcs[:n])
 	frame, more := frames.Next()
@@ -269,7 +270,11 @@ func lockCallers() ([3]string, bool) {
 	production := frame.File != "" && !strings.HasSuffix(frame.File, "_test.go")
 	var callers [3]string
 	for i := 0; i < len(callers); {
-		if name, ok := strings.CutPrefix(frame.Function, agentPackagePath+"."); ok {
+		name, ok := strings.CutPrefix(frame.Function, agentPackagePath+".")
+		if !ok {
+			name, ok = strings.CutPrefix(frame.Function, agentPackagePath+"/internal/")
+		}
+		if ok {
 			callers[i] = fmt.Sprintf("%s %s:%d", name, filepath.Base(frame.File), frame.Line)
 			i++
 		}
@@ -281,7 +286,7 @@ func lockCallers() ([3]string, bool) {
 	return callers, production
 }
 
-func (r *lockRecorder) lockReleased(lock *lockIdentity, mode lockAccess, locker sync.Locker) {
+func (r *lockRecorder) Released(lock *locktrace.Identity, mode locktrace.Access, locker sync.Locker) {
 	goroutine, err := lockOrderGoroutineID()
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -320,7 +325,7 @@ func (r *lockRecorder) snapshot() lockRecorderSnapshot {
 	defer r.mu.Unlock()
 	snap := lockRecorderSnapshot{
 		goroutines: len(r.held),
-		held:       map[string][]*lockIdentity{},
+		held:       map[string][]*locktrace.Identity{},
 		seen:       maps.Clone(r.seen),
 		acquired:   maps.Clone(r.acquired),
 		observed:   maps.Clone(r.observed),
@@ -332,7 +337,7 @@ func (r *lockRecorder) snapshot() lockRecorderSnapshot {
 	for goroutine, locks := range r.held {
 		for hold, sites := range locks {
 			for range sites {
-				snap.held[goroutine] = append(snap.held[goroutine], hold.lockIdentity)
+				snap.held[goroutine] = append(snap.held[goroutine], hold.Identity)
 			}
 		}
 	}
@@ -347,7 +352,7 @@ func (s lockRecorderSnapshot) requireClean(t *testing.T) {
 		t.Errorf("the recorder could not attribute a lock: %v", err)
 	}
 	for _, pair := range s.violations {
-		t.Errorf("acquired outer lock %s %p while holding inner lock %s %p of the same tracer", pair.outer.rule, pair.outer, pair.inner.rule, pair.inner)
+		t.Errorf("acquired outer lock %s %p while holding inner lock %s %p of the same tracer", pair.outer.Rule, pair.outer, pair.inner.Rule, pair.inner)
 	}
 	if s.handoffs != 0 {
 		t.Errorf("recorded %d handoffs; later observations on a handed-off lock are unreliable", s.handoffs)
@@ -359,14 +364,14 @@ func (s lockRecorderSnapshot) requireClean(t *testing.T) {
 
 // heldTogether reports whether exactly one goroutine holds exactly the given
 // locks, and no other, at the moment of the snapshot.
-func (s lockRecorderSnapshot) heldTogether(want ...*tracedMutex) bool {
+func (s lockRecorderSnapshot) heldTogether(want ...*locktrace.Mutex) bool {
 	for _, held := range s.held {
 		if len(held) != len(want) {
 			continue
 		}
 		every := true
 		for _, lock := range want {
-			every = every && slices.Contains(held, &lock.lockIdentity)
+			every = every && slices.Contains(held, &lock.Identity)
 		}
 		if every {
 			return true
@@ -376,8 +381,8 @@ func (s lockRecorderSnapshot) heldTogether(want ...*tracedMutex) bool {
 }
 
 // heldLocks lists every lock held at the moment of the snapshot, once per hold.
-func (s lockRecorderSnapshot) heldLocks() []*lockIdentity {
-	var locks []*lockIdentity
+func (s lockRecorderSnapshot) heldLocks() []*locktrace.Identity {
+	var locks []*locktrace.Identity
 	for _, held := range s.held {
 		locks = append(locks, held...)
 	}
@@ -404,8 +409,8 @@ func lockOrderGoroutineID() (string, error) {
 // newLockOrderManager returns a manager with its own tracer, on which a
 // recorder is installed with observe once the test has seeded its children.
 // Children the manager names through childLock share the tracer.
-func newLockOrderManager() (*subagentManager, *lockTracer) {
-	tracer := &lockTracer{}
+func newLockOrderManager() (*subagentManager, *locktrace.Tracer) {
+	tracer := &locktrace.Tracer{}
 	return newSubagentManager(tracer), tracer
 }
 
@@ -416,7 +421,7 @@ func newLockOrderManager() (*subagentManager, *lockTracer) {
 // manager directly.
 func newObservedSession(t *testing.T, rec *lockRecorder, id string) *Session {
 	t.Helper()
-	s := &Session{id: id, lockTracer: &lockTracer{}}
+	s := &Session{id: id, lockTracer: &locktrace.Tracer{}}
 	rec.observe(t, s.lockTracer)
 	s.subagents = newSubagentManager(s.lockTracer)
 	return s
@@ -502,47 +507,47 @@ func (r *lockRecorder) requireAcquired(t *testing.T, names ...string) lockRecord
 	return snap
 }
 
-func (s lockRecorderSnapshot) requireOrdered(t *testing.T, outer, inner *tracedMutex) {
+func (s lockRecorderSnapshot) requireOrdered(t *testing.T, outer, inner *locktrace.Mutex) {
 	t.Helper()
-	if !slices.Contains(s.ordered, lockOrderPair{outer: &outer.lockIdentity, inner: &inner.lockIdentity}) {
-		t.Errorf("did not observe %s %p under %s %p", inner.rule, inner, outer.rule, outer)
+	if !slices.Contains(s.ordered, lockOrderPair{outer: &outer.Identity, inner: &inner.Identity}) {
+		t.Errorf("did not observe %s %p under %s %p", inner.Rule, inner, outer.Rule, outer)
 	}
 }
 
 func requireSessionLockNames(t *testing.T, s *Session) {
 	t.Helper()
-	for name, lock := range map[string]*lockIdentity{
-		"Session.mu":                    &s.mu.lockIdentity,
-		"Session.readFilesMu":           &s.readFilesMu.lockIdentity,
-		"Session.responseSideEffectsMu": &s.responseSideEffectsMu.lockIdentity,
-		"Session.delegateDeliveryMu":    &s.delegateDeliveryMu.lockIdentity,
-		"Session.metaSaveMu":            &s.metaSaveMu.lockIdentity,
-		"Session.goalUpdateMu":          &s.goalUpdateMu.lockIdentity,
-		"Session.notesUpdateMu":         &s.notesUpdateMu.lockIdentity,
-		"Session.queueEventsMu":         &s.queueEventsMu.lockIdentity,
-		"Session.queuePersistMu":        &s.queuePersistMu.lockIdentity,
-		"Session.modelSwitchPublishMu":  &s.modelSwitchPublishMu.lockIdentity,
-		"Session.attentionMu":           &s.attentionMu.lockIdentity,
-		"executionAnnouncements.mu":     &s.announcements.mu.lockIdentity,
-		"Session.pendingJobNotifsMu":    &s.pendingJobNotifsMu.lockIdentity,
+	for name, lock := range map[string]*locktrace.Identity{
+		"Session.mu":                    &s.mu.Identity,
+		"Session.readFilesMu":           &s.readFilesMu.Identity,
+		"Session.responseSideEffectsMu": &s.responseSideEffectsMu.Identity,
+		"Session.delegateDeliveryMu":    &s.delegateDeliveryMu.Identity,
+		"Session.metaSaveMu":            &s.metaSaveMu.Identity,
+		"Session.goalUpdateMu":          &s.goalUpdateMu.Identity,
+		"Session.notesUpdateMu":         &s.notesUpdateMu.Identity,
+		"Session.queueEventsMu":         &s.queueEventsMu.Identity,
+		"Session.queuePersistMu":        &s.queuePersistMu.Identity,
+		"Session.modelSwitchPublishMu":  &s.modelSwitchPublishMu.Identity,
+		"Session.attentionMu":           &s.attentionMu.Identity,
+		"executionAnnouncements.mu":     s.announcements.LockIdentity(),
+		"Session.pendingJobNotifsMu":    &s.pendingJobNotifsMu.Identity,
 	} {
-		if lock.rule != name || lock.tracer != s.lockTracer {
-			t.Errorf("%s: got %q on tracer %p, want session tracer %p", name, lock.rule, lock.tracer, s.lockTracer)
+		if lock.Rule != name || lock.Tracer != s.lockTracer {
+			t.Errorf("%s: got %q on tracer %p, want session tracer %p", name, lock.Rule, lock.Tracer, s.lockTracer)
 		}
 	}
 }
 
 // Each vertex is one lock, even when several sessions give their locks the same name.
-func lockOrderCycles(pairs []lockOrderPair) [][]*lockIdentity {
-	graph := map[*lockIdentity][]*lockIdentity{}
+func lockOrderCycles(pairs []lockOrderPair) [][]*locktrace.Identity {
+	graph := map[*locktrace.Identity][]*locktrace.Identity{}
 	for _, pair := range pairs {
 		if !slices.Contains(graph[pair.outer], pair.inner) {
 			graph[pair.outer] = append(graph[pair.outer], pair.inner)
 		}
 	}
-	var cycles [][]*lockIdentity
-	var visit func([]*lockIdentity)
-	visit = func(path []*lockIdentity) {
+	var cycles [][]*locktrace.Identity
+	var visit func([]*locktrace.Identity)
+	visit = func(path []*locktrace.Identity) {
 		for _, next := range graph[path[len(path)-1]] {
 			if next == path[0] {
 				cycles = append(cycles, append(slices.Clone(path), next))
@@ -552,7 +557,7 @@ func lockOrderCycles(pairs []lockOrderPair) [][]*lockIdentity {
 		}
 	}
 	for _, pair := range pairs {
-		visit([]*lockIdentity{pair.outer})
+		visit([]*locktrace.Identity{pair.outer})
 		// Every cycle through this start is accounted for, including its rotations.
 		delete(graph, pair.outer)
 	}
@@ -561,20 +566,20 @@ func lockOrderCycles(pairs []lockOrderPair) [][]*lockIdentity {
 
 func TestLockOrderCycles(t *testing.T) {
 	t.Parallel()
-	var a, b, c, d lockIdentity
+	var a, b, c, d locktrace.Identity
 	pairs := []lockOrderPair{{&a, &b}, {&b, &a}, {&b, &c}, {&c, &a}, {&c, &d}}
-	want := [][]*lockIdentity{{&a, &b, &a}, {&a, &b, &c, &a}}
-	if got := lockOrderCycles(pairs); !slices.EqualFunc(got, want, slices.Equal[[]*lockIdentity]) {
+	want := [][]*locktrace.Identity{{&a, &b, &a}, {&a, &b, &c, &a}}
+	if got := lockOrderCycles(pairs); !slices.EqualFunc(got, want, slices.Equal[[]*locktrace.Identity]) {
 		t.Errorf("cycles: got %v, want %v", got, want)
 	}
-	child := &lockIdentity{rule: "Session.attentionMu"}
-	root := &lockIdentity{rule: child.rule}
+	child := &locktrace.Identity{Rule: "Session.attentionMu"}
+	root := &locktrace.Identity{Rule: child.Rule}
 	pairs = []lockOrderPair{{child, root}}
 	if got := lockOrderCycles(pairs); len(got) != 0 {
 		t.Errorf("descendant to root alone forms a cycle: %v", got)
 	}
 	pairs = append(pairs, lockOrderPair{root, child})
-	if got := lockOrderCycles(pairs); len(got) != 1 || !slices.Equal(got[0], []*lockIdentity{child, root, child}) {
+	if got := lockOrderCycles(pairs); len(got) != 1 || !slices.Equal(got[0], []*locktrace.Identity{child, root, child}) {
 		t.Errorf("opposite orders must close one two-lock cycle: %v", got)
 	}
 }
@@ -582,10 +587,10 @@ func TestLockOrderCycles(t *testing.T) {
 func TestLockOrderRuleCycles(t *testing.T) {
 	t.Parallel()
 	// Share one vertex per name so paths can span independent session trees.
-	vertices := map[string]*lockIdentity{}
-	vertex := func(name string) *lockIdentity {
+	vertices := map[string]*locktrace.Identity{}
+	vertex := func(name string) *locktrace.Identity {
 		if vertices[name] == nil {
-			vertices[name] = &lockIdentity{rule: name}
+			vertices[name] = &locktrace.Identity{Rule: name}
 		}
 		return vertices[name]
 	}
@@ -598,7 +603,7 @@ func TestLockOrderRuleCycles(t *testing.T) {
 	for _, cycle := range lockOrderCycles(pairs) {
 		var path []string
 		for _, lock := range cycle {
-			path = append(path, lock.rule)
+			path = append(path, lock.Rule)
 		}
 		t.Errorf("rule cycle: %s", strings.Join(path, " -> "))
 	}
@@ -608,7 +613,7 @@ func (s lockRecorderSnapshot) productionWitnesses() map[lockOrderRule]bool {
 	witnesses := map[lockOrderRule]bool{}
 	for edge := range s.observed {
 		if edge.production {
-			witnesses[lockOrderRule{edge.outer.rule, edge.inner.rule}] = true
+			witnesses[lockOrderRule{edge.outer.Rule, edge.inner.Rule}] = true
 		}
 	}
 	return witnesses
@@ -625,7 +630,7 @@ func TestLockOrderProductionWitness(t *testing.T) {
 	snap := rec.snapshot()
 	s.mu.RUnlock()
 	s.attentionMu.Unlock()
-	if !slices.Contains(snap.ordered, lockOrderPair{&s.attentionMu.lockIdentity, &s.mu.lockIdentity}) {
+	if !slices.Contains(snap.ordered, lockOrderPair{&s.attentionMu.Identity, &s.mu.Identity}) {
 		t.Fatal("the fixture did not exercise the ordered pair")
 	}
 	if snap.productionWitnesses()[rule] {
@@ -652,7 +657,7 @@ func TestLockOrderProductionWitness(t *testing.T) {
 
 func TestLockOrderConditionWaitWitness(t *testing.T) {
 	t.Parallel()
-	s := &Session{lockTracer: &lockTracer{}}
+	s := &Session{lockTracer: &locktrace.Tracer{}}
 	s.nameLocks()
 	s.deferSessionStartHooks(plugin.SessionStartKindResume)
 	if _, ok := s.beginPendingSessionStartHooksForRestoreSideEffects(); !ok {
@@ -670,10 +675,10 @@ func TestLockOrderConditionWaitWitness(t *testing.T) {
 	s.mu.Lock()
 	signal()
 	s.pendingSessionStartCond.Wait()
-	s.announcements.advanceReadable()
+	s.announcements.AdvanceReadable()
 	s.mu.Unlock()
 	snap := rec.snapshot()
-	if !slices.Contains(snap.ordered, lockOrderPair{&s.mu.lockIdentity, &s.announcements.mu.lockIdentity}) {
+	if !slices.Contains(snap.ordered, lockOrderPair{&s.mu.Identity, s.announcements.LockIdentity()}) {
 		t.Fatal("test wait did not exercise the ordered pair")
 	}
 	if snap.productionWitnesses()[rule] {
@@ -685,7 +690,7 @@ func TestLockOrderConditionWaitWitness(t *testing.T) {
 	s.pendingSessionStartWaitEntered = func() {
 		// Only the second trip through the loop holds the lock reacquired by Wait.
 		s.pendingSessionStartWaitEntered = func() {
-			s.announcements.advanceReadable()
+			s.announcements.AdvanceReadable()
 			cancel()
 		}
 		signal()
@@ -757,7 +762,7 @@ func (s lockRecorderSnapshot) locksFree() (bool, string) {
 	for id, locker := range s.seen {
 		probe, ok := locker.(interface{ TryLock() bool })
 		if !ok || !probe.TryLock() {
-			return false, fmt.Sprintf("%s %p", id.rule, id)
+			return false, fmt.Sprintf("%s %p", id.Rule, id)
 		}
 		locker.Unlock()
 	}
@@ -779,10 +784,10 @@ func (r *lockRecorder) checkScenario(t *testing.T, name string) lockRecorderSnap
 	snap.requireClean(t)
 	var pairs []lockOrderPair
 	for edge := range snap.observed {
-		pair := lockOrderPair{edge.outer.lockIdentity, edge.inner.lockIdentity}
+		pair := lockOrderPair{edge.outer.Identity, edge.inner.Identity}
 		pairs = append(pairs, pair)
 		if !slices.Contains(snap.ordered, pair) {
-			t.Errorf("undeclared pair %s(%s) -> %s(%s): %v", edge.outer.rule, edge.outer.mode, edge.inner.rule, edge.inner.mode, edge.frames)
+			t.Errorf("undeclared pair %s(%s) -> %s(%s): %v", edge.outer.Rule, edge.outer.mode, edge.inner.Rule, edge.inner.mode, edge.frames)
 		}
 	}
 	cycles := lockOrderCycles(pairs)
@@ -790,7 +795,7 @@ func (r *lockRecorder) checkScenario(t *testing.T, name string) lockRecorderSnap
 	for _, cycle := range cycles {
 		var path []string
 		for _, lock := range cycle {
-			path = append(path, fmt.Sprintf("%s %p", lock.rule, lock))
+			path = append(path, fmt.Sprintf("%s %p", lock.Rule, lock))
 		}
 		t.Errorf("lock cycle: %s", strings.Join(path, " -> "))
 	}
@@ -993,16 +998,16 @@ func (r *lockRecorder) checkRetirement(t *testing.T, root *Session, sub *subagen
 	before := r.snapshot().acquired
 	root.retirementDelegateBlockers()
 	snap := r.snapshot()
-	manager, child := &root.subagents.mu.lockIdentity, &sub.mu.lockIdentity
-	for _, name := range []string{manager.rule, child.rule} {
+	manager, child := &root.subagents.mu.Identity, &sub.mu.Identity
+	for _, name := range []string{manager.Rule, child.Rule} {
 		if snap.acquired[name] == before[name] {
 			t.Errorf("retirement did not acquire %s", name)
 		}
 	}
 	for edge := range snap.observed {
-		outer, inner := edge.outer.lockIdentity, edge.inner.lockIdentity
+		outer, inner := edge.outer.Identity, edge.inner.Identity
 		if (outer == manager && inner == child) || (outer == child && inner == manager) {
-			t.Errorf("undeclared retirement pair %s -> %s: %v", outer.rule, inner.rule, edge.frames)
+			t.Errorf("undeclared retirement pair %s -> %s: %v", outer.Rule, inner.Rule, edge.frames)
 		}
 	}
 	return snap
@@ -1037,12 +1042,12 @@ func observeRestoredChild(t *testing.T, rec *lockRecorder) {
 		t.Error("the cold-restored child does not share the root's lock tracer")
 	}
 	requireSessionLockNames(t, sub.sess)
-	for name, lock := range map[string]*tracedMutex{
+	for name, lock := range map[string]*locktrace.Mutex{
 		"jobManager.mu":            &sub.sess.jobManager.mu,
 		"jobManager.watchNotifyMu": &sub.sess.jobManager.watchNotifyMu,
 	} {
-		if lock.tracer != root.lockTracer || lock.rule != name {
-			t.Errorf("cold-restored %s: got %q on tracer %p, want root tracer %p", name, lock.rule, lock.tracer, root.lockTracer)
+		if lock.Tracer != root.lockTracer || lock.Rule != name {
+			t.Errorf("cold-restored %s: got %q on tracer %p, want root tracer %p", name, lock.Rule, lock.Tracer, root.lockTracer)
 		}
 	}
 
@@ -1076,15 +1081,15 @@ func TestLockOrderInversions(t *testing.T) {
 	t.Parallel()
 	for _, rule := range lockOrderRules {
 		t.Run(rule.outer+"/"+rule.inner, func(t *testing.T) {
-			tracer := &lockTracer{}
-			outer := &tracedMutex{rule: rule.outer, tracer: tracer}
-			inner := &tracedMutex{rule: rule.inner, tracer: tracer}
+			tracer := &locktrace.Tracer{}
+			outer := &locktrace.Mutex{Rule: rule.outer, Tracer: tracer}
+			inner := &locktrace.Mutex{Rule: rule.inner, Tracer: tracer}
 			if rule.outer != rule.inner {
 				requireInversionReported(t, outer, inner)
 				return
 			}
 			rec := newLockRecorder().observe(t, tracer)
-			nest := func(first, second *tracedMutex) {
+			nest := func(first, second *locktrace.Mutex) {
 				first.Lock()
 				defer first.Unlock()
 				second.Lock()
@@ -1100,9 +1105,9 @@ func TestLockOrderInversions(t *testing.T) {
 	}
 }
 
-func requireInversionReported(t *testing.T, outer, inner *tracedMutex) {
+func requireInversionReported(t *testing.T, outer, inner *locktrace.Mutex) {
 	t.Helper()
-	rec := newLockRecorder().observe(t, outer.tracer)
+	rec := newLockRecorder().observe(t, outer.Tracer)
 
 	barrier := newJoinBarrier(t, 1)
 	barrier.spawn(func() {
@@ -1114,13 +1119,13 @@ func requireInversionReported(t *testing.T, outer, inner *tracedMutex) {
 	{
 		atBarrier := rec.snapshot()
 		if len(atBarrier.violations) != 1 {
-			t.Fatalf("recorded %d violations for %s under %s, want 1", len(atBarrier.violations), outer.rule, inner.rule)
+			t.Fatalf("recorded %d violations for %s under %s, want 1", len(atBarrier.violations), outer.Rule, inner.Rule)
 		}
-		if got := atBarrier.violations[0]; got.outer != &outer.lockIdentity || got.inner != &inner.lockIdentity {
-			t.Errorf("violation names outer %p inner %p, want %s %p and %s %p", got.outer, got.inner, outer.rule, outer, inner.rule, inner)
+		if got := atBarrier.violations[0]; got.outer != &outer.Identity || got.inner != &inner.Identity {
+			t.Errorf("violation names outer %p inner %p, want %s %p and %s %p", got.outer, got.inner, outer.Rule, outer, inner.Rule, inner)
 		}
-		if held := atBarrier.heldLocks(); !slices.Equal(held, []*lockIdentity{&inner.lockIdentity}) {
-			t.Errorf("at the barrier the goroutine holds %v, want only %s", held, inner.rule)
+		if held := atBarrier.heldLocks(); !slices.Equal(held, []*locktrace.Identity{&inner.Identity}) {
+			t.Errorf("at the barrier the goroutine holds %v, want only %s", held, inner.Rule)
 		}
 	}
 	barrier.releaseAndWait()
@@ -1183,7 +1188,7 @@ func TestLockOrderRecorderObservesNestingAcrossParentAndChild(t *testing.T) {
 		t.Fatalf("observed %d nesting paths, want 1: %v", len(snap.observed), snap.observed)
 	}
 	for edge, n := range snap.observed {
-		if n != 1 || edge.outer.rule != "subagentManager.mu" || edge.inner.rule != "jobManager.mu" {
+		if n != 1 || edge.outer.Rule != "subagentManager.mu" || edge.inner.Rule != "jobManager.mu" {
 			t.Errorf("observed %v %d times, want the child job manager under the parent manager once", edge, n)
 		}
 		if !strings.HasPrefix(edge.frames[0], "(*jobManager).runningOwnedShellJobs") || !strings.HasPrefix(edge.frames[2], t.Name()) {
@@ -1280,7 +1285,7 @@ func TestLockOrderTwoChildrenOneManager(t *testing.T) {
 				t.Errorf("goroutine %s holds %d locks at the barrier, want one child lock", goroutine, len(locks))
 			}
 		}
-		want := []*lockIdentity{&children[0].mu.lockIdentity, &children[1].mu.lockIdentity}
+		want := []*locktrace.Identity{&children[0].mu.Identity, &children[1].mu.Identity}
 		held := atBarrier.heldLocks()
 		if len(held) != len(want) || !slices.Contains(held, want[0]) || !slices.Contains(held, want[1]) {
 			t.Errorf("at the barrier the goroutines hold %v, want one goroutine on each of %v", held, want)
@@ -1322,27 +1327,27 @@ func TestLockOrderHandoffReleasesOnAnotherGoroutine(t *testing.T) {
 
 func TestLockOrderReleaseOfHoldBeforeObservation(t *testing.T) {
 	t.Parallel()
-	tracer := &lockTracer{}
-	lock := &tracedMutex{rule: "executionAnnouncements.mu", tracer: tracer}
+	tracer := &locktrace.Tracer{}
+	lock := &locktrace.Mutex{Rule: "executionAnnouncements.mu", Tracer: tracer}
 	lock.Lock()
 	rec := newLockRecorder().observe(t, tracer)
 	lock.Unlock()
 	snap := rec.snapshot()
 	snap.requireClean(t)
-	if snap.goroutines != 0 || snap.acquired[lock.rule] != 0 {
+	if snap.goroutines != 0 || snap.acquired[lock.Rule] != 0 {
 		t.Errorf("recorded an acquisition before observation: %+v", snap)
 	}
 }
 
 func TestLockOrderProbeFindsReaderBeforeObservation(t *testing.T) {
 	t.Parallel()
-	lock := tracedRWMutex{rule: "shared", tracer: &lockTracer{}}
+	lock := tracedRWMutex{Rule: "shared", Tracer: &locktrace.Tracer{}}
 	barrier := newJoinBarrier(t, 1)
 	barrier.spawn(lock.RLock, lock.RUnlock)
 	barrier.waitArrived()
-	rec := newLockRecorder().observe(t, lock.tracer)
+	rec := newLockRecorder().observe(t, lock.Tracer)
 	lock.RLock()
-	rec.requireAcquired(t, lock.rule)
+	rec.requireAcquired(t, lock.Rule)
 	lock.RUnlock()
 	snap := rec.snapshot()
 	snap.requireClean(t)
@@ -1355,7 +1360,7 @@ func TestLockOrderProbeFindsReaderBeforeObservation(t *testing.T) {
 	}
 	snap = rec.snapshot()
 	snap.requireClean(t)
-	if got := snap.acquired[lock.rule]; got != 2 {
+	if got := snap.acquired[lock.Rule]; got != 2 {
 		t.Errorf("recorded %d acquisitions, want one read and one successful write probe", got)
 	}
 }
@@ -1398,8 +1403,8 @@ func TestLockOrderTryLockReportsOnlySuccess(t *testing.T) {
 
 func TestLockOrderConcurrentReaders(t *testing.T) {
 	t.Parallel()
-	lock := tracedRWMutex{rule: "shared", tracer: &lockTracer{}}
-	rec := newLockRecorder().observe(t, lock.tracer)
+	lock := tracedRWMutex{Rule: "shared", Tracer: &locktrace.Tracer{}}
+	rec := newLockRecorder().observe(t, lock.Tracer)
 	barrier := newJoinBarrier(t, 2)
 	for range 2 {
 		barrier.spawn(lock.RLock, lock.RUnlock)
@@ -1409,10 +1414,10 @@ func TestLockOrderConcurrentReaders(t *testing.T) {
 		t.Fatal("writer acquired a lock held by readers")
 	}
 	snap := rec.snapshot()
-	if len(snap.held) != 2 || !slices.Equal(snap.heldLocks(), []*lockIdentity{&lock.lockIdentity, &lock.lockIdentity}) {
+	if len(snap.held) != 2 || !slices.Equal(snap.heldLocks(), []*locktrace.Identity{&lock.Identity, &lock.Identity}) {
 		t.Errorf("recorded %d holders, want both readers: %v", len(snap.held), snap.held)
 	}
-	if got := snap.acquired[lock.rule]; got != 2 {
+	if got := snap.acquired[lock.Rule]; got != 2 {
 		t.Errorf("recorded %d acquisitions, want only the reads", got)
 	}
 	barrier.releaseAndWait()
@@ -1422,14 +1427,14 @@ func TestLockOrderConcurrentReaders(t *testing.T) {
 	lock.Unlock()
 	snap = rec.snapshot()
 	snap.requireClean(t)
-	if got := snap.acquired[lock.rule]; got != 3 {
+	if got := snap.acquired[lock.Rule]; got != 3 {
 		t.Errorf("recorded %d acquisitions, want two reads and a write", got)
 	}
 }
 
 func TestLockOrderReadUnderWrite(t *testing.T) {
 	t.Parallel()
-	s := &Session{lockTracer: &lockTracer{}}
+	s := &Session{lockTracer: &locktrace.Tracer{}}
 	s.nameLocks()
 	rec := newLockRecorder().observe(t, s.lockTracer)
 	s.attentionMu.Lock()
@@ -1442,7 +1447,7 @@ func TestLockOrderReadUnderWrite(t *testing.T) {
 		t.Fatalf("recorded %d paths and %d ordered pairs, want one each", len(snap.observed), len(snap.ordered))
 	}
 	for edge, n := range snap.observed {
-		if n != 1 || edge.outer != (lockHold{&s.attentionMu.lockIdentity, lockWrite}) || edge.inner != (lockHold{&s.mu.lockIdentity, lockRead}) {
+		if n != 1 || edge.outer != (lockHold{&s.attentionMu.Identity, locktrace.Write}) || edge.inner != (lockHold{&s.mu.Identity, locktrace.Read}) {
 			t.Errorf("recorded %d occurrences of %v -> %v, want one write -> read", n, edge.outer, edge.inner)
 		}
 	}
@@ -1451,16 +1456,16 @@ func TestLockOrderReadUnderWrite(t *testing.T) {
 	got := rec.snapshot().violations
 	s.attentionMu.Unlock()
 	s.mu.RUnlock()
-	if !slices.Equal(got, []lockOrderPair{{&s.attentionMu.lockIdentity, &s.mu.lockIdentity}}) {
+	if !slices.Equal(got, []lockOrderPair{{&s.attentionMu.Identity, &s.mu.Identity}}) {
 		t.Errorf("inversion under a read hold: %v", got)
 	}
 }
 
 func TestLockOrderRepeatedRead(t *testing.T) {
 	t.Parallel()
-	lock := tracedRWMutex{rule: "shared", tracer: &lockTracer{}}
-	other := tracedRWMutex{rule: "other", tracer: lock.tracer}
-	rec := newLockRecorder().observe(t, lock.tracer)
+	lock := tracedRWMutex{Rule: "shared", Tracer: &locktrace.Tracer{}}
+	other := tracedRWMutex{Rule: "other", Tracer: lock.Tracer}
+	rec := newLockRecorder().observe(t, lock.Tracer)
 	// No writer competes with the second read.
 	other.Lock()
 	lock.RLock()
@@ -1470,21 +1475,21 @@ func TestLockOrderRepeatedRead(t *testing.T) {
 	}
 	lock.RUnlock()
 	other.Unlock()
-	if got := rec.snapshot().heldLocks(); !slices.Equal(got, []*lockIdentity{&lock.lockIdentity}) {
+	if got := rec.snapshot().heldLocks(); !slices.Equal(got, []*locktrace.Identity{&lock.Identity}) {
 		t.Errorf("after one read release, held %v, want the first read", got)
 	}
 	lock.RUnlock()
 	snap := rec.snapshot()
 	snap.requireClean(t)
-	if len(snap.observed) != 2 || snap.acquired[lock.rule] != 2 {
+	if len(snap.observed) != 2 || snap.acquired[lock.Rule] != 2 {
 		t.Errorf("want both reads and two distinct-lock paths: %v, %v", snap.acquired, snap.observed)
 	}
 }
 
 func TestLockOrderReadHandoff(t *testing.T) {
 	t.Parallel()
-	lock := tracedRWMutex{rule: "shared", tracer: &lockTracer{}}
-	rec := newLockRecorder().observe(t, lock.tracer)
+	lock := tracedRWMutex{Rule: "shared", Tracer: &locktrace.Tracer{}}
+	rec := newLockRecorder().observe(t, lock.Tracer)
 	barrier := newJoinBarrier(t, 1)
 	barrier.spawn(lock.RLock, nil)
 	barrier.waitArrived()
@@ -1513,7 +1518,7 @@ func BenchmarkLockOrder(b *testing.B) {
 	b.Run("tracedRWMutex", func(b *testing.B) {
 		b.ReportAllocs()
 		var lock tracedRWMutex
-		lock.name("Session.mu", &lockTracer{})
+		lock.Name("Session.mu", &locktrace.Tracer{})
 		var count int
 		for b.Loop() {
 			lock.Lock()
