@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
@@ -279,7 +280,7 @@ func TestSkillDelivery_UserReinvocationRecordsAuthorization(t *testing.T) {
 	// authorization keeps a compaction reload of the recorded source allowed.
 	writeSkillMD(t, root, "opaque", "---\nname: opaque\ndescription: fixture\ndisable-model-invocation: true\n---\n"+body)
 	identity := ordinary.Identity
-	if _, err := s.prepareSkillActivations(context.Background(), []skillInvocation{{
+	if _, err := s.prepareSkillActivations(context.Background(), []skillstate.Invocation{{
 		Name: "opaque", Source: &identity, Route: "compaction_reload",
 	}}); err != nil {
 		t.Fatalf("authorized compaction reload denied after the source disabled model invocation: %v", err)
@@ -1789,7 +1790,7 @@ func TestSkillDelivery_CommitSaveFailureKeepsObligationsPending(t *testing.T) {
 		Route:        "model_tool",
 		InvocationID: obligation.InvocationID,
 	}
-	commit := skillDeliveryCommit{
+	commit := skillstate.DeliveryCommit{
 		Revision: revision,
 		Outcomes: []schema.SkillActivationOutcome{{
 			SessionID:    s.id,
@@ -1943,7 +1944,7 @@ func TestSkillDelivery_SaveFailureNotificationReconciledAtRestore(t *testing.T) 
 				t.Fatalf("remove the fixture source: %v", err)
 			}
 		})
-		reconcileSkillCompactionReceipts(slices.All(entries), stale, s.id)
+		skillstate.Reconcile(slices.All(entries), stale, s.id)
 		if len(stale.Obligations) != 0 {
 			t.Fatalf("reconciled obligations = %+v, want none: the durable failure notification already finalized it", stale.Obligations)
 		}
@@ -1974,7 +1975,7 @@ func TestSkillDelivery_SaveFailureNotificationReconciledAtRestore(t *testing.T) 
 		if delivered.Identity == before {
 			t.Fatal("test setup: the source change did not produce a new identity")
 		}
-		reconcileSkillCompactionReceipts(slices.All(entries), stale, s.id)
+		skillstate.Reconcile(slices.All(entries), stale, s.id)
 		if len(stale.Obligations) != 1 {
 			t.Fatalf("reconciled obligations = %+v, want the one corrected obligation", stale.Obligations)
 		}

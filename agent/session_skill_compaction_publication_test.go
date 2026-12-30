@@ -23,6 +23,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
@@ -197,7 +198,7 @@ func TestSkillCompaction_CheckpointOnly(t *testing.T) {
 		t.Fatalf("a reported selection must consume its handoff, still holding %+v", handoffs)
 	}
 	receipts := publicationReceiptsFromTranscript(t, stateDir, id)
-	if len(receipts) != 1 || receipts[0].Phase != skillCompactionReceiptPublished ||
+	if len(receipts) != 1 || receipts[0].Phase != "published" ||
 		receipts[0].Operation.Generation == 0 || receipts[0].Operation.PublicationID == "" {
 		t.Fatalf("transcript receipts = %+v, want the checkpoint marker carrying the claim's published receipt", receipts)
 	}
@@ -390,9 +391,9 @@ func TestSkillCompaction_DeferredAutomatic(t *testing.T) {
 		var cancelled, reminder int
 		for _, h := range handoffs {
 			switch {
-			case h.Phase == skillCompactionReceiptCancelled && h.Operation.Generation == pending.Generation && h.Reason == skillCompactionCancelSupersededNote:
+			case h.Phase == skillstate.ReceiptCancelled && h.Operation.Generation == pending.Generation && h.Reason == skillstate.CancelSupersededNote:
 				cancelled++
-			case h.Phase == skillCompactionReceiptPublished && h.Operation.Generation == 0 && h.Reason == skillCompactionReminderNoOperation:
+			case h.Phase == "published" && h.Operation.Generation == 0 && h.Reason == "no_captured_operation":
 				reminder++
 			}
 		}
@@ -536,7 +537,7 @@ func TestSkillCompaction_LosingAttempt(t *testing.T) {
 	// its publication's turns (checkpoint and summary alike) names that
 	// same publication.
 	handoffs := pendingHandoffsSnapshot(s)
-	if len(handoffs) != 1 || handoffs[0].Phase != skillCompactionReceiptDelivered ||
+	if len(handoffs) != 1 || handoffs[0].Phase != "delivered" ||
 		handoffs[0].Operation.Generation != forced || handoffs[0].Operation.PublicationID == "" {
 		t.Fatalf("the winning retry records exactly one delivered handoff for generation %d, got %+v", forced, handoffs)
 	}
@@ -563,7 +564,7 @@ func TestSkillCompaction_LosingAttempt(t *testing.T) {
 
 	s.Close()
 	<-done
-	if n := publicationWarningsContaining(evs, evMu, skillCompactionCancelForcedNotPublished); n != 0 {
+	if n := publicationWarningsContaining(evs, evMu, skillstate.CancelForcedNotPublished); n != 0 {
 		t.Fatalf("a winning retry must not cancel the forced operation, got %d forced_not_published notice(s)", n)
 	}
 }
@@ -643,11 +644,11 @@ func TestSkillCompaction_CompetingForced(t *testing.T) {
 	if len(handoffs) != 2 {
 		t.Fatalf("the unrelated winner's reminder and the forced claim must coexist as two handoffs, got %+v", handoffs)
 	}
-	if handoffs[0].Operation.Generation != 0 || handoffs[0].Reason != skillCompactionReminderNoOperation ||
-		handoffs[0].Phase != skillCompactionReceiptPublished || handoffs[0].Operation.PublicationID == "" {
+	if handoffs[0].Operation.Generation != 0 || handoffs[0].Reason != "no_captured_operation" ||
+		handoffs[0].Phase != "published" || handoffs[0].Operation.PublicationID == "" {
 		t.Fatalf("the unrelated winner's handoff must be the no-operation reminder, got %+v", handoffs[0])
 	}
-	if handoffs[1].Operation.Generation != forced || handoffs[1].Phase != skillCompactionReceiptDelivered ||
+	if handoffs[1].Operation.Generation != forced || handoffs[1].Phase != "delivered" ||
 		handoffs[1].Operation.PublicationID == "" || handoffs[1].Operation.PublicationID == handoffs[0].Operation.PublicationID {
 		t.Fatalf("the forced claim's delivered handoff = %+v (after reminder %+v)", handoffs[1], handoffs[0])
 	}
@@ -662,7 +663,7 @@ func TestSkillCompaction_CompetingForced(t *testing.T) {
 
 	s.Close()
 	<-done
-	if n := publicationWarningsContaining(evs, evMu, skillCompactionCancelForcedNotPublished); n != 0 {
+	if n := publicationWarningsContaining(evs, evMu, skillstate.CancelForcedNotPublished); n != 0 {
 		t.Fatalf("a claimed forced operation must not be cancelled, got %d forced_not_published notice(s)", n)
 	}
 }
@@ -719,7 +720,7 @@ func TestSkillCompaction_ConcurrentSteering(t *testing.T) {
 		t.Fatalf("concurrently recorded steering appears %d time(s) in live history, want exactly 1", n)
 	}
 	handoffs := pendingHandoffsSnapshot(s)
-	if len(handoffs) != 1 || handoffs[0].Phase != skillCompactionReceiptDelivered || handoffs[0].Operation.Generation != forced {
+	if len(handoffs) != 1 || handoffs[0].Phase != "delivered" || handoffs[0].Operation.Generation != forced {
 		t.Fatalf("handoffs = %+v, want one delivered receipt for generation %d", handoffs, forced)
 	}
 	receipts := publicationReceiptsFromTranscript(t, stateDir, id)
@@ -783,12 +784,12 @@ func TestSkillCompaction_FinalSummary(t *testing.T) {
 		t.Fatalf("both phases must carry the same publication identity for generation %d, got %+v", forced, receipts)
 	}
 	handoffs := pendingHandoffsSnapshot(s)
-	if len(handoffs) != 1 || handoffs[0].Phase != skillCompactionReceiptDelivered || handoffs[0].Operation.Generation != forced ||
+	if len(handoffs) != 1 || handoffs[0].Phase != "delivered" || handoffs[0].Operation.Generation != forced ||
 		handoffs[0].Operation.PublicationID != receipts[0].Operation.PublicationID {
 		t.Fatalf("handoffs = %+v, want the publication's one coalesced delivered handoff for generation %d", handoffs, forced)
 	}
 	if skills := loadSkillsSnapshot(t, stateDir, id); skills == nil || len(skills.PendingHandoffs) != 1 ||
-		skills.PendingHandoffs[0].Phase != skillCompactionReceiptDelivered || skills.PendingHandoffs[0].Operation.Generation != forced {
+		skills.PendingHandoffs[0].Phase != "delivered" || skills.PendingHandoffs[0].Operation.Generation != forced {
 		t.Fatalf("persisted handoffs = %+v, want the one coalesced delivered handoff for generation %d", skills.PendingHandoffs, forced)
 	}
 
@@ -858,11 +859,11 @@ func TestSkillCompaction_RestartBeforePublish(t *testing.T) {
 		t.Fatalf("the restored dispatch must claim and consume generation %d, still holding %+v", forced, op)
 	}
 	handoffs := pendingHandoffsSnapshot(restored)
-	if len(handoffs) != 1 || handoffs[0].Phase != skillCompactionReceiptDelivered || handoffs[0].Operation.Generation != forced {
+	if len(handoffs) != 1 || handoffs[0].Phase != "delivered" || handoffs[0].Operation.Generation != forced {
 		t.Fatalf("restored handoffs = %+v, want one delivered receipt for generation %d", handoffs, forced)
 	}
 	if skills := loadSkillsSnapshot(t, stateDir, id); skills == nil || skills.PendingCompaction != nil ||
-		len(skills.PendingHandoffs) != 1 || skills.PendingHandoffs[0].Phase != skillCompactionReceiptDelivered {
+		len(skills.PendingHandoffs) != 1 || skills.PendingHandoffs[0].Phase != "delivered" {
 		t.Fatalf("persisted lifecycle after the restored claim = %+v", skills)
 	}
 	second, err := restored.requestSkillCompaction(context.Background(), "after-restart", "",
@@ -939,7 +940,7 @@ func TestSkillCompaction_RestartAfterPublish(t *testing.T) {
 		handoffs[0].Operation.PublicationID == "" || handoffs[0].SessionID != id {
 		t.Fatalf("restored handoffs = %+v, want the completed handoff for generation %d", handoffs, forced)
 	}
-	if handoffs[0].Phase != skillCompactionReceiptDelivered {
+	if handoffs[0].Phase != "delivered" {
 		t.Fatalf("reconciliation must advance the interrupted handoff to delivered, got %+v", handoffs[0])
 	}
 	// The resumed history anchors on the publication's summary marker.
@@ -1047,7 +1048,7 @@ func TestSkillCompaction_StaleSnapshot(t *testing.T) {
 		if handoffs[0].Operation.PublicationID == "" || handoffs[0].Operation.PublicationID == handoffs[1].Operation.PublicationID {
 			t.Fatalf("each publication keeps its own identity, got %+v", handoffs)
 		}
-		if handoffs[0].Phase != skillCompactionReceiptDelivered || handoffs[1].Phase != skillCompactionReceiptDelivered {
+		if handoffs[0].Phase != "delivered" || handoffs[1].Phase != "delivered" {
 			t.Fatalf("both recovered handoffs must be delivered, got %+v", handoffs)
 		}
 	})
@@ -1064,8 +1065,8 @@ func TestSkillCompaction_StaleSnapshot(t *testing.T) {
 			Revision:  50,
 			SessionID: id,
 			Operation: schema.SkillCompactionOperation{Generation: 7, Origin: "forced", Phase: "pending", PublicationID: ""},
-			Phase:     skillCompactionReceiptCancelled,
-			Reason:    skillCompactionCancelForcedNotPublished,
+			Phase:     skillstate.ReceiptCancelled,
+			Reason:    skillstate.CancelForcedNotPublished,
 		}}
 		transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: id, ProfileID: "openai", Model: "gpt-5.2"}, cancelledTurn)
 		meta := schema.SessionMeta{
@@ -1103,8 +1104,8 @@ func TestSkillCompaction_StaleSnapshot(t *testing.T) {
 			t.Fatalf("generation 8's selection must survive generation 7's cancellation, got %+v", sel)
 		}
 		handoffs := pendingHandoffsSnapshot(restored)
-		if len(handoffs) != 1 || handoffs[0].Operation.Generation != 7 || handoffs[0].Phase != skillCompactionReceiptCancelled ||
-			handoffs[0].Reason != skillCompactionCancelForcedNotPublished {
+		if len(handoffs) != 1 || handoffs[0].Operation.Generation != 7 || handoffs[0].Phase != skillstate.ReceiptCancelled ||
+			handoffs[0].Reason != skillstate.CancelForcedNotPublished {
 			t.Fatalf("restored handoffs = %+v, want the cancelled receipt for generation 7 recorded alone", handoffs)
 		}
 	})
@@ -1121,7 +1122,7 @@ func TestSkillCompaction_StaleSnapshot(t *testing.T) {
 			Revision:  60,
 			SessionID: id,
 			Operation: schema.SkillCompactionOperation{Generation: 8, Origin: "forced", Phase: "published", PublicationID: "fold-9"},
-			Phase:     skillCompactionReceiptDelivered,
+			Phase:     "delivered",
 		}}
 		transcripttest.SeedTranscript(t, stateDir, schema.SessionMeta{ID: id, ProfileID: "openai", Model: "gpt-5.2"}, deliveredTurn)
 		meta := schema.SessionMeta{
@@ -1155,7 +1156,7 @@ func TestSkillCompaction_StaleSnapshot(t *testing.T) {
 			t.Fatalf("the delivered operation's selection must be consumed, got %+v", sel)
 		}
 		handoffs := pendingHandoffsSnapshot(restored)
-		if len(handoffs) != 1 || handoffs[0].Operation.Generation != 8 || handoffs[0].Phase != skillCompactionReceiptDelivered {
+		if len(handoffs) != 1 || handoffs[0].Operation.Generation != 8 || handoffs[0].Phase != "delivered" {
 			t.Fatalf("restored handoffs = %+v, want the delivered receipt for generation 8 alone", handoffs)
 		}
 	})
@@ -1217,7 +1218,7 @@ func TestSkillCompaction_RestartHandoffIdentity(t *testing.T) {
 	if handoffs[0].Operation.PublicationID == "" || handoffs[0].Operation.PublicationID == handoffs[1].Operation.PublicationID {
 		t.Fatalf("a post-restart publication must not reuse a restored publication's identity, got %+v", handoffs)
 	}
-	if handoffs[0].Phase != skillCompactionReceiptDelivered || handoffs[1].Phase != skillCompactionReceiptDelivered {
+	if handoffs[0].Phase != "delivered" || handoffs[1].Phase != "delivered" {
 		t.Fatalf("both handoffs must be delivered, got %+v", handoffs)
 	}
 }
@@ -1299,7 +1300,7 @@ func TestSkillCompaction_IntermediateSaveWindowRestore(t *testing.T) {
 		handoffs[0].Operation.PublicationID == "" || handoffs[0].SessionID != id {
 		t.Fatalf("restored handoffs = %+v, want the recovered handoff for generation %d", handoffs, forced)
 	}
-	if handoffs[0].Phase != skillCompactionReceiptDelivered {
+	if handoffs[0].Phase != "delivered" {
 		t.Fatalf("restore must advance the window artifact's handoff to delivered, got %+v", handoffs[0])
 	}
 	// The cycle reopened: the elicitation latch is gone and a fresh forced

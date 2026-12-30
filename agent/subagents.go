@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/worktree"
@@ -1852,7 +1853,7 @@ func (s *Session) applyChildSkillPreloads(ctx context.Context, subCfg *SessionCo
 				// configured role preloads, silently, so the parent must see it.
 				return fmt.Errorf("persisting the skill operation identity for role preload %q: %w", skillName, err)
 			}
-			batch, err := s.prepareSkillActivations(ctx, []skillInvocation{{
+			batch, err := s.prepareSkillActivations(ctx, []skillstate.Invocation{{
 				Name: skillName, Route: "role_preload",
 				InvocationID: invocationID, AtomicGroupID: invocationID,
 			}})
@@ -1866,7 +1867,7 @@ func (s *Session) applyChildSkillPreloads(ctx context.Context, subCfg *SessionCo
 			if strings.TrimSpace(item.Rendered.Content) != "" {
 				subCfg.spawn.activatedSkillNames = append(subCfg.spawn.activatedSkillNames, item.Loaded.Descriptor.CatalogName)
 				subCfg.spawn.activatedSkillBodies = append(subCfg.spawn.activatedSkillBodies, item.Rendered.Content)
-				subCfg.spawn.frozenSkillMetadata = append(subCfg.spawn.frozenSkillMetadata, frozenPreloadRecord(item))
+				subCfg.spawn.frozenSkillMetadata = append(subCfg.spawn.frozenSkillMetadata, skillstate.FrozenPreload(item))
 			}
 		}
 	}

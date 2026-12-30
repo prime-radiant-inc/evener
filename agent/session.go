@@ -34,6 +34,7 @@ import (
 	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/singlecall"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -1034,7 +1035,7 @@ type Session struct {
 	// or fails visibly; a restore covers the same window from the durable
 	// input record (reconcilePendingSkillSelections), and this list is the
 	// in-process retry. Guarded by mu.
-	pendingSkillAdmissions []*skillActivationBatch
+	pendingSkillAdmissions []*skillstate.Batch
 
 	// MCP server connections
 	mcpMgr   *mcp.Manager

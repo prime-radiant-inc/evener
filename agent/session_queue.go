@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -1004,7 +1005,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 	// preparation delivers NONE of the steering input to the in-flight turn --
 	// not the bodies and not the prose -- and is never downgraded to text; a
 	// prominent failure record persists before the pending execution clears.
-	var selectionBatch *skillActivationBatch
+	var selectionBatch *skillstate.Batch
 	var selectionRecord *schema.SkillInputRecord
 	var commandBodies []string
 	commandInput := commandInputRecordFromQueued(queuedInputFromSteering(msg))
@@ -1023,7 +1024,7 @@ func (s *Session) consumeSteeringMessage(msg steeringMessage) steeringConsumptio
 			}
 			return steeringRetired
 		}
-		recordPreparedSelection(selectionRecord, batch)
+		skillstate.RecordPreparedSelection(selectionRecord, batch)
 		selectionBatch = batch
 	}
 	// Persist the steering's attachments before its turn is built so the

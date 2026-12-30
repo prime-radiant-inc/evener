@@ -22,6 +22,7 @@ import (
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/notes"
+	"primeradiant.com/evener/agent/internal/skillstate"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
@@ -697,7 +698,7 @@ func prepareRestoredSessionState(cfg *SessionConfig, env execenv.ExecutionEnviro
 	// winning publication and its metadata write). A stale snapshot cannot
 	// repeat a delivered operation or attach a retired selection to another
 	// fold; nothing is inferred from old text or tool calls.
-	reconcileSkillCompactionReceipts(transcriptEntries.All(), meta.Skills, meta.ID)
+	skillstate.Reconcile(transcriptEntries.All(), meta.Skills, meta.ID)
 	return nil
 }
 

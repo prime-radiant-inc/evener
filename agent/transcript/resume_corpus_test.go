@@ -380,9 +380,9 @@ func corpusEntryName(e Entry) string {
 // scan returns EVERY entry, and resume's callers fold the ones before the
 // anchor into durable state that a suffix-only read would silently drop:
 //
-//   - reconcileSkillCompactionReceipts and reconcileSkillDeliveryNotifications
-//     replay typed receipts onto a snapshot that may be staler than the
-//     transcript (agent/internal/transcriptview/read.go);
+//   - skillstate.Reconcile replays typed compaction and delivery receipts
+//     onto a snapshot that may predate the transcript writes
+//     (agent/internal/skillstate/replay.go);
 //   - supersededDelegateAttentionIDs folds attention rows, whose openers are
 //     usually in the prefix — a resolution whose opener was skipped fails the
 //     fold outright as "resolved before it was appended" (agent/session_attention.go);

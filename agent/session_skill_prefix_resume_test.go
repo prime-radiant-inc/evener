@@ -40,17 +40,17 @@ func TestRestoreReconcilesSkillStateRecordedBeforeTheCompactionAnchor(t *testing
 	const invocationID = "inv-prefix-1"
 
 	// Prefix entry 0: the compaction handoff receipt. Phase "published" is the
-	// live claim→delivery-flip window artifact reconcileSkillCompactionReceipts
+	// live claim→delivery-flip window artifact skillstate.Reconcile
 	// completes; a skipped prefix leaves it outstanding.
 	receiptTurn := schema.NewTurn(schema.TurnCheckpoint, llm.User("checkpoint carrying the handoff"))
 	receiptTurn.SkillState = &schema.SkillTurnState{Compaction: &schema.SkillCompactionReceipt{
 		Revision:  9,
 		SessionID: sessionID,
-		Phase:     skillCompactionPhasePublished,
+		Phase:     "published",
 		Operation: schema.SkillCompactionOperation{
 			Generation:    3,
 			Origin:        "automatic",
-			Phase:         skillCompactionPhasePublished,
+			Phase:         "published",
 			PublicationID: publicationID,
 		},
 	}}
@@ -82,7 +82,7 @@ func TestRestoreReconcilesSkillStateRecordedBeforeTheCompactionAnchor(t *testing
 	staleOperation := &schema.SkillCompactionOperation{
 		Generation:    3,
 		Origin:        "automatic",
-		Phase:         skillCompactionPhasePublished,
+		Phase:         "published",
 		PublicationID: publicationID,
 	}
 	meta := schema.SessionMeta{
@@ -94,11 +94,11 @@ func TestRestoreReconcilesSkillStateRecordedBeforeTheCompactionAnchor(t *testing
 			PendingHandoffs: []schema.SkillCompactionReceipt{{
 				Revision:  8,
 				SessionID: sessionID,
-				Phase:     skillCompactionPhasePublished,
+				Phase:     "published",
 				Operation: schema.SkillCompactionOperation{
 					Generation:    3,
 					Origin:        "automatic",
-					Phase:         skillCompactionPhasePublished,
+					Phase:         "published",
 					PublicationID: publicationID,
 				},
 			}},
@@ -137,8 +137,8 @@ func TestRestoreReconcilesSkillStateRecordedBeforeTheCompactionAnchor(t *testing
 	if len(lifecycle.PendingHandoffs) != 1 {
 		t.Fatalf("restored PendingHandoffs = %+v, want the one coalesced handoff", lifecycle.PendingHandoffs)
 	}
-	if got := lifecycle.PendingHandoffs[0].Phase; got != skillCompactionReceiptDelivered {
-		t.Fatalf("restored handoff phase = %q, want %q: the pre-anchor published receipt completes delivery", got, skillCompactionReceiptDelivered)
+	if got := lifecycle.PendingHandoffs[0].Phase; got != "delivered" {
+		t.Fatalf("restored handoff phase = %q, want %q: the pre-anchor published receipt completes delivery", got, "delivered")
 	}
 
 	// The failed delivery outcome must have finalized the obligation.
