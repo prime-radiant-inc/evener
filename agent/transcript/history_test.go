@@ -167,7 +167,7 @@ func TestHistoryIdentification(t *testing.T) {
 			t.Fatal(err)
 		}
 		info, err := StatHistory(path)
-		if tc.want == ErrArchiveRead {
+		if errors.Is(tc.want, ErrArchiveRead) {
 			if !errors.Is(err, ErrArchiveRead) {
 				t.Errorf("stat damaged archive %q: %v", tc.data, err)
 			}
