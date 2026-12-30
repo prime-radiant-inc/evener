@@ -101,7 +101,7 @@ func scenarioSourceCitationsResolve(a *audit) {
 }
 
 // scenarioSourceSymbolsAreDeclared keeps the `#symbol` half of a source
-// citation resolvable. `agent/internal/supervision/tree_counter.go#DefaultMaxConcurrentDelegateTurns`
+// citation resolvable. `agent/tree_counter.go#defaultMaxConcurrentDelegateTurns`
 // survives every edit to that file — which is the entire reason kata ypwb moved
 // the corpus off `:12` — but only until the symbol is renamed or moved to
 // another file, and nothing else in the suite would notice that.

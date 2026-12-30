@@ -219,7 +219,7 @@ func TestApplyRuntimeDefaultsReturnsEmptySchemaGracefully(t *testing.T) {
 // TestSchemaBuiltinsMatchAgentDefaults is a tripwire: the schema's
 // BuiltinDefault/BuiltinDefaultInt/BuiltinDefaultBool values must match the
 // agent's own defaults. Int/bool fields come from applyDefaults (session_config.go)
-// and constants (internal/supervision/tree_counter.go, subagent_manager.go); string fields come from
+// and constants (tree_counter.go, subagent_manager.go); string fields come from
 // flag defaults (session_tools.go: defaultAgentName="default"), server.NewServer,
 // and the agent's own hardcoded defaults. The agent's applyDefaults is
 // unexported, so this test hard-codes the expected values alongside their source
@@ -242,7 +242,7 @@ func TestSchemaBuiltinsMatchAgentDefaults(t *testing.T) {
 		return LaunchOption{}
 	}
 
-	// Int fields: agent/session_config.go applyDefaults + agent/internal/supervision/tree_counter.go,
+	// Int fields: agent/session_config.go applyDefaults + agent/tree_counter.go,
 	// agent/subagent_manager.go constants.
 	if got := opt("max_rounds"); got.BuiltinDefaultInt == nil || *got.BuiltinDefaultInt != -1 {
 		t.Errorf("max_rounds builtin = %v, want -1 (applyDefaults: 0→-1 unlimited)", got.BuiltinDefaultInt)
@@ -251,7 +251,7 @@ func TestSchemaBuiltinsMatchAgentDefaults(t *testing.T) {
 		t.Errorf("max_subagent_depth builtin = %v, want 2 (the launch default; explicit 0 disables)", got.BuiltinDefaultInt)
 	}
 	if got := opt("max_concurrent_delegate_turns"); got.BuiltinDefaultInt == nil || *got.BuiltinDefaultInt != 50 {
-		t.Errorf("max_concurrent_delegate_turns builtin = %v, want 50 (DefaultMaxConcurrentDelegateTurns)", got.BuiltinDefaultInt)
+		t.Errorf("max_concurrent_delegate_turns builtin = %v, want 50 (defaultMaxConcurrentDelegateTurns)", got.BuiltinDefaultInt)
 	}
 	if got := opt("max_retained_terminal"); got.BuiltinDefaultInt == nil || *got.BuiltinDefaultInt != 2048 {
 		t.Errorf("max_retained_terminal builtin = %v, want 2048 (defaultMaxRetainedTerminal)", got.BuiltinDefaultInt)
