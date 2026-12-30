@@ -357,6 +357,147 @@ test("a fresh sidebar case starts with inactive delegates folded after a prior r
   expect(activitySidebarStore.getState().open).toBe(false);
 });
 
+function sixCompletedAgents() {
+  const client = activityClient();
+  client.on("evener/thread/activity/read", ({ ref, scope }) => ({
+    ...activitySummary(ref, scope),
+    delegates: { known: true, active: 0, total: 6, failed: 0, completed: 6 },
+  }));
+  client.on("evener/thread/delegates/list", ({ ref, scope }) => ({
+    context: activityContext(ref),
+    scope: scope ?? "session",
+    delegates: Array.from({ length: 6 }, (_, index) =>
+      activityDelegate({
+        delegateId: `completed-${index}`,
+        childRef: `remote:completed-${index}`,
+        description: `completed agent ${index}`,
+        terminal: true,
+        status: "completed",
+        phase: "done",
+        lifecycle: "idle",
+      }),
+    ),
+    page: { complete: true, issues: [] },
+  }));
+  return client;
+}
+
+test.each(["arrow", "shortcut"] as const)(
+  "keyboard entry focuses the folded Agents summary without opening its history (%s)",
+  async (entry) => {
+    connectionStore.getState().connect(sixCompletedAgents());
+    installFocusedScope(ref);
+    const foldedDisclosure = async () => {
+      return await waitFor(() => {
+        const root = document.querySelector<HTMLElement>("[data-agent-tree]");
+        const details = root?.querySelector<HTMLDetailsElement>("details");
+        expect(details).toBeTruthy();
+        if (!details) throw new Error("Missing folded disclosure");
+        const summary = details.querySelector<HTMLElement>(":scope > summary");
+        expect(summary).toBeTruthy();
+        if (!summary) throw new Error("Missing folded summary");
+        return { details, summary };
+      });
+    };
+    if (entry === "arrow") {
+      activitySidebarStore.getState().openWith("agents");
+      mount();
+      const { details, summary } = await foldedDisclosure();
+      const tab = screen.getByRole("tab", { name: /^Agents/, selected: true });
+      tab.focus();
+      fireEvent.keyDown(tab, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(summary);
+      expect(details.open).toBe(false);
+    } else {
+      mount();
+      fireEvent.keyDown(window, { key: "A", code: "KeyA", altKey: true, shiftKey: true });
+      const { details, summary } = await foldedDisclosure();
+      await waitFor(() => expect(document.activeElement).toBe(summary));
+      expect(details.open).toBe(false);
+    }
+  },
+);
+
+function currentAgentAmongFoldedCompletions() {
+  const client = activityClient();
+  const context = (value: string) =>
+    value === "remote:child"
+      ? {
+          ...activityContext(value),
+          rootRef: ref,
+          parentRef: ref,
+          ancestors: [{ ref, sessionId: "owner", title: "Root" }],
+        }
+      : activityContext(value);
+  client.on("evener/thread/activity/read", ({ ref: asked, scope }) => ({
+    ...activitySummary(asked, scope),
+    context: context(asked),
+    delegates: { known: true, active: 1, total: 7, failed: 0, completed: 6 },
+  }));
+  client.on("evener/thread/delegates/list", ({ ref: asked, scope }) => ({
+    context: context(asked),
+    scope: scope ?? "session",
+    delegates:
+      asked === ref
+        ? [
+            activityDelegate({
+              ownerRef: ref,
+              rootRef: ref,
+              childRef: "remote:child",
+              description: "Current active agent",
+            }),
+            ...Array.from({ length: 6 }, (_, index) =>
+              activityDelegate({
+                ownerRef: ref,
+                rootRef: ref,
+                delegateId: `completed-${index}`,
+                childRef: `remote:completed-${index}`,
+                description: `completed agent ${index}`,
+                terminal: true,
+                status: "completed",
+                phase: "done",
+                lifecycle: "idle",
+              }),
+            ),
+          ]
+        : [],
+    page: { complete: true, issues: [] },
+  }));
+  return client;
+}
+
+test.each(["arrow", "shortcut"] as const)(
+  "keyboard entry keeps a visible current agent row ahead of the folded history summary (%s)",
+  async (entry) => {
+    connectionStore.getState().connect(currentAgentAmongFoldedCompletions());
+    installFocusedScope("remote:child");
+    if (entry === "arrow") {
+      activitySidebarStore.getState().openWith("agents");
+      mount();
+    } else {
+      mount();
+      fireEvent.keyDown(window, { key: "A", code: "KeyA", altKey: true, shiftKey: true });
+    }
+    const current = await waitFor(() => {
+      const button = document.querySelector<HTMLButtonElement>("[data-agent-tree] button[aria-current]");
+      expect(button).toBeTruthy();
+      if (!button) throw new Error("Missing current agent row");
+      return button;
+    });
+    const details = document.querySelector<HTMLDetailsElement>("[data-agent-tree] details");
+    expect(details).toBeTruthy();
+    if (entry === "arrow") {
+      const tab = screen.getByRole("tab", { name: /^Agents/, selected: true });
+      tab.focus();
+      fireEvent.keyDown(tab, { key: "ArrowDown" });
+      expect(document.activeElement).toBe(current);
+    } else {
+      await waitFor(() => expect(document.activeElement).toBe(current));
+    }
+    expect(details?.open).toBe(false);
+  },
+);
+
 test("exact child focus switches demand without sibling leakage or a navigation activity reader", async () => {
   const client = activityClient();
   client.on("evener/thread/delegates/list", ({ ref, scope }) => ({
