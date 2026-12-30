@@ -228,8 +228,8 @@ activity. It is `#375FAD` in light and `#A6BDFF` in dark; text-blue is
 `#345CA5` in light and `#A6BDFF` in dark; words on a blue fill use `#FFFFFF`
 in light and `#111214` in dark. Attention always carries a word, count or
 label ("Needs you", "Question", "Approval", "Waiting") and is separate
-from warnings, which stay amber (`#F59E0B` light, `#F68F3C` dark; words
-`#9C4908` light, `#F68F3C` dark) with their own mark. Red is a failure:
+from warnings, which use an amber triangle and words (`#9C4908` light,
+`#F68F3C` dark). Red is a failure:
 never a background, never a second line, and always with its shape (the
 diamond). Green is only successful or completed work and diff addition;
 it is no longer the working ring. There are no tinted row titles and no
@@ -237,42 +237,42 @@ coloured glyphs. The old indigo, amber-needs-you and green-working-ring
 values in boards 1–30 are superseded by board 31.
 
 In code, `Theme` holds the page and ink colours, and each `Signal` has a
-`mark` colour for its shape and an `ink` colour for its words. The shared
-theme change moves `Theme.accent`, `Theme.accentInk` and `Signal` to these
-roles and adds the warning role.
+`mark` colour for its shape and an `ink` colour for its words. The dot and
+ring share `Theme.accent`. The triangle uses the darker warning ink on
+light surfaces so its shape stays legible.
 
 | Board property | Light | Dark | Role on the boards | `EvenerDesign` |
 |---|---|---|---|---|
 | `--paper` | `#F6F7F9` | `#111214` | The neutral page. Rows sit straight on it. | `Theme.paper` (same) |
 | `--raised` | `#FFFFFF` | `#1D2025` | A card. | `Theme.raised` (same) |
 | `--inset` | `#F2F4F7` | `#191C21` | A block: what a machine wrote. | `Theme.inset` (same) |
-| `--wash` | `#E7EAEF` | `#252931` | A control you can press, a selected row, and the sent message tint. | `Theme.wash` (same) |
+| `--wash` | `#E7EAEF` | `#252931` | A control you can press or a selected row. | `Theme.wash` |
+| `--tint` | `#E0E7F5` | `#303548` | Sent messages and the ground of a selected answer. | `Theme.accentTint` |
 | `--hair` | `#D5D9E0` | `#333842` | Hairlines, a card's edge. | `Theme.hairline` (same) |
 | `--edge` | `#A7AEBA` | `#4C535F` | A field's outline, the sheet grabber. | `Theme.edge` (same) |
 | `--ink` | `#1A1D23` | `#F1F3F6` | Replies, names, code, sent message text. | `Theme.ink` (same) |
 | `--ink2` | `#555B66` | `#B2B7C0` | Quiet notes, asides, a row's activity or question. | `Theme.inkSecondary` (same) |
 | `--ink3` | `#5C626D` | `#9AA1AC` | Labels, chevrons, glyphs, metadata, output lines under a link row. | `Theme.inkTertiary` (same) |
-| `--accent` | `#375FAD` | `#A6BDFF` | Primary action fill, focus, selection, working ring and attention dot. | `Theme.accent` (gap: `#4F5BF5` / `#8A96FF`) |
-| `--onaccent` | `#FFFFFF` | `#111214` | Words and glyphs on the accent fill; at least 4.5:1. | `Theme.onAccent` (same light, dark `#111214`) |
-| `--accentink` / `--link` | `#345CA5` | `#A6BDFF` | Links, attention words, the selected filter label. | `Theme.accentInk` (gap: `#3A44D6` / `#96A1FF`) |
-| `accentFill` / `onFill` | `#375FAD` | `#375FAD` | Filled actions only, with white words. Messages no longer use it. | `Theme.accentFill`, `Theme.onFill` (gap: fill is `#4F5BF5`) |
-| `--attention` | `#375FAD` | `#A6BDFF` | The needs-you dot and the working ring; same blue as accent, different shapes. | `Signal.needsYou.mark`, `Signal.working.mark` (gap: amber / green) |
-| `--attentionink` | `#345CA5` | `#A6BDFF` | Attention words: "Needs you", "Question", "Approval", "Waiting". | `Signal.needsYou.ink` (gap: amber) |
-| `--warning` | `#F59E0B` | `#F68F3C` | Warning triangle and label. Separate from attention. | Not in code; proposed warning role |
-| `--warningink` | `#9C4908` | `#F68F3C` | Warning words. | Not in code; today `Signal.needsYou.ink` |
+| `--accent` | `#375FAD` | `#A6BDFF` | Primary action fill, focus, selection, working ring and attention dot. | `Theme.accent` |
+| `--onaccent` | `#FFFFFF` | `#111214` | Words and glyphs on the accent fill; at least 4.5:1. | `Theme.onAccent` |
+| `--accentink` / `--link` | `#345CA5` | `#A6BDFF` | Links and attention words. | `Theme.accentInk` |
+| `accentFill` / `onFill` | `#375FAD` | `#375FAD` | Controls with fixed white labels or thumbs. | `Theme.accentFill`, `Theme.onFill` |
+| `--attention` | `#375FAD` | `#A6BDFF` | The needs-you dot and the working ring; same blue as accent, different shapes. | `Signal.needsYou.mark`, `Signal.working.mark` |
+| `--attentionink` | `#345CA5` | `#A6BDFF` | Attention words: "Needs you", "Question", "Approval", "Waiting". | `Signal.needsYou.ink` |
+| `--warning` / `--warningink` | `#9C4908` | `#F68F3C` | Warning triangle and words. | `Signal.warning.mark`, `Signal.warning.ink` |
 | `--red` | `#E3474C` | `#EE5C61` | The failed diamond and the Stop octagon. | `Signal.failed.mark` (same) |
-| `--redink` | `#BD1B21` | `#F17478` | Red words: "failed", "exit 1", "Job failed"; Stop glyph. | `Signal.failed.ink` (same) |
-| `--green` | `#189A4D` | `#3DBB72` | Successful or completed work and diff addition only. Not the working ring. | `Signal.working.mark` is green today; no green success role yet |
+| `--redink` | `#A91B22` | `#FF878B` | Red words: "failed", "exit 1", "Job failed"; Stop glyph. | `Signal.failed.ink` |
+| `--green` | `#189A4D` | `#3DBB72` | Successful or completed work and diff additions. | `Signal.success.mark` |
 | `--add` | `#DCEFE4` | `#16261B` | Behind an added diff line. | `Theme.diffAdded` (same) |
 | `--del` | `#F3DFE8` | `#261722` | Behind a removed diff line. | `Theme.diffRemoved` (same) |
-| `--sel` | `#B1C2FF` | `#454C74` | Behind a matched word, including on the wash sent tint. | `Theme.selection` (same) |
+| `--sel` | `#ABC0DF` | `#4F5976` | Behind a matched word, including in sent messages. | `Theme.selection` |
 | `--glass` | `rgba(255,255,255,.82)` | `rgba(37,41,49,.86)` | What floats over scrolling content. | Not a colour in code: the system's Liquid Glass (`glassEffect`) in `ComposerCapsule`, `AlertBanner` and `GlassIconButton` |
 | `--desk` | `#E9ECF1` | `#060607` | The board's own background behind the phones. | Not an app colour |
 
 `Theme` also carries Increase Contrast variants of most roles, and roles the
 boards do not draw: `onInk`, `cameraBackdrop`,
 `destructiveAction`, `secondaryAction`, each `Signal`'s `tint`, and
-`Signal.working.ink` (`#0F6E36` light). The boards draw no green words and no
+`Signal.success.ink` (`#0F6E36` light). The boards draw no green words and no
 tinted grounds.
 
 ### Type
@@ -286,8 +286,8 @@ every style sits on a Dynamic Type text style.
 
 | Role | Board token | Face | Text style | Size / leading | Weight | Used for | `EvenerDesign` |
 |---|---|---|---|---|---|---|---|
-| Voice | `prose` | SF | body | 17 / 25.5 | regular | Replies, quiet notes, question prompts. Ink for a reply, `inkSecondary` for a quiet note. | `TextStyle.prose` (gap: currently New York serif) |
-| Aside | `aside` | SF | subheadline | 15 / 21 | regular | An agent's words not addressed to the person: thoughts, intents, reports between agents, notes. Regular weight, neutral ink. | `TextStyle.aside` and `TextStyle.rowAside` (gap: currently New York; intent rows are italic in earlier boards) |
+| Voice | `prose` | SF | body | 17 / 25.5 | regular | Replies, quiet notes, question prompts. Ink for a reply, `inkSecondary` for a quiet note. | `TextStyle.prose` |
+| Aside | `aside` | SF | subheadline | 15 / 21 | regular | An agent's words not addressed to the person: thoughts, intents, reports between agents, notes. Regular weight, neutral ink. | `TextStyle.aside` and `TextStyle.rowAside` |
 | Person | `message` | SF | body | 17 / 23.5 | regular | What the person wrote: the wash sent block and the composer. | `TextStyle.message` (same) |
 | Row | `row` | SF | subheadline | 15 / 20 | regular | The app's words on a row. Event words in `inkSecondary`, names in `ink`. | `TextStyle.row` (same) |
 | Row, strong | `state` | SF | subheadline | 15 / 20 | semibold | The state word that heads a card. Nowhere else in the transcript. | `TextStyle.state` (same) |
@@ -299,10 +299,10 @@ Titles and labels (board 15, faces per board 31):
 
 | Where | Style | `EvenerDesign` |
 |---|---|---|
-| The hub's name on the Board | SF 34 bold | `TextStyle.largeTitle` (gap: currently New York) |
+| The hub's name on the Board | SF 34 bold | `TextStyle.largeTitle` |
 | A session's or agent's name over its conversation | SF 17 semibold, one line in the toolbar | `ConversationTitle` uses `.headline` |
-| A session's or agent's name on Session info | SF 22 bold | `TextStyle.heading1` (gap: currently New York) |
-| A section of the Board; an empty state's title | SF 20 semibold | `TextStyle.sectionTitle` (gap: currently New York) |
+| A session's or agent's name on Session info | SF 22 bold | `TextStyle.heading1` |
+| A section of the Board; an empty state's title | SF 20 semibold | `TextStyle.sectionTitle` |
 | A page reached by Back; a section of a sheet | The system's inline title, SF 17 semibold. Only conversations add a compact subtitle. | The system's |
 | A label over a group inside a page (Output, Activity, Workspace) | SF 13 semibold, secondary ink. Never coloured. | `TextStyle.groupLabel`, on an 18 pt line; in Session details `GroupLabel`, a VoiceOver heading unless `isHeading: false` (a goal's status beside its label) |
 
@@ -357,7 +357,7 @@ or a status mark, and a mark never pushes words sideways.
 | Trailing edge | 16. A link chevron's right side sits on it. | Not named (`MarkedRow` pads its trailing edge by `Metrics.pageMargin`) |
 | A row's slot | 44 at the default size: 12 + a 20 pt line + 12. Its height follows the lines as they grow or wrap (board 13). | `Metrics.rowLineInset` 12 above and below; `TextStyle.row` line 20 |
 | Smallest tap target | 44 | `Metrics.minimumTarget` 44 |
-| Sent message tint | Starts 8 pt left of the reading edge and ends 8 pt right of the trailing edge, so its text starts on the reading edge (board 31) | Not named; `PersonBubble` still pads by `BubbleMetrics.leadingRoom` 44 and trails (gap) |
+| Sent message tint | Starts 8 pt left of the reading edge and ends 8 pt right of the trailing edge, so its text starts on the reading edge (board 31) | `deliveredMessageBubble()` extends the background by `Space.s` on both sides. |
 
 Board 2 removes three older indents: `Metrics.listMemberIndent` (14),
 `StepColumn` (16 + 6), and a 21 pt mark shift. None of them is in
@@ -427,9 +427,9 @@ them apart. Warnings keep amber as their own role, separate from attention.
 | Mark | Means | Board drawing | `EvenerDesign` |
 |---|---|---|---|
 | Red diamond | Failed | A 9 pt square turned 45°, corner 1.5, `--red`; 16 pt at the largest size | `StatusMark(.failed)`: square of 9/11 of the mark's side (9 pt), corner 0.16 × its edge |
-| Blue attention dot | Needs you: a question, an approval, waiting | 11 pt circle, `--attention` (`#375FAD` light, `#A6BDFF` dark); 20 pt at the largest size. Always paired with a label ("Needs you", "Question", "Approval", "Waiting") or a count. | `StatusMark(.needsYou)` (gap: currently amber `#F59E0B` / `#F68F3C` with a rim) |
-| Blue working ring | Working | 11 pt ring, 1.8 pt stroke, track at 30% of `--attention` (brand blue), a blue arc; 3 pt stroke and 20 pt at the largest size | `StatusMark(.working)` (gap: currently green `#189A4D` / `#3DBB72`) |
-| Amber warning triangle | Warning: a warning notice or concern, not waiting for an answer | 11 pt warning triangle in `--warning` (`#F59E0B` light, `#F68F3C` dark), with "Warning" words in `--warningink` (`#9C4908` light, `#F68F3C` dark); 20 pt at the largest size | Not in code; proposed warning role (today warnings use amber `Signal.needsYou`) |
+| Blue attention dot | Needs you: a question, an approval, waiting | 11 pt circle, `--attention` (`#375FAD` light, `#A6BDFF` dark); 20 pt at the largest size. Always paired with a label ("Needs you", "Question", "Approval", "Waiting") or a count. | `StatusMark(.needsYou)` |
+| Blue working ring | Working | 11 pt ring, 1.8 pt stroke, track at 30% of `--attention` (brand blue), a blue arc; 3 pt stroke and 20 pt at the largest size | `StatusMark(.working)` |
+| Amber warning triangle | Warning: a warning notice or concern, not waiting for an answer | 11 pt warning triangle in `--warning` (`#9C4908` light, `#F68F3C` dark), with "Warning" words in `--warningink` (`#9C4908` light, `#F68F3C` dark); 20 pt at the largest size | `StatusMark(.warning)` |
 | Ink dot | Unread | 8 pt circle, `--ink`; 20 pt at the largest size | `UnreadDot`: 8 pt, capped at 12 |
 | Empty, half and filled circles | A task's state (Session details) | 13 pt circles, 1.6 pt `--ink2` stroke | `TaskMark`, at most 20 pt; a cancelled task's circle is crossed out |
 | Tool glyph | The kind of tool call | 14 pt box in `inkTertiary`, masking the group rail behind it; 20 pt at the largest size | `MarkColumn.glyphFont`, sized to `MarkColumn.markSide` |
@@ -522,7 +522,7 @@ The Board, search, and every list in Session details use one row (board
   does not repeat its attention dot or working ring; elsewhere a distinct
   signal (failure diamond, attention dot, unread dot) sits beside the
   activity. No state is carried by color alone.
-- An unread Recent row keeps its semibold title and ink dot; a failure
+- An unread Idle row keeps its semibold title and ink dot; a failure
   keeps its red diamond beside the activity. Long titles, activities and
   metadata truncate within their line.
 - On the Board, the density setting makes the space above and below a row
@@ -544,9 +544,8 @@ details and the Board's other lists (board 15):
 In code `MarkedRow` places a mark and content this way. The lines are set in
 `TextStyle.rowTitle`, `TextStyle.supporting` and `TextStyle.caption`, on those
 leadings. Session details lays them out in `OverviewRowLines`
-(`EvenerUI`'s `Overview/OverviewParts.swift`). Board 31's filter strip and
-three-line Board row still need `BoardView` and `BoardSessionRow` to
-change; see [Where the code differs](#where-the-code-differs).
+(`EvenerUI`'s `Overview/OverviewParts.swift`). On the Board, `BoardIndex`
+filters the list in `BoardView` and `BoardSessionRow` sets the three lines.
 
 ### End-of-row marks
 
@@ -627,8 +626,8 @@ clears (board 17). A separate Stop stays in the cases board 17 lists, as in
 
 In code `NeedsYouCard` is the card: raised, a 1 pt hairline edge,
 `Radius.surface`, 16 inside, the mark and state word 8 apart, and 8
-between its parts (gap: the needs-you signal is still amber and there is no
-Skip for now).
+between its parts. `SkipDecision` checks for another waiting session before
+offering Skip for now.
 
 ### Inset blocks
 
@@ -742,9 +741,9 @@ one row one step deeper.
 
 | Button | Look | When | `EvenerDesign` |
 |---|---|---|---|
-| Primary | Blue accent fill (`#375FAD` light, `#A6BDFF` dark) with `onAccent` words (`#FFFFFF` light, `#111214` dark) | It answers something that is waiting: Allow once, Send answer, Retry, New session on an empty Board, Send in the composer. One per surface. | `.ink` (`InkButtonStyle`; gap: accent colour) |
+| Primary | Blue accent fill (`#375FAD` light, `#A6BDFF` dark) with `onAccent` words (`#FFFFFF` light, `#111214` dark) | It answers something that is waiting: Allow once, Send answer, Retry, New session on an empty Board, Send in the composer. One per surface. | `.ink` (`InkButtonStyle`) |
 | Quiet | Wash fill, ink words | Everything else, offers and skips included: Deny, Skip for now, Steer now, Turn on notifications | `.quiet` (`QuietButtonStyle`) |
-| Option | A full-width row on wash at `block` radius; its mark lines up with the first line of its words | Picking one answer | `.option` (`OptionButtonStyle`, `Radius.block`, 12 at the sides) |
+| Option | A full-width row on wash at `block` radius, with a blue border and tint when selected; its mark lines up with the first line of its words | Picking one answer | `OptionButtonStyle`, `Radius.block`, 12 at the sides |
 
 All three are 44 pt high (board 15), and 44 is their least height. Primary
 and quiet are capsules that hug their words, 20 at the sides. At
@@ -774,8 +773,7 @@ taking Send's slot when the draft is empty and the session can stop.
 Queued sending has its own accessible icon. After a Send becomes Stop,
 guard the new Stop for 500 ms so an immediate second tap cannot stop the
 turn. All keep their size at every text size and show the large content
-viewer on a long press. (Code gap: `InkIconButton` still draws Send with an
-up arrow and Stop with a filled square in the accent disc.)
+viewer on a long press.
 
 ### The bottom of a conversation
 
@@ -829,13 +827,10 @@ accessibility sizes and in landscape.
 | A match (Find, Find's results, Board search) | The words on the selection ground, ink unchanged | `Theme.selection` |
 | The current match | "The words on the accent fill, in onAccent ink. On the page surface only." | `Theme.accent`, `Theme.onAccent` |
 | The current match's block | On wash at `block` radius, so the eye finds the paragraph first. "The block marks only the current match." | `Theme.wash` |
-| Any match inside a sent message | Board 31 supersedes the reversed marks boards 15 and 18 drew for the old filled bubble: the message is normal ink on wash, so a match uses the selection ground with ink unchanged and stays legible on the tint in both appearances. The current match gets no second colour there; its block marks it. | `Theme.selection` (gap: `SessionMarkdownText` still reverses marks on `Theme.onFill` in `Theme.accentFill`) |
+| Any match inside a sent message | Board 31 supersedes the reversed marks boards 15 and 18 drew for the old filled bubble: the message is normal ink on wash, so a match uses the selection ground with ink unchanged and stays legible on the tint in both appearances. The current match gets no second colour there; its block marks it. | `Theme.selection` |
 
-The rows quote board 15; board 18 says the same. Board 31 keeps matches
-on the selection ground with ink unchanged everywhere now that a sent
-message is not a dark fill. In code `SessionMarkdownText`
-(`SessionMarkdownLinks.swift`) still marks a match in the person's bubble
-on `Theme.onFill` in `Theme.accentFill`.
+`SessionMarkdownText` uses primary ink on the selection colour for matches
+inside sent messages, including a match kept in view after Find closes.
 
 Bold is not a match mark: on the Board, bold means unread.
 
@@ -847,15 +842,9 @@ the same change.
 
 | Board | Code |
 |---|---|
-| Blue `#375FAD` light / `#A6BDFF` dark for accent, links, attention and working; amber warning separate; green success only (board 31) | `Theme.accent` is `#4F5BF5` / `#8A96FF`, `accentInk` `#3A44D6` / `#96A1FF`, `accentFill` `#4F5BF5`; `Signal.needsYou` is amber `#F59E0B` / `#F68F3C`; `Signal.working` is green `#189A4D` / `#3DBB72`; there is no warning role (`Theme.swift`, `StatusMark.swift`) |
-| SF for prose, asides, titles, rows and controls; SF Mono for code (board 31) | `TextStyle` uses New York `.serif` for `largeTitle`, `heading1`–`heading4`, `sectionTitle`, `prose`, `aside` and `rowAside`; a one-line aside adds `.italic()` (`TextStyle.swift`) |
-| Sent message on a wash tint sharing the reading edge, ink text, blue links, legible Find marks (board 31) | `PersonBubble` trails the message with `BubbleMetrics.leadingRoom` 44, draws `Theme.accentFill` with `Theme.onFill` text and links, and `SessionMarkdownText` marks Find matches reversed on `onFill` in `accentFill` (`MessageBubbles.swift`, `SessionMarkdownLinks.swift`) |
-| Board filter strip (All, Needs you, Working, Waiting, Idle), three-line rows with project, remote host and age last, neutral status typography, saved order for live rows and Needs you (board 31) | `BoardIndex` draws the jump strip; Needs-you rows show the state word in `Signal.needsYou.ink` and project and age on line 2 (`BoardWords.swift`, `BoardSessionRow.swift`); no `All` filter strip and no masthead live-order control yet (`BoardView.swift`, `BoardMasthead.swift`) |
-| Steps disclosure ("N steps") and inline decisions with blue attention, Skip for now only with a destination, scoped drafts (board 31) | The stretch summary reads "N actions" and counts failures on the count line (`MachineryLines.swift`); question and approval cards use amber `Signal.needsYou.ink` state words, New York prompts, and have no Skip for now (`QuestionDock.swift`, `TranscriptApproval.swift`) |
-| Composer paper-plane Send rightmost in the blue disc, steering-wheel Steer left of it, red octagon Stop without a tinted fill (board 31) | `InkIconButton` draws Send with an up arrow and Stop with `stop.fill` in the same accent disc (`ComposerBar.swift`, `Buttons.swift`); the 500 ms arming delay already exists |
 | Spacing scales with body text and the Compact multiplier (board 2) | `Space` holds fixed numbers |
 | Corners come from the radius scale | Every corner under `ios/Packages/EvenerUI/Sources` set by a number or a constant outside `Radius` (see the next table) |
-| The current match is marked where it stands, on the accent fill in its block on wash | A reply's code block marks it in the block (`CodeMatchRow`), with the match's line under the block where it is cut off or off its side. A reply's paragraph or heading, and a sent message, are marked in place: at any length once Find closes, and up to 480 characters while Find is open, unless the block is taller than the room. Lists, quotes and tables are not marked in place. Anything not marked in place shows the match as a `FindPassage` on the accent fill in a wash block, beneath the block once Find closes. While Find is open a block of plain text (a paragraph without links or styling, a message without files) that is over 480 characters or taller than the room is split into plain-text fragments with the passage between them; a sent message split this way gets the passage on the accent fill today (part of the sent-message gap above). A notification shows `NotificationFindRows`. Other matches inside a code block, a table, a call's text and a notification's text are not marked in place, though Find counts them: `MarkdownRow.marking(_:)` skips code blocks and tables, and `rowContent` (`TranscriptBlockView.swift`) and `NotificationRow`/`FoldedNotice` (`NoticeViews.swift`) never read the query, so each would have to take it |
+| The current match is marked where it stands, on the accent fill in its block on wash | A reply's code block marks it in the block (`CodeMatchRow`), with the match's line under the block where it is cut off or off its side. A reply's paragraph or heading, and a sent message, are marked in place: at any length once Find closes, and up to 480 characters while Find is open, unless the block is taller than the room. Lists, quotes and tables are not marked in place. Anything not marked in place shows the match as a `FindPassage` on the accent fill in a wash block, beneath the block once Find closes. While Find is open a block of plain text (a paragraph without links or styling, a message without files) that is over 480 characters or taller than the room is split into plain-text fragments with the passage between them. A notification shows `NotificationFindRows`. Other matches inside a code block, a table, a call's text and a notification's text are not marked in place, though Find counts them: `MarkdownRow.marking(_:)` skips code blocks and tables, and `rowContent` (`TranscriptBlockView.swift`) and `NotificationRow`/`FoldedNotice` (`NoticeViews.swift`) never read the query, so each would have to take it |
 | No tint grounds (board 2) | Kept on purpose for one thing: where a command prints on red, green or yellow, or prints those colors in inverse video, `Signal.tint` is the ground (`TerminalOutput.swift`, `CommandOutputView.swift`), because the color is part of what the command printed |
 | Unread dot 20 at the largest size | `UnreadDot` capped at 12 |
 | At the accessibility sizes a Needs you row's state word has its own line, its project and age are the last one, and no line starts with a dot (board 21) | They share one line, which wraps, so the age can start a line with its dot (`BoardSessionRow.swift`) |

@@ -214,8 +214,8 @@ body{margin:0}
 </helmet>
 <div class="sheet D hb" style="width: 1800px; height: 1180px">
 <style>
-.sheet.hb.L{--paper:#F6F7F9;--raised:#FFFFFF;--inset:#F2F4F7;--wash:#E7EAEF;--hair:#D5D9E0;--edge:#A7AEBA;--ink:#1A1D23;--ink2:#555B66;--ink3:#5C626D;--accent:#375FAD;--onaccent:#FFFFFF;--accentink:#345CA5;--link:#345CA5;--attention:#375FAD;--attentionink:#345CA5;--warning:#F59E0B;--warningink:#9C4908;--red:#E3474C;--redink:#BD1B21;--green:#189A4D;--greenink:#0F6E36;--add:#DCEFE4;--del:#F3DFE8;--sel:#B1C2FF;--desk:#E9ECF1;--glass:rgba(255,255,255,.82)}
-.sheet.hb.D{--paper:#111214;--raised:#1D2025;--inset:#191C21;--wash:#252931;--hair:#333842;--edge:#4C535F;--ink:#F1F3F6;--ink2:#B2B7C0;--ink3:#9AA1AC;--accent:#A6BDFF;--onaccent:#111214;--accentink:#A6BDFF;--link:#A6BDFF;--attention:#A6BDFF;--attentionink:#A6BDFF;--warning:#F68F3C;--warningink:#F68F3C;--red:#EE5C61;--redink:#F17478;--green:#3DBB72;--greenink:#3DBB72;--add:#16261B;--del:#261722;--sel:#454C74;--desk:#060607;--glass:rgba(37,41,49,.86)}
+.sheet.hb.L{--paper:#F6F7F9;--raised:#FFFFFF;--inset:#F2F4F7;--wash:#E7EAEF;--tint:#E0E7F5;--hair:#D5D9E0;--edge:#A7AEBA;--ink:#1A1D23;--ink2:#555B66;--ink3:#5C626D;--accent:#375FAD;--onaccent:#FFFFFF;--accentink:#345CA5;--link:#345CA5;--attention:#375FAD;--attentionink:#345CA5;--warning:#9C4908;--warningink:#9C4908;--red:#E3474C;--redink:#A91B22;--green:#189A4D;--greenink:#0F6E36;--add:#DCEFE4;--del:#F3DFE8;--sel:#ABC0DF;--desk:#E9ECF1;--glass:rgba(255,255,255,.82)}
+.sheet.hb.D{--paper:#111214;--raised:#1D2025;--inset:#191C21;--wash:#252931;--tint:#303548;--hair:#333842;--edge:#4C535F;--ink:#F1F3F6;--ink2:#B2B7C0;--ink3:#9AA1AC;--accent:#A6BDFF;--onaccent:#111214;--accentink:#A6BDFF;--link:#A6BDFF;--attention:#A6BDFF;--attentionink:#A6BDFF;--warning:#F68F3C;--warningink:#F68F3C;--red:#EE5C61;--redink:#FF878B;--green:#3DBB72;--greenink:#3DBB72;--add:#16261B;--del:#261722;--sel:#4F5976;--desk:#060607;--glass:rgba(37,41,49,.86)}
 .sheet.hb .T{font:700 34px/40px var(--sf)}
 .sheet.hb .mh{font:700 34px/40px var(--sf);letter-spacing:-.01em}
 .sheet.hb .ct{font:700 22px/27px var(--sf)}
@@ -265,7 +265,7 @@ body{margin:0}
 .hb-steps-body .r>.ic{left:-2px;top:14px;width:16px;height:16px;color:var(--ink3)}
 .hb-steps-body .r>.dia{left:2px;top:17px}
 .hb-steps-body .r>.ring{left:1px;top:16px}
-.hb-sent{margin:16px -8px 0;padding:10px 8px;background:var(--wash);border-radius:20px;color:var(--ink)}
+.hb-sent{margin:16px -8px 0;padding:8px;background:var(--tint);border-radius:12px;color:var(--ink)}
 .hb-sent p{margin:0;font:400 17px/23.5px var(--sf);color:var(--ink)}
 .hb-link{color:var(--accentink);text-decoration:underline;text-underline-offset:2px}
 .hb-icode{font:400 13px/19.5px var(--mono);color:var(--ink);background:var(--paper);border-radius:6px;padding:1px 4px}
@@ -297,7 +297,8 @@ body{margin:0}
 .hb-decision .st .dot{position:static;flex:none;margin:0}
 .hb-decision .st .m{margin-left:auto;font:400 13px/18px var(--sf);color:var(--ink3)}
 .hb-attnword{color:var(--attentionink)}
-.hb-question{margin:0;font:400 17px/25.5px var(--sf);color:var(--ink)}
+.hb-question{margin:0;font:600 17px/25.5px var(--sf);color:var(--ink)}
+.hb-decision .opt:has(.on){background:var(--tint);box-shadow:inset 0 0 0 1px var(--accent)}
 .hb-optd{display:block;font:400 13px/18px var(--sf);color:var(--ink2);margin-top:2px}
 .hb-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .hb-foot .btn{font:600 17px/22px var(--sf)}
@@ -331,7 +332,7 @@ body{margin:0}
 <p class="h">What changed, and why</p>
 <ul class="ul">
 <li><b>Blue is the brand role: #375FAD light, #A6BDFF dark.</b> It fills primary actions with a contrast-safe on-color (#FFFFFF light, #111214 dark), colors links and selected filters (#345CA5 light, #A6BDFF dark as text), and carries labeled attention and working activity. Why: Harbor's blue identifies waiting work, focus, selection and the one primary action without borrowing a warning hue.</li>
-<li><b>Attention is labeled and separate from warnings.</b> Needs you, Question, Approval and Waiting use blue with a word or count; warnings keep amber (#F59E0B light, #F68F3C dark) with their own label and mark; failures keep red with the diamond. Why: a question waiting on a person and a warning that needs reading are different states in both appearances.</li>
+<li><b>Attention is labeled and separate from warnings.</b> Needs you, Question, Approval and Waiting use blue with a word or count; warnings keep amber (#9C4908 light, #F68F3C dark) with their own label and mark; failures keep red with the diamond. Why: a question waiting on a person and a warning that needs reading are different states in both appearances.</li>
 <li><b>SF family and SF Mono, no New York.</b> Prose, asides, titles, rows and controls are SF; code, commands, paths and literal values are SF Mono. The type sizes, leading and Dynamic Type styles stay. Why: Harbor's interface and transcript prose share one sans face, and Mono is only for machine text.</li>
 <li><b>Neutral paper.</b> Rows sit straight on the neutral page; cards are raised, blocks inset, controls and selected rows wash. No tinted grounds. Why: reading stays calm and the blue stays meaningful.</li>
 <li><b>Sent messages share the reading edge on a subtle wash.</b> The person's text sits on wash with normal ink, blue links and SF Mono code; its first line aligns with agent prose, progress and Steps. Why: a solid trailing bubble forced white text, white links and reversed Find marks, and broke the one reading axis.</li>
@@ -360,8 +361,8 @@ body{margin:0}
 <ul class="ul">
 <li><b>Accent / primary fill</b> <span class="hb-sw" style="display:inline-block;vertical-align:-6px;background:var(--accent)"></span> #375FAD light · #A6BDFF dark. Primary actions, focus, selection, working and attention. On-accent: #FFFFFF light · #111214 dark.</li>
 <li><b>Accent ink</b> <span class="hb-sw" style="display:inline-block;vertical-align:-6px;background:var(--accentink)"></span> #345CA5 light · #A6BDFF dark. Links, attention words, selected filter label.</li>
-<li><b>Warning</b> <span class="hb-sw" style="display:inline-block;vertical-align:-6px;background:var(--warning)"></span> #F59E0B light · #F68F3C dark; words #9C4908 light · #F68F3C dark. Always paired with a label and mark.</li>
-<li><b>Failure</b> <span class="hb-sw" style="display:inline-block;vertical-align:-6px;background:var(--red)"></span> #E3474C light · #EE5C61 dark; words #BD1B21 light · #F17478 dark. Red diamond.</li>
+<li><b>Warning</b> <span class="hb-sw" style="display:inline-block;vertical-align:-6px;background:var(--warning)"></span> #9C4908 light · #F68F3C dark. Always paired with a label and mark.</li>
+<li><b>Failure</b> <span class="hb-sw" style="display:inline-block;vertical-align:-6px;background:var(--red)"></span> #E3474C light · #EE5C61 dark; words #A91B22 light · #FF878B dark. Red diamond.</li>
 <li><b>Green</b> <span class="hb-sw" style="display:inline-block;vertical-align:-6px;background:var(--green)"></span> #189A4D light · #3DBB72 dark. Successful or completed work and diff additions only; not the working ring.</li>
 <li><b>Paper, ink and wash</b> <span class="hb-sw" style="display:inline-block;vertical-align:-6px;background:var(--paper)"></span> #F6F7F9 · #111214; <span class="hb-sw" style="display:inline-block;vertical-align:-6px;background:var(--wash)"></span> wash #E7EAEF · #252931; ink #1A1D23 · #F1F3F6. Neutral, not tinted.</li>
 </ul>
