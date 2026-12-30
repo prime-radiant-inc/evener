@@ -37,7 +37,7 @@ import {
   toolJSONResult,
 } from "@evener/appwire-client";
 import { useState } from "react";
-import { Button, CodeBlock, Markdown } from "../../../../widgets";
+import { Button, CodeBlock, codeBlockPreviewText, Markdown } from "../../../../widgets";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { markdownAsRead } from "../../find/messageText";
 import { MCPToolArguments } from "../MCPToolArguments";
@@ -66,7 +66,7 @@ function transcriptTexts(item: ItemModel, preview: boolean) {
   if (!content) return preview ? [] : [outputAsShown(output)];
   const text = clip(content, TOOL_BODY_MAX_CHARS);
   const markdown = markdownResult(output);
-  if (preview) return [markdown ? markdownAsRead(excerpt(text)) : text];
+  if (preview) return [markdown ? markdownAsRead(excerpt(text)) : codeBlockPreviewText(text)];
   const texts = [content, outputAsShown(output)];
   if (markdown) texts.unshift(markdownAsRead(text));
   return texts;

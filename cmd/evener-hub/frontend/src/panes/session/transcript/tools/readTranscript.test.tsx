@@ -187,6 +187,14 @@ test("body head-clips the transcript content at the shared 8,000-char budget", (
   expect(document.body.textContent).not.toContain("outside budget");
 });
 
+test("Find keeps a folded outline searchable and limits its visible preview to CodeBlock's tail", () => {
+  const tail = Array.from({ length: 100 }, (_, index) => `turn ${index}`).join("\n");
+  const item = call({ format: "outline" }, { ...OUTLINE_ENVELOPE, content: `hidden preface\n${tail}` });
+  const descriptor = toolRendererFor("read_transcript");
+  expect(descriptor.bodyTexts?.(item)?.join(" ")).toContain("hidden preface");
+  expect(descriptor.bodyPreviewTexts?.(item)).toEqual([tail]);
+});
+
 test("Find indexes visible Markdown and keeps later matches eligible for excerpts", () => {
   const content = `Check **this** first.\n\n${"x".repeat(1100)}\n\nVerify **this** later.`;
   const item = call({}, { ...MARKDOWN_ENVELOPE, content });

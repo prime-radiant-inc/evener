@@ -18,7 +18,7 @@ export { Chevron } from "./chevron";
 export type { ChipProps, ChipTone } from "./chip";
 export { Chip } from "./chip";
 export type { CodeBlockProps } from "./codeblock";
-export { CodeBlock } from "./codeblock";
+export { CodeBlock, codeBlockPreviewText } from "./codeblock";
 export { AnsiLineContent } from "./codeblock/ansiLine";
 export type { CollectionAddResult, CollectionEditorProps } from "./collectioneditor";
 export { CollectionEditor } from "./collectioneditor";

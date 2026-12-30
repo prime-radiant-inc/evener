@@ -1846,7 +1846,8 @@ describe("remote search results", () => {
     });
 
     renderCommandPalette();
-    openedPalette();
+    const dismiss = vi.fn();
+    act(() => openSearchPalette("", dismiss));
     await user.type(screen.getByRole("combobox"), "live");
 
     await waitFor(() => expect(paletteSection("live")).not.toBeNull());
@@ -1860,6 +1861,7 @@ describe("remote search results", () => {
       target: "_blank",
       rel: NEW_TAB_POLICY,
     });
+    expect(dismiss).not.toHaveBeenCalled();
   });
 
   test("clicking a past search result navigates to the session", async () => {
@@ -1870,7 +1872,8 @@ describe("remote search results", () => {
     });
 
     renderCommandPalette();
-    openedPalette();
+    const dismiss = vi.fn();
+    act(() => openSearchPalette("", dismiss));
     await user.type(screen.getByRole("combobox"), "old");
 
     await waitFor(() => expect(paletteSection("past")).not.toBeNull());
@@ -1878,6 +1881,7 @@ describe("remote search results", () => {
     await user.click(row as HTMLElement);
 
     expect(decodeURIComponent(window.location.pathname)).toBe("/s/local:past1");
+    expect(dismiss).toHaveBeenCalledTimes(1);
   });
 });
 

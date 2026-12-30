@@ -1118,7 +1118,9 @@ function PaletteBody({
       return;
     }
     if (item.kind === "live" || item.kind === "past" || item.kind === "message") {
+      const { dismissNavigation } = paletteStore.getState();
       closePalette();
+      if (!newTab) dismissNavigation?.();
       // The AppWire SearchResult contract carries the qualified ref every row
       // uses to open a session. A bare-id URL does not route, and naming a
       // session differently from the rail can open it twice in two panes.
