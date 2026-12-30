@@ -2,28 +2,39 @@ package agent
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
+	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
 )
+
+func restoreConversationSession(t *testing.T, dir string, meta schema.SessionMeta, client *llm.Client) *Session {
+	t.Helper()
+	profile := withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2"))
+	restored, err := RestoreSessionFromMetaWithConfig(client, profile, execenv.NewLocalExecutionEnvironment(dir), meta, RestoreSessionConfig{StateDir: dir})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return restored
+}
 
 func TestConversationProvenance_RestoreContinuesCanonicalLineage(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
 	response := func(req llm.Request) llm.Response {
-		call := communicateCall("first-output", "first result")
-		return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}}
+		return agenttest.ToolCallResponse(communicateCall("first-output", "first result"))
 	}
 	first := newSession(t, withConfig(minimalTestSessionConfig(t)), withStateDir(dir), withSteps(response))
-	if _, err := first.ProcessInput(context.Background(), "restore-original-713", nil); err != nil {
-		t.Fatal(err)
-	}
+	sendOneUserInput(t, first, "restore-original-713")
 	entries := transcripttest.ReadPersistedEntries(t, dir, first.ID())
 	var original *schema.ConversationOutputProvenance
 	for _, entry := range entries {
@@ -35,26 +46,17 @@ func TestConversationProvenance_RestoreContinuesCanonicalLineage(t *testing.T) {
 		t.Fatal("original durable output has no provenance")
 	}
 	first.Close()
-	meta, err := schema.LoadSessionMeta(dir, first.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
+	meta := loadMetaForTest(t, first)
 	client := llm.NewClient()
 	client.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
 		if !agenttest.RequestContainsUserMarker(req, "restore-original-713") || !agenttest.RequestContainsUserMarker(req, "restore-new-923") {
 			t.Fatal("restore request lost input history")
 		}
-		call := communicateCall("restored-output", "restored result")
-		return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}}
+		return agenttest.ToolCallResponse(communicateCall("restored-output", "restored result"))
 	}))
-	restored, err := RestoreSessionFromMetaWithConfig(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), meta, RestoreSessionConfig{StateDir: dir})
-	if err != nil {
-		t.Fatal(err)
-	}
+	restored := restoreConversationSession(t, dir, meta, client)
 	defer restored.Close()
-	if _, err := restored.ProcessInput(context.Background(), "restore-new-923", nil); err != nil {
-		t.Fatal(err)
-	}
+	sendOneUserInput(t, restored, "restore-new-923")
 	entries = transcripttest.ReadPersistedEntries(t, dir, first.ID())
 	found := false
 	for _, entry := range entries {
@@ -108,5 +110,104 @@ func TestConversationProvenance_EffectiveFoldCoverage(t *testing.T) {
 				t.Fatalf("effective summary with missing coverage synthesized known-empty: %+v", state)
 			}
 		})
+	}
+}
+
+func TestConversationProvenance_RealFoldPreservesCoveredInputs(t *testing.T) {
+	t.Parallel()
+	s := newScriptedSummaryCompactSession(t, "conversation-fold-cheap", func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nOriginal request remains relevant.\n[END SUMMARY]")}
+	}, withConfig(minimalTestSessionConfig(t)), withStateDir(t.TempDir()))
+	s.client.Register(newFakeAdapter("openai", func(llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(communicateCall("before-fold", "before fold"))
+	}))
+	sendOneUserInput(t, s, "original-fold-input-612")
+	s.mu.Lock()
+	original := slices.Clone(s.conversation.inputs)
+	s.mu.Unlock()
+	if len(original) != 1 {
+		t.Fatalf("original consumed inputs = %v", original)
+	}
+	forceRealRoundSummaryFold(t, s, 0.5, 0.85)
+	var rt events.RoundTimings
+	if _, err := s.prepareModelRequestWithError(context.Background(), 2, &rt); err != nil {
+		t.Fatal(err)
+	}
+	entries := transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID())
+	marker := false
+	for _, e := range entries {
+		if e.Turn.Kind == schema.TurnSummary {
+			marker = true
+		}
+	}
+	if !marker {
+		t.Fatal("real summarizer did not commit a summary")
+	}
+	s.mu.Lock()
+	coverage := slices.Clone(s.conversation.preparedInputs)
+	s.mu.Unlock()
+	if !slices.Equal(coverage, original) {
+		t.Fatalf("actual post-fold request lost original input coverage: got=%v want=%v", coverage, original)
+	}
+}
+
+func TestConversationProvenance_FoldThenRestorePreservesEligibility(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	s := newScriptedSummaryCompactSession(t, "conversation-restored-fold", func(llm.Request) llm.Response {
+		return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nFour original requests remain relevant.\n[END SUMMARY]")}
+	}, withConfig(minimalTestSessionConfig(t)), withStateDir(dir))
+	response := func(llm.Request) llm.Response {
+		return agenttest.ToolCallResponse(communicateCall("fold-result", "result"))
+	}
+	s.client.Register(newFakeAdapter("openai", agenttest.RepeatSteps(response, 4)...))
+	for i := range 4 {
+		sendOneUserInput(t, s, fmt.Sprintf("actual-fold-input-%d", i))
+	}
+	original := s.ConversationProvenance().AdmittedInputs
+	if len(original) != 4 {
+		t.Fatalf("real admissions=%v", original)
+	}
+	s.elicitNoteFn = func(context.Context, []schema.Turn) (string, error) { return "", nil }
+	s.contextMgr.CheckpointThreshold = 2
+	s.contextMgr.SummarizeThreshold = 0.5
+	s.contextMgr.PreserveRecentTurns = 0
+	forcePressureAbove(t, s, 0.92)
+	var timings events.RoundTimings
+	if _, err := s.prepareModelRequestWithError(context.Background(), 5, &timings); err != nil {
+		t.Fatal(err)
+	}
+	marker := false
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
+		marker = marker || entry.Turn.Kind == schema.TurnSummary
+	}
+	if !marker {
+		t.Fatal("real admitted history was not summarized")
+	}
+	s.Close()
+	meta := loadMetaForTest(t, s)
+	client := llm.NewClient()
+	client.Register(newFakeAdapter("openai", response))
+	restored := restoreConversationSession(t, dir, meta, client)
+	defer restored.Close()
+	sendOneUserInput(t, restored, "post-fold-restore-input")
+	state := restored.ConversationProvenance()
+	ids, ok := appwire.ResolveConversationFrontier(state, state.ConsumedFrontierID)
+	if !ok || len(ids) != 5 {
+		t.Fatalf("restored actual request lost summarized coverage: state=%+v ids=%v", state, ids)
+	}
+	for _, id := range original {
+		if !slices.Contains(ids, id) {
+			t.Fatalf("restored request lost original admission %s", id)
+		}
+	}
+	var output *appwire.ConversationOutputProvenance
+	for index, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
+		if item, ok := apptranscript.CommunicateItem(entry.Turn.TurnID, index, entry.Turn); ok {
+			output = item.ConversationProvenance
+		}
+	}
+	if !appwire.ConversationOutputEligible(state, output) {
+		t.Fatal("restored committed communicate was not eligible after consuming all inputs")
 	}
 }

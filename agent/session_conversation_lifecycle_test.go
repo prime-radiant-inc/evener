@@ -9,7 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
@@ -20,8 +19,7 @@ import (
 )
 
 func conversationLifecycleResponse(req llm.Request) llm.Response {
-	call := communicateCall("lifecycle-output", "opaque-result-483")
-	return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}}
+	return agenttest.ToolCallResponse(communicateCall("lifecycle-output", "opaque-result-483"))
 }
 
 func newConversationLifecycleSession(t *testing.T) *Session {
@@ -34,9 +32,7 @@ func newConversationLifecycleSession(t *testing.T) *Session {
 	}, withConfig(cfg), withStateDir(t.TempDir()))
 	s.client.Register(newFakeAdapter("openai", agenttest.RepeatSteps(conversationLifecycleResponse, 4)...))
 	for i := range 4 {
-		if _, err := s.ProcessInput(context.Background(), fmt.Sprintf("opaque-seed-%d", i), nil); err != nil {
-			t.Fatal(err)
-		}
+		sendOneUserInput(t, s, fmt.Sprintf("opaque-seed-%d", i))
 	}
 	s.contextMgr.PreserveRecentTurns = 0
 	return s
@@ -45,15 +41,8 @@ func newConversationLifecycleSession(t *testing.T) *Session {
 func restoreConversationLifecycleSession(t *testing.T, s *Session) *Session {
 	t.Helper()
 	s.Close()
-	meta, err := schema.LoadSessionMeta(s.stateDir, s.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
-	client := llm.NewClient()
-	restored, err := RestoreSessionFromMetaWithConfig(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(s.stateDir), meta, RestoreSessionConfig{StateDir: s.stateDir})
-	if err != nil {
-		t.Fatal(err)
-	}
+	meta := loadMetaForTest(t, s)
+	restored := restoreConversationSession(t, s.stateDir, meta, llm.NewClient())
 	t.Cleanup(restored.Close)
 	return restored
 }
@@ -128,9 +117,7 @@ func TestConversationProvenance_FailedSelectionLifecycle(t *testing.T) {
 					}
 					return conversationLifecycleResponse(req)
 				}))
-				if _, err := s.ProcessInput(context.Background(), "opaque-fresh-382", nil); err != nil {
-					t.Fatal(err)
-				}
+				sendOneUserInput(t, s, "opaque-fresh-382")
 				state = s.ConversationProvenance()
 				output := interruptedConversationOutput(t, s)
 				if !slices.Contains(state.RetiredInputs, id) || !appwire.ConversationOutputEligible(state, output) {
@@ -243,12 +230,9 @@ func TestConversationProvenance_FoldDuringDispatchedRequest(t *testing.T) {
 								return llm.Response{}, llm.ErrorFromHTTPStatus("openai", 503, "retry", nil, nil)
 							}
 						}
-						call := communicateCall("dispatched-output", "opaque-output-571")
-						return llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{{Kind: llm.ContentToolCall, ToolCall: &call}}}}, nil
+						return agenttest.ToolCallResponse(communicateCall("dispatched-output", "opaque-output-571")), nil
 					}})
-					if _, err := s.ProcessInput(context.Background(), "opaque-dispatched-471", nil); err != nil {
-						t.Fatal(err)
-					}
+					sendOneUserInput(t, s, "opaque-dispatched-471")
 					wantCalls := 1
 					if retry {
 						wantCalls = 2
@@ -301,9 +285,7 @@ func TestConversationProvenance_FoldDuringDispatchedRequest(t *testing.T) {
 							check()
 						}
 						s.client.Register(newFakeAdapter("openai", conversationLifecycleResponse))
-						if _, err := s.ProcessInput(context.Background(), "opaque-next-593-"+recovery, nil); err != nil {
-							t.Fatal(err)
-						}
+						sendOneUserInput(t, s, "opaque-next-593-"+recovery)
 						state := s.ConversationProvenance()
 						fresh := interruptedConversationOutput(t, s)
 						coverage, ok := appwire.ResolveConversationFrontier(state, fresh.FrontierID)
@@ -381,9 +363,7 @@ func TestConversationProvenance_FailedIncorporatedInputRemainsRequired(t *testin
 				check()
 			}
 			s.client.Register(newFakeAdapter("openai", conversationLifecycleResponse))
-			if _, err := s.ProcessInput(context.Background(), "opaque-recovery-184", nil); err != nil {
-				t.Fatal(err)
-			}
+			sendOneUserInput(t, s, "opaque-recovery-184")
 			if !appwire.ConversationOutputEligible(s.ConversationProvenance(), interruptedConversationOutput(t, s)) {
 				t.Fatal("fresh response after canonical failure is ineligible")
 			}

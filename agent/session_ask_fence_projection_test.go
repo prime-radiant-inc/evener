@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -11,6 +12,8 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/internal/apptranscript"
+	"primeradiant.com/evener/llm"
 )
 
 func TestAskFenceSnapshotMetadataUsesFullLiveArguments(t *testing.T) {
@@ -101,4 +104,110 @@ func TestAskFenceSnapshotExhaustiveAndDisplayedLegacyHasNoBorrowedIdentity(t *te
 	if err != nil || len(capture.Resolution.Calls) != composites || capture.Resolution.LegacyCount != 1 {
 		t.Fatalf("capture=%+v error=%v", capture, err)
 	}
+}
+
+// Several calls in one execution share a turn link. The wire observation
+// must identify each resolved call by the pair on its projected ask row.
+func TestAskResolutionProjectsCallLevelEvidence(t *testing.T) {
+	t.Parallel()
+	s, adapter := newDurableAdmissionAskSessionWithAdapter(t, SessionConfig{})
+	ctx, first := seedAskFence(t, s, "current")
+	appendFenceAsk(t, s, "ask2", first.Calls[0].TurnID)
+	_, pair := s.PendingAskSnapshot()
+	if len(pair.Calls) != 2 || pair.Calls[0].CallID != "ask1" || pair.Calls[1].CallID != "ask2" {
+		t.Fatalf("pending calls = %+v", pair.Calls)
+	}
+	if pair.Calls[0].TurnID != pair.Calls[1].TurnID {
+		t.Fatalf("calls are not siblings of one execution: %+v", pair.Calls)
+	}
+	adapter.appendSteps(func(llm.Request) llm.Response { return agenttest.FinalResponse("done-sentinel") })
+	if _, err := s.AcceptClientMutationQueue(appwire.TurnQueueParams{
+		ClientMutationID: "both-answer", Input: clientMutationInput("Postgres", nil, nil),
+		ExpectedAskRevision: &pair.Revision, ExpectedAskBootGeneration: pair.BootGeneration,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, ran, err := s.ProcessPendingUserInput(ctx, nil); err != nil || !ran {
+		t.Fatalf("ran=%v error=%v", ran, err)
+	}
+	turn := assertAskEvidence(t, s, "both-answer", pair.Calls, 0)
+	if !reflect.DeepEqual(turn.AnswerToTurnIDs, []string{pair.Calls[0].TurnID}) {
+		t.Fatalf("answer link = %v, want the single execution turn", turn.AnswerToTurnIDs)
+	}
+
+	items, _ := apptranscript.ProjectEntryParts(turn.TurnID, 0, turn, nil, nil, nil)
+	if len(items) != 1 {
+		t.Fatalf("answer projected %d items", len(items))
+	}
+	raw, err := json.Marshal(items[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var projected struct {
+		Observation map[string]json.RawMessage `json:"observation"`
+	}
+	if err := json.Unmarshal(raw, &projected); err != nil {
+		t.Fatal(err)
+	}
+	encoded, ok := projected.Observation["resolvedAskCalls"]
+	if !ok {
+		t.Fatalf("answer observation carries no call-level resolution: %s", raw)
+	}
+	var got []appwire.PendingAskCall
+	if err := json.Unmarshal(encoded, &got); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, pair.Calls) {
+		t.Fatalf("resolvedAskCalls = %+v, want the admitted calls in order %+v", got, pair.Calls)
+	}
+
+	// Matching just the call ID would accept a row from the wrong turn.
+	projectedAskCalls := map[appwire.PendingAskCall]bool{}
+	for _, entry := range answerLinkRecords(t, s) {
+		if entry.Kind != schema.TurnAssistant {
+			continue
+		}
+		askItems, _ := apptranscript.ProjectEntryParts(entry.TurnID, 0, entry, nil, nil, nil)
+		for _, item := range askItems {
+			if item.ToolName == "ask_user" {
+				projectedAskCalls[appwire.PendingAskCall{TurnID: item.TurnID, CallID: item.CallID}] = true
+			}
+		}
+	}
+	for _, call := range got {
+		if !projectedAskCalls[call] {
+			t.Fatalf("resolved call %+v matches no projected ask row (rows=%v)", call, projectedAskCalls)
+		}
+	}
+}
+
+func TestAskFenceInlineEvidenceRetainsCallsButExcludesActiveExecutionLink(t *testing.T) {
+	t.Parallel()
+	s := newDurableAdmissionAskSession(t, SessionConfig{})
+	s.beginExecution("inline-self")
+	s.mu.Lock()
+	execution := s.execution.turnID
+	s.mu.Unlock()
+	appendFenceAsk(t, s, "same-execution-ask", execution)
+	s.SetBootGeneration("current")
+	_, pair := s.PendingAskSnapshot()
+	_, err := s.AcceptClientMutationSteer(appwire.TurnSteerParams{ClientMutationID: "inline-answer", Input: clientMutationInput("answer", nil, nil), ExpectedAskRevision: &pair.Revision, ExpectedAskBootGeneration: pair.BootGeneration})
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendFenceAsk(t, s, "same-execution-later", execution)
+	if !s.injectDrainedSteering() {
+		t.Fatal("no inline delivery")
+	}
+	turn := assertAskEvidence(t, s, "inline-answer", pair.Calls, 0)
+	if len(turn.AnswerToTurnIDs) != 0 {
+		t.Fatalf("active execution self-link=%v", turn.AnswerToTurnIDs)
+	}
+	items, _ := apptranscript.ProjectEntryParts(execution, 0, turn, nil, nil, nil)
+	if len(items) != 1 || items[0].Observation != nil {
+		t.Fatalf("empty answer links manufactured an observation edge: %+v", items)
+	}
+	s.completeExecution(schema.TurnCompleted)
+	assertFenceSurvivor(t, s, "same-execution-later")
+	assertFenceSurvivor(t, closeAndRestoreSession(t, s, s.stateDir), "same-execution-later")
 }

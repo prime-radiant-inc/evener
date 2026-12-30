@@ -5,8 +5,11 @@ import (
 	"errors"
 	"io"
 	"io/fs"
+	"os"
 	"testing"
 	"time"
+
+	"primeradiant.com/evener/internal/testswap"
 )
 
 // capThenStallFile supplies exactly its configured bytes, then blocks forever —
@@ -45,20 +48,12 @@ type capThenStallFS struct{ f *capThenStallFile }
 
 func (s capThenStallFS) Open(string) (fs.File, error) { return s.f, nil }
 
-// TestReadIgnoreFileRefusesAnOverCapStallingStream is M5: readIgnoreFile hands
-// readIgnoreFileBytes its own over-cap sentinel (cap+1), and readBounded then
-// peeked one byte past ITS limit — so a stream supplying exactly cap+1 bytes and
-// then stalling blocked that peek until the stall deadline, and readIgnoreFile
-// swallowed the stall as unreadable, losing the over-cap budget refusal. The
-// stream must yield the refusal promptly instead.
+// The cap+1 byte proves overflow. Peeking again would stall and turn the
+// budget refusal into an unreadable file.
 func TestReadIgnoreFileRefusesAnOverCapStallingStream(t *testing.T) {
 	// Not parallel: shrinks maxGlobIgnoreFileBytes and grepReadStallTimeout.
-	origLimit := maxGlobIgnoreFileBytes
-	maxGlobIgnoreFileBytes = 8
-	t.Cleanup(func() { maxGlobIgnoreFileBytes = origLimit })
-	origStall := grepReadStallTimeout
-	grepReadStallTimeout = 50 * time.Millisecond
-	t.Cleanup(func() { grepReadStallTimeout = origStall })
+	stubMaxGlobIgnoreFileBytes(t, 8)
+	testswap.Swap(t, &grepReadStallTimeout, 50*time.Millisecond)
 
 	f := &capThenStallFile{remaining: maxGlobIgnoreFileBytes + 1, blocked: make(chan struct{})}
 	t.Cleanup(func() { close(f.blocked) })
@@ -82,5 +77,23 @@ func TestReadIgnoreFileRefusesAnOverCapStallingStream(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("readIgnoreFile on an over-cap stalling stream never returned: the second sentinel read stalled")
+	}
+}
+
+// A cancelled read must return before it waits for any pipe data.
+func TestReadIgnoreFileBytesObservesCancellation(t *testing.T) {
+	t.Parallel()
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = pr.Close() }()
+	defer func() { _ = pw.Close() }()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	f := &grepCtxFile{File: pr, ctx: ctx}
+	if _, err := readIgnoreFileBytes(f, 1024); !errors.Is(err, context.Canceled) {
+		t.Fatalf("readIgnoreFileBytes(cancelled) = %v, want context.Canceled", err)
 	}
 }

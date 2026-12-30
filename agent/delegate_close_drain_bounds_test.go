@@ -14,20 +14,8 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// A close-dispatched Notification hook must not hold the work that follows the
-// publication that dispatched it.
-//
-// The hook is a user's command and may run for its whole configured timeout.
-// Dispatching it synchronously on the live cascade made
-// warnIncompleteCloseBeforeDisposal block until that cascade expired, so the
-// worktree removals that run next started on a spent budget and left collectible
-// isolation lanes on disk even though the event consumer was healthy.
-//
-// The hook here blocks until the test releases it, and the ordering is a
-// rendezvous rather than a window: the adapter signals its entry on a channel,
-// then waits for a second channel the test closes only after the assertions that
-// the hook was still in flight. A synchronous dispatch cannot satisfy those
-// assertions by being fast or slow.
+// Hold the hook in flight until publication returns. Worktree removal needs
+// a live cascade, and the hook needs its publication context until it finishes.
 func TestIncompleteCloseHookDoesNotHoldTheWorkAfterItsPublication(t *testing.T) {
 	// Not parallel: shortenCloseCascadeBudget and ObserveCloseDrainPublication
 	// are package-wide. The budget is generous because nothing here waits it out:
@@ -195,4 +183,83 @@ func (*gatedNotificationHookClient) Stream(context.Context, llm.Request) (llm.St
 // releaseHook lets the hook's command return, exactly once.
 func (c *gatedNotificationHookClient) releaseHook() {
 	c.released.Do(func() { close(c.release) })
+}
+
+// Keep the stream full and the close budget live so that only the caller's
+// cancellation can release the parked publication.
+func TestBoundedPublicationIsReleasedByTheCallersCancellationUnderACloseBudget(t *testing.T) {
+	s := &Session{id: "sess_bound", stream: newEventStream(1)}
+	s.stream.authoritativeConsumer = true
+	// The buffer is full, so the send below has nowhere to go and must park.
+	s.stream.queue <- events.New(events.HookStartData{Event: "occupies the only slot"})
+
+	// A close budget is published, and it is FAR from expiring. If the caller's
+	// cancellation is not armed on the parked select, only this budget can
+	// release the send, and the test times out instead of passing.
+	cascadeStart := time.Now()
+	budget := publishCloseBudgetForTest(t, s, 30*time.Second)
+
+	entered := make(chan struct{})
+	var once bool
+	s.stream.testOnlyBlockedSendEntered = func() {
+		if !once {
+			once = true
+			close(entered)
+		}
+	}
+
+	// The caller's own bound: short, and the only thing this test cancels.
+	callerCtx, cancelCaller := context.WithCancel(context.Background())
+	defer cancelCaller()
+
+	done := make(chan bool, 1)
+	go func() {
+		_, _, delivered := s.sendEventContext(callerCtx, events.WarningData{Message: "bounded"}, nil)
+		done <- delivered
+	}()
+
+	select {
+	case <-entered:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the bounded send never reached its parked select")
+	}
+	// Canceling the CALLER must release it, even though the close budget is
+	// still live and has ~30 seconds on it.
+	cancelCaller()
+
+	select {
+	case delivered := <-done:
+		if delivered {
+			t.Fatal("a send released before the buffer freed a slot reported delivery")
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the caller's cancellation did not release the parked send: " +
+			"the close budget had replaced it as the only bound, so the publication can only " +
+			"be released by the end of the whole cascade")
+	}
+	if budget.Err() != nil {
+		t.Fatal("the close budget expired during the test: it must remain live, so the release " +
+			"above can only have come from the caller's cancellation")
+	}
+	if elapsed := time.Since(cascadeStart); elapsed >= 30*time.Second {
+		t.Fatalf("the test ran %s, which is the cascade budget: the send was released by the "+
+			"budget expiring, not by the caller's cancellation", elapsed)
+	}
+}
+
+// publishCloseBudgetForTest publishes a close budget on s and returns it, so a
+// send observes a live cascade exactly as it would during Close.
+func publishCloseBudgetForTest(t *testing.T, s *Session, budget time.Duration) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	t.Cleanup(cancel)
+	s.shutdown.budgetMu.Lock()
+	s.shutdown.ctx = ctx
+	s.shutdown.budgetMu.Unlock()
+	t.Cleanup(func() {
+		s.shutdown.budgetMu.Lock()
+		s.shutdown.ctx = nil
+		s.shutdown.budgetMu.Unlock()
+	})
+	return ctx
 }

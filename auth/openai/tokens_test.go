@@ -14,12 +14,29 @@ import (
 	"time"
 )
 
+func newTokenEndpoint(t *testing.T, handler http.HandlerFunc) (Config, *http.Client) {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	cfg := DefaultConfig()
+	cfg.IssuerBaseURL = srv.URL
+	return cfg, srv.Client()
+}
+
+func tokenExchangeRequest(code string) TokenExchangeRequest {
+	return TokenExchangeRequest{
+		Code:         code,
+		RedirectURI:  "http://localhost:1455/auth/callback",
+		CodeVerifier: "verifier-123",
+	}
+}
+
 func TestExchangeCodeSuccess(t *testing.T) {
 	var capturedMethod string
 	var capturedContentType string
 	var capturedValues url.Values
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	cfg, client := newTokenEndpoint(t, func(w http.ResponseWriter, r *http.Request) {
 		capturedMethod = r.Method
 		capturedContentType = r.Header.Get("Content-Type")
 		if err := r.ParseForm(); err != nil {
@@ -36,17 +53,9 @@ func TestExchangeCodeSuccess(t *testing.T) {
 			Scope:        "openid profile email offline_access",
 			ExpiresIn:    3600,
 		})
-	}))
-	defer srv.Close()
-
-	cfg := DefaultConfig()
-	cfg.IssuerBaseURL = srv.URL
-
-	resp, err := ExchangeCode(context.Background(), srv.Client(), cfg, TokenExchangeRequest{
-		Code:         "auth-code",
-		RedirectURI:  "http://localhost:1455/auth/callback",
-		CodeVerifier: "verifier-123",
 	})
+
+	resp, err := ExchangeCode(context.Background(), client, cfg, tokenExchangeRequest("auth-code"))
 	if err != nil {
 		t.Fatalf("ExchangeCode() error = %v", err)
 	}
@@ -77,10 +86,38 @@ func TestExchangeCodeSuccess(t *testing.T) {
 	}
 }
 
+// With no client supplied, the exchange builds one from the config timeout.
+func TestExchangeCodeCreatesClientWhenNil(t *testing.T) {
+	cfg, _ := newTokenEndpoint(t, func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(t, w, http.StatusOK, tokenEndpointResponse{
+			AccessToken:  "access-nil-client",
+			RefreshToken: "refresh-nil-client",
+			TokenType:    "Bearer",
+			Scope:        "openid",
+			ExpiresIn:    3600,
+		})
+	})
+
+	tokens, err := ExchangeCode(context.Background(), nil, cfg, TokenExchangeRequest{
+		Code:         "code",
+		RedirectURI:  "http://localhost/cb",
+		CodeVerifier: "verifier",
+	})
+	if err != nil {
+		t.Fatalf("ExchangeCode() error = %v", err)
+	}
+	if tokens.AccessToken != "access-nil-client" {
+		t.Fatalf("AccessToken = %q, want access-nil-client", tokens.AccessToken)
+	}
+	if tokens.Expiry.IsZero() {
+		t.Fatal("Expiry = zero, want computed from expires_in")
+	}
+}
+
 func TestRefreshTokenSuccess(t *testing.T) {
 	var capturedValues url.Values
 
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	cfg, client := newTokenEndpoint(t, func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseForm(); err != nil {
 			t.Fatalf("ParseForm() error = %v", err)
 		}
@@ -95,13 +132,9 @@ func TestRefreshTokenSuccess(t *testing.T) {
 			Scope:        "openid profile email offline_access",
 			ExpiresIn:    7200,
 		})
-	}))
-	defer srv.Close()
+	})
 
-	cfg := DefaultConfig()
-	cfg.IssuerBaseURL = srv.URL
-
-	resp, err := RefreshToken(context.Background(), srv.Client(), cfg, RefreshTokenRequest{
+	resp, err := RefreshToken(context.Background(), client, cfg, RefreshTokenRequest{
 		RefreshToken: "refresh-token",
 	})
 	if err != nil {
@@ -120,19 +153,11 @@ func TestRefreshTokenSuccess(t *testing.T) {
 }
 
 func TestTokenEndpointErrorIsCompact(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	cfg, client := newTokenEndpoint(t, func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, `{"error":"invalid_grant","error_description":"bad code"}`, http.StatusBadRequest)
-	}))
-	defer srv.Close()
-
-	cfg := DefaultConfig()
-	cfg.IssuerBaseURL = srv.URL
-
-	_, err := ExchangeCode(context.Background(), srv.Client(), cfg, TokenExchangeRequest{
-		Code:         "bad-code",
-		RedirectURI:  "http://localhost:1455/auth/callback",
-		CodeVerifier: "verifier-123",
 	})
+
+	_, err := ExchangeCode(context.Background(), client, cfg, tokenExchangeRequest("bad-code"))
 	if err == nil {
 		t.Fatal("ExchangeCode() error = nil, want compact token endpoint error")
 	}
@@ -142,21 +167,29 @@ func TestTokenEndpointErrorIsCompact(t *testing.T) {
 	}
 }
 
+// A non-JSON error body leaves only the status to report.
+func TestExchangeCodeErrorPayloadWithoutJSON(t *testing.T) {
+	cfg, client := newTokenEndpoint(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte("not json"))
+	})
+
+	_, err := ExchangeCode(context.Background(), client, cfg, TokenExchangeRequest{Code: "c"})
+	if err == nil {
+		t.Fatal("ExchangeCode() error = nil, want status error")
+	}
+	if want := "status 400"; !strings.Contains(err.Error(), want) {
+		t.Fatalf("ExchangeCode() error = %v, want to contain %q", err, want)
+	}
+}
+
 func TestTokenEndpointInvalidJSONResponse(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	cfg, client := newTokenEndpoint(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"access_token":`))
-	}))
-	defer srv.Close()
-
-	cfg := DefaultConfig()
-	cfg.IssuerBaseURL = srv.URL
-
-	_, err := ExchangeCode(context.Background(), srv.Client(), cfg, TokenExchangeRequest{
-		Code:         "auth-code",
-		RedirectURI:  "http://localhost:1455/auth/callback",
-		CodeVerifier: "verifier-123",
 	})
+
+	_, err := ExchangeCode(context.Background(), client, cfg, tokenExchangeRequest("auth-code"))
 	if err == nil {
 		t.Fatal("ExchangeCode() error = nil, want JSON decode error")
 	}
@@ -194,20 +227,12 @@ func TestTokenEndpointRejectsExpiresInBeyondDuration(t *testing.T) {
 		"one second past":       {maxSeconds + 1, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			cfg, client := newTokenEndpoint(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				_, _ = fmt.Fprintf(w, `{"access_token":"at","refresh_token":"rt","token_type":"Bearer","expires_in":%d}`, tc.expiresIn)
-			}))
-			defer srv.Close()
-
-			cfg := DefaultConfig()
-			cfg.IssuerBaseURL = srv.URL
-			before := time.Now()
-			tokens, err := ExchangeCode(context.Background(), srv.Client(), cfg, TokenExchangeRequest{
-				Code:         "auth-code",
-				RedirectURI:  "http://localhost:1455/auth/callback",
-				CodeVerifier: "verifier-123",
 			})
+			before := time.Now()
+			tokens, err := ExchangeCode(context.Background(), client, cfg, tokenExchangeRequest("auth-code"))
 			if tc.wantErr {
 				if !errors.Is(err, errTokenLifetimeOutOfRange) {
 					t.Fatalf("ExchangeCode() error = %v, want errTokenLifetimeOutOfRange", err)

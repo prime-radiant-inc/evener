@@ -1,23 +1,33 @@
 package agent
 
 import (
+	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/execsupport/shellquote"
 )
 
-// A best-effort stream drops a send on a full buffer, so the test can observe
-// the chosen publication route without waiting for a consumer.
-func newPublicationRouteSession(t *testing.T) *Session {
+const closeDrainCascadeBudget = 10 * time.Second
+
+// Only the publication window has ended. The parent stays live for teardown.
+func expiredPublicationCutoff(parent context.Context) context.Context {
+	cutoff, cancel := context.WithDeadline(parent, time.Now().Add(-time.Second))
+	cancel()
+	return cutoff
+}
+
+func armPartialHookWrite(t *testing.T, s *Session) {
 	t.Helper()
-	s := &Session{id: "sess_route", stream: newEventStream(8)}
-	t.Cleanup(s.stream.close)
-	return s
+	attachEnvironmentPoisoningWrite(t, s,
+		errors.New("injected partial transcript write"),
+		errors.New("injected transcript rollback failure"))
 }
 
 // Count actual command invocations independently of event delivery. Callers

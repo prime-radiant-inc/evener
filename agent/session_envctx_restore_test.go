@@ -2,6 +2,8 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
+	"os"
 	"sync"
 	"testing"
 	"time"
@@ -9,8 +11,24 @@ import (
 	"primeradiant.com/evener/agent/envctx"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
+
+func envRestoreConfig(probes *envctx.Probes) testConfig {
+	return testConfig{
+		skipGitSnapshot:     true,
+		minimalSystemPrompt: true,
+		noSyncJobStore:      true,
+		envProbes:           probes,
+	}
+}
+
+func envRestoreClient(reply string) *llm.Client {
+	client := llm.NewClient()
+	client.Register(newFakeAdapter("openai", repeatFinalResponse(1, reply)...))
+	return client
+}
 
 func TestRestoreEnvironmentReconcilesCompactionWithStaleMetadata(t *testing.T) {
 	for _, retained := range []string{"none", "full", "diff"} {
@@ -35,7 +53,7 @@ func TestRestoreEnvironmentReconcilesCompactionWithStaleMetadata(t *testing.T) {
 				return llm.Response{Message: llm.Assistant("[CONTEXT SUMMARY]\n## Progress\nSaved work summary\n[END SUMMARY]")}
 			}, withDir(dir), withConfig(SessionConfig{
 				StateDir: dir,
-				testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true, envProbes: probes},
+				testOnly: envRestoreConfig(probes),
 			}))
 			if err := s.maybeAppendEnvironmentContext(); err != nil {
 				t.Fatal(err)
@@ -92,11 +110,10 @@ func TestRestoreEnvironmentReconcilesCompactionWithStaleMetadata(t *testing.T) {
 			if err := schema.SaveSessionMeta(stateDir, meta); err != nil {
 				t.Fatal(err)
 			}
-			client := llm.NewClient()
-			client.Register(newFakeAdapter("openai", repeatFinalResponse(1, "resumed")...))
+			client := envRestoreClient("resumed")
 			restored, err := RestoreSessionFromMetaWithConfig(client, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(cwd), meta, RestoreSessionConfig{
 				StateDir: stateDir,
-				testOnly: testConfig{skipGitSnapshot: true, minimalSystemPrompt: true, noSyncJobStore: true, envProbes: probes},
+				testOnly: envRestoreConfig(probes),
 			})
 			if err != nil {
 				t.Fatal(err)
@@ -116,6 +133,84 @@ func TestRestoreEnvironmentReconcilesCompactionWithStaleMetadata(t *testing.T) {
 			want := envctx.NewCollector(*probes).Collect(envctx.Inputs{Cwd: cwd, Sandbox: restored.cfg.Sandbox})
 			if got := restored.envTracker.State(); !got.HasSent || got.Last != want {
 				t.Fatalf("restored environment state = %+v, want complete %+v", got, want)
+			}
+		})
+	}
+}
+
+func TestRestoreEnvironmentWithNoRetainedEntriesReemitsFullBlock(t *testing.T) {
+	for _, transcriptState := range []string{"missing", "header-only"} {
+		t.Run(transcriptState, func(t *testing.T) {
+			dir := t.TempDir()
+			testCfg := envRestoreConfig(fixedEnvProbes())
+			client := envRestoreClient("ok")
+			sess, err := NewSession(client, withTestSessionNamer(client, NewOpenAIProfile("gpt-5.2")), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+				StateDir: dir,
+				testOnly: testCfg,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sendOneUserInput(t, sess, "hello")
+			if got := countEnvironmentTurns(sess); got != 1 {
+				t.Fatalf("setup environment turns = %d, want 1", got)
+			}
+			sess.Close()
+
+			meta := loadMetaForTest(t, sess)
+			if err := schema.SaveSessionMeta(dir, meta); err != nil {
+				t.Fatalf("save stale metadata: %v", err)
+			}
+			transcriptPath := schema.SessionTranscriptPath(dir, sess.ID())
+			writer, entries, err := transcript.OpenWriterForSession(transcriptPath, sess.ID())
+			if err != nil {
+				t.Fatalf("open setup transcript: %v", err)
+			}
+			header := writer.Header()
+			if err := writer.Close(); err != nil {
+				t.Fatalf("close setup transcript: %v", err)
+			}
+			if len(entries) == 0 {
+				t.Fatal("setup transcript unexpectedly has no durable entries")
+			}
+			switch transcriptState {
+			case "missing":
+				if err := os.Remove(transcriptPath); err != nil {
+					t.Fatalf("remove transcript fixture: %v", err)
+				}
+			case "header-only":
+				body, err := json.Marshal(header)
+				if err != nil {
+					t.Fatalf("marshal transcript header: %v", err)
+				}
+				body = append(body, '\n')
+				if err := os.WriteFile(transcriptPath, body, 0o644); err != nil {
+					t.Fatalf("write header-only transcript fixture: %v", err)
+				}
+			}
+
+			restored, err := RestoreSessionFromMetaWithConfig(
+				envRestoreClient("restored"),
+				NewOpenAIProfile("gpt-5.2"),
+				execenv.NewLocalExecutionEnvironment(dir),
+				meta,
+				RestoreSessionConfig{StateDir: dir, testOnly: testCfg},
+			)
+			if err != nil {
+				t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+			}
+			defer restored.Close()
+			sendOneUserInput(t, restored, "again")
+			if got := countEnvironmentTurns(restored); got != 1 {
+				t.Fatalf("%s restore environment turns = %d, want one newly emitted full block", transcriptState, got)
+			}
+			state := restored.envTracker.State()
+			if !state.HasSent {
+				t.Fatalf("%s restore did not persist an environment report", transcriptState)
+			}
+			restoredMeta := loadMetaForTest(t, restored)
+			if restoredMeta.EnvContext == nil || !restoredMeta.EnvContext.HasSent {
+				t.Fatalf("%s restore did not checkpoint the emitted environment report: %+v", transcriptState, restoredMeta.EnvContext)
 			}
 		})
 	}

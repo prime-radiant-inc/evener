@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,36 +13,159 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 )
 
-// closeDrainCascadeBudget is the close-cascade budget these tests mint with
-// SetLaneClosePassBudget. A named identifier rather than an inline literal so
-// the deadline audit sees no bare wall-clock bound at the call site.
-const closeDrainCascadeBudget = 10 * time.Second
+// Once the inline receipt is gone, no later pass can rediscover its warning.
+// The pass must return it even if a subsequent acknowledgment fails.
+func TestStopPassKeepsALostResultWarningAcrossAPermanentAckFailure(t *testing.T) {
+	// dlg_target carries the unreachable inline receipt that yields the warning.
+	// dlg_other carries the retryable receipt whose acknowledgment fails
+	// permanently. They are separate delegates because an acknowledgment is only
+	// attempted for a delegate's HEAD pending delivery, so two receipts on one
+	// delegate could never let the second reach the store.
+	f := newStrandedStopFixture(t, strandedStopOptions{updates: 1, inline: true, otherPending: true})
+	c := f.controller
 
-// A session close that abandons an inline delivery -- its owning tool commit is
-// gone and no owner can still answer it -- must record the lost result. That
-// notice is the one a closing session most needs, because the result is gone and
-// the session is about to stop being where its owner would look (#6308).
-//
-// The close-driven drain (drainStopForClose) runs the same reconciliation as the
-// stop driver and used to hand it a nil root, which dropped every plan the pass
-// settled, warnings included. It now passes the controller's root, the receiver
-// the stop driver already uses. The root outlives the drain: bootstrap attaches
-// it once and never clears it, and Session.closeTerminal closes the root's event
-// stream only after closeOwnedDelegateRuntimeTree has returned.
-//
-// The test drives drainStopForClose itself rather than closeRuntimeTree so it
-// observes exactly the root this drain publishes to; the surrounding close path
-// is what calls it (closeRuntimeTree, and joinOrDrainStopForClose's fallback).
-//
-// The fixture also carries a retryable delivery OUTSIDE the stop subtree, owned
-// by the root. The drain's completed pass plans that delivery along with the
-// stop's own, and warningsOnly withholds every plan it settled and gives the
-// delivery claims back rather than executing them: a closing root cannot run a
-// replay against a session refusing turns, and an error from one would abort a
-// close the journal was otherwise able to complete. Withheld means AVAILABLE, so
-// the sibling delivery stays pending for its own reconciliation -- which is what
-// the last assertion pins, because a drain that replayed it would leave a durable
-// acknowledgment behind instead.
+	var failedID string
+	c.mu.Lock()
+	other := c.durable["dlg_other"]
+	if other == nil || len(other.PendingDeliveries) == 0 {
+		c.mu.Unlock()
+		t.Fatal("fixture seeded no pending delivery for dlg_other")
+	}
+	c.nextToken++
+	token := delegateDeliveryToken{processID: c.nextToken, deliveryID: other.PendingDeliveries[0].DeliveryID}
+	failedID = token.deliveryID
+	c.deliveries[token.processID] = &delegateDeliveryAdmission{
+		token:           token,
+		delegateID:      "dlg_other",
+		callerCommitted: true,
+		claim:           delegateDeliveryClaimToken(token),
+		retryable:       true,
+	}
+	c.stop.deliveries[token] = struct{}{}
+	c.mu.Unlock()
+
+	permanent := fmt.Errorf("test: store closed: %w", delegatestore.ErrStoreClosed)
+	var faultFired bool
+	c.appendFault = func(appended []delegatestore.Event) error {
+		if delegateEventsAcknowledgeDelivery(appended, failedID) {
+			faultFired = true
+			return permanent
+		}
+		return nil
+	}
+
+	c.mu.Lock()
+	plans, _, err := c.acknowledgeRetryableStopDeliveriesLocked(c.stop)
+	c.mu.Unlock()
+
+	// The premise: the permanent failure really did short-circuit the pass, so
+	// the assertion below is about the early return and nothing else.
+	if !errors.Is(err, delegatestore.ErrStoreClosed) {
+		t.Fatalf("acknowledge error = %v, want the permanent closed-store error", err)
+	}
+	if !faultFired {
+		t.Fatal("the injected acknowledgment fault never fired: the pass did not reach the " +
+			"permanent-failure branch, so this test exercised a different path than the one it names")
+	}
+
+	lost := 0
+	for _, warning := range plans.warnings {
+		if warning.Code == events.WarningCodeDelegateDeliveryResultLost && warning.DelegateID == "dlg_target" {
+			lost++
+		}
+	}
+	if lost != 1 {
+		t.Fatalf("lost-result warnings on the plans returned alongside the permanent error = %d, want 1: "+
+			"a warning this pass already proved is gone from the store, so discarding it here means "+
+			"no later pass can report it", lost)
+	}
+}
+
+// A failed stop can skip child joins. Worktree disposal and the warning retry
+// that follows still need the cascade budget.
+func TestFailedDelegateStopKeepsTheCascadeBudgetForTheWarningRetry(t *testing.T) {
+	// Short enough to keep the test fast, long enough that the retry below still
+	// has time after the stop's own half is spent.
+	shortenCloseCascadeBudget(t, 600*time.Millisecond)
+
+	// A controller with a stop that can never complete: a committed, attached
+	// generation keeps the stop's member set non-empty, so the bounded join parks
+	// and gives up.
+	controller, _ := newDelegateControllerTestHarness(t, 1, 1)
+	controller.rootRuntime = &Session{delegateController: controller}
+	seedDelegateControllerIdle(t, controller, "dlg_target", "")
+	commitAttachedDelegateControllerStart(t, controller, "dlg_target")
+	_, cancelPlan, _, err := controller.StopSubtreeAndDrive(
+		context.Background(), rootDelegateActor("root-session"), "dlg_target")
+	if err != nil {
+		t.Fatalf("StopSubtreeAndDrive: %v", err)
+	}
+	executeDelegateCancelPlan(cancelPlan)
+
+	s := newQueuePersistTestSession(t, t.TempDir())
+	s.delegateController = controller
+	s.ownsDelegateController = true
+
+	// The warning the drain already discovered and could not publish in its own
+	// window. This is what the retry exists to deliver. It carries the typed
+	// identity a lost-result warning carries in production, which is what the
+	// assertion below reads: the message text is prose and says nothing about
+	// which warning was republished.
+	const retained = "a lost delegate result the close must not discard"
+	s.retainUndeliveredCloseWarning(events.WarningData{
+		Message:    retained,
+		Source:     "delegate",
+		Code:       events.WarningCodeDelegateDeliveryResultLost,
+		DelegateID: "dlg_target",
+	})
+
+	var retryBudgets []bool
+	ObserveCloseDrainRetryBudget = func(live bool) { retryBudgets = append(retryBudgets, live) }
+	defer func() { ObserveCloseDrainRetryBudget = nil }()
+
+	s.closeTerminal(context.Background(), closeOptions{})
+
+	// The retry ran, and on a LIVE budget. This is the exact signal a whole-cascade
+	// cancellation changes, and it cannot be satisfied by a send that happened to
+	// find room in the buffer.
+	if len(retryBudgets) == 0 {
+		t.Fatal("the post-disposal warning retry never ran with a warning retained: this test says " +
+			"nothing about the budget it would have received")
+	}
+	for i, live := range retryBudgets {
+		if !live {
+			t.Fatalf("retry %d of %d ran on a cancelled budget: a failed delegate stop cancelled the "+
+				"whole close cascade, so the warning retry has nothing to spend and a warning whose "+
+				"receipt is already gone from the store is discarded", i+1, len(retryBudgets))
+		}
+	}
+	// The warning survived the failed stop and the disposal that followed.
+	if held := s.closeDrainWarnings.Load(); held != nil && len(*held) != 0 {
+		t.Fatalf("the close retained %d warning(s) after the post-disposal retry: the retry never ran "+
+			"on a live budget, so a warning whose receipt is already gone from the store was discarded",
+			len(*held))
+	}
+	// And it was published, not merely dequeued: the retry swaps the pending
+	// warnings out before sending, so "not retained" alone would also be true of a
+	// retry that dropped it.
+	found := false
+	for len(s.Events()) > 0 {
+		ev := <-s.Events()
+		warning, ok := warningData(ev.Data)
+		if ok && warning.Code == events.WarningCodeDelegateDeliveryResultLost && warning.DelegateID == "dlg_target" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("the retained lost-result warning never reached the stream: a failed delegate stop " +
+			"cancelled the cascade budget the retry spends, so the warning the whole change exists to " +
+			"preserve was dropped")
+	}
+}
+
+// The closing root can still publish warnings but refuses new turns. The drain
+// reports the abandoned inline result and releases its claim on a retryable
+// delivery outside the subtree so later reconciliation can replay it.
 func TestDelegateCloseDrainReportsLostInlineResult(t *testing.T) {
 	f := newStrandedStopFixture(t, strandedStopOptions{updates: 1, inline: true, realRoot: true, outsidePending: true})
 	f.root.stream.queue = make(chan events.SessionEvent, 4)
@@ -96,20 +220,8 @@ func TestDelegateCloseDrainReportsLostInlineResult(t *testing.T) {
 	}
 }
 
-// The ordinary stop driver must keep the guarantee the ordinary path had: a
-// configured Notification hook fires for a lost-result warning even when the
-// best-effort event buffer is full.
-//
-// Routing the ordinary stop's warnings through emitCloseDrainWarnings made the
-// hook a CONSEQUENCE of channel delivery. That helper retains an undelivered
-// warning and fires the hook only when the send lands, and the close-time retry
-// deliberately never redispatches -- so a full buffer silently removed a
-// notification that used to arrive.
-//
-// The count assertion is the other half of the fix: the obvious repair
-// dispatches on retain and again on retry, and a duplicated operator
-// notification is its own defect. Exactly one dispatch is the contract, and the
-// ordinary path retains nothing, so the retry has nothing to duplicate.
+// An ordinary stop fires the notification even when its best-effort send
+// drops the warning. The close-time retry has nothing to redispatch.
 func TestOrdinaryStopDrainDispatchesTheLostResultHookOnce(t *testing.T) {
 	f := newStrandedStopFixture(t, strandedStopOptions{updates: 1, inline: true, realRoot: true})
 	if f.root == nil {
