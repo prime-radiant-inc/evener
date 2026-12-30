@@ -611,6 +611,9 @@ priced request and original inputs for fallback. The [model round](../../agent/i
 keeps retry evidence across routes and selects the best partial reply.
 [Responses planning](../../agent/internal/model/continuation.go) chooses between
 full history and the turns after a [matching response](../../agent/internal/model/continuation_anchor.go).
+The model decides [which group runs next](../../agent/internal/model/fallback.go)
+and [how the turn handles a failed call](../../agent/internal/model/failure.go).
+The session dispatches requests, applies recovery and settles the round.
 [Replay](../../agent/internal/model/replay) projects history for the selected target.
 The session retains [media replay decisions](../../agent/internal/model/replay/media.go) and publishes the tool
 list, deferred schemas, byte count and generation as one

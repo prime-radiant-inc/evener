@@ -7,6 +7,55 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+func TestPrimaryGroupSequence(t *testing.T) {
+	t.Parallel()
+	denied := llm.ErrorFromHTTPStatus("openai", 403, "denied", nil, nil)
+	busy := llm.ErrorFromHTTPStatus("openai", 503, "busy", nil, nil)
+	chain := []string{"second"}
+	rejected := GroupResult{Err: denied, ContinuationRejected: true}
+	for _, tc := range []struct {
+		name      string
+		result    GroupResult
+		history   bool
+		fallbacks []string
+		want      GroupAction
+	}{
+		{"recover before fallback", rejected, true, chain, RetryFullHistory},
+		{"recover without fallbacks", rejected, true, nil, RetryFullHistory},
+		{"no empty retry", rejected, false, chain, TryFallback},
+		{"context before recovery", GroupResult{Err: denied, ProviderContextLength: true, ContinuationRejected: true}, true, chain, FinishSequence},
+		{"primary image recovery", GroupResult{Err: denied, ToolImageRejected: true}, true, chain, FinishSequence},
+		{"retry failed permanently", GroupResult{Err: denied}, false, chain, TryFallback},
+		{"retry failed transiently", GroupResult{Err: busy}, false, chain, FinishSequence},
+		{"no fallback", GroupResult{Err: denied}, false, nil, FinishSequence},
+		{"answered", GroupResult{}, true, chain, FinishSequence},
+	} {
+		if got := tc.result.AfterPrimary(tc.history, tc.fallbacks, llm.DefaultRetryPolicy()); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestFallbackGroupSequence(t *testing.T) {
+	t.Parallel()
+	busy := llm.ErrorFromHTTPStatus("openai", 503, "busy", nil, nil)
+	for _, tc := range []struct {
+		name   string
+		result GroupResult
+		want   GroupAction
+	}{
+		{"answered", GroupResult{}, UseFallback},
+		{"compact on the fallback", GroupResult{Err: busy, ProviderContextLength: true}, UseFallback},
+		{"recover images on the fallback", GroupResult{Err: busy, ToolImageRejected: true}, UseFallback},
+		{"halt on unhealthy", GroupResult{Err: &llm.ProviderUnhealthyError{LastErr: busy}}, FinishSequence},
+		{"keep walking after transient failure", GroupResult{Err: busy}, TryFallback},
+	} {
+		if got := tc.result.AfterFallback(); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestModelFallbackEligible_ResponsesEmptyStream pins that a Responses
 // endpoint answering 200 OK with no events routes the round to the configured
 // model fallbacks. The model does not speak the protocol, so no amount of
