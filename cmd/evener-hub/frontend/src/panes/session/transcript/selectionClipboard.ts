@@ -143,21 +143,6 @@ interface CloneContext {
 
 const SELECTION_WRAPPER_ATTR = "data-selection-wrapper";
 
-function ensureSpeakerHeaderSpacing(element: Element): void {
-  const headers = element.hasAttribute("data-speaker-header")
-    ? [element]
-    : Array.from(element.querySelectorAll("[data-speaker-header]"));
-  for (const header of headers) {
-    const name = header.querySelector("[data-speaker-name]");
-    const meta = header.querySelector("[data-speaker-meta]");
-    if (!name || !meta) continue;
-    const previous = meta.previousSibling;
-    if (previous && previous.nodeType === 3 && /[ \t\n\f\r]/.test(previous.nodeValue ?? "")) continue;
-    const parent = meta.parentElement;
-    if (parent) parent.insertBefore(parent.ownerDocument.createTextNode(" "), meta);
-  }
-}
-
 function nodeIsFullyWithinRange(node: Node, range: Range): boolean {
   const doc = node.ownerDocument;
   if (!doc) return false;
@@ -170,11 +155,7 @@ function nodeIsFullyWithinRange(node: Node, range: Range): boolean {
 }
 
 function cloneSelectedNode(node: Node, range: Range, context: CloneContext): Node | null {
-  if (nodeIsFullyWithinRange(node, range)) {
-    const clone = node.cloneNode(true);
-    if (isElement(clone)) ensureSpeakerHeaderSpacing(clone);
-    return clone;
-  }
+  if (nodeIsFullyWithinRange(node, range)) return node.cloneNode(true);
   if (node.nodeType === 3) {
     const text = node as Text;
     const start = node === range.startContainer ? range.startOffset : 0;
@@ -215,7 +196,6 @@ function cloneSelectedNode(node: Node, range: Range, context: CloneContext): Nod
     context.rowSources.set(clone, { originalRow: node, firstIndex: firstCellIndex });
   }
   if (tag === "TABLE") alignClonedTable(clone, context.rowSources);
-  ensureSpeakerHeaderSpacing(clone);
   return clone;
 }
 
@@ -241,7 +221,6 @@ function cloneRangeContents(range: Range, messageRoot: Element): Node {
     }
     if (tagOf(element) === "TABLE") alignClonedTable(clone, context.rowSources);
     if (tagOf(element) === "LI") clone.setAttribute(SELECTION_WRAPPER_ATTR, "");
-    ensureSpeakerHeaderSpacing(clone);
     current = clone;
     element = element.parentElement;
   }
@@ -728,14 +707,9 @@ function selectionFormatsForRange(range: Range, messageRoot: Element, selectedTe
   }
 }
 
-/** Reads a live selection range into plain, rich HTML, and Markdown forms.
+/** Reads the selected ranges within the message in document order.
  * `messageRoot` bounds the cloned ancestor chain to the selected message;
  * `selectedText` lets callers keep the browser's own plain-text selection. */
-export function selectionFormats(range: Range, messageRoot: Element, selectedText?: string): SelectionFormats {
-  return selectionFormatsForRange(range, messageRoot, selectedText);
-}
-
-/** Reads every selected range within the message in document order. */
 export function selectionFormatsForRanges(
   ranges: Range[],
   messageRoot: Element,
