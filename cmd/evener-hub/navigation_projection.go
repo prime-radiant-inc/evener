@@ -460,6 +460,11 @@ func navigationMergeProjectGroupsContext(ctx context.Context, projects []hubcore
 //   - Sources is the distinct union, sorted like hubcore's own
 //     sortedDecisionSources, because archive and favorite decisions are keyed by
 //     (source, Key) and the read path must consult every contributing source.
+//   - Repository is the one origin every group recorded, and "" once any group
+//     recorded none or a different one. The tree decides a directory's
+//     repository among its own host's sessions only, so a merged row speaks for
+//     every host only when they agree; otherwise it carries none, and nothing
+//     coalesces the directory by an origin one host lent the other.
 //   - Expanded is the OR, matching its own "RollupLive > 0 || RollupAttn > 0"
 //     rule.
 //   - Worktrees adds: the delete confirmation's distinct-worktree count can only
@@ -493,8 +498,8 @@ func navigationMergeProjectContext(ctx context.Context, first hubcore.TreeProjec
 		worktrees += group.Worktrees
 		expanded = expanded || group.Expanded
 		sources = navigationMergeProjectSources(sources, group.Sources)
-		if repository == "" {
-			repository = group.Repository
+		if group.Repository != first.Repository {
+			repository = ""
 		}
 	}
 	current, err := navigationMergeProjectTierContext(ctx, first, next, "current")

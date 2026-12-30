@@ -197,6 +197,10 @@ type TreeProject struct {
 	// Repository is the normalized git origin remote shared by this project's
 	// sessions, or "" when no session recorded one. Projects in different
 	// directories on different hosts coalesce by this identity in navigation.
+	// Each source's sessions decide their directory's repository among
+	// themselves, and sources that share a project key join one row only when
+	// they recorded the same origin: a directory neither loses its origin to
+	// another host's conflict nor borrows that host's.
 	Repository string
 	// Members identifies each (source, project key, working directory) backing
 	// a project coalesced across hosts by Repository. Uncoalesced tree projects
@@ -1039,6 +1043,24 @@ type treeBuilder struct {
 	childrenByParent map[string][]schema.SessionMeta
 }
 
+// sourceProjectKey identifies one source's sessions of one project: the
+// controller's own, or one connected host's. The same directory path on two
+// hosts yields the same canonical project ID, so gathering each source's
+// sessions apart lets each decide its directory's repository among its own.
+type sourceProjectKey struct {
+	source string
+	key    string
+}
+
+// repositoryProjectKey identifies the row that the groups sharing a project
+// key fold into: the ones whose sessions recorded one repository. "" is a
+// value of its own, so a directory without an origin stays apart from one
+// with another host's.
+type repositoryProjectKey struct {
+	repository string
+	key        string
+}
+
 // projectAccum gathers the sessions of one project while the tree is grouped.
 type projectAccum struct {
 	name       string // basename for display
@@ -1047,6 +1069,9 @@ type projectAccum struct {
 	worktrees  map[string]bool // distinct WorktreePath set
 	project    identifier.Project
 	path       string
+	// key is the canonical project ID, or the presentation path of sessions
+	// that resolved to none: what the groups folded into this row share.
+	key string
 	// sources is the set of owning sources of this project's sessions, used
 	// to resolve (source, project ID)-keyed archive decisions.
 	sources map[string]bool
@@ -1056,6 +1081,25 @@ type projectAccum struct {
 	// never absorb another host's matching checkout.
 	repository         string
 	repositoryConflict bool
+}
+
+// merge folds the group of another source that shares this row's project key
+// and repository into this one: its sessions, worktrees and sources join, so
+// the row's tiers, archive vote and live filter read every source it holds.
+// A group that knows the project's canonical path hands the row its name and
+// working directory when this group's own identity carried only the ID.
+func (a *projectAccum) merge(other *projectAccum) {
+	a.topLevel = append(a.topLevel, other.topLevel...)
+	for worktree := range other.worktrees {
+		a.worktrees[worktree] = true
+	}
+	for source := range other.sources {
+		a.sources[source] = true
+	}
+	if other.project.ID != "" && other.project.CanonicalPath != "" && a.project.CanonicalPath == "" {
+		a.project, a.name, a.workingDir = other.project, other.name, other.workingDir
+	}
+	a.repositoryConflict = a.repositoryConflict || other.repositoryConflict
 }
 
 // Navigation lists top-level sessions only. A subagent is one its meta
@@ -1113,14 +1157,17 @@ func (b *treeBuilder) resolveProject(path string) identifier.Project {
 }
 
 // groupTopLevel groups the top-level metas by canonical project identity while
-// preserving each record's explicit parent lineage, in first-seen order. It
-// also records, in childrenByParent, which fork originals nest under their new
-// active branch (forkChildren maps origin_id -> latest_child_id). Per spec: the
-// new active branch is top-level; the original is the dim sibling.
+// preserving each record's explicit parent lineage, in first-seen order. Each
+// source's sessions of a project are gathered on their own first, so a
+// directory's repository is decided among one host's sessions only; the groups
+// that share a project key then fold into one row when they recorded the same
+// repository. It also records, in childrenByParent, which fork originals nest
+// under their new active branch (forkChildren maps origin_id -> latest_child_id).
+// Per spec: the new active branch is top-level; the original is the dim sibling.
 func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum {
 	forkChildren := b.roots.forkChildren
-	projects := make(map[string]*projectAccum) // keyed by canonical project ID or presentation path
-	var projectOrder []*projectAccum           // insertion order for stable output
+	groups := make(map[sourceProjectKey]*projectAccum) // keyed by source and canonical project ID or presentation path
+	var bySource []*projectAccum                       // insertion order for stable output
 
 	for _, m := range metas {
 		if b.isSubagent(m.ID) {
@@ -1132,11 +1179,12 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 		if project.ID != "" {
 			groupKey = project.ID
 		}
-		acc := projects[groupKey]
+		source := sessionSourceFromID(m.ID)
+		acc := groups[sourceProjectKey{source: source, key: groupKey}]
 		if acc == nil {
-			acc = &projectAccum{name: projectDisplayName(path, project), worktrees: map[string]bool{}, project: project, path: path, sources: map[string]bool{}}
-			projects[groupKey] = acc
-			projectOrder = append(projectOrder, acc)
+			acc = &projectAccum{name: projectDisplayName(path, project), worktrees: map[string]bool{}, project: project, path: path, key: groupKey, sources: map[string]bool{}}
+			groups[sourceProjectKey{source: source, key: groupKey}] = acc
+			bySource = append(bySource, acc)
 		}
 		// A carried fallback identity can know the project's ID without its
 		// canonical path (the recorded working directory no longer resolves —
@@ -1170,7 +1218,7 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 				acc.repositoryConflict = true
 			}
 		}
-		acc.sources[sessionSourceFromID(m.ID)] = true
+		acc.sources[source] = true
 		switch {
 		case m.ForkLabel != "":
 			// This meta is the snapshotted original of a fork. The active
@@ -1188,6 +1236,22 @@ func (b *treeBuilder) groupTopLevel(metas []schema.SessionMeta) []*projectAccum 
 			// (parent set but no ForkLabel of its own).
 			acc.topLevel = append(acc.topLevel, m)
 		}
+	}
+
+	// The groups that share a project key fold into one row when their sessions
+	// recorded the same repository. "" is a value of its own: a directory whose
+	// sessions recorded no origin joins another such directory, and stays apart
+	// from one that recorded an origin, so neither lends nor borrows.
+	rows := make(map[repositoryProjectKey]*projectAccum, len(groups))
+	projectOrder := make([]*projectAccum, 0, len(groups))
+	for _, acc := range bySource {
+		key := repositoryProjectKey{repository: acc.repository, key: acc.key}
+		if into := rows[key]; into != nil {
+			into.merge(acc)
+			continue
+		}
+		rows[key] = acc
+		projectOrder = append(projectOrder, acc)
 	}
 	return projectOrder
 }
