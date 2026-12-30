@@ -11,6 +11,7 @@ import {
 } from "./attentionPlacement";
 import {
   navigate,
+  OVERVIEW_HISTORY_KEY,
   observeRouteHistory,
   paneToURL,
   refParam,
@@ -33,6 +34,7 @@ interface HistoryBinding {
   placement: AttentionPlacementEntry;
 }
 interface BranchEntry {
+  jobBefore?: boolean;
   token: Token | null;
   routeEntryId: string | null;
   url: string;
@@ -86,6 +88,10 @@ function branchIndex(token: Token | null, url: string, routeEntryId: string | nu
           : entry.token === null && entry.routeEntryId === null),
   );
 }
+function isJobLog(state: unknown): boolean {
+  const marker = state && typeof state === "object" && (state as Record<string, unknown>)[OVERVIEW_HISTORY_KEY];
+  return typeof marker === "string" && marker.startsWith("job:");
+}
 function onPopState(): void {
   cursor = branchIndex(tokenAt(history.state), currentURL(), routeHistoryEntryId(history.state));
 }
@@ -105,6 +111,7 @@ observeRouteHistory((previousState, nextState, previousURL, nextURL, transition)
     if (previousIndex >= 0) {
       const nextToken = tokenAt(nextState);
       branch[previousIndex] = {
+        jobBefore: isJobLog(previousState) || !!branch[previousIndex]?.jobBefore,
         token: nextToken?.generation === generation ? nextToken : null,
         routeEntryId: routeHistoryEntryId(nextState),
         url: nextURL,
@@ -135,6 +142,7 @@ observeRouteHistory((previousState, nextState, previousURL, nextURL, transition)
   }
   const nextToken = tokenAt(nextState);
   branch.push({
+    jobBefore: isJobLog(previousState),
     token: nextToken?.generation === generation ? nextToken : null,
     routeEntryId: routeHistoryEntryId(nextState),
     url: nextURL,
@@ -277,8 +285,8 @@ export function openAttentionSession(ref: string): void {
       const currentEntry = branch[cursor];
       if (index >= 0) cursor = index;
       else if (currentEntry?.url === currentURL() && currentEntry.token === null) {
-        branch[cursor] = { token, routeEntryId: entryId, url: currentURL() };
-      } else if (prior) branch[cursor] = { token, routeEntryId: entryId, url: currentURL() };
+        branch[cursor] = { ...currentEntry, token, routeEntryId: entryId, url: currentURL() };
+      } else if (prior) branch[cursor] = { ...currentEntry, token, routeEntryId: entryId, url: currentURL() };
     }
   }
   const targetToken = { generation, id: `entry-${++serial}` };
@@ -292,6 +300,9 @@ export function openAttentionSession(ref: string): void {
 // single-pane shortcut to unbounded browser history (e.g. the sign-in page).
 export function stepSessionHistory(direction: "previous" | "next"): void {
   const step = direction === "previous" ? -1 : 1;
+  // A job occupies a real browser entry but shares its session URL.
+  // Browser Back/Forward can visit it. The session shortcut stops at it.
+  if (isJobLog(history.state) || branch[step < 0 ? cursor : cursor + 1]?.jobBefore) return;
   const target = branch[cursor + step];
   if (
     history.length <= 1 ||

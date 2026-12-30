@@ -644,3 +644,34 @@ test("a new attention hop from Back does not reuse the discarded Forward token",
     workspaceStore.getState().panes.some((pane) => pane.params && (pane.params as { ref?: string }).ref === "local:b"),
   ).toBe(false);
 });
+
+test("a job log separates session shortcuts but remains in browser history", async () => {
+  history.replaceState(null, "", "/s/local%3Afirst");
+  pushReaderOverlay("job:log");
+  openSessionRoute("local:second");
+  const go = vi.spyOn(history, "go");
+  try {
+    stepSessionHistory("previous");
+    expect(go).not.toHaveBeenCalled();
+    let popped = expectPop();
+    history.back();
+    await popped;
+    expect(location.pathname).toBe("/s/local%3Afirst");
+    popped = expectPop();
+    history.back();
+    await popped;
+    go.mockClear();
+    stepSessionHistory("next");
+    expect(go).not.toHaveBeenCalled();
+    popped = expectPop();
+    history.forward();
+    await popped;
+    expect(location.pathname).toBe("/s/local%3Afirst");
+    popped = expectPop();
+    history.forward();
+    await popped;
+    expect(location.pathname).toBe("/s/local%3Asecond");
+  } finally {
+    go.mockRestore();
+  }
+});
