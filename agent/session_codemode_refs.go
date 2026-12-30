@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/internal/codemode"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/jobview"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -70,7 +71,7 @@ func isAPILogToolCall(canonicalTool string, rawArgs json.RawMessage) bool {
 		AttemptID string `json:"attempt_id"`
 	}
 	return json.Unmarshal(rawArgs, &probe) == nil &&
-		(strings.TrimSpace(probe.Source) == apiLogSource || strings.TrimSpace(probe.AttemptID) != "")
+		(strings.TrimSpace(probe.Source) == conversation.APILogSource || strings.TrimSpace(probe.AttemptID) != "")
 }
 
 func shellResultJobInfo(canonicalTool string, res tool.ExecResult) (string, int64) {

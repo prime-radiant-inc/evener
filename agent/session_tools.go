@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/readhistory"
@@ -867,7 +868,7 @@ func (s *Session) appendCanceledToolResults(calls []llm.ToolCallData, results []
 			},
 		})
 	}
-	persistedParts := projectToolResultsForTranscript(calls, results, parts)
+	persistedParts := conversation.ProjectToolResultsForTranscript(calls, results, parts)
 	liveParts := s.stageLiveToolResultParts(results, parts)
 	liveTurn := s.newToolResultsTurn(llm.Message{Role: llm.RoleTool, Content: liveParts})
 	persistedTurn := liveTurn
@@ -937,7 +938,7 @@ func (s *Session) appendToolResults(ctx context.Context, calls []llm.ToolCallDat
 			}
 			return
 		}
-		persistedParts := projectToolResultsForTranscript(calls, results, parts)
+		persistedParts := conversation.ProjectToolResultsForTranscript(calls, results, parts)
 		liveParts := s.stageLiveToolResultParts(results, parts)
 		live := llm.Message{Role: llm.RoleTool, Content: liveParts}
 		persisted := llm.Message{Role: llm.RoleTool, Content: persistedParts}

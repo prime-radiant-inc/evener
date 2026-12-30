@@ -12,12 +12,10 @@ import (
 	"primeradiant.com/evener/agent/internal/artifactstore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/retainedoutput"
-	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/identifier"
-	"primeradiant.com/evener/llm"
 )
 
 // ---------------------------------------------------------------------------
@@ -472,212 +470,6 @@ func TestResolvedSessionMetaNilDeps(t *testing.T) {
 	meta := resolvedSessionMeta(deps, "/nonexistent/sessions/abc.transcript.jsonl", "local:abc")
 	if meta.ID != "abc" {
 		t.Fatalf("meta.ID = %q, want abc", meta.ID)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// projectToolResultsForTranscript
-// ---------------------------------------------------------------------------
-
-func TestProjectToolResultsForTranscriptNoProjection(t *testing.T) {
-	t.Parallel()
-	calls := []llm.ToolCallData{{Name: "read_file", Arguments: json.RawMessage(`{}`)}}
-	results := []tool.ExecResult{{ToolName: "read_file", Output: `{"content":"hello"}`}}
-	parts := []llm.ContentPart{{ToolResult: &llm.ToolResultData{Content: "original"}}}
-	out := projectToolResultsForTranscript(calls, results, parts)
-	// No API log results, so parts should be returned unchanged (same backing)
-	if &out[0] != &parts[0] {
-		t.Fatal("parts were copied although no result needed projecting")
-	}
-	if content, ok := out[0].ToolResult.Content.(string); !ok || content != "original" {
-		t.Fatalf("content should be unchanged, got %v", out[0].ToolResult.Content)
-	}
-}
-
-func TestProjectToolResultsForTranscriptWithProjection(t *testing.T) {
-	t.Parallel()
-	// Call with source=api_log triggers projection
-	resultJSON := `{"source":"api_log","transcript_ref":"local:abc","attempt":{"attempt_id":"att_1"}}`
-	calls := []llm.ToolCallData{{
-		Name:      "read_session_transcript",
-		Arguments: json.RawMessage(`{"source":"api_log"}`),
-	}}
-	results := []tool.ExecResult{{ToolName: "read_session_transcript", Output: resultJSON}}
-	parts := []llm.ContentPart{{ToolResult: &llm.ToolResultData{Content: "original"}}}
-	out := projectToolResultsForTranscript(calls, results, parts)
-	if content, ok := out[0].ToolResult.Content.(string); !ok || content == "original" {
-		t.Fatalf("content should be projected to placeholder, got %v", out[0].ToolResult.Content)
-	}
-	if c, _ := out[0].ToolResult.Content.(string); !strings.Contains(c, "api_log") {
-		t.Fatalf("expected api_log in projected content: %q", c)
-	}
-}
-
-func TestProjectToolResultsForTranscriptInvalidUnknownCallPreservesDiagnostic(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		args func() []byte
-	}{
-		{
-			name: "invalid UTF-8",
-			args: func() []byte {
-				args := append([]byte(`{"source":"api_log","hint":"`), 0xff)
-				return append(args, []byte(`"}`)...)
-			},
-		},
-		{
-			name: "over limit",
-			args: func() []byte {
-				base := `{"source":"api_log"}`
-				return []byte(base + strings.Repeat(" ", tool.MaxToolArgumentBytes+1-len(base)))
-			},
-		},
-		{
-			name: "numeric overflow",
-			args: func() []byte {
-				return []byte(`{"source":"api_log","overflow":1e1000}`)
-			},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const diagnostic = "invalid_request: unknown tool read_session_transcript"
-			calls := []llm.ToolCallData{{Name: "read_session_transcript", Arguments: tc.args()}}
-			results := []tool.ExecResult{{ToolName: "read_session_transcript", Output: diagnostic, FullOutput: diagnostic, IsError: true, PrevalOnly: true}}
-			parts := []llm.ContentPart{{ToolResult: &llm.ToolResultData{Content: diagnostic}}}
-
-			out := projectToolResultsForTranscript(calls, results, parts)
-			content, ok := out[0].ToolResult.Content.(string)
-			if !ok || content != diagnostic {
-				t.Fatalf("projected raw-rejected diagnostic = %#v, want exact %q", out[0].ToolResult.Content, diagnostic)
-			}
-		})
-	}
-}
-
-func TestProjectToolResultsForTranscriptResultIdentitySurvivesCallDecodeError(t *testing.T) {
-	t.Parallel()
-	const resultJSON = `{"source":"api_log","transcript_ref":"local:abc","attempt":{"attempt_id":"att_1"}}`
-	calls := []llm.ToolCallData{{Name: "read_session_transcript", Arguments: json.RawMessage(`{"source":"api_log","overflow":1e1000}`)}}
-	results := []tool.ExecResult{{ToolName: "read_session_transcript", Output: resultJSON, PrevalOnly: true}}
-	parts := []llm.ContentPart{{ToolResult: &llm.ToolResultData{Content: "original"}}}
-
-	out := projectToolResultsForTranscript(calls, results, parts)
-	content, ok := out[0].ToolResult.Content.(string)
-	if !ok || content == "original" || !strings.Contains(content, `"att_1"`) {
-		t.Fatalf("independently identified API-log result = %#v, want projected result placeholder", out[0].ToolResult.Content)
-	}
-}
-
-func TestProjectToolResultsForTranscriptNilToolResult(t *testing.T) {
-	t.Parallel()
-	calls := []llm.ToolCallData{{Name: "read_session_transcript", Arguments: json.RawMessage(`{"source":"api_log"}`)}}
-	results := []tool.ExecResult{{ToolName: "read_session_transcript", Output: `{"source":"api_log"}`}}
-	parts := []llm.ContentPart{{ToolResult: nil}}
-	out := projectToolResultsForTranscript(calls, results, parts)
-	if out[0].ToolResult != nil {
-		t.Fatalf("nil ToolResult should be preserved")
-	}
-}
-
-func TestProjectToolResultsForTranscriptIndexOutOfRange(t *testing.T) {
-	t.Parallel()
-	// More parts than calls/results — extra parts should be preserved
-	parts := []llm.ContentPart{
-		{ToolResult: &llm.ToolResultData{Content: "first"}},
-		{ToolResult: &llm.ToolResultData{Content: "second"}},
-	}
-	out := projectToolResultsForTranscript(nil, nil, parts)
-	if out[1].ToolResult.Content != "second" {
-		t.Fatalf("second part should be unchanged")
-	}
-}
-
-// ---------------------------------------------------------------------------
-// apiLogResultTranscriptPlaceholder
-// ---------------------------------------------------------------------------
-
-func TestApiLogResultTranscriptPlaceholderNotAPILog(t *testing.T) {
-	t.Parallel()
-	call := llm.ToolCallData{Name: "read_file", Arguments: json.RawMessage(`{}`)}
-	result := tool.ExecResult{ToolName: "read_file", Output: `{"content":"hello"}`}
-	_, ok := apiLogResultTranscriptPlaceholder(call, result)
-	if ok {
-		t.Fatalf("expected ok=false for non-api_log result")
-	}
-}
-
-func TestApiLogResultTranscriptPlaceholderCallIsAPILog(t *testing.T) {
-	t.Parallel()
-	call := llm.ToolCallData{
-		Name:      "read_session_transcript",
-		Arguments: json.RawMessage(`{"source":"api_log"}`),
-	}
-	result := tool.ExecResult{ToolName: "read_session_transcript", Output: `{"source":"transcript"}`}
-	placeholder, ok := apiLogResultTranscriptPlaceholder(call, result)
-	if !ok {
-		t.Fatalf("expected ok=true for call with source=api_log")
-	}
-	if !strings.Contains(placeholder, "api_log") {
-		t.Fatalf("expected api_log in placeholder: %q", placeholder)
-	}
-	if !strings.Contains(placeholder, "private_evidence_omitted") {
-		t.Fatalf("expected private_evidence_omitted in placeholder")
-	}
-}
-
-func TestApiLogResultTranscriptPlaceholderCallWithAttemptID(t *testing.T) {
-	t.Parallel()
-	call := llm.ToolCallData{
-		Name:      "other_tool",
-		Arguments: json.RawMessage(`{"attempt_id":"att_123"}`),
-	}
-	result := tool.ExecResult{ToolName: "read_session_transcript", Output: `{"source":"transcript"}`}
-	_, ok := apiLogResultTranscriptPlaceholder(call, result)
-	if !ok {
-		t.Fatalf("expected ok=true for call with attempt_id")
-	}
-}
-
-func TestApiLogResultTranscriptPlaceholderResultIsAPILog(t *testing.T) {
-	t.Parallel()
-	resultJSON := `{"source":"api_log","transcript_ref":"local:abc","attempt":{"attempt_id":"att_1"}}`
-	call := llm.ToolCallData{Name: "other", Arguments: json.RawMessage(`{}`)}
-	result := tool.ExecResult{ToolName: "read_session_transcript", Output: resultJSON}
-	placeholder, ok := apiLogResultTranscriptPlaceholder(call, result)
-	if !ok {
-		t.Fatalf("expected ok=true")
-	}
-	if !strings.Contains(placeholder, "att_1") {
-		t.Fatalf("expected attempt_id in placeholder: %q", placeholder)
-	}
-}
-
-func TestApiLogResultTranscriptPlaceholderResultWithBody(t *testing.T) {
-	t.Parallel()
-	resultJSON := `{"source":"api_log","transcript_ref":"local:abc","attempt":{"attempt_id":"att_1"},"body":{"body":"data","offset_bytes":10}}`
-	call := llm.ToolCallData{Name: "x", Arguments: json.RawMessage(`{}`)}
-	result := tool.ExecResult{ToolName: "read_session_transcript", Output: resultJSON}
-	placeholder, ok := apiLogResultTranscriptPlaceholder(call, result)
-	if !ok {
-		t.Fatalf("expected ok=true")
-	}
-	if !strings.Contains(placeholder, "data") {
-		t.Fatalf("expected body data in placeholder: %q", placeholder)
-	}
-}
-
-func TestApiLogResultTranscriptPlaceholderResultWithContinuation(t *testing.T) {
-	t.Parallel()
-	resultJSON := `{"source":"api_log","transcript_ref":"local:abc","attempt":{"attempt_id":"att_1"},"continuation":{"attempt_id":"att_2","body":"cont"}}`
-	call := llm.ToolCallData{Name: "x", Arguments: json.RawMessage(`{}`)}
-	result := tool.ExecResult{ToolName: "read_session_transcript", Output: resultJSON}
-	placeholder, ok := apiLogResultTranscriptPlaceholder(call, result)
-	if !ok {
-		t.Fatalf("expected ok=true")
-	}
-	if !strings.Contains(placeholder, "att_2") {
-		t.Fatalf("expected continuation attempt_id in placeholder: %q", placeholder)
 	}
 }
 
@@ -1240,53 +1032,6 @@ func TestExecReadTranscriptJobRangeRejected(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// transcriptview.MarkdownMeta structure
-// ---------------------------------------------------------------------------
-
-func TestAPILogTranscriptPlaceholderJSON(t *testing.T) {
-	t.Parallel()
-	p := apiLogTranscriptPlaceholder{
-		Source:                 apiLogSource,
-		PrivateEvidenceOmitted: true,
-		ReRead: apiLogTranscriptReadHandle{
-			Tool:          "read_session_transcript",
-			TranscriptRef: "local:abc",
-			Source:        apiLogSource,
-			AttemptID:     "att_1",
-		},
-	}
-	data, err := json.Marshal(p)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	s := string(data)
-	if !strings.Contains(s, "api_log") {
-		t.Fatalf("expected source in json: %s", s)
-	}
-	if !strings.Contains(s, "private_evidence_omitted") {
-		t.Fatalf("expected private_evidence_omitted in json")
-	}
-}
-
-func TestAPILogTranscriptReadHandleJSON(t *testing.T) {
-	t.Parallel()
-	h := apiLogTranscriptReadHandle{
-		Tool:        "read_session_transcript",
-		Source:      apiLogSource,
-		AttemptID:   "att_1",
-		Body:        "request",
-		OffsetBytes: 100,
-	}
-	data, err := json.Marshal(h)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	if !strings.Contains(string(data), "attempt_id") {
-		t.Fatalf("expected attempt_id in json")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // readSessionTranscriptArgs structure
 // ---------------------------------------------------------------------------
 
@@ -1415,31 +1160,6 @@ func TestRetainedSearchResultJSON(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// apiLogTranscriptResultIdentity structure
-// ---------------------------------------------------------------------------
-
-func TestAPILogTranscriptResultIdentity(t *testing.T) {
-	t.Parallel()
-	raw := `{"transcript_ref":"local:abc","source":"api_log","attempt":{"attempt_id":"att_1"},"body":{"body":"data","offset_bytes":5},"continuation":{"attempt_id":"att_2"}}`
-	var id apiLogTranscriptResultIdentity
-	if err := json.Unmarshal([]byte(raw), &id); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	if id.TranscriptRef != "local:abc" {
-		t.Fatalf("ref = %q", id.TranscriptRef)
-	}
-	if id.Attempt.AttemptID != "att_1" {
-		t.Fatalf("attempt_id = %q", id.Attempt.AttemptID)
-	}
-	if id.Body == nil || id.Body.Body != "data" {
-		t.Fatalf("body = %v", id.Body)
-	}
-	if id.Continuation == nil || id.Continuation.AttemptID != "att_2" {
-		t.Fatalf("continuation = %v", id.Continuation)
-	}
-}
-
-// ---------------------------------------------------------------------------
 // fmt usage / error messages
 // ---------------------------------------------------------------------------
 
@@ -1501,17 +1221,6 @@ func TestArtifactUnavailableReadError(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// apiLogTranscriptPlaceholderMaxBytes / transcriptview.MaxExpansionBytes constants
-// ---------------------------------------------------------------------------
-
-func TestAPILogTranscriptPlaceholderMaxBytes(t *testing.T) {
-	t.Parallel()
-	if apiLogTranscriptPlaceholderMaxBytes != 1024 {
-		t.Fatalf("apiLogTranscriptPlaceholderMaxBytes = %d, want 1024", apiLogTranscriptPlaceholderMaxBytes)
-	}
-}
-
 func TestRetainedOutputMatchMaxChars(t *testing.T) {
 	t.Parallel()
 	if retainedOutputMatchMaxChars != 64<<10 {
@@ -1546,19 +1255,6 @@ func TestExecReadTranscriptBodyOnlyRejected(t *testing.T) {
 	_, err := execReadTranscript(context.Background(), deps, map[string]any{"body": "request"})
 	if err == nil || !strings.Contains(err.Error(), "body is not supported") {
 		t.Fatalf("expected body error, got %v", err)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// format constants used in readRaw
-// ---------------------------------------------------------------------------
-
-func TestAPILogBodyContinuationType(t *testing.T) {
-	t.Parallel()
-	// Just verify the type exists and can be used
-	var c *apiLogBodyContinuation
-	if c != nil {
-		t.Fatalf("nil should be nil")
 	}
 }
 
@@ -1733,27 +1429,6 @@ func TestPageArtifactTranscriptOffsetExactEOF(t *testing.T) {
 	env := result.(retainedPageEnvelope)
 	if env.Page.BytesReturned != 0 {
 		t.Fatalf("expected 0 bytes at EOF, got %d", env.Page.BytesReturned)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// apiLogTranscriptReadHandle usage
-// ---------------------------------------------------------------------------
-
-func TestAPILogTranscriptReadHandleWithBody(t *testing.T) {
-	t.Parallel()
-	h := apiLogTranscriptReadHandle{
-		Tool:        "read_session_transcript",
-		Source:      apiLogSource,
-		AttemptID:   "att_1",
-		Body:        "response",
-		OffsetBytes: 50,
-	}
-	if h.Body != "response" {
-		t.Fatalf("body = %q", h.Body)
-	}
-	if h.OffsetBytes != 50 {
-		t.Fatalf("offset = %d", h.OffsetBytes)
 	}
 }
 
@@ -2044,59 +1719,5 @@ func TestParseReadSessionTranscriptArgsExpandTurnWithMarkdown(t *testing.T) {
 	}
 	if parsed.ExpandTurn == nil || *parsed.ExpandTurn != 3 {
 		t.Fatalf("expand_turn = %v", parsed.ExpandTurn)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// boundReadMarkdownEnvelopeWithHint: expansion over cap, decode then content trim fails
-// ---------------------------------------------------------------------------
-
-func TestApiLogResultTranscriptPlaceholder_LegacyBucketCarriesCallTranscriptRef(t *testing.T) {
-	t.Parallel()
-	call := llm.ToolCallData{
-		Name:      "read_session_transcript",
-		Arguments: json.RawMessage(`{"transcript_ref":"02wMz5Txv5aIxgf9yVdd0N","source":"api_log"}`),
-	}
-	// Result from a legacy-bucket read: ref is empty because refFor returns ""
-	// for grammar-incompatible bucket names.
-	resultJSON := `{"source":"api_log","transcript_ref":"","attempt":{"attempt_id":"att_1"}}`
-	result := tool.ExecResult{ToolName: "read_session_transcript", Output: resultJSON}
-
-	placeholder, ok := apiLogResultTranscriptPlaceholder(call, result)
-	if !ok {
-		t.Fatalf("expected ok=true for api_log result with empty transcript_ref")
-	}
-	// The placeholder must carry the original call's transcript_ref so the
-	// re_read handle resolves to the SAME session the model just read.
-	if !strings.Contains(placeholder, "02wMz5Txv5aIxgf9yVdd0N") {
-		t.Fatalf("re_read handle lost the transcript_ref for legacy-bucket api_log read; placeholder does not carry the bare session ID, so it resolves to the CURRENT session:\n%s", placeholder)
-	}
-}
-
-// TestApiLogResultTranscriptPlaceholder_SizeOverflowPreservesFallbackRef
-// asserts that when the placeholder exceeds 1 KiB, the response still
-// carries the fallback transcript_ref so the re_read handle resolves to the
-// same session, not the current session. Today the size-overflow branch
-// returns a generic re_read handle with no transcript_ref.
-func TestApiLogResultTranscriptPlaceholder_SizeOverflowPreservesFallbackRef(t *testing.T) {
-	t.Parallel()
-	sid := "02wMz5Txv5aIxgf9yVdd0N"
-	call := llm.ToolCallData{
-		Name:      "read_session_transcript",
-		Arguments: json.RawMessage(`{"transcript_ref":"` + sid + `","source":"api_log"}`),
-	}
-	// Result with a large body that exceeds 1 KiB when encoded.
-	largeBody := strings.Repeat("x", 1200)
-	resultJSON := `{"source":"api_log","transcript_ref":"","attempt":{"attempt_id":"att_1"},"body":{"body":"` + largeBody + `","offset_bytes":0}}`
-	result := tool.ExecResult{ToolName: "read_session_transcript", Output: resultJSON}
-
-	placeholder, ok := apiLogResultTranscriptPlaceholder(call, result)
-	if !ok {
-		t.Fatal("expected ok=true for api_log result")
-	}
-	// The placeholder must still carry the transcript_ref so the re_read
-	// handle resolves to the same session, not the current session.
-	if !strings.Contains(placeholder, sid) {
-		t.Fatalf("size-overflow placeholder lost the transcript_ref; re_read targets current session:\n%s", placeholder)
 	}
 }

@@ -198,14 +198,3 @@ func TestTranscriptOnlyWritesNeverEnterHistory(t *testing.T) {
 		}
 	}
 }
-
-// Tool timing is history: each TOOL_RESULTS part keeps its DurationMS in the
-// persisted form the transcript records.
-func TestPersistedToolResultsKeepTheirDuration(t *testing.T) {
-	calls := []llm.ToolCallData{{ID: "c1", Name: "read_file", Arguments: json.RawMessage(`{}`)}}
-	parts := []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "c1", Name: "read_file", Content: "ok", DurationMS: 37}}}
-	persisted := projectToolResultsForTranscript(calls, nil, parts)
-	if persisted[0].ToolResult.DurationMS != 37 {
-		t.Fatalf("persisted duration = %d, want 37", persisted[0].ToolResult.DurationMS)
-	}
-}
