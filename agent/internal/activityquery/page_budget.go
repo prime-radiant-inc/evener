@@ -1,21 +1,35 @@
-package agent
+package activityquery
 
 import "encoding/json"
 
-type sessionActivityPageBudget struct {
+const PageBytes = 256 << 10
+
+// Leave room for the continuation or late count, pending-flag and epoch growth.
+const EnvelopeLimit = PageBytes - 2048
+
+type PageBudget struct {
 	bytes    int
 	rows     int
 	fallback bool
 }
 
-func newSessionActivityPageBudget(response any) sessionActivityPageBudget {
+func NewPageBudget(response any) PageBudget {
 	encoded, err := json.Marshal(response)
-	return sessionActivityPageBudget{bytes: len(encoded), fallback: err != nil}
+	return PageBudget{bytes: len(encoded), fallback: err != nil}
 }
+
+func NewSummaryBudget(response any) PageBudget {
+	budget := NewPageBudget(response)
+	budget.bytes += len(`,"issues":[]`)
+	return budget
+}
+
+func (budget PageBudget) Oversized() bool { return budget.bytes > EnvelopeLimit }
+func (budget PageBudget) Empty() bool     { return budget.rows == 0 }
 
 // The typed empty response owns the fixed envelope and array brackets. Each
 // admitted row adds only its JSON bytes and, after the first row, one comma.
-func (budget *sessionActivityPageBudget) fits(row, response any) bool {
+func (budget *PageBudget) Fits(row, response any) bool {
 	if !budget.fallback {
 		encoded, err := json.Marshal(row)
 		if err == nil {
@@ -23,7 +37,7 @@ func (budget *sessionActivityPageBudget) fits(row, response any) bool {
 			if budget.rows > 0 {
 				candidateBytes++
 			}
-			if candidateBytes > sessionActivityPageBytes-2048 {
+			if candidateBytes > EnvelopeLimit {
 				return false
 			}
 			budget.bytes = candidateBytes
@@ -35,7 +49,7 @@ func (budget *sessionActivityPageBudget) fits(row, response any) bool {
 		budget.fallback = true
 	}
 	encoded, _ := json.Marshal(response)
-	if len(encoded) > sessionActivityPageBytes-2048 {
+	if len(encoded) > EnvelopeLimit {
 		return false
 	}
 	budget.bytes = len(encoded)

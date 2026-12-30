@@ -3,32 +3,13 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"os"
-	"slices"
 	"time"
 
 	"primeradiant.com/evener/agent/activitybound"
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/appwire"
 )
-
-func insertSessionActivityKey(keys []sessionActivityKey, key sessionActivityKey) []sessionActivityKey {
-	at, found := slices.BinarySearchFunc(keys, key, sessionActivityKey.compare)
-	if found {
-		return keys
-	}
-	return slices.Insert(keys, at, key)
-}
-func deriveSessionActivityDelegateKeys(state delegatestore.State) []sessionActivityKey {
-	keys := make([]sessionActivityKey, 0, len(state))
-	for id, row := range state {
-		if row != nil {
-			keys = append(keys, sessionActivityCreationKey(row.CreatedAt, id))
-		}
-	}
-	slices.SortFunc(keys, sessionActivityKey.compare)
-	return keys
-}
 
 // ListActivityDelegates pages stable logical delegate owners within this controller.
 func (s *Session) ListActivityDelegates(ctx context.Context, params appwire.SessionActivityListParams) (appwire.SessionDelegatesResponse, error) {
@@ -43,29 +24,21 @@ func LoadSessionActivityDelegates(ctx context.Context, stateDir, sessionID strin
 }
 func (read *sessionActivityRead) delegatesPage(ctx context.Context, params appwire.SessionActivityListParams) (appwire.SessionDelegatesResponse, error) {
 	result := appwire.SessionDelegatesResponse{Context: read.context, Scope: read.scope}
-	token, walk, err := read.index.token(params, appwire.SessionActivityResourceDelegates, read.context.SessionID)
+	token, walk, err := read.index.Token(params, appwire.SessionActivityResourceDelegates, read.context.SessionID, activityMaxTokenBytes)
 	if err != nil {
 		return result, err
 	}
 	controller := read.index.controller
 	if controller == nil {
-		if _, ok := walk.Cutoffs[read.rootID]; !ok {
-			info, statErr := os.Stat(read.delegatePath())
-			if statErr != nil && !os.IsNotExist(statErr) {
-				return result, sessionActivitySourceReadError("delegate source unavailable", statErr)
-			}
-			if info != nil {
-				walk.Cutoffs[read.rootID] = info.Size()
-			} else {
-				walk.Cutoffs[read.rootID] = 0
-			}
+		if err := walk.BindDelegateSource(read.rootID, read.delegatePath()); err != nil {
+			return result, err
 		}
 		complete, scanErr := read.advanceDelegates(ctx)
 		if scanErr != nil {
 			return result, scanErr
 		}
 		if !complete || !read.context.AncestryKnown {
-			result.Page.NextCursor = read.index.encode(token)
+			result.Page.NextCursor = read.index.Encode(token)
 			return result, nil
 		}
 	}
@@ -73,7 +46,7 @@ func (read *sessionActivityRead) delegatesPage(ctx context.Context, params appwi
 	if err != nil {
 		return result, err
 	}
-	pageBudget := newSessionActivityPageBudget(result)
+	pageBudget := activityquery.NewPageBudget(result)
 	for _, candidate := range candidates {
 		if err := ctx.Err(); err != nil {
 			return result, err
@@ -82,7 +55,7 @@ func (read *sessionActivityRead) delegatesPage(ctx context.Context, params appwi
 			projected := candidate.project()
 			result.Delegates = append(result.Delegates, projected)
 			// Reserve room for the opaque continuation; never consume an excluded row.
-			if !pageBudget.fits(projected, result) {
+			if !pageBudget.Fits(projected, result) {
 				result.Delegates = result.Delegates[:len(result.Delegates)-1]
 				complete = false
 				// Later captured rows must not change the excluded row's budget result.
@@ -97,7 +70,7 @@ func (read *sessionActivityRead) delegatesPage(ctx context.Context, params appwi
 		if len(result.Delegates) == 0 && read.budget > 0 {
 			return result, appwire.Unavailable("session activity context exceeds response budget")
 		}
-		result.Page.NextCursor = read.index.encode(token)
+		result.Page.NextCursor = read.index.Encode(token)
 	}
 	return result, nil
 }
@@ -108,10 +81,10 @@ const activityMaxReportPreviewBytes = activitybound.MaxReportPreviewBytes
 
 // Stop capture after reaching this owned-report allowance, with at most one
 // already-bounded candidate overshoot. Other candidate facts have separate bounds.
-const activityReportCaptureBudgetBytes = sessionActivityPageBytes
+const activityReportCaptureBudgetBytes = activityquery.PageBytes
 
 type sessionActivityDelegateCandidate struct {
-	key             sessionActivityKey
+	key             activityquery.Key
 	included        bool
 	remainingBudget int
 	row             appwire.SessionDelegate
@@ -121,31 +94,18 @@ type sessionActivityDelegateCandidate struct {
 
 // Capture bounded row facts and the immutable settled packet together. Report
 // decoding and response byte admission happen after releasing the controller.
-func (read *sessionActivityRead) captureDelegateCandidates(ctx context.Context, params appwire.SessionActivityListParams, token sessionActivityToken, walk *sessionActivityWalk) ([]sessionActivityDelegateCandidate, bool, error) {
+func (read *sessionActivityRead) captureDelegateCandidates(ctx context.Context, params appwire.SessionActivityListParams, token activityquery.Token, walk *activityquery.Walk) ([]sessionActivityDelegateCandidate, bool, error) {
 	controller := read.index.controller
 	if controller != nil {
 		controller.mu.Lock()
 		defer controller.mu.Unlock()
 	}
-	keys := read.index.delegateKeys
+	keys := read.index.DelegateKeys
 	if controller != nil {
 		keys = controller.activityKeys
 	}
-	if !walk.Ready {
-		if controller != nil {
-			walk.Admission = controller.activityAdmission
-		}
-		if len(keys) > 0 {
-			walk.Highwater = keys[len(keys)-1]
-		}
-		walk.Ready = true
-	}
 	state := read.state()
-	start := len(keys) - 1
-	if token.After.ID != "" {
-		at, _ := slices.BinarySearchFunc(keys, token.After, sessionActivityKey.compare)
-		start = at - 1
-	}
+	start := walk.StartDelegates(keys, token.After, read.latestAdmission())
 	candidates := make([]sessionActivityDelegateCandidate, 0, params.Limit)
 	matched := 0
 	capturedReportBytes := 0
@@ -155,13 +115,11 @@ func (read *sessionActivityRead) captureDelegateCandidates(ctx context.Context, 
 		}
 		key := keys[start]
 		read.budget--
-		if walk.Highwater.before(key) {
+		if walk.AboveHighwater(key) {
 			continue
 		}
 		row := state[key.ID]
-		if !read.ownsDelegate(state, row) ||
-			(controller != nil && controller.activityAdmissions[key.ID] > walk.Admission) ||
-			(controller == nil && read.index.delegateOffsets[key.ID] > walk.Cutoffs[read.rootID]) {
+		if !activityquery.OwnsDelegate(state, row, read.context.SessionID, read.scope) || !walk.Admitted(read.rootID, read.admissionOf(key.ID)) {
 			candidates = append(candidates, sessionActivityDelegateCandidate{key: key})
 			continue
 		}
@@ -217,22 +175,6 @@ func (read *sessionActivityRead) captureDelegateCandidates(ctx context.Context, 
 	return candidates, start < 0, nil
 }
 
-// Created parentage is immutable, so a page only needs the ancestry of the
-// candidates it visits, even when the session has a long settled history.
-func (read *sessionActivityRead) ownsDelegate(state delegatestore.State, row *delegatestore.Aggregate) bool {
-	for remaining := len(state); row != nil && remaining > 0; remaining-- {
-		owner, parent := sessionActivityDelegateParent(state, row)
-		if owner == read.context.SessionID {
-			return true
-		}
-		if read.scope != appwire.SessionActivityScopeSubtree {
-			return false
-		}
-		row = parent
-	}
-	return false
-}
-
 // The compact projection reads only already-owned fields, without cloning the
 // immutable frozen prompt or traversing child transcripts and worktrees.
 func captureSessionActivityDelegate(rootID string, state delegatestore.State, aggregate *delegatestore.Aggregate, now time.Time) sessionActivityDelegateCandidate {
@@ -243,7 +185,7 @@ func captureSessionActivityDelegate(rootID string, state delegatestore.State, ag
 	}
 	status := projectDelegateStatus(now, snapshot)
 	d := aggregate.Descriptor
-	row := appwire.SessionDelegate{Name: activitybound.Truncate(d.Name, activityMaxLabelRunes), DelegateID: aggregate.DelegateID, RunGeneration: aggregate.Generation, ProjectionRevision: aggregate.ProjectionRevision, OwnerRef: encodeRef("", sessionActivityDelegateOwner(state, aggregate)), RootRef: encodeRef("", rootID), ChildRef: encodeRef("", d.ChildSessionID), ParentDelegateID: d.ParentDelegateID, Description: activitybound.Truncate(d.Description, activityMaxDelegateProseRunes), Task: activitybound.Truncate(d.Task, activityMaxDelegateProseRunes), Type: "delegate", Lifecycle: string(snapshot.lifecycle), Phase: string(aggregate.Phase), Status: string(snapshot.lifecycle), Resumable: aggregate.Resumable, NeedsAttention: aggregate.NeedsAttention, NotResumableReason: activitybound.Truncate(aggregate.NotResumableReason, activityMaxDelegateProseRunes), Model: activitybound.Truncate(d.ResolvedModel, activityMaxLabelRunes), ReasoningEffort: d.Config.ReasoningEffort, RunStartedAt: status.RunStartedAt, LatestActivityAt: status.LatestActivityAt, LatestIntent: appwire.Excerpt(aggregate.LatestIntent, appwire.MaxIntentRunes)}
+	row := appwire.SessionDelegate{Name: activitybound.Truncate(d.Name, activityMaxLabelRunes), DelegateID: aggregate.DelegateID, RunGeneration: aggregate.Generation, ProjectionRevision: aggregate.ProjectionRevision, OwnerRef: encodeRef("", activityquery.DelegateOwner(state, aggregate)), RootRef: encodeRef("", rootID), ChildRef: encodeRef("", d.ChildSessionID), ParentDelegateID: d.ParentDelegateID, Description: activitybound.Truncate(d.Description, activityMaxDelegateProseRunes), Task: activitybound.Truncate(d.Task, activityMaxDelegateProseRunes), Type: "delegate", Lifecycle: string(snapshot.lifecycle), Phase: string(aggregate.Phase), Status: string(snapshot.lifecycle), Resumable: aggregate.Resumable, NeedsAttention: aggregate.NeedsAttention, NotResumableReason: activitybound.Truncate(aggregate.NotResumableReason, activityMaxDelegateProseRunes), Model: activitybound.Truncate(d.ResolvedModel, activityMaxLabelRunes), ReasoningEffort: d.Config.ReasoningEffort, RunStartedAt: status.RunStartedAt, LatestActivityAt: status.LatestActivityAt, LatestIntent: appwire.Excerpt(aggregate.LatestIntent, appwire.MaxIntentRunes)}
 	// LatestOutcome remains the immutable prior settlement while a new run is
 	// open. Its ending must not be attributed to the current run generation.
 	if outcome := aggregate.LatestOutcome; delegateRunTerminal(outcome, aggregate.CurrentRunOpen) {

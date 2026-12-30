@@ -3,7 +3,6 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -11,6 +10,7 @@ import (
 
 	"primeradiant.com/evener/agent/activitybound"
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appprojector"
@@ -21,7 +21,7 @@ import (
 // that merges the frame sees exactly what a collection read would have served.
 func TestSessionActivityReportPreviewMatchesProjectedFrame(t *testing.T) {
 	t.Parallel()
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md")}))
+	s := newActivitySession(t, "no-personal-AGENTS.md")
 	at := time.Unix(300, 0).UTC()
 	id := "dlg_preview_parity"
 	message := json.RawMessage(`"` + strings.Repeat("界", activityMaxDelegateProseRunes*2) + `"`)
@@ -99,8 +99,8 @@ func TestSessionActivityReportPreviewReadsBoundedPrefix(t *testing.T) {
 		}
 	})
 	t.Logf("bounded preview allocation: %d bytes per row", measurement.AllocedBytesPerOp())
-	if measurement.AllocedBytesPerOp() > sessionActivityPageBytes {
-		t.Fatalf("preview allocated %d bytes per row, page budget %d", measurement.AllocedBytesPerOp(), sessionActivityPageBytes)
+	if measurement.AllocedBytesPerOp() > activityquery.PageBytes {
+		t.Fatalf("preview allocated %d bytes per row, page budget %d", measurement.AllocedBytesPerOp(), activityquery.PageBytes)
 	}
 }
 
@@ -140,7 +140,7 @@ func TestSessionActivityReportPreviewEncodedBoundaries(t *testing.T) {
 
 func TestSessionActivityReportPreviewHugeRetainedReport(t *testing.T) {
 	t.Parallel()
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md")}))
+	s := newActivitySession(t, "no-personal-AGENTS.md")
 	at := time.Unix(100, 0).UTC()
 	id := "dlg_huge_report"
 	message := json.RawMessage(`"` + strings.Repeat(`\ud83d\ude00`, 100000) + `"`)
@@ -166,7 +166,7 @@ func TestSessionActivityReportPreviewHugeRetainedReport(t *testing.T) {
 			t.Fatalf("generation=%d preview runes=%d truncated=%v", row.RunGeneration, utf8.RuneCountInString(row.ReportPreview), row.ReportPreviewTruncated)
 		}
 		encoded, err := json.Marshal(page)
-		if err != nil || len(encoded) > sessionActivityPageBytes {
+		if err != nil || len(encoded) > activityquery.PageBytes {
 			t.Fatalf("page bytes=%d err=%v", len(encoded), err)
 		}
 	}

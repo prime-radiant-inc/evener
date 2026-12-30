@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/identifier"
@@ -86,7 +87,7 @@ type delegateTreeController struct {
 	// state and no open run. Guarded by mu; see sessionSubtreeStatuses.
 	settledStatuses map[string]settledDelegateStatus
 	shellEvidence   shellEvidenceMemo
-	activityKeys    []sessionActivityKey
+	activityKeys    []activityquery.Key
 	// Accepted journal sequences fence activity membership independently of the creation clock.
 	activityAdmissions map[string]uint64
 	activityAdmission  uint64
@@ -511,7 +512,7 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 		store:               cfg.store,
 		durable:             durable,
 		delegateChildren:    deriveDelegateChildrenIndex(durable),
-		activityKeys:        deriveSessionActivityDelegateKeys(durable),
+		activityKeys:        activityquery.DelegateKeys(durable),
 		activityAdmissions:  make(map[string]uint64),
 		live:                make(map[string]*delegateLiveState),
 		rootRuntime:         cfg.rootRuntime,
@@ -593,7 +594,7 @@ func (c *delegateTreeController) appendLocked(events ...delegatestore.Event) ([]
 			// function of durable.
 			if aggregate := c.durable[event.DelegateID]; aggregate != nil {
 				c.addChildEdgeLocked(event.DelegateID, aggregate.Descriptor.ParentDelegateID)
-				c.activityKeys = insertSessionActivityKey(c.activityKeys, sessionActivityCreationKey(aggregate.CreatedAt, event.DelegateID))
+				c.activityKeys = activityquery.InsertKey(c.activityKeys, activityquery.CreationKey(aggregate.CreatedAt, event.DelegateID))
 			}
 		}
 	}

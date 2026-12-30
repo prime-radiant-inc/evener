@@ -3,13 +3,13 @@ package agent
 import (
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appprojector"
@@ -17,7 +17,7 @@ import (
 
 func TestSessionActivityReportPreviewFollowsSettledGeneration(t *testing.T) {
 	t.Parallel()
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md")}))
+	s := newActivitySession(t, "no-personal-AGENTS.md")
 	at := time.Unix(100, 0).UTC()
 	id := "dlg_report"
 	descriptor := stableToolDescriptor(s, id, "")
@@ -82,7 +82,7 @@ func TestSessionActivityReportPreviewFollowsSettledGeneration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	token, walk, err := read.index.token(params, appwire.SessionActivityResourceDelegates, s.ID())
+	token, walk, err := read.index.Token(params, appwire.SessionActivityResourceDelegates, s.ID(), activityMaxTokenBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,7 +142,7 @@ func TestSessionActivityOpenGenerationOmitsPriorOutcome(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md")}))
+			s := newActivitySession(t, "no-personal-AGENTS.md")
 			at := time.Unix(100, 0).UTC()
 			id := "dlg_generation_ending"
 			descriptor := stableToolDescriptor(s, id, "")
@@ -229,7 +229,7 @@ func TestSessionActivityOpenGenerationOmitsPriorOutcome(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			token, walk, err := read.index.token(appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSession}, appwire.SessionActivityResourceDelegates, s.ID())
+			token, walk, err := read.index.Token(appwire.SessionActivityListParams{Ref: encodeRef("", s.ID()), Scope: appwire.SessionActivityScopeSession}, appwire.SessionActivityResourceDelegates, s.ID(), activityMaxTokenBytes)
 			if err != nil {
 				read.index.release()
 				t.Fatal(err)
@@ -306,7 +306,7 @@ func mustReportJSON(t *testing.T, text string) json.RawMessage {
 
 func TestSessionActivityReportPreviewPreservesPageMembership(t *testing.T) {
 	t.Parallel()
-	s := newSession(t, withConfig(SessionConfig{StateDir: t.TempDir(), MaxSubagentDepth: 1, AgentsDocPath: filepath.Join(t.TempDir(), "no-personal-AGENTS.md")}))
+	s := newActivitySession(t, "no-personal-AGENTS.md")
 	at := time.Unix(100, 0).UTC()
 	report := strings.Repeat("\x01", activityMaxDelegateProseRunes+1)
 	packet := delegatestore.TerminalPacket{Kind: delegatestore.PacketReported, Message: mustReportJSON(t, report)}
@@ -330,7 +330,7 @@ func TestSessionActivityReportPreviewPreservesPageMembership(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if len(encoded) > sessionActivityPageBytes {
+		if len(encoded) > activityquery.PageBytes {
 			t.Fatalf("page bytes=%d exceeds cap", len(encoded))
 		}
 		for _, row := range page.Delegates {

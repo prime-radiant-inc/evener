@@ -1042,7 +1042,7 @@ meaning. A failed read preserves the last accepted journal cursor and fingerprin
 so recovery can continue without accepting changed source data as cached history.
 Confirmed absence, source replacement and corrupt terminated records retain
 their distinct missing, stale or unavailable results. The
-[source-incarnation checks](../../agent/session_activity_cursor.go) and
+[source-incarnation checks](../../agent/internal/activityquery/source.go) and
 [public recovery tests](../../agent/session_activity_test.go) pin this boundary.
 
 A workspace alias can resolve to a replacement session. Resync fences pending

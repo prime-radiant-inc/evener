@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/transcriptview"
@@ -170,7 +171,7 @@ func (s *Session) emitDelegateUpdate(plan delegateUpdatePlan) {
 	for _, row := range rows {
 		ownerID := row.descriptor.OwnerSessionID
 		s.delegateController.mu.Lock()
-		logicalOwner := sessionActivityDelegateOwner(s.delegateController.durable, s.delegateController.durable[row.id])
+		logicalOwner := activityquery.DelegateOwner(s.delegateController.durable, s.delegateController.durable[row.id])
 		var ancestry []string
 		if logicalOwner != "" {
 			ancestry = s.delegateController.sessionAncestryLocked(logicalOwner)

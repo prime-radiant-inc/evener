@@ -71,8 +71,10 @@ Command-specific private code lives under `cmd/<command>/internal/`.
 `evener-dev` is checkout development tooling and is not installed with the product.
 
 [Session activity](../product/session-activity.md) follows the same process
-boundaries: the agent projects existing delegate/job/watch authorities, daemon
-and hub handlers route the typed reads, and the shared TypeScript store owns
+boundaries: the agent projects existing delegate/job/watch authorities.
+[`activityquery`](../../agent/internal/activityquery) reads retained journals,
+tracks page membership and validates cursors. Daemon and hub handlers route
+the typed reads, and the shared TypeScript store owns
 observed demand and recovery. Navigation carries compact session summaries.
 Rendering adapters do not own network requests or lifecycle state.
 
