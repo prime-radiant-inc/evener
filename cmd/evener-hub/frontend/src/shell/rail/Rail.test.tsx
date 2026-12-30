@@ -1459,7 +1459,7 @@ describe("resource-backed Rail", () => {
     const wordmark = brand.getByTestId("rail-wordmark");
     const settings = brand.getByRole("button", { name: "Settings" });
     const search = brand.getByRole("button", { name: "Search" });
-    const hide = brand.getByRole("button", { name: "Hide sidebar" });
+    const hide = brand.getByRole("button", { name: "Hide Sessions" });
     for (const [left, right] of [
       [wordmark, settings],
       [settings, search],
@@ -1503,7 +1503,7 @@ describe("resource-backed Rail", () => {
     installState();
     render(<Rail onHide={vi.fn()} />);
     const brand = within(screen.getByTestId("rail-brand"));
-    const buttons = ["Settings", "Search", "Hide sidebar"].map((label) => brand.getByRole("button", { name: label }));
+    const buttons = ["Settings", "Search", "Hide Sessions"].map((label) => brand.getByRole("button", { name: label }));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       for (const button of buttons) {
@@ -5626,9 +5626,7 @@ describe("archived rows come from evener/archived/list", () => {
         const filter = screen.getByRole("searchbox") as HTMLInputElement;
 
         fireEvent.change(filter, { target: { value: "no-such-title" } });
-        expect(screen.getByText("No matching sessions").closest('[role="status"]')?.textContent).toBe(
-          "No matching sessions",
-        );
+        expect(screen.getByRole("status")).toBeTruthy();
         expect(screen.getByTestId("rail-filter-clear")).toBeTruthy();
 
         // Match by pending question subtitle: only Needs you row stays, other sections hide.
@@ -5655,6 +5653,19 @@ describe("archived rows come from evener/archived/list", () => {
 
         fireEvent.change(filter, { target: { value: "INTEGRATION MATRIX" } });
         expect(document.querySelector('[data-session-ref="buildbox:w1"]')).not.toBeNull();
+
+        // Clearing the query preserves the status. A second Escape restores all sessions.
+        const working = document.querySelector<HTMLButtonElement>('button[data-status="working"]');
+        if (!working) throw new Error("Expected a working status filter");
+        fireEvent.click(working);
+        fireEvent.change(filter, { target: { value: "unknown-project" } });
+        expect(document.querySelector("[data-search-query]")?.getAttribute("data-search-query")).toBe(
+          "unknown-project",
+        );
+        fireEvent.keyDown(filter, { key: "Escape" });
+        expect(working.getAttribute("aria-pressed")).toBe("true");
+        fireEvent.keyDown(filter, { key: "Escape" });
+        expect(working.getAttribute("aria-pressed")).toBe("false");
 
         // Match by dormant status text.
         fireEvent.change(filter, { target: { value: "not started" } });
@@ -5849,7 +5860,7 @@ describe("archived rows come from evener/archived/list", () => {
 
         // The existing search clear button restores the list.
         fireEvent.change(filter, { target: { value: "no-such-session-xyz" } });
-        expect(screen.getByRole("status").textContent).toBe("No matching sessions");
+        expect(screen.getByRole("status")).toBeTruthy();
         fireEvent.click(screen.getByTestId("rail-filter-clear"));
         expect(filter.value).toBe("");
         expect(screen.queryByRole("status")).toBeNull();

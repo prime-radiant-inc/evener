@@ -71,7 +71,7 @@ import { closePanesForDeletedSessions } from "../deletedSessionPanes";
 import { EvenerMark } from "../EvenerMark";
 import { iPhoneHost } from "../iPhoneHost";
 import { LastAgentContext } from "../mobile/lastAgent";
-import { useDismissNavigationChrome } from "../navigationChrome";
+import { navigationSearchTriggers, useDismissNavigationChrome } from "../navigationChrome";
 import { navigate } from "../routing";
 import { SESSION_ORDER_OPTIONS } from "../sessionOrder";
 import { openSessionByRef } from "../sessionPlacement";
@@ -688,10 +688,10 @@ function NavigationRail({
     }
   }, [revealTarget, updateFilterQuery]);
   const clearFilter = useCallback(() => {
-    setBandFilter(null);
+    if (!filterQuery) setBandFilter(null);
     updateFilterQuery("");
     filterInputRef.current?.focus();
-  }, [updateFilterQuery]);
+  }, [filterQuery, updateFilterQuery]);
   const [deleteTarget, setDeleteTarget] = useState<RailProject | null>(null);
   const [pending, setPending] = useState<readonly PendingOp[]>([]);
   // The operations whose confirmation wait failed, with the receipt each one
@@ -855,10 +855,9 @@ function NavigationRail({
         first.click();
       }
     } else if (event.key === "Escape" && (filterQuery.length > 0 || bandFilter)) {
-      setBandFilter(null);
       event.preventDefault();
       event.stopPropagation();
-      updateFilterQuery("");
+      clearFilter();
     } else if (event.key === "ArrowDown") {
       const target = bodyRef.current?.querySelector<HTMLElement>('[role="treeitem"][tabindex="0"]');
       if (!target) return;
@@ -1377,13 +1376,13 @@ function NavigationRail({
     idle: "No idle sessions",
   };
   // At the resize floor, keep the same options available in one picker.
-  const compactFilters =
-    !isMobile && width !== undefined && width < (liveBands.waiting.length || bandFilter === "waiting" ? 330 : 260);
+  const compactFilters = !isMobile && width !== undefined && width < 260;
   const statusOnly = bandFilter && !filterQuery.trim() ? bandFilter : null;
   function countBand(band: (typeof RAIL_BAND_ORDER)[number]) {
     const node = matchingLiveNodes.find((row) => row.kind === "band" && row.band === band);
     return node?.kind === "band" ? node.children.filter((child) => child.kind === "session").length : 0;
   }
+  const liveMatches = bandFilter && filterCtx ? RAIL_BAND_ORDER.reduce((sum, band) => sum + countBand(band), 0) : 0;
   function changeBand(band: typeof bandFilter) {
     if (band === bandFilter) return;
     setBandFilter(band);
@@ -1567,7 +1566,7 @@ function NavigationRail({
                   <IconButton
                     data-rail-toggle=""
                     aria-pressed="true"
-                    label="Hide sidebar"
+                    label="Hide Sessions"
                     icon={<SidebarIcon />}
                     variant="quiet"
                     size="md"
@@ -1588,7 +1587,7 @@ function NavigationRail({
               value={filterQuery}
               onChange={(event) => updateFilterQuery(event.target.value)}
               onKeyDown={handleFilterKeyDown}
-              placeholder={isMobile || compactFilters ? "Find sessions" : "Find session or project"}
+              placeholder={isMobile || compactFilters ? "Filter sessions" : "Filter sessions or projects"}
               aria-label="Filter sessions"
               autoComplete="off"
               data-testid="rail-filter"
@@ -1596,14 +1595,14 @@ function NavigationRail({
             {(filterQuery.length > 0 || (compactFilters && bandFilter)) && (
               <IconButton
                 data-testid="rail-filter-clear"
-                label="Clear filter"
+                label={filterQuery ? "Clear query" : "Clear status filter"}
                 icon={<CloseIcon />}
                 variant="quiet"
                 size="sm"
                 onClick={clearFilter}
               />
             )}
-            {displayed && !compactFilters && visibleLiveNodes.length > 0 && (
+            {displayed && !compactFilters && liveNodes.length > 0 && (
               <LiveSortControl order={liveSessionOrder} onChange={setLiveSessionOrder} />
             )}
             {displayed && compactFilters && (
@@ -1723,8 +1722,51 @@ function NavigationRail({
             <EmptyState
               size="compact"
               reason="empty"
-              title={statusOnly ? emptyStatus[statusOnly] : "No matching sessions"}
+              title={
+                statusOnly
+                  ? emptyStatus[statusOnly]
+                  : bandFilter
+                    ? `No matches in ${labels[bandFilter]} for “${filterQuery.trim()}”`
+                    : "No matching sessions"
+              }
             />
+            {filterCtx && (
+              <div className={styles.filterRecovery}>
+                {liveMatches > 0 && (
+                  <Button
+                    variant="link"
+                    onClick={() => {
+                      changeBand(null);
+                      filterInputRef.current?.focus();
+                    }}
+                  >
+                    Show {liveMatches} across all statuses
+                  </Button>
+                )}
+                <Button
+                  variant="link"
+                  data-search-trigger="true"
+                  data-search-query={filterQuery.trim()}
+                  ref={(button) => {
+                    if (button && dismissNavigationChrome)
+                      navigationSearchTriggers.set(button, dismissNavigationChrome);
+                  }}
+                >
+                  Search all sessions
+                </Button>
+                {bandFilter && (
+                  <Button
+                    variant="link"
+                    onClick={() => {
+                      changeBand(null);
+                      clearFilter();
+                    }}
+                  >
+                    Reset filters
+                  </Button>
+                )}
+              </div>
+            )}
           </div>
         )}
         {displayed && hasFilteredMatches && (

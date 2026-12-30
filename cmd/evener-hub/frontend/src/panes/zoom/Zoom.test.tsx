@@ -1474,7 +1474,7 @@ test("a detached agent can revisit the path and return to its leaf without a sec
     enterAgentCascade(activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "d2" }), "cascade"),
   );
   await screen.findByText("grandchild content grandchild-id");
-  const picker = screen.getByRole("combobox", { name: "Choose a level in this branch" });
+  const picker = screen.getByRole("combobox", { name: "Agent path" });
   expect(screen.queryByRole("button", { name: "Pop out" })).toBeNull();
   expect(screen.getByRole("button", { name: "Close agent view" })).toBeTruthy();
   fireEvent.change(picker, { target: { value: "child" } });

@@ -203,3 +203,13 @@
   color: var(--ink-mid);
   overflow-wrap: break-word;
 }
+
+/* Sessions (standard and compact) and Overview share a title baseline.
+ * Edge-gutter and full-screen hosts own their own safe-area inset. */
+.destinationHeader {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: var(--space-2);
+  padding: calc(var(--space-2) + var(--header-safe-top, 0px)) var(--header-end, var(--space-2)) var(--space-2) var(--space-4);
+}

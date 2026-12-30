@@ -88,7 +88,7 @@ function DesktopRailFrame({
             block
             style={{ height: "100%" }}
             tabIndex={-1}
-            aria-label="Dismiss sidebar"
+            aria-label="Dismiss Sessions"
             onClick={drawer.close}
           >
             {null}
@@ -132,7 +132,7 @@ function showDesktopSidebar(): void {
     (activitySidebarStore.getState().open && overviewYieldsRail(viewportWidth, clampSidebarWidth(prefs.sidebarWidth)));
   const activeBefore = typeof document === "undefined" ? null : document.activeElement;
   const focusWasOnShowSidebar = Boolean(
-    activeBefore instanceof HTMLElement && activeBefore.matches('button[aria-label^="Show sidebar"]'),
+    activeBefore instanceof HTMLElement && activeBefore.matches("[data-rail-chip][data-collapsed] [data-rail-toggle]"),
   );
   const overviewEl =
     typeof document === "undefined" ? null : document.querySelector('[data-testid="activity-sidebar"]');
@@ -150,9 +150,9 @@ function showDesktopSidebar(): void {
       const active = document.activeElement;
       if (active && active !== document.body && active.closest("[inert]") === null) return;
       const target = focusWasOnShowSidebar
-        ? document.querySelector<HTMLElement>('[data-rail-toggle][aria-label="Hide sidebar"]')
+        ? document.querySelector<HTMLElement>('[data-rail-toggle][aria-pressed="true"]')
         : (document.querySelector<HTMLElement>("[data-overview-toggle]") ??
-          document.querySelector<HTMLElement>('[data-rail-toggle][aria-label="Hide sidebar"]'));
+          document.querySelector<HTMLElement>('[data-rail-toggle][aria-pressed="true"]'));
       target?.focus({ preventScroll: true });
     });
   }
@@ -258,7 +258,7 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
     );
   }
 
-  const label = needsYou > 0 ? `Show sidebar (${needsYou} need attention)` : "Show sidebar";
+  const label = needsYou > 0 ? `Show Sessions (${needsYou} need attention)` : "Show Sessions";
   return (
     <>
       <ReducedMotionPresence key={overlay ? "overlay" : "dock"}>
@@ -277,8 +277,8 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
           <div className={CLASS.chipBar}>
             <IconButton
               data-rail-toggle=""
-              label={effectiveHidden ? label : "Hide sidebar"}
-              title={effectiveHidden ? "Show sidebar" : "Hide sidebar"}
+              label={effectiveHidden ? label : "Hide Sessions"}
+              title={effectiveHidden ? "Show Sessions" : "Hide Sessions"}
               icon={<SidebarIcon />}
               variant="quiet"
               size="md"

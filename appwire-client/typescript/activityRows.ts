@@ -195,7 +195,7 @@ function eventCadenceDetail(watch: SessionWatch): string {
 // and the count it has earned. The next fire is worded "next ~4m" (never
 // "about", never an exact clock time) and omitted entirely for output/event
 // watches.
-export function watchMeta(watch: SessionWatch, now?: number): string {
+export function watchMeta(watch: SessionWatch, now?: number, stateLabel = watchStateLabel(watch)): string {
   // Every configured trigger source is named, not just one condition kind: a
   // watch can carry an output match, an event trigger, and a clock cadence at
   // once, and naming only the first would hide the rest. Derive each condition
@@ -217,7 +217,7 @@ export function watchMeta(watch: SessionWatch, now?: number): string {
   // The state leads the line so the row's meta slot cannot truncate it away:
   // a recurring watch with deliveries is still armed, and an ended watch's
   // count is historical, so the count alone cannot tell them apart.
-  const parts = [watchStateLabel(watch), ...conditions];
+  const parts = [stateLabel, ...conditions];
   if (watch.watch.deliveries > 0) parts.push(deliveryCountLabel(watch.watch.deliveries));
   return parts.filter((part) => part !== "").join(" · ");
 }

@@ -4,9 +4,9 @@ import { useAgentName } from "../../panes/zoom/agentName";
 // the scope you're reading. Crumbs above the leaf open their session; the leaf
 // is current text, never a link to itself.
 
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { resolveThreadName } from "../../panes/session/threadTitle";
-import { navigationStore, useNavigationStore } from "../../stores/navigation/store";
+import { useNavigationStore } from "../../stores/navigation/store";
 import { useThreadsStore } from "../../stores/threads";
 import { Button } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
@@ -28,9 +28,7 @@ const CLASS = {
  * Activity ancestor titles are session ids, not display names. */
 export function useScopeTitle(ref: string, fallback: string, allowModelName = true): string {
   const name = useThreadsStore((state) => (allowModelName ? state.threads.get(ref)?.name : undefined));
-  useNavigationStore((state) => state.resources);
-  const navigation = navigationStore.getState();
-  return useMemo(() => resolveThreadName(ref, name, navigation) ?? fallback, [name, ref, navigation, fallback]);
+  return useNavigationStore((state) => (ref && resolveThreadName(ref, name, state)) || fallback);
 }
 
 function ScopeCrumbLabel({

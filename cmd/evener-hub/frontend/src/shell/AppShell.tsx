@@ -599,7 +599,11 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
       const trigger = target?.closest("[data-search-trigger]");
       if (trigger) {
         event.preventDefault();
-        openSearchPaletteFromTrigger(trigger, "", navigationSearchTriggers.get(trigger));
+        openSearchPaletteFromTrigger(
+          trigger,
+          trigger.getAttribute("data-search-query") ?? "",
+          navigationSearchTriggers.get(trigger),
+        );
       }
     }
     document.addEventListener("click", onClick);

@@ -128,7 +128,8 @@ export function MobileAgentBar({
 }) {
   const parentName = useAgentName(parentRef);
   const parentTitle = useNavigationStore((state) => selectSessionSummary(parentRef, state)?.title);
-  const name = parentName || parentTitle || "Parent";
+  const parent = parentName || parentTitle;
+  const name = parent ? `Parent · ${parent}` : "Parent";
   const { controls, onKeyDown } = useSiblingControls(paneId, parentRef, sessionRef, canonicalRef, openTranscript);
   const navigation = useRef<HTMLElement>(null);
   // The transcript and footer are separate slots of this phone conversation.
@@ -144,8 +145,7 @@ export function MobileAgentBar({
         variant="quiet"
         data-agent-parent=""
         onClick={openParent}
-        aria-label="Open parent"
-        aria-description={name}
+        aria-description="This session is managed by another agent."
         title={name}
       >
         <ArrowUp size={17} aria-hidden />

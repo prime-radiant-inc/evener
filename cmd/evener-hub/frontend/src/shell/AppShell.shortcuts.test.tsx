@@ -94,7 +94,7 @@ test.each(["settings", "search"])(
     render(<AppShell client={navClient()} />);
     await findShellLandmark("welcome");
     await user.keyboard("{Meta>}b{/Meta}");
-    await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Hide sidebar"));
+    await waitFor(() => expect(document.activeElement?.hasAttribute("data-rail-toggle")).toBe(true));
     if (action === "settings") {
       await user.keyboard("{Meta>},{/Meta}");
       await waitFor(() => expect(window.location.pathname).toBe("/settings"));
@@ -327,7 +327,7 @@ test("clicking any [data-search-trigger] element opens the command palette", asy
   document.body.appendChild(trigger);
   await user.click(trigger);
 
-  expect(await screen.findByRole("dialog", { name: "Command palette" })).toBeTruthy();
+  expect(await screen.findByRole("dialog", { name: "Search sessions and commands" })).toBeTruthy();
   trigger.remove();
 });
 
@@ -342,7 +342,7 @@ test("clicking the rail's own Search button opens the command palette", async ()
   // assertion of its own.
   await user.click(await screen.findByTestId("rail-search"));
 
-  expect(await screen.findByRole("dialog", { name: "Command palette" })).toBeTruthy();
+  expect(await screen.findByRole("dialog", { name: "Search sessions and commands" })).toBeTruthy();
   expect(paletteStore.getState().searchFirst).toBe(true);
 });
 
@@ -378,20 +378,20 @@ test.each(["desktop", "tablet"])("%s Search keeps unmatched slash paths open and
   const railSearch = await screen.findByTestId("rail-search");
   await user.click(railSearch);
 
-  const palette = await screen.findByRole("dialog", { name: "Command palette" });
+  const palette = await screen.findByRole("dialog", { name: "Search sessions and commands" });
   expect(paletteStore.getState().searchFirst).toBe(true);
 
   await user.type(within(palette).getByRole("combobox"), "/tmp/build.log");
   await waitFor(() => expect(client.calls.some((call) => call.method === "evener/search")).toBe(true));
   await user.keyboard("{Enter}");
 
-  expect(screen.getByRole("dialog", { name: "Command palette" })).toBeTruthy();
+  expect(screen.getByRole("dialog", { name: "Search sessions and commands" })).toBeTruthy();
   expect(client.calls.some((call) => call.method === "turn/start")).toBe(false);
 
   // Dismissing restores focus back to the Board Search trigger (proving AppShell's
   // click handler focused the trigger before opening the palette).
   await user.click(within(palette).getByRole("button", { name: "Close" }));
-  expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
+  expect(screen.queryByRole("dialog", { name: "Search sessions and commands" })).toBeNull();
   expect(document.activeElement).toBe(railSearch);
 });
 

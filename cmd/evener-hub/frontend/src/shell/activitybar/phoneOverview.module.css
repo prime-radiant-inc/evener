@@ -1,8 +1,10 @@
 .head {
-  display:flex;
-  align-items:center;
-  padding:calc(8px + env(safe-area-inset-top, 0px)) 8px 0 16px;
-  gap:8px;
-  flex:none;
+  composes: destinationHeader from "../../styles/surface.module.css";
+  --header-safe-top: env(safe-area-inset-top, 0px);
+  flex: none;
 }
-.head > button {min-width:44px;min-height:44px}
+
+.head > button {
+  min-width: 44px;
+  min-height: 44px;
+}

@@ -48,20 +48,18 @@
 }
 
 .compactBrandBar {
+  composes: destinationHeader from "../../styles/surface.module.css";
+  --header-end: var(--space-4);
   position: sticky;
   top: 0;
   z-index: var(--z-raised);
   flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-4);
   background: var(--surface-inset);
   border-bottom: 1px solid var(--edge);
 }
 
 .drawerSurface > .compactBrandBar {
-  padding-top: calc(var(--space-2) + env(safe-area-inset-top, 0px));
+  --header-safe-top: env(safe-area-inset-top, 0px);
 }
 
 .compactBrandTitle {

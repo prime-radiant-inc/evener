@@ -33,6 +33,7 @@ import { requestComposerFocus } from "../../panes/session/composer/composerFocus
 import { requestQuoteInsert } from "../../panes/session/composer/quoteInsert";
 import { findableItemIds, isOverlay } from "../../panes/session/find/findHits";
 import { useOlderSearchDemand } from "../../panes/session/find/useOlderSearchDemand";
+import { resolveThreadName } from "../../panes/session/threadTitle";
 import { useHydratedThreadModel } from "../../panes/session/transcript/bodyHydration";
 import type { TranscriptReader } from "../../panes/session/transcript/transcriptPaging";
 import { type UseTranscriptResult, useTranscriptReader } from "../../panes/session/transcript/useTranscript";
@@ -138,6 +139,7 @@ const CLASS = {
 // the placeholder itself - since a user hunting for the shortcut legend
 // (real-browser report) checked every settings section but never learned
 // this palette even has a "/" command mode or a "?" shortcut view.
+const SEARCH_TITLE = "Search sessions and commands";
 const SEARCH_PLACEHOLDER = "search · / commands · ? help";
 const SEARCH_FIRST_PLACEHOLDER = "search · / commands";
 const SEARCH_DEBOUNCE_MS = 150;
@@ -446,7 +448,7 @@ export function CommandPalette() {
     <Dialog
       open={open}
       onClose={closePalette}
-      title="Command palette"
+      title={searchFirst ? SEARCH_TITLE : "Command palette"}
       panelClassName={CLASS.dialogPanel}
       bodyClassName={CLASS.dialogBody}
     >
@@ -867,9 +869,12 @@ function PaletteBody({
     connectionState === "ready" &&
     searchResp === null &&
     !searchFailed;
+  const sessionTitle = ctx.sessionRef && resolveThreadName(ctx.sessionRef, activeThread?.name, navigation);
   const view = useMemo<ResultsView>(
     () =>
       buildView({
+        searchFirst,
+        sessionTitle,
         mode,
         query,
         inSessionMatches,
@@ -888,6 +893,8 @@ function PaletteBody({
         needsYouChoices,
       }),
     [
+      searchFirst,
+      sessionTitle,
       mode,
       query,
       inSessionMatches,
@@ -1291,7 +1298,7 @@ function PaletteBody({
         fill
         padding="roomy"
         role="combobox"
-        aria-label="Command palette"
+        aria-label={searchFirst ? SEARCH_TITLE : "Command palette"}
         aria-expanded="true"
         aria-controls="palette-results"
         aria-activedescendant={activeId}
@@ -1466,6 +1473,8 @@ function pickDefaultActiveIndex(
 // flat nav list. Section headers carry no index; rows carry the flat index
 // matching their position in `items`.
 function buildView(args: {
+  searchFirst: boolean;
+  sessionTitle: string | null | undefined;
   mode: ReturnType<typeof computeMode>;
   query: string;
   inSessionMatches: readonly InSessionMatch[];
@@ -1559,7 +1568,7 @@ function buildView(args: {
     // A slash-prefixed query that reached search mode (such as "//" or "/open"
     // from mobile Search) was already classified as a literal search, so skip
     // command matching for it.
-    if (!trimmed.startsWith("/")) pushCommandMatches(query);
+    if (!args.searchFirst && !trimmed.startsWith("/")) pushCommandMatches(query);
     const grouped = groupSearchResults(searchResp?.live ?? [], searchResp?.past ?? []);
     const snippets = messageSnippets(searchResp);
     const listed = new Set([...grouped.live, ...grouped.past].map((row) => row.result.ref));
@@ -1573,28 +1582,13 @@ function buildView(args: {
       listed.add(ctx.sessionRef);
     }
     const messageRows = messageMatchRows(searchResp, listed);
-    if (grouped.live.length) {
-      entries.push({ type: "header", section: "live", label: "Live" });
-      for (const row of grouped.live) {
-        const snippet = snippets.get(row.result.ref);
-        push(row.nested ? { kind: "past", row, snippet } : { kind: "live", row, snippet });
-      }
-    }
-    if (grouped.past.length) {
-      entries.push({ type: "header", section: "past", label: `Past · ${countSearchMatches(grouped.past)}` });
-      for (const row of grouped.past) {
-        push({ kind: "past", row, snippet: snippets.get(row.result.ref) });
-      }
-    }
-    if (messageRows.length) {
-      entries.push({ type: "header", section: "messages", label: `Found in messages · ${messageRows.length}` });
-      for (const result of messageRows) {
-        push({ kind: "message", result, snippet: snippets.get(result.ref) });
-      }
-    }
-    if (inSessionMatches.length || findInSessionItemId !== null || hasOlder) {
+    const hasLocal = inSessionMatches.length > 0 || findInSessionItemId !== null;
+    const localFirst = args.searchFirst && hasLocal;
+    const pushLocal = () => {
+      if (!onOpenFindInSession && !hasLocal && !hasOlder) return;
       const suffix = hasOlder ? "+" : "";
-      const label = inSessionMatches.length > 0 ? `In session · ${inSessionMatches.length}${suffix}` : "In session";
+      const scope = args.sessionTitle ? `In ${args.sessionTitle}` : "In this session";
+      const label = inSessionMatches.length > 0 ? `${scope} · ${inSessionMatches.length}${suffix}` : scope;
       entries.push({
         type: "header",
         section: "in-session",
@@ -1616,7 +1610,29 @@ function buildView(args: {
         else if (seekingOlder) status = "searching";
         push({ kind: "searchOlder", status });
       }
+    };
+    if (localFirst) pushLocal();
+    if (grouped.live.length) {
+      entries.push({ type: "header", section: "live", label: "Live" });
+      for (const row of grouped.live) {
+        const snippet = snippets.get(row.result.ref);
+        push(row.nested ? { kind: "past", row, snippet } : { kind: "live", row, snippet });
+      }
     }
+    if (grouped.past.length) {
+      entries.push({ type: "header", section: "past", label: `Past · ${countSearchMatches(grouped.past)}` });
+      for (const row of grouped.past) {
+        push({ kind: "past", row, snippet: snippets.get(row.result.ref) });
+      }
+    }
+    if (messageRows.length) {
+      entries.push({ type: "header", section: "messages", label: `Found in messages · ${messageRows.length}` });
+      for (const result of messageRows) {
+        push({ kind: "message", result, snippet: snippets.get(result.ref) });
+      }
+    }
+    if (!localFirst) pushLocal();
+    if (args.searchFirst && !trimmed.startsWith("/")) pushCommandMatches(query);
     return { entries, items };
   }
 
@@ -1691,11 +1707,15 @@ function renderResults(args: {
     );
   }
 
-  if (view.items.length > 0) {
+  if (view.entries.length > 0) {
     const rows = view.entries.map((entry) =>
       entry.type === "header" ? (
         <div className={CLASS.sectionHeader} key={`h-${entry.section}`} data-section={entry.section}>
-          <Eyebrow>{entry.label}</Eyebrow>
+          <Eyebrow>
+            <span title={entry.label} className={styles.sectionLabel}>
+              {entry.label}
+            </span>
+          </Eyebrow>
           {entry.action && (
             <Button variant="link" size="sm" data-testid={entry.action.testId} onClick={entry.action.onClick}>
               {entry.action.label}
@@ -1719,7 +1739,10 @@ function renderResults(args: {
         {rows}
       </>
     ) : (
-      rows
+      <>
+        {rows}
+        {!view.items.length && <EmptyState size="compact" title="No matches" />}
+      </>
     );
   }
 

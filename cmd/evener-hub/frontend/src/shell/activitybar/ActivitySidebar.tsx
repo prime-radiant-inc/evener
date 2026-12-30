@@ -49,7 +49,7 @@ import { EdgeResizeHandle } from "../EdgeResizeHandle";
 import { useMobileOverlayPortalHost } from "../mobileOverlayPortal";
 import { OverviewIcon } from "../rail/railIcons";
 import { openSessionByRef } from "../sessionPlacement";
-import { ScopeCrumbs } from "../statusbar/ScopeCrumbs";
+import { ScopeCrumbs, useScopeTitle } from "../statusbar/ScopeCrumbs";
 import { deriveScope } from "../statusbar/statusScope";
 import { useActivityTasks } from "../statusbar/useActivityScope";
 import { isMobileViewport } from "../useIsMobile";
@@ -280,6 +280,7 @@ export function ActivitySidebar({
         ? (cascadeOriginRef(cascade) ?? parseZoomParams(cascade.params)?.source.params.ref)
         : null;
   const treeRef = rootRef && rootRef !== ref ? rootRef : null;
+  const agentOwner = useScopeTitle(treeRef ?? "", "the whole session");
   const currentAgent = treeRef ? (context?.ref ?? ref) : null;
   const { snapshot: treeSnapshot } = useSessionActivity(open && tab === "agents" ? treeRef : null);
   const mobilePane = useWorkspaceStore((state) =>
@@ -568,7 +569,10 @@ export function ActivitySidebar({
                         delegatesTotal: treeCounts?.total ?? null,
                       }
                     : scope.counts;
-                const label = spec.chipLabel(counts);
+                const label =
+                  spec.id === "agents" && treeRef
+                    ? `${spec.chipLabel(counts)} across ${agentOwner}`
+                    : spec.chipLabel(counts);
                 return (
                   <SidebarTab
                     key={spec.id}

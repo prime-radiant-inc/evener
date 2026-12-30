@@ -413,3 +413,17 @@ button[data-overview-dismiss]:hover:not(:disabled):not([aria-disabled="true"]) {
 :global([data-overview-chip]):not(:empty) ~ .sidebar:not([data-overview-overlay]) .head {
   padding-right: var(--collapsed-chip-inset);
 }
+
+.rowEnd {
+  max-width: 100%;
+  display:inline-flex;
+  align-items:center;
+  white-space:nowrap;
+  gap:var(--space-1);
+  color: var(--ink-low);
+}
+.failure {
+  color: var(--danger-ink);
+  vertical-align: -0.12em;
+  margin-inline-end:var(--space-1);
+}

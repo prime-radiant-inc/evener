@@ -374,8 +374,8 @@ export default function Zoom({ paneId, focused }: PaneProps<SessionZoomParams>) 
               (detached || compact) && scopes.length > 1 ? (
                 <Select
                   variant="quiet"
-                  readout="Branch"
-                  ariaLabel="Choose a level in this branch"
+                  readout="Agent path"
+                  ariaLabel="Agent path"
                   value={selectedRef}
                   onChange={(event) => focusAgentColumn(paneId, event.currentTarget.value)}
                 >
@@ -385,7 +385,7 @@ export default function Zoom({ paneId, focused }: PaneProps<SessionZoomParams>) 
                 </Select>
               ) : (
                 <span>
-                  Agent {scopes.findIndex((s) => s.requestedRef === selectedRef) + 1} of {scopes.length}
+                  Level {scopes.findIndex((s) => s.requestedRef === selectedRef) + 1} of {scopes.length}
                 </span>
               )
             }

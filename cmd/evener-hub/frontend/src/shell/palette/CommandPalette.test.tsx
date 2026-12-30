@@ -2397,13 +2397,15 @@ test("openSearchPalette prioritizes transcript matches ahead of Live rows and ex
   expect(window.location.pathname).toBe("/s/ref_a");
   expect(request.result.current).toMatchObject({ query: "settings", target: "p1", itemId: "i-settings" });
 
-  // 2. Explicit ArrowUp past Live to Open settings still navigates to /settings.
+  // 2. Explicit ArrowDown past older history and Live to Open settings still navigates to /settings.
   act(() => openSearchPalette());
   await user.type(screen.getByRole("combobox"), "settings");
   await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
-  await user.keyboard("{ArrowUp}");
+  await user.keyboard("{ArrowDown}");
+  expect(paletteRowsOfKind("searchOlder")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{ArrowDown}");
   expect(paletteRowsOfKind("live")[0]?.getAttribute("aria-selected")).toBe("true");
-  await user.keyboard("{ArrowUp}");
+  await user.keyboard("{ArrowDown}");
   expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
   await user.keyboard("{Enter}");
   await waitFor(() => expect(window.location.pathname).toBe("/settings"));

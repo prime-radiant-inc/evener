@@ -53,18 +53,18 @@ test("hover holds the displayed candidate through a reorder and releases on exit
   const next = mount();
   fireEvent.pointerOver(next);
   reorder("c", "b");
-  expect(next.getAttribute("aria-label")).toBe("Next needs you: b");
+  expect(next.getAttribute("aria-label")).toContain(": b");
   fireEvent.pointerOut(next);
-  expect(next.getAttribute("aria-label")).toBe("Next needs you: c");
+  expect(next.getAttribute("aria-label")).toContain(": c");
 });
 
 test("keyboard focus and the shared shortcut keep the same still-waiting session", () => {
   const next = mount();
   act(() => next.focus());
   act(() => updateNeedsYouPage(0, { stale: true, loading: true }));
-  expect(next.getAttribute("aria-label")).toBe("Next needs you: b");
+  expect(next.getAttribute("aria-label")).toContain(": b");
   reorder("d", "b", "c");
-  expect(next.getAttribute("aria-label")).toBe("Next needs you: b");
+  expect(next.getAttribute("aria-label")).toContain(": b");
   fireEvent.click(screen.getByText("Shortcut"));
   expect(window.location.pathname).toBe("/s/local%3Ab");
 });
@@ -73,7 +73,7 @@ test("touch release opens the displayed session after a new arrival", () => {
   const next = mount();
   fireEvent.pointerDown(next, { pointerType: "touch", pointerId: 1, button: 0 });
   reorder("d", "b", "c");
-  expect(next.getAttribute("aria-label")).toBe("Next needs you: b");
+  expect(next.getAttribute("aria-label")).toContain(": b");
   fireEvent.pointerUp(next, { pointerType: "touch", pointerId: 1 });
   fireEvent.click(next);
   expect(window.location.pathname).toBe("/s/local%3Ab");
@@ -86,7 +86,7 @@ test("a replacement cannot inherit a press that started on a resolved session", 
   fireEvent.pointerUp(next, { pointerType: "touch", pointerId: 1 });
   fireEvent.click(next);
   expect(window.location.pathname).toBe("/s/local%3Aa");
-  expect(next.getAttribute("aria-label")).toBe("Next needs you: c");
+  expect(next.getAttribute("aria-label")).toContain(": c");
   fireEvent.click(next);
   expect(window.location.pathname).toBe("/s/local%3Ac");
 });

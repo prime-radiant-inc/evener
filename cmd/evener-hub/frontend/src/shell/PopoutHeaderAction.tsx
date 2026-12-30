@@ -3,6 +3,7 @@ import { List } from "lucide-react";
 import { IconButton, Menu, OpenIcon } from "../widgets";
 import { useChromeStore } from "./chromeStore";
 import { popOutPane } from "./paneActions";
+import { workspaceStore } from "./workspace";
 
 // PopoutHeaderAction is the desktop workspace's per-group "Pop out" affordance:
 // a dockview right-header action that promotes the group's focused pane to a
@@ -29,7 +30,7 @@ export function PopoutHeaderAction({ activePanel, location, panels = [] }: IDock
           items={panels.map((panel) => ({
             id: panel.id,
             label: (panel.id === activePanel.id ? "✓ " : "") + (titles.get(panel.id) || panel.title || panel.id),
-            onSelect: () => panel.api.setActive(),
+            onSelect: () => workspaceStore.getState().focusPane(panel.id),
           }))}
         />
       )}

@@ -315,7 +315,7 @@ test.each(["mount", "tap"])("an iPhone Needs you %s opens the palette and consum
         window.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type: "navigate", path }) })),
       );
     }
-    await screen.findByRole("combobox", { name: "Command palette" });
+    await screen.findByRole("combobox", { name: "Search sessions and commands" });
     expect(window.location.search).toBe("");
     const visiblePath = entry === "mount" ? "/" : sessionPath;
     expect(window.location.pathname).toBe(visiblePath);

@@ -13,11 +13,13 @@ import {
   delegateWaitText,
   delegateWorkText,
   isFailedDelegateOutcome,
+  isFailedJobOutcome,
   jobStatusDisplay,
   statedIntentOf,
   watchMeta,
   watchName,
 } from "@evener/appwire-client";
+import { ArrowRight, CircleAlert } from "lucide-react";
 import type { ReactNode } from "react";
 import { ActivityWatchDetail, type ViewingSession } from "../../panes/session/chrome/ActivityWatchDetail";
 import {
@@ -26,7 +28,7 @@ import {
   firstCommandLine,
   jobStatusDotState,
 } from "../../panes/session/chrome/activityFormat";
-import { ActivityTime, quietFor } from "../../panes/session/chrome/activityTime";
+import { ActivityTime, type ActivityTimeValue, quietFor } from "../../panes/session/chrome/activityTime";
 import { Disclosure, ListRow, SubagentDot, ToolIcon, type ToolIconTone } from "../../widgets";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { WatchGlyph } from "../rail/railIcons";
@@ -55,6 +57,30 @@ function jobTone(job: JobActivityJob): ToolIconTone | undefined {
     default:
       return undefined;
   }
+}
+
+function terminalLabel(state: string | undefined) {
+  switch (state?.trim().toLowerCase()) {
+    case "completed":
+      return "Completed";
+    case "failed":
+      return "Failed";
+    case "cancelled":
+    case "canceled":
+      return "Cancelled";
+    default:
+      return undefined;
+  }
+}
+
+// Navigation uses a horizontal arrow. A chevron always folds a branch or detail.
+function RowEnd({ value, now, opens }: { value?: ActivityTimeValue; now: number; opens?: boolean }) {
+  return (
+    <span className={styles.rowEnd}>
+      <ActivityTime value={value} now={now} />
+      {opens && <ArrowRight size={14} aria-hidden="true" />}
+    </span>
+  );
 }
 
 function agentStateText(sub: SessionDelegate): string {
@@ -126,8 +152,13 @@ export function AgentRow({
     ),
     "aria-current": current || undefined,
     "data-agent-depth": treeDepth,
-    value:
-      treeDepth !== undefined && !sub.terminal ? undefined : <ActivityTime value={agentActivityTime(sub)} now={now} />,
+    value: (
+      <RowEnd
+        value={treeDepth !== undefined && !sub.terminal ? undefined : agentActivityTime(sub)}
+        now={now}
+        opens={Boolean(onDrill)}
+      />
+    ),
     // The intent replaces the status word here; the label's title keeps the
     // word reachable, JobRow's pattern for a value the meta line hides.
     meta: currentInside ? (
@@ -157,12 +188,14 @@ export function AgentRow({
 export function JobRow({ job, onOpen, now }: { job: JobActivityJob; onOpen?: () => void; now: number }) {
   const intent = authoredIntentOf(job);
   const label = intent || firstCommandLine(job.command) || compactJobHandle(job.jobId);
-  const status = jobStatusDisplay(job.status, job.reason);
+  const display = jobStatusDisplay(job.status, job.reason);
+  const status = terminalLabel(display) ?? display;
+  const failed = job.terminal && isFailedJobOutcome(job.outcome);
   const quiet = job.terminal ? undefined : quietFor(job.lastOutputAt, now);
   return (
     <ListRow
       variant="plain"
-      aria-description={status}
+      aria-description={display}
       leading={
         <span className={CLASS.rowGlyph}>
           <ToolIcon kind="job" tone={jobTone(job)} />
@@ -174,12 +207,13 @@ export function JobRow({ job, onOpen, now }: { job: JobActivityJob; onOpen?: () 
           {label}
         </span>
       }
-      chips={
+      value={<RowEnd value={jobActivityTime(job)} now={now} opens={Boolean(onOpen)} />}
+      meta={
         <>
           <span className={CLASS.rowChip} data-activity-word>
+            {failed && <CircleAlert className={styles.failure} size={13} aria-hidden="true" />}
             {status}
           </span>
-          <ActivityTime value={jobActivityTime(job)} now={now} />
           {quiet === undefined ? null : (
             <span className={CLASS.rowChip} data-activity-quiet>
               {quiet}
@@ -195,6 +229,8 @@ export function JobRow({ job, onOpen, now }: { job: JobActivityJob; onOpen?: () 
 
 export function WatchRow({ row, now, viewing }: { row: ActivityWatchRow; now: number; viewing?: ViewingSession }) {
   const { watch } = row;
+  const outcome = watch.state === "ended" ? terminalLabel(watch.watch.endReason) : undefined;
+  const detail = watchMeta(watch, now, outcome);
   return (
     <div data-activity-anchor={row.id}>
       <Disclosure
@@ -209,8 +245,17 @@ export function WatchRow({ row, now, viewing }: { row: ActivityWatchRow; now: nu
                 {watchName(watch)}
               </span>
             }
-            chips={<ActivityTime value={watchActivityTime(watch)} now={now} />}
-            meta={watchMeta(watch, now).replace(/^ended: completed\b/, "Completed")}
+            value={<RowEnd value={watchActivityTime(watch)} now={now} />}
+            meta={
+              outcome === "Failed" ? (
+                <span title={detail}>
+                  <CircleAlert className={styles.failure} size={13} aria-hidden="true" />
+                  {detail}
+                </span>
+              ) : (
+                detail
+              )
+            }
           />
         }
       >

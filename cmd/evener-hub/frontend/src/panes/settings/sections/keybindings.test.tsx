@@ -268,7 +268,7 @@ test("an applied override marks the action customized and shows the override cho
   expect(within(paletteRow).getByText("P")).toBeTruthy();
   expect(within(paletteRow).queryByText("K")).toBeNull();
   // Untouched actions keep their default chords and no marker.
-  const railRow = rowFor("Toggle the sidebar");
+  const railRow = rowFor("Toggle Sessions");
   expect(isCustomized(railRow)).toBe(false);
   expect(within(railRow).getByText("B")).toBeTruthy();
 });
@@ -830,8 +830,8 @@ test("a press outside the capture box does not cancel while the press is in flig
   // The control below the box: the next row's chord button. A press moves
   // focus to it as mousedown's default action, after every listener, which is
   // why the onBlur path must hold for a press too.
-  const target = within(rowFor("Toggle the sidebar")).getByRole("button", {
-    name: "Change the shortcut for Toggle the sidebar",
+  const target = within(rowFor("Toggle Sessions")).getByRole("button", {
+    name: "Change the shortcut for Toggle Sessions",
   });
   fireEvent.pointerDown(target);
   fireEvent.mouseDown(target);
@@ -1659,7 +1659,7 @@ test("a persisted rule skipped by validation shows Reset, and clicking it drops 
   const client = await wireEditableClient([{ action: ACTIONS.railToggle, chord: "Control+W" }]);
   renderEditor();
 
-  const row = rowFor("Toggle the sidebar");
+  const row = rowFor("Toggle Sessions");
   const reset = within(row).getByRole("button", { name: "Reset" });
   // An action with no raw rule shows no Reset.
   expect(within(rowFor("Open the command palette")).queryByRole("button", { name: "Reset" })).toBeNull();
@@ -1674,7 +1674,7 @@ test("a persisted rule skipped by validation shows Reset, and clicking it drops 
     expectedRevision: 1,
     config: { version: 1, rules: [] },
   });
-  await waitFor(() => expect(within(rowFor("Toggle the sidebar")).queryByRole("button", { name: "Reset" })).toBeNull());
+  await waitFor(() => expect(within(rowFor("Toggle Sessions")).queryByRole("button", { name: "Reset" })).toBeNull());
 });
 
 // A preflight rejection (a Reset that would re-conflict a restored default)

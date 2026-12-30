@@ -107,12 +107,12 @@ afterEach(() => {
 // ☰ hides to a top-left ☰ chip (one glyph owns the toggle both ways); the
 // chip (or ⌘B) docks it back.
 describe("docked by default", () => {
-  test("renders the full-chrome rail with a Hide sidebar affordance, no chip", () => {
+  test("renders the full-chrome rail with a Hide Sessions affordance, no chip", () => {
     render(<RailHost />);
     expect(screen.getByTestId("rail-search")).toBeTruthy();
     expect(screen.getByRole("button", { name: /new session/i })).toBeTruthy();
-    expect(screen.getByRole("button", { name: /hide sidebar/i })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: /show sidebar/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /hide sessions/i })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: /show sessions/i })).toBeNull();
     const body = document.querySelector(`.${railStyles.body}`);
     expect(body?.className.split(/\s+/)).not.toContain(railStyles.parentScrollBody);
     expect(body?.parentElement?.className.split(/\s+/)).not.toContain(railStyles.parentScrollRail);
@@ -120,15 +120,15 @@ describe("docked by default", () => {
 });
 
 describe("hide / show", () => {
-  test("Hide sidebar collapses to the ☰ chip; the chip docks it back", async () => {
+  test("Hide Sessions collapses to the ☰ chip; the chip docks it back", async () => {
     const user = userEvent.setup();
     render(<RailHost />);
 
-    await user.click(screen.getByRole("button", { name: /hide sidebar/i }));
+    await user.click(screen.getByRole("button", { name: /hide sessions/i }));
     expect(prefsStore.getState().sidebarHidden).toBe(true);
-    expect(screen.queryByRole("button", { name: /hide sidebar/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /hide sessions/i })).toBeNull();
 
-    const show = screen.getByRole("button", { name: /show sidebar/i });
+    const show = screen.getByRole("button", { name: /show sessions/i });
     const chipBar = show.closest("[data-rail-chip]");
     expect(chipBar?.contains(show)).toBe(true);
     expect(chipBar?.querySelectorAll("button")).toHaveLength(1);
@@ -139,7 +139,7 @@ describe("hide / show", () => {
     await user.click(show);
     expect(show.nextElementSibling).toBe(mark);
     expect(show.getAttribute("aria-pressed")).toBe("true");
-    expect(screen.getByRole("button", { name: "Hide sidebar" })).toBe(show);
+    expect(screen.getByRole("button", { name: "Hide Sessions" })).toBe(show);
     expect(prefsStore.getState().sidebarHidden).toBe(false);
     expect(screen.getByTestId("rail-search")).toBeTruthy();
   });
@@ -147,7 +147,7 @@ describe("hide / show", () => {
   test("the hidden state persists (sidebarHidden boolean round-trips localStorage)", async () => {
     const user = userEvent.setup();
     render(<RailHost />);
-    await user.click(screen.getByRole("button", { name: /hide sidebar/i }));
+    await user.click(screen.getByRole("button", { name: /hide sessions/i }));
     expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBe("1");
 
     resetPrefsStoreForTests();
@@ -174,7 +174,7 @@ describe("hide / show", () => {
       },
     });
     render(<RailHost />);
-    expect(screen.getByRole("button", { name: /show sidebar.*3 need attention/i }).textContent).toBe("");
+    expect(screen.getByRole("button", { name: /show sessions.*3 need attention/i }).textContent).toBe("");
   });
 });
 
@@ -195,7 +195,7 @@ describe("⌘B toggles hidden", () => {
     try {
       render(<RailHost />);
       expect(pressCmdB()).toBe(true);
-      await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Hide sidebar"));
+      await waitFor(() => expect(document.activeElement?.hasAttribute("data-rail-toggle")).toBe(true));
       fireEvent.keyDown(document.activeElement as HTMLElement, { key: "b", metaKey: true });
       expect(document.querySelector("[data-rail-overlay]")).toBeNull();
     } finally {
@@ -267,9 +267,9 @@ describe("resizable width", () => {
     });
     const resized = separator().getAttribute("aria-valuenow");
 
-    await user.click(screen.getByRole("button", { name: /hide sidebar/i }));
+    await user.click(screen.getByRole("button", { name: /hide sessions/i }));
     expect(screen.queryByRole("separator")).toBeNull(); // nothing to resize while hidden
-    await user.click(screen.getByRole("button", { name: /show sidebar/i }));
+    await user.click(screen.getByRole("button", { name: /show sessions/i }));
 
     expect(separator().getAttribute("aria-valuenow")).toBe(resized);
   });
@@ -331,11 +331,11 @@ describe("desktop dock visibility", () => {
     const mark = screen.getByTestId("rail-mark");
     for (let i = 0; i < 3; i++) {
       const frame = screen.getByRole("complementary", { name: "Sessions" });
-      expect(screen.getByRole("button", { name: /hide sidebar/i }).nextElementSibling).toBe(mark);
-      fireEvent.click(screen.getByRole("button", { name: /hide sidebar/i }));
+      expect(screen.getByRole("button", { name: /hide sessions/i }).nextElementSibling).toBe(mark);
+      fireEvent.click(screen.getByRole("button", { name: /hide sessions/i }));
       expect(frame.hasAttribute("inert")).toBe(true);
       expect(screen.getByTestId("rail-mark")).toBe(mark);
-      fireEvent.click(screen.getByRole("button", { name: /show sidebar/i }));
+      fireEvent.click(screen.getByRole("button", { name: /show sessions/i }));
       expect(screen.getAllByRole("complementary", { name: "Sessions" })).toHaveLength(1);
       expect(screen.getByTestId("rail-mark")).toBe(mark);
     }
@@ -424,7 +424,7 @@ describe("transient dual-sidebar yield for Overview", () => {
     }
   });
 
-  test("transiently yields a 360px rail at 1024px without mutating persisted sidebarHidden, restores on close, and closes Overview on Show sidebar or ⌘B", async () => {
+  test("transiently yields a 360px rail at 1024px without mutating persisted sidebarHidden, restores on close, and closes Overview on Show Sessions or ⌘B", async () => {
     const user = userEvent.setup();
     const originalInnerWidth = window.innerWidth;
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
@@ -465,7 +465,7 @@ describe("transient dual-sidebar yield for Overview", () => {
       expect(chromeStore.getState().railYieldedForOverview).toBe(true);
       expect(document.activeElement).toBe(within(overview).getByRole("tab", { selected: true }));
       expect(screen.queryByRole("complementary", { name: "Sessions" })).toBeNull();
-      expect(screen.getByRole("button", { name: /show sidebar/i })).toBeTruthy();
+      expect(screen.getByRole("button", { name: /show sessions/i })).toBeTruthy();
       expect(prefsStore.getState().sidebarHidden).toBe(false);
       expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
       expect(overview.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("320px");
@@ -482,18 +482,18 @@ describe("transient dual-sidebar yield for Overview", () => {
       expect(screen.getByTestId("rail-resize-handle").getAttribute("aria-valuenow")).toBe("360");
       expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();
 
-      // Activating Show sidebar via keyboard while yielded closes Overview, clears
-      // railYieldedForOverview, and hands focus to Hide sidebar instead of body.
+      // Activating Show Sessions via keyboard while yielded closes Overview, clears
+      // railYieldedForOverview, and hands focus to Hide Sessions instead of body.
       act(() => activitySidebarStore.getState().openWith("about"));
       await screen.findByTestId("activity-sidebar");
       expect(chromeStore.getState().railYieldedForOverview).toBe(true);
-      const showSidebarBtn = screen.getByRole("button", { name: /show sidebar/i });
+      const showSidebarBtn = screen.getByRole("button", { name: /show sessions/i });
       showSidebarBtn.focus();
       expect(document.activeElement).toBe(showSidebarBtn);
       await user.keyboard("{Enter}");
       expect(activitySidebarStore.getState().open).toBe(false);
       expect(chromeStore.getState().railYieldedForOverview).toBe(false);
-      const restoredHideSidebar = screen.getByRole("button", { name: "Hide sidebar" });
+      const restoredHideSidebar = screen.getByRole("button", { name: "Hide Sessions" });
       expect(screen.getByRole("complementary", { name: "Sessions" })).toBeTruthy();
       expect(prefsStore.getState().sidebarHidden).toBe(false);
       expect(localStorage.getItem("evener.prefs.sidebarHidden")).toBeNull();

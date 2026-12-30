@@ -99,7 +99,7 @@
  color:inherit;
  font:inherit;
  cursor:pointer;
- border-radius:7px;
+ border-radius: var(--radius-control);
 }
 .trail > button:first-child {margin-inline-start:-3px}
 .trail > button:last-child:not(:first-child) {flex-shrink:0;max-width:45%}
@@ -127,7 +127,7 @@
  padding:5px;
  background:var(--surface-2);
  border:1px solid var(--edge);
- border-radius:14px;
+ border-radius:var(--radius-pane);
  box-shadow:var(--shadow-overlay);
 }
 .intermediate button {
@@ -139,9 +139,9 @@
  font-size:var(--font-size-activity);
  font-weight:500;
 }
-@media (any-pointer:coarse) {
+@media (max-width:899px), (any-pointer:coarse) {
  .trail button,.trail summary {min-height:44px}
- .trail summary {width:40px}
+ .trail summary {width:44px}
 }
 
 @media (min-width: 900px) and (pointer: fine) {

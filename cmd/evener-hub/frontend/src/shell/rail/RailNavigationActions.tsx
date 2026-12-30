@@ -55,7 +55,7 @@ export function RailNavigationActions() {
             if (button && dismiss) navigationSearchTriggers.set(button, dismiss);
           }}
           label="Search"
-          title="Search across sessions"
+          title="Search sessions and commands"
           icon={<SearchIcon />}
           variant="quiet"
           size="md"

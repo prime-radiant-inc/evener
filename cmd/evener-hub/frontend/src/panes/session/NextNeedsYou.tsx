@@ -334,7 +334,7 @@ function OwnedNextNeedsYou({
 
   if (!visible) return null;
 
-  const nextAccessibleName = nextTitle ? `Next needs you: ${nextTitle}` : "Next needs you";
+  const nextAccessibleName = nextTitle ? `Next in Needs you: ${nextTitle}` : "Next in Needs you";
 
   return (
     <div className={CLASS.root} data-testid="next-needs-you" data-view-id={viewId} data-session-ref={sessionRef}>
@@ -364,7 +364,7 @@ function OwnedNextNeedsYou({
           onClick={handleNextClick}
         >
           <span className={CLASS.nextStack}>
-            <span className={CLASS.nextLead}>Next waiting</span>
+            <span className={CLASS.nextLead}>Next in Needs you</span>
             <ArrowRight size={15} aria-hidden="true" />
             {nextTitle && <span className={CLASS.nextLabel}>{nextTitle}</span>}
           </span>
@@ -388,7 +388,7 @@ function OwnedNextNeedsYou({
                 moreFocused.current = false;
               }}
               data-testid="next-needs-you-more"
-              label="More needs-you sessions"
+              label="More sessions needing you"
               aria-haspopup="true"
               aria-expanded={listOpen}
               icon={<ChevronDown size={16} />}

@@ -560,10 +560,27 @@ can authorize a page within three viewport heights of the top
 overflowing page alone. A visible, measured page that fits the
 viewport, even exactly, can load more without a gesture. See [reader tests](../developing-evener/web-testing.md#test-a-transcript-reader).
 
-## Next waiting
+## Sessions and global search
+
+The Sessions filter narrows the list by text and status. All removes the
+status restriction. Clearing the text keeps the selected status. Escape
+clears the text first, then the status. An empty filtered list can open
+global search with the current query. Closing search leaves the list intact.
+
+The magnifier and Command-K both include commands, sessions and matches
+from the focused transcript. The magnifier puts matches in the current
+session first. Command-K favors an exact command. Enter opens the
+highlighted result. Arrow selection follows the chosen result when
+additional matches arrive.
+
+In Overview, Agents shows the full tree for the original session. Jobs,
+Watches and Tasks belong to the selected session or agent. Use the named
+parent link to go up one level and Back to revisit the previous view.
+
+## Next in Needs you
 
 The [queue control](../../cmd/evener-hub/frontend/src/panes/session/NextNeedsYou.tsx)
-shows **Next waiting** and the next session's title when available.
+shows **Next in Needs you** and the next session's title when available.
 Press it to advance. Press **More** (the down chevron) or hold
 the main button for 500 ms to choose from the other loaded sessions.
 Moving more than 10 CSS pixels, releasing early, or cancelling the gesture
@@ -574,7 +591,7 @@ If none qualify it focuses the list itself. Escape returns focus to More.
 Scrolling inside the list keeps it open. Outside clicks, outer scrolling,
 and resizing dismiss it without forcing focus back to More.
 
-Next waiting sits in the composer footer above the input. On desktop
+Next in Needs you sits in the composer footer above the input. On desktop
 it stays in the main conversation. On phones it follows the visible
 conversation and disappears in the agent inspector. A pending question,
 approval or permission request hides it until the decision is resolved.

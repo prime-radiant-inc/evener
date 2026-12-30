@@ -339,7 +339,7 @@ export function buildCommands(): Command[] {
     // and cancellation fence instead of selecting from palette-local rows.
     {
       id: "next-needs-you",
-      title: "Go to next session needing you",
+      title: "Next in Needs you",
       hint: "cycle needs-you sessions",
       keywords: ["needs you", "attention", "next"],
       scope: "global",
@@ -645,8 +645,8 @@ export function buildCommands(): Command[] {
     },
     {
       id: "project",
-      title: "Reveal session's project in sidebar",
-      hint: "scroll sidebar",
+      title: "Reveal project in Sessions",
+      hint: "scroll Sessions",
       keywords: ["folder"],
       scope: "session",
       run: (ctx) => {

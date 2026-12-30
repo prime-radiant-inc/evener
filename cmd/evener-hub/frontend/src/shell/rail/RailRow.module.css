@@ -847,8 +847,8 @@
   width: 12px;
 }
 
-/* Keep running sessions identifiable after their group heading scrolls away. */
-.railRow[data-live-compact] :is(.time[data-recent], .signal:has([data-state=needs-you])) {
+/* Suppress only “now” in dense rows. A request stays visible past the band heading. */
+.railRow[data-live-compact] .time[data-recent] {
   position:absolute;
   width:1px;
   height:1px;
@@ -916,7 +916,7 @@
 }
 
 [data-desktop-list] .railRow[data-live-compact] .sessionTitleButton:not([data-unread="true"]) {
-  font-weight: var(--font-weight-medium);
+  font-weight: var(--font-weight-semibold);
 }
 [data-desktop-list] .railRow[data-live-compact] .sessionTitleButton {
   padding-block: 6px;
@@ -946,7 +946,7 @@
 /* Triage refinement */
 /* Align questions down the left edge and projects below the age. */
 .railRow:is([data-live-state=question], [data-live-state=awaitingAnswer]) .statusContent .why {
-  color: var(--accent-ink);
+  color: var(--attention-ink);
   font-weight: var(--font-weight-medium);
   white-space: nowrap;
 }

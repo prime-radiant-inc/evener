@@ -300,7 +300,7 @@
     .rail .wordmark { display: none; }
   }
 }
-.rail .filterRow input {font-size: var(--font-size-ui); min-height: 32px; border-radius: 6px;}
+.rail .filterRow input {font-size: var(--font-size-ui); min-height: 32px; border-radius: var(--radius-control);}
 .filterBand {
   display: grid;
   place-items: center;
@@ -309,7 +309,7 @@
   height: 34px;
   flex: none;
   color: var(--ink-mid);
-  border-radius: 6px;
+  border-radius: var(--radius-control);
 }
 .filterBand select {
   position:absolute;
@@ -326,7 +326,7 @@
 .rail .body [role="treeitem"][aria-selected="true"] {
   background:color-mix(in oklab,var(--accent) 11%,var(--surface-canvas));
   box-shadow:none;
-  border-radius:6px;
+  border-radius: var(--radius-control);
 }
 .rail .body [role="group"]:has(> [role="treeitem"] [data-live-state]) {
   border-left:0;
@@ -367,7 +367,7 @@
   background: transparent;
   color: var(--ink-mid);
   font: 500 var(--font-size-ui)/1.25 var(--font-sans);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   cursor: pointer;
 }
 
@@ -376,7 +376,7 @@
 .rail .newSessionRow {padding-inline:16px; bottom:var(--create-inset);}
 .rail .newSessionRow button {
  width:var(--create-size);height:var(--create-size);border-radius:50%;background:var(--accent);color:var(--on-accent);
- box-shadow:0 3px 10px #101a3030,0 0 0 3px var(--surface-canvas);
+ box-shadow:0 3px 10px var(--shadow-color),0 0 0 3px var(--surface-canvas);
 }
 .rail .newSessionRow button svg {width:23px;height:23px}
 
@@ -384,7 +384,7 @@
   display: flex;
   align-items: center;
   background: var(--surface-0);
-  border-radius: 7px;
+  border-radius: var(--radius-control);
   box-shadow: inset 0 0 0 1px var(--edge);
   color: var(--ink-low);
 }
@@ -427,7 +427,7 @@
   font-size: var(--font-size-control);
   background: var(--surface-0);
   border-color: transparent;
-  border-radius: 9px;
+  border-radius: var(--radius-control);
 }
 
 .rail[data-mobile-list] .mobileBands {
@@ -446,7 +446,7 @@
 
 .rail[data-mobile-list] .body [role=treeitem]:has([data-live-state]) {
   padding-inline: 6px 2px;
-  border-radius: 8px;
+  border-radius: var(--radius-control);
 }
 
 .rail[data-mobile-list] .body [role=treeitem][aria-selected=true]:has([data-live-state]) {
@@ -501,7 +501,7 @@
 .rail[data-desktop-list] .filterRow input {
   font-size: var(--font-size-ui);
   background: var(--paper);
-  border-radius: 8px;
+  border-radius: var(--radius-control);
   min-height: 34px;
   border: 1px solid var(--edge);
 }
@@ -536,7 +536,7 @@
 
 .rail[data-desktop-list] .body [role=treeitem]:has([data-live-state]) {
   padding-inline: 6px;
-  border-radius: 7px;
+  border-radius: var(--radius-control);
 }
 
 .rail[data-desktop-list] .body [role=treeitem][aria-selected=true]:has([data-live-state]) {
@@ -580,3 +580,16 @@
   min-height: var(--space-6);
 }
 .sectionTitle h3 { margin: 0; }
+
+.filterRecovery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-inline: var(--space-2);
+}
+
+@container railheader (max-width: 330px) {
+  .desktopBands:has(> :nth-child(5)) button:not(:first-child) {
+    flex-direction: column;
+  }
+}

@@ -35,8 +35,8 @@
     line-height: 1.3;
   }
   [data-agent-tree] button[aria-expanded] {
-    width: 32px;
-    height: 32px;
+    width: max(var(--tap-min), 32px);
+    height: max(var(--tap-min), 32px);
   }
 }
 [data-agent-tree] button[data-agent-depth] [data-agent-name] {
@@ -54,11 +54,11 @@
   font-weight: 650;
 }
 [data-agent-tree] button[aria-current] {
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   box-shadow: none;
 }
 [data-agent-tree] button:focus-visible {
-  border-radius: 6px;
+  border-radius: var(--radius-control);
   scroll-margin-block: 12px;
 }
 [data-agent-tree] button[aria-current] [data-activity-meta] {
