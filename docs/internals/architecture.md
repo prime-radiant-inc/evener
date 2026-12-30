@@ -249,8 +249,11 @@ turns. Each provider attempt freezes the input IDs it presents. Later
 steering or compaction cannot change which inputs that attempt saw.
 
 `requestMeasurement` ties the answering model's input count to the history
-prefix sent with the request. Appended turns count separately. Rewriting
-the prefix or changing the prompt or tool list invalidates the measurement.
+prefix sent with the request. The session records which tool images that
+count includes. When a new image displaces one of them, admission replaces
+the old image's estimated cost with the cost of its omission note. Appended
+turns count separately. Rewriting the prefix or changing the prompt or tool
+list invalidates the measurement.
 
 [Responses continuation](../../agent/responses_continuation_eligibility.go)
 can send only the turns after a matching response. If the provider reports

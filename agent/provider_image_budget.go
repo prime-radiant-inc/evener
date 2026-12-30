@@ -86,7 +86,11 @@ func (b imageBatch) dropCount(start, excess int) int {
 	return i
 }
 
-type omittedToolImages map[string]*llm.ToolResultData
+type toolImageOmission struct {
+	original, projected *llm.ToolResultData
+}
+
+type omittedToolImages map[string]toolImageOmission
 
 func omitOldestToolImages(messages []llm.Message, count int) ([]llm.Message, omittedToolImages) {
 	if count == 0 {
@@ -108,7 +112,7 @@ func omitOldestToolImages(messages []llm.Message, count int) ([]llm.Message, omi
 			tr.ImageData, tr.ImageMediaType = nil, ""
 			appendToolResultNote(&tr, "[tool image omitted: provider image byte limit]")
 			out[i].Content[j].ToolResult = &tr
-			omitted[tr.ToolCallID] = &tr
+			omitted[tr.ToolCallID] = toolImageOmission{original: p.ToolResult, projected: &tr}
 			count--
 			if count == 0 {
 				return out, omitted
@@ -118,18 +122,18 @@ func omitOldestToolImages(messages []llm.Message, count int) ([]llm.Message, omi
 	return out, omitted
 }
 
-// The provider's count already covers the measured prefix. Preserve its anchor
-// and price newly appended turns with the same results the model will see.
-func (omitted omittedToolImages) forEstimate(history []schema.Turn, measured int) []schema.Turn {
-	if len(omitted) == 0 || measured >= len(history) {
-		return history
-	}
+// Price appended turns with the same results the model will see.
+func (omitted omittedToolImages) forEstimate(history []schema.Turn) []schema.Turn {
 	var out []schema.Turn
-	for i := measured; i < len(history); i++ {
+	for i := range history {
 		parts := history[i].Message.Content
 		copied := false
 		for j, p := range parts {
-			if p.ToolResult == nil || omitted[p.ToolResult.ToolCallID] == nil {
+			if p.ToolResult == nil {
+				continue
+			}
+			change, ok := omitted[p.ToolResult.ToolCallID]
+			if !ok {
 				continue
 			}
 			if out == nil {
@@ -139,13 +143,29 @@ func (omitted omittedToolImages) forEstimate(history []schema.Turn, measured int
 				out[i].Message.Content = slices.Clone(parts)
 				copied = true
 			}
-			out[i].Message.Content[j].ToolResult = omitted[p.ToolResult.ToolCallID]
+			out[i].Message.Content[j].ToolResult = change.projected
 		}
 	}
 	if out == nil {
 		return history
 	}
 	return out
+}
+
+// Price only images that changed from visible to omitted. Subtracting every
+// omission would credit the same old images again on every follow-up.
+func (omitted omittedToolImages) measuredSavings(target registry.Resolved, sent []string) int {
+	estimator := llm.TokenPartEstimatorFor(target)
+	var before, after llm.TokenParts
+	for _, id := range sent {
+		if change, ok := omitted[id]; ok {
+			m := llm.Message{Content: []llm.ContentPart{{Kind: llm.ContentToolResult, ToolResult: change.original}}}
+			before = before.Add(estimator.Parts(m))
+			m.Content[0].ToolResult = change.projected
+			after = after.Add(estimator.Parts(m))
+		}
+	}
+	return before.Total() - after.Total()
 }
 
 func (s *Session) projectImageByteBudget(target registry.Resolved, messages []llm.Message) ([]llm.Message, omittedToolImages) {

@@ -1191,11 +1191,21 @@ func (s *Session) attachFullHistoryInputEstimate(req llm.Request, profile *provi
 	// measurement exists. Continuation planning supplies its own deterministic
 	// full-history shadow in that case; only carry the manager estimate when it
 	// is grounded in an actual provider-reported baseline.
-	tokens, measured, _, _ := s.contextMgr.LastInputMeasurement(profile)
+	s.mu.Lock()
+	tokens, measured, anchor, _ := s.contextMgr.LastInputMeasurement(profile)
+	sent := s.mediaReplay.measuredToolImages
+	s.mu.Unlock()
 	if tokens <= 0 {
 		return req
 	}
-	estimate := s.contextMgr.EstimateUsage(omitted.forEstimate(history, measured), sysPromptChars).Used
+	var estimate int
+	if len(omitted) > 0 && measured <= len(history) && (anchor == "" || contextmgr.PrefixAnchor(history, measured) == anchor) {
+		target := profile.Resolved()
+		tail := omitted.forEstimate(history[measured:])
+		estimate = tokens - omitted.measuredSavings(target, sent) + contextmgr.EstimateTokenPartsFor(target, tail).Total()
+	} else {
+		estimate = s.contextMgr.EstimateUsage(history, sysPromptChars).Used
+	}
 	if estimate > req.FullHistoryInputTokensEstimate {
 		req.FullHistoryInputTokensEstimate = estimate
 	}
@@ -1958,6 +1968,7 @@ func (s *Session) recordResponseUsage(resp llm.Response, req llm.Request, answer
 		responseHasServerWebSearch(resp.Message.Content) || req.UncachedTailMessages > 0,
 	)
 	if record {
+		_, sent := requestImageSummary(req)
 		// The check and the recording are one critical section: a publication
 		// rewrites history and clears the count under s.mu, so a reply that
 		// validated just before it could otherwise reinstall its count after the
@@ -1971,7 +1982,9 @@ func (s *Session) recordResponseUsage(resp llm.Response, req llm.Request, answer
 		// Only the profile that answered may own this measurement: a SetModel
 		// during the request cleared the measurement it belonged to (roborev's
 		// fifteenth round).
-		s.contextMgr.RecordInputTokensFor(answeringProfile, tokens, hLen, anchor)
+		if s.contextMgr.RecordInputTokensFor(answeringProfile, tokens, hLen, anchor) {
+			s.mediaReplay.measuredToolImages = sent
+		}
 	}
 }
 

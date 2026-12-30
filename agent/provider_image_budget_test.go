@@ -194,7 +194,7 @@ func TestImageByteBudgetGrowingBatch(t *testing.T) {
 
 func TestImageByteBudgetBeforeTokenAdmission(t *testing.T) {
 	t.Parallel()
-	const measured = 18000
+	const measured, nearLimit = 18000, 30000
 	png := task4LargePNG()
 	profile := newAnthropicProfile("claude-opus-4-6")
 	row := profile.Resolved()
@@ -207,9 +207,12 @@ func TestImageByteBudgetBeforeTokenAdmission(t *testing.T) {
 			}
 			return nil
 		},
-		Responder: func(llm.Request) llm.Response {
+		Responder: func(req llm.Request) llm.Response {
 			resp := agenttest.FinalResponse("ok")
 			resp.Usage.InputTokens = measured
+			if findToolResult(req, "call_img_40") != nil {
+				resp.Usage.InputTokens = nearLimit
+			}
 			return resp
 		},
 	}
@@ -238,6 +241,25 @@ func TestImageByteBudgetBeforeTokenAdmission(t *testing.T) {
 	}
 	if got := reqs[3].FullHistoryInputTokensEstimate; got <= measured || got > *row.Caps.MaxInputTokens {
 		t.Fatalf("full estimate %d must include the measured prefix and fit the input limit", got)
+	}
+	// A new screenshot replaces one already included in the provider count.
+	// There is room for the added text, but not a third screenshot.
+	next := imageCapToolResults(t, 41, 41)
+	next.Content[0].ToolResult.ImageData = png
+	sess.appendTurn(schema.TurnToolResults, next)
+	for _, input := range []string{"inspect", "continue"} {
+		if _, err := sess.ProcessInput(t.Context(), input, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reqs = adapter.Requests()
+	if len(reqs) != 6 {
+		t.Fatalf("sent %d requests, want one per follow-up", len(reqs))
+	}
+	for _, req := range reqs[4:] {
+		if _, _, ids := imageCapRequest(req); strings.Join(ids, ",") != imageCapIDs(40, 41) || req.FullHistoryInputTokensEstimate <= nearLimit {
+			t.Fatalf("images %v, estimate %d: expected 40 and 41 with the measured prefix and added text", ids, req.FullHistoryInputTokensEstimate)
+		}
 	}
 }
 
