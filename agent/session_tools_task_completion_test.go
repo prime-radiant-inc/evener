@@ -3,7 +3,10 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -25,6 +28,55 @@ func TestTaskListTool_UpdateShowsAllComplete(t *testing.T) {
 	}
 	if len(completion.BlockingDelegateIDs) != 0 {
 		t.Fatalf("blocking delegate IDs = %v, want none", completion.BlockingDelegateIDs)
+	}
+}
+
+func TestTaskTool_CancelledTerminalListUsesOutcomeSummary(t *testing.T) {
+	t.Parallel()
+	update := func(sess *Session, status taskpkg.TaskStatus) string {
+		t.Helper()
+		executeTaskList(t, sess, "add", `{"add":[{"description":"stop","prompt":"stop"}]}`)
+		res := executeTaskList(t, sess, "update", fmt.Sprintf(`{"update":[{"id":1,"status":%q}]}`, status))
+		if tasks := sess.Tasks(); len(tasks) != 1 || tasks[0].Status != status {
+			t.Fatalf("%s update left tasks %+v", status, tasks)
+		}
+		return res.FullOutput
+	}
+	numbers := regexp.MustCompile(`#?\d+`)
+	terminal := func(status taskpkg.TaskStatus, done, cancelled int) string {
+		t.Helper()
+		ready := newReminderSession(t)
+		out := update(ready, status)
+		summary := taskpkg.Summarize(ready.Tasks())
+		if !summary.NoActionableTasks() || summary.AllDone() != (status == taskpkg.TaskDone) || summary.Done != done || summary.Cancelled != cancelled {
+			t.Fatalf("%s list summary: %+v", status, summary)
+		}
+		parts := strings.Split(out, ". ")
+		if len(parts) != 3 || parts[1] == "" || strings.Count(out, ".") != 3 || strings.Contains(out, "\n") {
+			t.Fatalf("%s terminal report: %q", status, out)
+		}
+		wantNumbers := []string{"1", fmt.Sprint(done), fmt.Sprint(cancelled), "0", "1"}
+		if !slices.Equal(numbers.FindAllString(out, -1), wantNumbers) {
+			t.Fatalf("%s acknowledgment and progress: %q, want %v", status, out, wantNumbers)
+		}
+
+		// A live inline waiter adds a dependency to the report without
+		// changing which outcome the task list reached.
+		const id = "dlg_blocking"
+		blocked := newReminderSession(t)
+		seedDelegateControllerIdle(t, blocked.delegateController, id, "")
+		lease, _ := startDelegateDeliveryGeneration(t, blocked.delegateController, id, true)
+		waiting := update(blocked, status)
+		finishDelegateDeliveryGeneration(t, blocked.delegateController, lease, "resolved")
+		if !strings.HasPrefix(waiting, parts[0]+". "+parts[1]+"; ") || !strings.HasSuffix(waiting, id+". "+parts[2]) {
+			t.Errorf("%s outcome changed with a blocker: ready=%q waiting=%q", status, out, waiting)
+		}
+		return parts[1]
+	}
+	cancelled := terminal(taskpkg.TaskCancelled, 0, 1)
+	done := terminal(taskpkg.TaskDone, 1, 0)
+	if cancelled == done {
+		t.Fatalf("cancelled and done reported the same outcome: %q", done)
 	}
 }
 

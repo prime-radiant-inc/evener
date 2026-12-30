@@ -59,26 +59,6 @@ func TestTaskTool_NotesOnlyUpdateWorks(t *testing.T) {
 	}
 }
 
-func TestTaskTool_CancelledTerminalListUsesOutcomeSummary(t *testing.T) {
-	t.Parallel()
-	s := newTaskSession(t, nil)
-	taskList(t, s, `{"add":[{"description":"stop","prompt":"stop"}]}`)
-	cancelled := taskList(t, s, `{"update":[{"id":1,"status":"cancelled"}]}`)
-	summary := task.Summarize(s.Tasks())
-	if !summary.NoActionableTasks() || summary.AllDone() || summary.Cancelled != 1 {
-		t.Fatalf("cancelled list summary: %+v", summary)
-	}
-	// A cancelled terminal list needs its own outcome between the acknowledgment
-	// and progress, distinct from the successful completion outcome.
-	done := taskList(t, sessionWithTask(t), `{"update":[{"id":1,"status":"done"}]}`)
-	cancelParts := strings.Split(cancelled.FullOutput, ". ")
-	doneParts := strings.Split(done.FullOutput, ". ")
-	if len(cancelParts) != 3 || len(doneParts) != 3 || cancelParts[1] == "" || cancelParts[1] == doneParts[1] {
-		t.Fatalf("terminal outcomes: cancelled=%q done=%q", cancelled.FullOutput, done.FullOutput)
-	}
-	checkAck(t, cancelParts[0]+". "+cancelParts[2], "1", "0", "1", "0", "1")
-}
-
 func sessionWithDependency(t *testing.T) *agent.Session {
 	t.Helper()
 	s := newTaskSession(t, nil)
