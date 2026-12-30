@@ -7,6 +7,7 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -55,7 +56,7 @@ func TestTaskTool_CancelledTerminalListUsesOutcomeSummary(t *testing.T) {
 		if len(parts) != 3 || parts[1] == "" || strings.Count(out, ".") != 3 || strings.Contains(out, "\n") {
 			t.Fatalf("%s terminal report: %q", status, out)
 		}
-		wantNumbers := []string{"1", fmt.Sprint(done), fmt.Sprint(cancelled), "0", "1"}
+		wantNumbers := []string{"1", strconv.Itoa(done), strconv.Itoa(cancelled), "0", "1"}
 		if !slices.Equal(numbers.FindAllString(out, -1), wantNumbers) {
 			t.Fatalf("%s acknowledgment and progress: %q, want %v", status, out, wantNumbers)
 		}
