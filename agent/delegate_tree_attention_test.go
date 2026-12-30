@@ -7,40 +7,6 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 )
 
-// attentionWakeIDsOf returns delegateID's durable attention queue IDs, nil when
-// it owes none. It reads the aggregate without taking c.mu because its callers
-// include tests that already hold the controller lock; callers must not race it
-// with a mutation of the same controller.
-func attentionWakeIDsOf(c *delegateTreeController, delegateID string) map[string]struct{} {
-	if c == nil {
-		return nil
-	}
-	aggregate := c.durable[delegateID]
-	if aggregate == nil || len(aggregate.PendingAttention) == 0 {
-		return nil
-	}
-	ids := make(map[string]struct{}, len(aggregate.PendingAttention))
-	for _, row := range aggregate.PendingAttention {
-		ids[row.AttentionID] = struct{}{}
-	}
-	return ids
-}
-
-// attentionRestoreFailuresOf returns delegateID's consecutive cold-restore
-// failure count, zero when it has none.
-func attentionRestoreFailuresOf(c *delegateTreeController, delegateID string) int {
-	if state := c.attention[delegateID]; state != nil {
-		return state.restoreFailures
-	}
-	return 0
-}
-
-// attentionParkedOf reports whether the drive parked delegateID.
-func attentionParkedOf(c *delegateTreeController, delegateID string) bool {
-	state := c.attention[delegateID]
-	return state != nil && state.parked
-}
-
 // ---------------------------------------------------------------------------
 // delegatestore.AttentionProjectionEligible
 // ---------------------------------------------------------------------------
@@ -180,6 +146,22 @@ func TestDelegateAttentionProjectionEligibleEmptyParent(t *testing.T) {
 	}
 }
 
+// TestDelegateAttentionProjectionEligible covers the pure helper function.
+func TestDelegateAttentionProjectionEligible(t *testing.T) {
+	c, _ := newControllerWithIdleDelegate(t, "dlg_idle")
+	c.mu.Lock()
+	durable := c.durable
+	c.mu.Unlock()
+	// An idle delegate should be eligible.
+	if !delegatestore.AttentionProjectionEligible(durable, "dlg_idle") {
+		t.Fatal("expected idle delegate to be eligible")
+	}
+	// Nonexistent delegate: not eligible.
+	if delegatestore.AttentionProjectionEligible(durable, "nonexistent") {
+		t.Fatal("expected nonexistent delegate to NOT be eligible")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // noteDelegateAttentionLocked (through noteDelegateAttentionForTest)
 // ---------------------------------------------------------------------------
@@ -214,8 +196,7 @@ func TestNoteDelegateAttentionLockedNilAggregate(t *testing.T) {
 
 func TestNoteDelegateAttentionLockedNew(t *testing.T) {
 	t.Parallel()
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_1", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_1")
 	if !c.noteDelegateAttentionForTest("dlg_1", "att_1") {
 		t.Fatalf("expected true for new attention")
 	}
@@ -235,8 +216,7 @@ func TestNoteDelegateAttentionLockedNew(t *testing.T) {
 
 func TestNoteDelegateAttentionLockedDuplicate(t *testing.T) {
 	t.Parallel()
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_1", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_1")
 	c.seedAttentionRowForTest("dlg_1", "att_1", true)
 	if c.noteDelegateAttentionForTest("dlg_1", "att_1") {
 		t.Fatalf("expected false for duplicate attention")
@@ -249,8 +229,7 @@ func TestNoteDelegateAttentionLockedDuplicate(t *testing.T) {
 // row takes the committed mark its arm's wake owns.
 func TestNoteDelegateAttentionLockedCommitsACopiedRider(t *testing.T) {
 	t.Parallel()
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_1", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_1")
 	c.seedAttentionRowForTest("dlg_1", "att_1", false)
 	if !c.noteDelegateAttentionForTest("dlg_1", "att_1") {
 		t.Fatalf("expected true for a copied rider's first commit")
@@ -269,8 +248,7 @@ func TestNoteDelegateAttentionLockedCommitsACopiedRider(t *testing.T) {
 
 func TestForgetDelegateAttentionLocked(t *testing.T) {
 	t.Parallel()
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_1", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_1")
 	c.seedAttentionRowForTest("dlg_1", "att_1", true)
 	c.seedAttentionRowForTest("dlg_1", "att_2", true)
 	c.mu.Lock()
@@ -292,8 +270,7 @@ func TestForgetDelegateAttentionLocked(t *testing.T) {
 
 func TestForgetDelegateAttentionLockedLastID(t *testing.T) {
 	t.Parallel()
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_1", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_1")
 	c.seedAttentionRowForTest("dlg_1", "att_1", true)
 	c.mu.Lock()
 	err := c.forgetDelegateAttentionLocked("dlg_1", "att_1")
@@ -313,8 +290,7 @@ func TestForgetDelegateAttentionLockedLastID(t *testing.T) {
 
 func TestForgetDelegateAttentionLockedNonExistent(t *testing.T) {
 	t.Parallel()
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_1", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_1")
 	c.seedAttentionRowForTest("dlg_1", "att_1", true)
 	c.mu.Lock()
 	before := c.durable["dlg_1"].ProjectionRevision
@@ -424,6 +400,15 @@ func TestHasPendingDelegateAttentionEmptyQueue(t *testing.T) {
 	}
 }
 
+// TestHasPendingDelegateAttention_NoPending covers the path where there are
+// no pending attention IDs.
+func TestHasPendingDelegateAttention_NoPending(t *testing.T) {
+	c, _ := newControllerWithIdleDelegate(t, "dlg_idle")
+	if c.hasPendingDelegateAttention() {
+		t.Fatal("expected false with no pending attention")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // hasRunnableDelegateAttention
 // ---------------------------------------------------------------------------
@@ -488,6 +473,16 @@ func TestNextIdleDelegateAttentionEmpty(t *testing.T) {
 	}
 }
 
+// TestNextIdleDelegateAttention_NoPending covers the path where there are
+// no pending attention IDs.
+func TestNextIdleDelegateAttention_NoPending(t *testing.T) {
+	c, _ := newControllerWithIdleDelegate(t, "dlg_idle")
+	_, _, pending := c.nextIdleDelegateAttention()
+	if pending {
+		t.Fatal("expected pending=false with no attention")
+	}
+}
+
 // ---------------------------------------------------------------------------
 // permanentlyFencedDelegateAttention
 // ---------------------------------------------------------------------------
@@ -497,6 +492,16 @@ func TestPermanentlyFencedDelegateAttentionNil(t *testing.T) {
 	var c *delegateTreeController
 	if c.permanentlyFencedDelegateAttention() != nil {
 		t.Fatalf("expected nil for nil controller")
+	}
+}
+
+// TestPermanentlyFencedDelegateAttention covers the method with no fenced
+// delegates.
+func TestPermanentlyFencedDelegateAttention(t *testing.T) {
+	c, _ := newControllerWithIdleDelegate(t, "dlg_idle")
+	plans := c.permanentlyFencedDelegateAttention()
+	if len(plans) != 0 {
+		t.Fatalf("expected 0 fenced plans, got %d", len(plans))
 	}
 }
 
@@ -556,8 +561,7 @@ func TestTryOpenDelegateAttentionNilAggregate(t *testing.T) {
 
 func TestTryOpenDelegateAttentionAlreadyExists(t *testing.T) {
 	t.Parallel()
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_1", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_1")
 	c.seedAttentionRowForTest("dlg_1", "att_1", true)
 	added, blocker, _, emit, err := c.tryOpenDelegateAttention("dlg_1", "att_1")
 	if err != nil {
@@ -827,8 +831,7 @@ func TestDelegateAttentionWakeEligibleLockedWithNonAttentionReservation(t *testi
 // delivery still queues and raises NeedsAttention.
 func TestOpenDelegateAttentionIgnoresResolvedRow(t *testing.T) {
 	t.Parallel()
-	c, _ := newDelegateControllerTestHarness(t, 1, 1)
-	seedDelegateControllerIdle(t, c, "dlg_target", "")
+	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
 	const (
 		staleID = "attention-resolved-late"
 		freshID = "attention-fresh-after-resolved"

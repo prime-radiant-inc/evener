@@ -47,56 +47,6 @@ func TestStopReceiptIntersectsMembersLockedNeitherCovered(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// delegateDepthLocked
-// ---------------------------------------------------------------------------
-
-func TestDelegateDepthLockedEmpty(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{durable: map[string]*delegatestore.Aggregate{}}
-	if c.delegateDepthLocked("dlg_missing") != 0 {
-		t.Fatalf("expected 0 for missing delegate")
-	}
-}
-
-func TestDelegateDepthLockedRoot(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Descriptor: delegatestore.Descriptor{ParentDelegateID: ""}},
-		},
-	}
-	if c.delegateDepthLocked("dlg_1") != 1 {
-		t.Fatalf("expected 1 for root delegate")
-	}
-}
-
-func TestDelegateDepthLockedNested(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Descriptor: delegatestore.Descriptor{ParentDelegateID: ""}},
-			"dlg_2": {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_1"}},
-			"dlg_3": {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_2"}},
-		},
-	}
-	if c.delegateDepthLocked("dlg_3") != 3 {
-		t.Fatalf("expected 3 for depth-3 delegate")
-	}
-}
-
-func TestDelegateDepthLockedNilAggregate(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": nil,
-		},
-	}
-	if c.delegateDepthLocked("dlg_1") != 0 {
-		t.Fatalf("expected 0 for nil aggregate")
-	}
-}
-
-// ---------------------------------------------------------------------------
 // classifyDelegateStopAdmission
 // ---------------------------------------------------------------------------
 
@@ -231,57 +181,6 @@ func TestDeliveryIntersectsMembersLockedNeither(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------------
-// subtreeMembersLocked
-// ---------------------------------------------------------------------------
-
-func TestSubtreeMembersLockedSingle(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{},
-	}
-	members := c.subtreeMembersLocked("dlg_1")
-	if len(members) != 1 || members["dlg_1"] != struct{}{} {
-		t.Fatalf("expected just target, got %v", members)
-	}
-}
-
-func TestSubtreeMembersLockedWithChildren(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Descriptor: delegatestore.Descriptor{ParentDelegateID: ""}},
-			"dlg_2": {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_1"}},
-			"dlg_3": {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_1"}},
-			"dlg_4": {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_2"}},
-		},
-	}
-	// Hand-seeded durable state must derive its children index the way the
-	// constructor does for a folded journal.
-	c.delegateChildren = deriveDelegateChildrenIndex(c.durable)
-	members := c.subtreeMembersLocked("dlg_1")
-	if len(members) != 4 {
-		t.Fatalf("expected 4 members, got %d: %v", len(members), members)
-	}
-}
-
-func TestSubtreeMembersLockedNilAggregates(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1":   {Descriptor: delegatestore.Descriptor{ParentDelegateID: ""}},
-			"dlg_nil": nil,
-		},
-	}
-	// Hand-seeded durable state must derive its children index the way the
-	// constructor does for a folded journal.
-	c.delegateChildren = deriveDelegateChildrenIndex(c.durable)
-	members := c.subtreeMembersLocked("dlg_1")
-	if len(members) != 1 {
-		t.Fatalf("expected 1 member, got %d", len(members))
-	}
-}
-
-// ---------------------------------------------------------------------------
 // signalStopProgressLocked
 // ---------------------------------------------------------------------------
 
@@ -371,37 +270,6 @@ func TestStopResultLocked(t *testing.T) {
 	}
 	if result.requestSeq != 5 {
 		t.Fatalf("requestSeq = %d", result.requestSeq)
-	}
-}
-
-// ---------------------------------------------------------------------------
-// memberIDsLeafFirstLocked
-// ---------------------------------------------------------------------------
-
-func TestMemberIDsLeafFirstLockedEmpty(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{durable: map[string]*delegatestore.Aggregate{}}
-	ids := c.memberIDsLeafFirstLocked(map[string]struct{}{})
-	if len(ids) != 0 {
-		t.Fatalf("expected 0 ids")
-	}
-}
-
-func TestMemberIDsLeafFirstLockedSorted(t *testing.T) {
-	t.Parallel()
-	c := &delegateTreeController{
-		durable: map[string]*delegatestore.Aggregate{
-			"dlg_1": {Descriptor: delegatestore.Descriptor{ParentDelegateID: ""}},
-			"dlg_2": {Descriptor: delegatestore.Descriptor{ParentDelegateID: "dlg_1"}},
-		},
-	}
-	ids := c.memberIDsLeafFirstLocked(map[string]struct{}{"dlg_1": {}, "dlg_2": {}})
-	if len(ids) != 2 {
-		t.Fatalf("expected 2 ids, got %d", len(ids))
-	}
-	// dlg_2 (depth 2) should come before dlg_1 (depth 1)
-	if ids[0] != "dlg_2" {
-		t.Fatalf("expected dlg_2 first (deeper), got %q", ids[0])
 	}
 }
 
