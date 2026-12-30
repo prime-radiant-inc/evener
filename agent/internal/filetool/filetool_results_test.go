@@ -67,8 +67,8 @@ func (h *fileToolHarness) call(env *scriptedFileEnv, name string, args map[strin
 
 func TestReadFileTracksTheReadPathForEveryPayloadKind(t *testing.T) {
 	for _, tc := range []struct{ path, output string }{
-		{"pic.png", "[image: pic.png]\n" + base64.StdEncoding.EncodeToString(validPNGFixture(t))},
-		{"doc.pdf", "[document: doc.pdf]\n" + base64.StdEncoding.EncodeToString(validPDFFixture(t))},
+		{"pic.png", "[image: pic.png]\n" + base64.StdEncoding.EncodeToString(agenttest.PNG(t))},
+		{"doc.pdf", "[document: doc.pdf]\n" + base64.StdEncoding.EncodeToString(agenttest.PDF(t))},
 		{"plain.txt", "plain"},
 	} {
 		t.Run(tc.path, func(t *testing.T) {

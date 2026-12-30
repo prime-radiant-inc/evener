@@ -1582,7 +1582,7 @@ func TestToolOutputFold_ProviderContextLengthRetryDropsPendingPreview(t *testing
 	t.Run("http_413_with_pdf_and_preview_retries_digest_preserving_pdf", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "spec.pdf"), validPDFFixture(t), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(dir, "spec.pdf"), agenttest.PDF(t), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		var lines []string

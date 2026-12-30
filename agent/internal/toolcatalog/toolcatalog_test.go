@@ -325,8 +325,12 @@ func TestMissingSchemaUsesLatestSameNameRevision(t *testing.T) {
 		{"latest pending wins", [][]string{{"other"}, keys, {stale}}, []schema.Turn{turn([]string{stale})}, false},
 	} {
 		got, key := MissingSchema("job_list", def, slices.Values(tc.pending), tc.history)
-		if tc.missing && (got != item || key != current) || !tc.missing && (got != "" || key != "") {
-			t.Errorf("%s: item = %q, key = %q, want missing=%t", tc.name, got, key, tc.missing)
+		var wantItem, wantKey string
+		if tc.missing {
+			wantItem, wantKey = item, current
+		}
+		if got != wantItem || key != wantKey {
+			t.Errorf("%s: item = %q, key = %q, want %q and %q", tc.name, got, key, wantItem, wantKey)
 		}
 	}
 	def.Parameters["invalid"] = make(chan int)

@@ -164,7 +164,7 @@ func TestImageByteBudgetGrowingBatch(t *testing.T) {
 		}
 		return nil
 	})
-	png := padBytes(validPNGFixture(t), 4096)
+	png := padBytes(agenttest.PNG(t), 4096)
 	sess.appendTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{
 		{Kind: llm.ContentImage, Image: &llm.ImageData{Data: png, MediaType: "image/png"}},
 	}})

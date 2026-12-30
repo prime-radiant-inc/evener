@@ -234,7 +234,7 @@ func TestProcessInput_PersistsImageAttachmentToDisk(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	sess := newImagePersistenceSession(t, stateDir, replyStep("first reply"), replyStep("second reply"))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
 	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
@@ -342,7 +342,7 @@ func TestProcessInput_StoredNameFollowsEncodedMediaType(t *testing.T) {
 		t.Run(tc.label, func(t *testing.T) {
 			t.Parallel()
 			sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-			jpeg := validJPEGFixture(t)
+			jpeg := agenttest.JPEG(t)
 			img := ImageAttachment{MediaType: tc.mediaType, Data: jpeg, Name: tc.fileName}
 
 			if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
@@ -396,7 +396,7 @@ func TestPersistInputImagesPersistsScratchMeta(t *testing.T) {
 		t.Fatalf("remove initial session meta: %v", err)
 	}
 
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	out := sess.persistInputImages([]ImageAttachment{{MediaType: "image/png", Data: png, Name: "shot.png"}})
 	if out[0].Path == "" {
 		t.Fatal("the image was not materialized")
@@ -418,7 +418,7 @@ func TestPersistInputImagesPersistsScratchMeta(t *testing.T) {
 func TestProcessInput_NoStateDir_LeavesImageUnpersisted(t *testing.T) {
 	t.Parallel()
 	sess := newImagePersistenceSession(t, "", replyStep("reply"))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
 	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
@@ -441,7 +441,7 @@ func TestProcessInput_NoStateDir_LeavesImageUnpersisted(t *testing.T) {
 func TestProcessInput_RestrictedSandbox_AnnouncesScratchUploadPath(t *testing.T) {
 	t.Parallel()
 	sess := newSandboxedImagePersistenceSession(t, t.TempDir(), sandbox.SandboxPolicy{Mode: sandbox.ModeRestricted}, replyStep("reply"))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
 	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
@@ -473,7 +473,7 @@ func TestProcessInput_RestrictedSandbox_AnnouncesScratchUploadPath(t *testing.T)
 func TestProcessInput_ReadOnlySandbox_AnnouncesScratchUploadPath(t *testing.T) {
 	t.Parallel()
 	sess := newSandboxedImagePersistenceSession(t, t.TempDir(), sandbox.SandboxPolicy{Mode: sandbox.ModeReadOnly}, replyStep("reply"))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
 	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
@@ -506,7 +506,7 @@ func TestProcessInput_UnwritableUploadsDir_DegradesWithoutAnnotation(t *testing.
 	}
 	warnCh := collectWarnings(sess)
 
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
 		t.Fatalf("ProcessInput with unwritable uploads dir: %v", err)
@@ -530,7 +530,7 @@ func TestProcessInput_UnwritableUploadsDir_DegradesWithoutAnnotation(t *testing.
 func TestProcessInput_BlockedAttachmentFile_DegradesWithoutAnnotation(t *testing.T) {
 	t.Parallel()
 	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
 	uploadsDir := expectedUploadsDir(t, sess)
@@ -570,7 +570,7 @@ func TestEnqueueWithImages_DrainPersistsAttachment(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	sess := newImagePersistenceSession(t, stateDir, replyStep("first reply"), replyStep("second reply"))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "queued.png"}
 
 	if err := sess.EnqueueWithImages(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
@@ -605,7 +605,7 @@ func TestConsumeSteeringMessage_PersistsAttachment(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
 	sess := newImagePersistenceSession(t, stateDir)
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "steer.png"}
 
 	if got := sess.consumeSteeringMessage(steeringMessage{Text: "mid-turn steer", Images: []ImageAttachment{img}}); got != steeringDelivered {
@@ -638,7 +638,7 @@ func TestFailedClientMutationStart_PersistsAttachmentOnRecordedTurn(t *testing.T
 	t.Parallel()
 	stateDir := t.TempDir()
 	sess := newQueuePersistTestSession(t, stateDir)
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "failed.png"}
 	params := appwire.TurnStartParams{
 		ClientMutationID: "start-failure-persist",
@@ -690,7 +690,7 @@ func TestFailedClientMutationStart_PersistsAttachmentOnRecordedTurn(t *testing.T
 func TestProcessInput_SymlinkedAttachmentPath_NotFollowed(t *testing.T) {
 	t.Parallel()
 	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
 	uploadsDir := expectedUploadsDir(t, sess)
@@ -737,7 +737,7 @@ func TestProcessInput_SymlinkedAttachmentPath_NotFollowed(t *testing.T) {
 func TestProcessInput_PlantedAttachmentFile_NotReplaced(t *testing.T) {
 	t.Parallel()
 	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
 	uploadsDir := expectedUploadsDir(t, sess)
@@ -783,7 +783,7 @@ func TestProcessInput_TightensPreexistingUploadsDirMode(t *testing.T) {
 		t.Fatalf("Chmod: %v", err)
 	}
 
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -805,7 +805,7 @@ func TestProcessInput_TightensPreexistingUploadsDirMode(t *testing.T) {
 func TestLiveActivitySessionLabelExcludesMachineryNote(t *testing.T) {
 	t.Parallel()
 	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -829,7 +829,7 @@ func TestProcessInput_WithoutReadFileTool_OmitsAttachmentNote(t *testing.T) {
 	t.Parallel()
 	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
 	sess.reg.Remove("read_file")
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
 	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
@@ -856,7 +856,7 @@ func TestProcessInput_WithoutReadFileTool_OmitsAttachmentNote(t *testing.T) {
 func TestExtractOriginalPromptExcludesMachineryNote(t *testing.T) {
 	t.Parallel()
 	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 	if _, err := sess.ProcessInput(context.Background(), "look at this picture", []ImageAttachment{img}); err != nil {
 		t.Fatalf("ProcessInput: %v", err)
@@ -875,7 +875,7 @@ func TestExtractOriginalPromptExcludesMachineryNote(t *testing.T) {
 func TestProcessInput_SameBytesSymlink_NotReused(t *testing.T) {
 	t.Parallel()
 	sess := newImagePersistenceSession(t, t.TempDir(), replyStep("reply"))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 
 	uploadsDir := expectedUploadsDir(t, sess)
@@ -927,7 +927,7 @@ func TestProcessInput_PlantedUploadsDirSymlink_Refused(t *testing.T) {
 	}
 	warnCh := collectWarnings(sess)
 
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	img := ImageAttachment{MediaType: "image/png", Data: png, Name: "shot.png"}
 	if _, err := sess.ProcessInput(context.Background(), "look at this", []ImageAttachment{img}); err != nil {
 		t.Fatalf("ProcessInput: %v", err)

@@ -449,7 +449,7 @@ func TestRejectedUserImageDoesNotStrandSession(t *testing.T) {
 			dir := t.TempDir()
 			sess := newSession(t, withProfile(newOpenAICompatProfile("gw", "blind-unknown", 0)), withAdapter(adapter), withStateDir(dir))
 			ctx := t.Context()
-			first := []ImageAttachment{{MediaType: "image/png", Data: validPNGFixture(t)}}
+			first := []ImageAttachment{{MediaType: "image/png", Data: agenttest.PNG(t)}}
 			var err error
 			if start == "promoted steer" || start == "notification" {
 				if err := sess.EnqueueWithImages(ctx, "look", first); err != nil {
@@ -562,7 +562,7 @@ func testSteerDuringToolRecovery(t *testing.T, fallbacks []string) {
 	t.Helper()
 	refusal := llm.ErrorFromHTTPStatus("gw", 400, "unsupported image input", nil, nil)
 	var sess *Session
-	images := []ImageAttachment{{MediaType: "image/png", Data: validPNGFixture(t)}}
+	images := []ImageAttachment{{MediaType: "image/png", Data: agenttest.PNG(t)}}
 	adapter := &agenttest.ScriptedAdapter{
 		Provider: "gw",
 		FaultResponder: func(req llm.Request) error {

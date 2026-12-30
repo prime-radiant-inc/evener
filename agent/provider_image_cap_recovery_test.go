@@ -22,7 +22,7 @@ import (
 // can prove which images survived without relying on the (identical) bytes.
 func imageCapToolResults(t *testing.T, first, last int) llm.Message {
 	t.Helper()
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	m := llm.Message{Role: llm.RoleTool}
 	for i := first; i <= last; i++ {
 		m.Content = append(m.Content, llm.ContentPart{
@@ -196,7 +196,7 @@ func TestProviderImageCapCountsUserImages(t *testing.T) {
 	sess, adapter, _ := newImageCapSession(t, imageCapFault(16, func(got int) string {
 		return fmt.Sprintf("too many images: max 16 images per request, got %d", got)
 	}))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	sess.appendTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{
 		{Kind: llm.ContentText, Text: "two pictures"},
 		{Kind: llm.ContentImage, Image: &llm.ImageData{Data: png, MediaType: "image/png"}},
@@ -258,7 +258,7 @@ func TestProviderImageCapRecoveryWithoutToolImagesFailsWithoutRetry(t *testing.T
 	sess, adapter, profile := newImageCapSession(t, imageCapFault(16, func(got int) string {
 		return fmt.Sprintf("too many images: max 16 images per request, got %d", got)
 	}))
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	m := llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{{Kind: llm.ContentText, Text: "album"}}}
 	for range 18 {
 		m.Content = append(m.Content, llm.ContentPart{Kind: llm.ContentImage, Image: &llm.ImageData{Data: png, MediaType: "image/png"}})

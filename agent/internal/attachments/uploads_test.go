@@ -4,27 +4,17 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"fmt"
-	"image"
-	"image/jpeg"
-	"image/png"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+
+	"primeradiant.com/evener/agent/internal/agenttest"
 )
 
 func sha256Hex(data []byte) string {
 	return fmt.Sprintf("%x", sha256.Sum256(data))
-}
-
-func validPNGFixture(t *testing.T) []byte {
-	t.Helper()
-	var b bytes.Buffer
-	if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
-		t.Fatal(err)
-	}
-	return b.Bytes()
 }
 
 // stagingEntries lists the uploads directory's leftover staging files.
@@ -417,7 +407,7 @@ func TestDetectAttachmentMediaType(t *testing.T) {
 		{name: "blob", media: "", data: []byte("plain text body"), want: "text/plain; charset=utf-8"},
 		{name: "blob", media: "", data: []byte{0x00, 0x01, 0x02, 0x03}, want: "application/octet-stream"},
 		{name: "blob", media: "", data: nil, want: "application/octet-stream"},
-		{name: "photo.png", media: "application/octet-stream", data: validPNGFixture(t), want: "image/png"},
+		{name: "photo.png", media: "application/octet-stream", data: agenttest.PNG(t), want: "image/png"},
 	}
 	for _, tc := range cases {
 		if got := detectAttachmentMediaType(tc.name, tc.media, tc.data); got != tc.want {
@@ -481,12 +471,8 @@ func TestSweepStagedAttachmentTemps(t *testing.T) {
 // degenerate names the end-to-end test does not carry.
 func TestInlineImageStoredName(t *testing.T) {
 	t.Parallel()
-	var b bytes.Buffer
-	if err := jpeg.Encode(&b, image.NewRGBA(image.Rect(0, 0, 1, 1)), nil); err != nil {
-		t.Fatal(err)
-	}
-	jpeg := b.Bytes()
-	png := validPNGFixture(t)
+	jpeg := agenttest.JPEG(t)
+	png := agenttest.PNG(t)
 	cases := []struct {
 		label     string
 		origName  string

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attachments"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/appwire"
@@ -31,7 +32,7 @@ func sha256Hex(data []byte) string {
 func TestStageClientMutationFiles_GenericAttachmentKeepsOriginalExtension(t *testing.T) {
 	t.Parallel()
 	sess := newImagePersistenceSession(t, t.TempDir())
-	data := validJPEGFixture(t)
+	data := agenttest.JPEG(t)
 
 	staged, err := sess.stageClientMutationFiles([]appwire.InputItem{{
 		Type: "file", Name: "photo.png", MediaType: "image/jpeg", Data: data,

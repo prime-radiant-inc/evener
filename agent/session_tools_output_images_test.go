@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -254,7 +255,7 @@ func TestToolCallEndCarriesNoImageForAByteLessResult(t *testing.T) {
 // opening it later must be told the same thing about the same bytes.
 func TestLiveToolResultImageMatchesItsReloadedProjection(t *testing.T) {
 	t.Parallel()
-	png := validPNGFixture(t)
+	png := agenttest.PNG(t)
 	sess, stop := imageToolSessionWithState(t, "screenshot", func() (any, error) {
 		return tool.ImageResult{Text: "captured", Data: png, MediaType: "image/png"}, nil
 	})
