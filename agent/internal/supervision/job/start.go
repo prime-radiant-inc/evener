@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-type startOnlyContext struct {
+type StartOnlyContext struct {
 	parent     context.Context
 	done       chan struct{}
 	detach     chan struct{}
@@ -17,11 +17,11 @@ type startOnlyContext struct {
 	detached   bool
 }
 
-func NewStartOnlyContext(parent context.Context) (*startOnlyContext, func()) {
+func NewStartOnlyContext(parent context.Context) (*StartOnlyContext, func()) {
 	if parent == nil {
 		parent = context.Background()
 	}
-	ctx := &startOnlyContext{
+	ctx := &StartOnlyContext{
 		parent: parent,
 		done:   make(chan struct{}),
 		detach: make(chan struct{}),
@@ -40,15 +40,15 @@ func NewStartOnlyContext(parent context.Context) (*startOnlyContext, func()) {
 	return ctx, ctx.detachStart
 }
 
-func (c *startOnlyContext) Deadline() (time.Time, bool) {
+func (c *StartOnlyContext) Deadline() (time.Time, bool) {
 	return c.parent.Deadline()
 }
 
-func (c *startOnlyContext) Done() <-chan struct{} {
+func (c *StartOnlyContext) Done() <-chan struct{} {
 	return c.done
 }
 
-func (c *startOnlyContext) Err() error {
+func (c *StartOnlyContext) Err() error {
 	select {
 	case <-c.done:
 		c.mu.Lock()
@@ -59,15 +59,15 @@ func (c *startOnlyContext) Err() error {
 	}
 }
 
-func (c *startOnlyContext) Value(key any) any {
+func (c *StartOnlyContext) Value(key any) any {
 	return c.parent.Value(key)
 }
 
-func (c *startOnlyContext) DetachAfterStart() {
+func (c *StartOnlyContext) DetachAfterStart() {
 	c.detachStart()
 }
 
-func (c *startOnlyContext) Cancel(err error) {
+func (c *StartOnlyContext) Cancel(err error) {
 	if err == nil {
 		err = context.Canceled
 	}
@@ -83,7 +83,7 @@ func (c *startOnlyContext) Cancel(err error) {
 	})
 }
 
-func (c *startOnlyContext) detachStart() {
+func (c *StartOnlyContext) detachStart() {
 	c.detachOnce.Do(func() {
 		c.mu.Lock()
 		c.detached = true
