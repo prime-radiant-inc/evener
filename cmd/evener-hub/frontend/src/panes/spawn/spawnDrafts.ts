@@ -27,7 +27,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { computeTextDigest, type WebInputAttachment } from "../../stores/attachmentHydration";
 import { createSecureUUID } from "../../stores/secureUUID";
 import { createAttachmentStore, removeAttachmentsByStagedId } from "../session/composer/attachments/useAttachments";
-import { patchSelectionText, type SkillEditorValue, stagedImageRangesAddedBy } from "../session/composer/skillDocument";
+import { patchSelectionText, type SkillEditorValue } from "../session/composer/skillDocument";
 import type { SessionInstanceSelection } from "./instanceAvailability";
 import { resolveInitialDefaults } from "./spawnDefaults";
 import {
@@ -802,25 +802,41 @@ function forgetSavedCopiesOfMessage(submittedMessage: string): void {
   }
 }
 
+function siblingAwaitsSubmittedMessage(draft: SpawnDraft, submittedMessage: string): boolean {
+  for (const other of spawnDraftsStore.getState().drafts.values()) {
+    if (other === draft) continue;
+    const fields = other.fields.getState();
+    if (fields.pendingStart === null) continue;
+    const body = draftBody(other);
+    if (fields.pendingStart.form !== (fields.omittedForm ?? bodyFormKey(body))) continue;
+    if (messageKey(body) !== submittedMessage) continue;
+    return true;
+  }
+  return false;
+}
+
 /** Settles a start that made its session: `clear` takes what was sent out of the
- * draft. Storage gets only the outcome, because another tab takes a record with
- * part of the sent message left in it for a different one and saves the sent
- * message again. */
+ * draft unless another folder still awaits that shared message, whose outcome
+ * owns clearing it. Storage gets only the outcome, because another tab takes a
+ * record with part of the sent message left in it for a different one and
+ * saves the sent message again. */
 export function settleStartedForm(
   draft: SpawnDraft,
   clientMutationId: string | undefined,
   submittedMessage: string,
-  clear: () => void,
+  clear: (preserveSharedComposition: boolean) => void,
 ): void {
+  const preserveSharedComposition = siblingAwaitsSubmittedMessage(draft, submittedMessage);
   if (clientMutationId) forgetStartedForm(clientMutationId);
   forgetSavedCopiesOfMessage(submittedMessage);
   draft.saved.adopting = true;
   try {
-    clear();
+    clear(preserveSharedComposition);
   } finally {
     draft.saved.adopting = false;
   }
-  saveDraft(draft);
+  if (!preserveSharedComposition) saveDraft(draft);
+  else holdDraftSaving(draft);
 }
 
 function holdsSameMessage(left: SavedSpawnBody, right: SavedSpawnBody): boolean {
@@ -915,6 +931,7 @@ export function updateSpawnPrompt(
   value: string | SkillEditorValue,
   replacedRange?: { start: number; end: number },
   splice?: TextSplice,
+  stagedAdded: readonly ImageMarkerRange[] = [],
 ): void {
   const fields = draft.fields.getState();
   const prompt = typeof value === "string" ? value : value.text;
@@ -930,7 +947,7 @@ export function updateSpawnPrompt(
           },
           prompt,
           splice,
-          stagedImageRangesAddedBy(prompt, splice),
+          stagedAdded,
         )
       : value;
   const pendingShares = trackShareCaptions(fields, prompt, replacedRange);

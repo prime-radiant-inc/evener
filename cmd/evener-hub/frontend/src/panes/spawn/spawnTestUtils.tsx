@@ -346,6 +346,19 @@ export async function pickModel(
 // had no equivalent, so both the prompt text and any attachment chip just
 // sat there, re-sendable, once the pane was revisited.
 
+export function pasteTextInto(el: HTMLElement, text: string): void {
+  const event = new Event("paste", { bubbles: true, cancelable: true });
+  Object.defineProperty(event, "clipboardData", {
+    value: {
+      getData: (type: string) => (type === "text/plain" ? text : ""),
+      items: [],
+      files: [],
+      types: ["text/plain"],
+    },
+  });
+  el.dispatchEvent(event);
+}
+
 export function pastePngInto(el: HTMLElement, name = "shot.png"): void {
   const file = new File([new Uint8Array([1, 2, 3])], name, { type: "image/png" });
   const event = new Event("paste", { bubbles: true, cancelable: true });

@@ -273,7 +273,9 @@ hold credentials. Nothing starts by itself: the form opens again and the person 
   still saves its own form, so a reload or new tab opens that folder's saved form.
   A successful Start clears the sent shared message from the saved copies this
   page wrote or held, keeping another folder's independent form, different
-  prompts and unanswered Starts.
+  prompts and unanswered Starts. While another folder's unanswered Start still
+  shares that composition, the prompt and attachments remain until that Start's
+  own outcome clears them.
 - A link that brings its own text replaces the text on screen. The saved form it
   replaces keeps its record and opens in a later page.
 - A form whose Start has no answer yet keeps the host and the folder of that start

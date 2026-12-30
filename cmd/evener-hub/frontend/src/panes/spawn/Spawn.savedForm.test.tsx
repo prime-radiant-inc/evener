@@ -25,6 +25,7 @@ import {
   installSpawnTestHooks,
   modelValue,
   pastePngInto,
+  pasteTextInto,
   pickModel,
   promptField,
   readyClient,
@@ -481,6 +482,63 @@ test("starting one folder leaves another folder's unanswered start saved", async
   expect(savedDrafts()[0]?.pendingStart?.clientMutationId).toBe(starts(client)[0]?.clientMutationId);
   await act(async () => first.resolve(startResponse("local:answered-a")));
   await waitFor(() => expect(savedDrafts()).toEqual([]));
+});
+
+test("an earlier folder's success keeps a still-waiting shared start saved", async () => {
+  const first = deferred<ThreadStartResponse>();
+  const second = deferred<ThreadStartResponse>();
+  const client = capableClient((fake) =>
+    fake.on("thread/start", ({ cwd }) => (cwd === "/tmp/earlier-success-a" ? first.promise : second.promise)),
+  );
+  window.history.pushState({}, "", "/new?dir=/tmp/earlier-success-a");
+  await openForm(client);
+  type("same shared prompt");
+  await pastePicture();
+  await waitFor(async () => expect(await storedBytes()).toBe(1));
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
+
+  await visitSpawnURL("/new?dir=/tmp/earlier-success-b");
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(2));
+  await act(async () => first.resolve(startResponse("local:answered-a")));
+
+  await waitFor(() =>
+    expect(savedDrafts().map((saved) => ({ cwd: saved.cwd, prompt: saved.fields.prompt }))).toEqual([
+      { cwd: "/tmp/earlier-success-b", prompt: "same shared prompt[image 1]" },
+    ]),
+  );
+  expect(savedDrafts()[0]?.pendingStart?.clientMutationId).toBe(starts(client)[1]?.clientMutationId);
+  expect(draft().fields.getState().prompt).toBe("same shared prompt[image 1]");
+  expect(await storedBytes()).toBe(1);
+
+  await act(async () => second.resolve(startResponse("local:answered-b")));
+  await waitFor(() => expect(savedDrafts()).toEqual([]));
+  expect(draft().fields.getState().prompt).toBe("");
+  await waitFor(async () => expect(await storedBytes()).toBe(0));
+});
+
+test("a pasted literal marker under an ACP harness stays prose across reload", async () => {
+  const user = setupUser();
+  const acp = { id: "review-agent", kind: "acp", label: "Reviewer" };
+  const client = capableClient((fake) =>
+    fake.on("evener/harnesses/list", () => ({
+      data: [{ id: "evener", kind: "evener", label: "Evener" }, acp],
+    })),
+  );
+  window.history.pushState({}, "", "/new?dir=/tmp/acp-literal-marker");
+  await openForm(client);
+  await user.click(screen.getByText("Advanced"));
+  await user.selectOptions(screen.getByLabelText("Harness"), acp.id);
+  act(() => pasteTextInto(promptField(), "[image 1]"));
+  expect(draft().fields.getState().prompt).toBe("[image 1]");
+  expect(draft().fields.getState().stagedImageRanges).toEqual([]);
+  await waitFor(() => expect(savedDrafts()).toHaveLength(1));
+
+  await reload(client);
+  expect(screen.queryByTestId("spawn-unbacked-attachment")).toBeNull();
+  await pressStart();
+  await waitFor(() => expect(starts(client)).toHaveLength(1));
 });
 
 test("refused storage leaves the form working and startable", async () => {

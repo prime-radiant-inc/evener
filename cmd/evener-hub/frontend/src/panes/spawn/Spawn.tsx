@@ -105,7 +105,7 @@ import {
 import { FileCompletionMenu } from "../session/composer/FileCompletionMenu";
 import { SkillEditor, type SkillEditorHandle, type SkillEditorValue } from "../session/composer/SkillEditor";
 import { SlashCompletionMenu } from "../session/composer/SlashCompletionMenu";
-import { maskSkillAtoms } from "../session/composer/skillDocument";
+import { maskSkillAtoms, stagedImageRangesAddedBy } from "../session/composer/skillDocument";
 import { UnbackedAttachmentNotice } from "../session/composer/UnbackedAttachmentNotice";
 import { resolveCompletionTokens, useFileCompletion } from "../session/composer/useFileCompletion";
 import { useSlashCompletion } from "../session/composer/useSlashCompletion";
@@ -1169,7 +1169,7 @@ function SpawnForm({
 
   function updatePrompt(next: string, splice?: TextSplice): void {
     if (isCurrentDraft()) textRef.current = next;
-    updateSpawnPrompt(draft, next, undefined, splice);
+    updateSpawnPrompt(draft, next, undefined, splice, stagedImageRangesAddedBy(next, splice));
   }
 
   useLayoutEffect(() => {
@@ -2924,7 +2924,7 @@ function SpawnForm({
     // user returns to it. Sticky defaults (harness/model/cwd/access
     // mode, floor §1.9-§1.10) are deliberately left untouched - only the
     // one-shot prompt/attachments reset.
-    settleStartedForm(draft, clientMutationId, submission.message, () => {
+    settleStartedForm(draft, clientMutationId, submission.message, (preserveSharedComposition) => {
       // Availability is one-shot. A newer change made while start was pending
       // belongs to the next launch and must survive this one's cleanup.
       if (draft.fields.getState().sessionInstances === latestSessionInstances) {
@@ -2935,6 +2935,7 @@ function SpawnForm({
         omittedForm: null,
         pendingShares: withoutPlacedShares(draft.fields.getState().pendingShares, placedShareIds),
       });
+      if (preserveSharedComposition) return;
       if (draft.fields.getState().promptRevision === submission.revision) {
         updatePrompt("");
       }

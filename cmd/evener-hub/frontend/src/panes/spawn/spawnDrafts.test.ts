@@ -5,6 +5,7 @@
 // and stays with its own draft rather than leaking to another scope.
 
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { stagedImageRangesAddedBy } from "../session/composer/skillDocument";
 import { defaultsKeyFor, GLOBAL_MODEL_KEY, GLOBAL_WORKING_DIR_KEY } from "./spawnDefaults";
 import {
   applySpawnURL,
@@ -160,7 +161,14 @@ describe("staged image marker ranges", () => {
 
     // The attachment pipeline's one write for a staged pick: the splice names
     // the exact span the staging inserted, so only that occurrence is staged.
-    updateSpawnPrompt(draft, "see [image 1]", undefined, { start: 4, end: 4, insertedLength: 9 });
+    const insertion = { start: 4, end: 4, insertedLength: 9 };
+    updateSpawnPrompt(
+      draft,
+      "see [image 1]",
+      undefined,
+      insertion,
+      stagedImageRangesAddedBy("see [image 1]", insertion),
+    );
     expect(draft.fields.getState().stagedImageRanges).toEqual([{ marker: 1, start: 4, end: 13 }]);
 
     // Removing the marker's own text through its strip splice retires the
@@ -188,7 +196,8 @@ describe("staged image marker ranges", () => {
     window.history.pushState({}, "", "/new?dir=/tmp/prefill-staged");
     applySpawnURL();
     const draft = selectSpawnDirectory("/tmp/prefill-staged");
-    updateSpawnPrompt(draft, "[image 1] go", undefined, { start: 0, end: 0, insertedLength: 9 });
+    const insertion = { start: 0, end: 0, insertedLength: 9 };
+    updateSpawnPrompt(draft, "[image 1] go", undefined, insertion, stagedImageRangesAddedBy("[image 1] go", insertion));
     expect(draft.fields.getState().stagedImageRanges).toEqual([{ marker: 1, start: 0, end: 9 }]);
 
     window.history.pushState({}, "", "/new?dir=/tmp/prefill-staged&prompt=%5Bimage%201%5D%20fresh");
