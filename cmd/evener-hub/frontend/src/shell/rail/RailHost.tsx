@@ -24,7 +24,6 @@ import { EvenerMark } from "../EvenerMark";
 import { installKeybindings } from "../installKeybindings";
 import { NavigationChromeProvider, navigationSearchTriggers, useDismissNavigationChrome } from "../navigationChrome";
 import { PaneVisibilityContext } from "../paneVisibility";
-import { observeRouteHistory } from "../routing";
 import { useIsMobile } from "../useIsMobile";
 import { Rail } from "./Rail";
 import styles from "./RailHost.module.css";
@@ -185,10 +184,13 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
       return;
     }
     if (!drawerFocus) return;
-    // Keyboard navigation can bypass the rail and palette entirely.
-    const stop = observeRouteHistory((_old, _next, from, to) => {
-      if (from !== to) dismiss();
-    });
+    // navigate() and browser Back/Forward both dispatch popstate. Keep the
+    // drawer open when only the history entry's state changes.
+    const openedAt = window.location.href;
+    const onPopState = () => {
+      if (window.location.href !== openedAt) dismiss();
+    };
+    window.addEventListener("popstate", onPopState);
     // The toggle shortcut is intentionally disabled in text fields.
     const target = drawerFocus === "toggle" ? "[data-rail-toggle]" : "[role=searchbox]";
     const frame = requestAnimationFrame(() =>
@@ -202,7 +204,7 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
     };
     document.addEventListener("keydown", esc);
     return () => {
-      stop();
+      window.removeEventListener("popstate", onPopState);
       cancelAnimationFrame(frame);
       document.removeEventListener("keydown", esc);
     };

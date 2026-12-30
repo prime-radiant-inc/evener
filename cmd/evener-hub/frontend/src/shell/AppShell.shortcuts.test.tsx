@@ -76,8 +76,8 @@ test("Cmd+K opens the command palette from anywhere in the app", async () => {
   expect(await screen.findByRole("dialog", { name: "Command palette" })).toBeTruthy();
 });
 
-test.each(["settings", "search"])(
-  "keyboard %s keeps the temporary drawer until a destination commits",
+test.each(["settings", "search", "history"])(
+  "%s keeps the temporary drawer until a destination commits",
   async (action) => {
     vi.stubGlobal("matchMedia", (query: string) => ({
       media: query,
@@ -91,6 +91,35 @@ test.each(["settings", "search"])(
     }));
     const user = userEvent.setup();
     installNeedsYouRows();
+    if (action === "history") {
+      window.history.pushState({}, "", "/s/local%3Any1");
+      window.history.pushState({}, "", "/s/local%3Any2");
+      render(<AppShell client={navClient()} />);
+      await waitFor(() => expect(focusedSessionRef()).toBe("local:ny2"));
+      await user.keyboard("{Meta>}b{/Meta}");
+      const drawer = await screen.findByTestId("rail-search");
+      const traverse = async (delta: number) => {
+        const moved = new Promise<void>((resolve) =>
+          window.addEventListener("popstate", () => resolve(), { once: true }),
+        );
+        await act(async () => {
+          window.history.go(delta);
+          await moved;
+        });
+      };
+      window.history.pushState({}, "");
+      await traverse(-1);
+      expect(drawer.closest("[data-rail-overlay]")).toBeTruthy();
+      await traverse(-1);
+      await waitFor(() => expect(focusedSessionRef()).toBe("local:ny1"));
+      expect(document.querySelector("[data-rail-overlay]")).toBeNull();
+      await user.keyboard("{Meta>}b{/Meta}");
+      await waitFor(() => expect(document.querySelector("[data-rail-overlay]")).toBeTruthy());
+      await traverse(1);
+      await waitFor(() => expect(focusedSessionRef()).toBe("local:ny2"));
+      expect(document.querySelector("[data-rail-overlay]")).toBeNull();
+      return;
+    }
     render(<AppShell client={navClient()} />);
     await findShellLandmark("welcome");
     await user.keyboard("{Meta>}b{/Meta}");

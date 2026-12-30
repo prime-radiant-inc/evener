@@ -57,6 +57,12 @@ export interface ProjectSectionProps {
  */
 export function ProjectSection({ host = LOCAL_HOST }: ProjectSectionProps) {
   const cwd = useQueryCwd();
+  // Scope the loaded layers with the form. A new directory must never
+  // compare its cached draft against the previous directory's settings.
+  return <ProjectSettings key={JSON.stringify([host, cwd])} host={host} cwd={cwd} />;
+}
+
+function ProjectSettings({ host, cwd }: { host: string; cwd: string }) {
   // The launch-config gateway for the selected host: the controller's own store
   // for the local hub, a per-host instance (over evener/host/request) for a
   // remote one. Resolved per render; the instance is stable per host. Every read
@@ -183,7 +189,6 @@ export function ProjectSection({ host = LOCAL_HOST }: ProjectSectionProps) {
             </RefreshErrorNotice>
           )}
           <LaunchConfigForm
-            key={cwd}
             projectPath={cwd}
             options={load.options}
             layer="project"

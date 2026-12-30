@@ -274,7 +274,17 @@ function drillInto(scopeRef: string): (sub: SessionDelegate, chain?: readonly Se
 // controls. Navigation follows rendered rows, so a folded branch is skipped.
 function navigateTree(event: KeyboardEvent<HTMLFieldSetElement>) {
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || event.defaultPrevented) return;
-  const row = (event.target as HTMLElement).closest<HTMLElement>("[data-agent-depth]");
+  const source = event.target as HTMLElement;
+  if (event.key === "ArrowRight" && source.matches("summary")) {
+    const branch = source.closest("details");
+    if (!branch) return;
+    event.preventDefault();
+    // A child can itself be a group heading with no selectable agent row.
+    if (!branch.open) source.click();
+    else branch.querySelector<HTMLElement>(":scope details > summary, button")?.focus();
+    return;
+  }
+  const row = source.closest<HTMLElement>("[data-agent-depth]");
   if (!row) return;
   const rows = Array.from(event.currentTarget.querySelectorAll<HTMLElement>("[data-agent-depth]"));
   const index = rows.indexOf(row);

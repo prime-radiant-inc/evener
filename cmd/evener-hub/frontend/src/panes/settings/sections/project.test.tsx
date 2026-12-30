@@ -1,7 +1,8 @@
 import type { LaunchConfigLayer, LaunchOptionSchemaResponse } from "@evener/appwire-client";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { navigate } from "../../../shell/routing";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { resetLaunchConfigStoreForTests } from "../../../stores/launchConfig";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
@@ -89,6 +90,29 @@ describe("no cwd in the query string", () => {
 });
 
 describe("3-state loaded contract", () => {
+  test("Back restores a project draft even when another project has saved that same value", async () => {
+    setQueryCwd("/one");
+    const fake = connectReadyFakeClient();
+    fake.on("evener/launch/schema", () => SCHEMA);
+    fake.on("evener/launch/getLayer", ({ layer, cwd }) =>
+      layer === "project" && cwd === "/two" ? { agent: "shared-agent" } : {},
+    );
+    fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+    render(<ProjectSection sectionId="project" />);
+    const user = userEvent.setup();
+    await user.type(await screen.findByRole("textbox"), "shared-agent");
+    act(() => navigate("/settings/project?cwd=/two"));
+    expect(await screen.findByRole("textbox")).toHaveProperty("value", "shared-agent");
+    expect(screen.getByTestId("save-defaults").closest("[data-dirty]")).toBeNull();
+    const back = new Promise<void>((resolve) => window.addEventListener("popstate", () => resolve(), { once: true }));
+    await act(async () => {
+      window.history.back();
+      await back;
+    });
+    expect(await screen.findByRole("textbox")).toHaveProperty("value", "shared-agent");
+    expect(screen.getByTestId("save-defaults").closest("[data-dirty]")).toBeTruthy();
+  });
+
   test("loading, then ready: fetches schema + project layer + global layer (global read-only, for hints)", async () => {
     setQueryCwd("/repo");
     const fake = connectReadyFakeClient();

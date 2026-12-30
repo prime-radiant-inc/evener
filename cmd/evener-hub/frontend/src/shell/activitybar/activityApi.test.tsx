@@ -365,7 +365,7 @@ it("keeps the selected agent visible across completion without reopening a manua
   expect(fold.closest("details")?.open).toBe(false);
 });
 
-it("Left returns a finished child to its actual parent heading across active roots", async () => {
+it("Left and Right move between a finished child and its actual parent heading across active roots", async () => {
   const client = activityClient();
   client.on("evener/thread/delegates/list", ({ ref, scope }) => ({
     context: activityContext(ref),
@@ -392,13 +392,21 @@ it("Left returns a finished child to its actual parent heading across active roo
   }));
   connectionStore.getState().connect(client);
   render(<AgentsTab now={NOW} scope={scope()} />);
-  fireEvent.click(await screen.findByText("1 inactive subagent"));
-  const heading = screen.getByText("First root (1)").closest("summary");
-  if (!heading?.closest("details")?.open && heading) fireEvent.click(heading);
-  const child = screen.getByRole("button", { name: /Finished child/ });
+  const history = await waitFor(() => inactiveFold(document.body, 1));
+  fireEvent.click(history.querySelector("summary")!);
+  const branch = history.querySelector("details")!;
+  const heading = branch.querySelector("summary")!;
+  heading.focus();
+  expect(branch.open).toBe(false);
+  fireEvent.keyDown(heading, { key: "ArrowRight" });
+  expect(branch.open).toBe(true);
+  expect(document.activeElement).toBe(heading);
+  const child = within(branch).getByRole("button");
   child.focus();
   fireEvent.keyDown(child, { key: "ArrowLeft" });
   expect(document.activeElement).toBe(heading);
+  fireEvent.keyDown(heading, { key: "ArrowRight" });
+  expect(document.activeElement).toBe(child);
 });
 
 it("inactive subagents disclosure publishes its expansion state and controlled list", async () => {
