@@ -199,6 +199,20 @@ function cloneSelectedNode(node: Node, range: Range, context: CloneContext): Nod
   return clone;
 }
 
+function clipNestedListWrappers(node: Node): void {
+  if (!isElement(node)) return;
+  for (const child of Array.from(node.childNodes)) clipNestedListWrappers(child);
+  const tag = tagOf(node);
+  if (tag !== "UL" && tag !== "OL") return;
+  const items = Array.from(node.children).filter((child) => tagOf(child) === "LI");
+  const only = items[0];
+  if (items.length !== 1 || !only || !only.hasAttribute(SELECTION_WRAPPER_ATTR)) return;
+  const parent = node.parentNode;
+  if (!parent) return;
+  for (const child of Array.from(only.childNodes)) parent.insertBefore(child, node);
+  parent.removeChild(node);
+}
+
 function cloneRangeContents(range: Range, messageRoot: Element): Node {
   const common = range.commonAncestorContainer;
   const commonElement = isElement(common) ? common : common.parentElement;
@@ -466,7 +480,7 @@ function markdownTable(table: Element): string {
   return `${lines.join("\n")}\n\n`;
 }
 
-function renderListItem(item: Element, marker: string, indent: string, hasSiblings: boolean): string[] {
+function renderListItem(item: Element, marker: string, indent: string): string[] {
   const continuation = `${indent}${" ".repeat(marker.length)}`;
   const chunks: string[] = [];
   let inline = "";
@@ -527,7 +541,6 @@ function renderListItem(item: Element, marker: string, indent: string, hasSiblin
     const nested = chunks.join("\n").replace(/^\n+|\n+$/g, "");
     if (nested === "") return [`${indent}${marker.trimEnd()}`];
     const nestedLines = nested.split("\n");
-    if (!hasSiblings && item.hasAttribute(SELECTION_WRAPPER_ATTR)) return nestedLines;
     const lines = [`${indent}${marker.trimEnd()}`];
     for (const line of nestedLines) {
       lines.push(line === "" ? "" : `${continuation}${line}`);
@@ -556,12 +569,13 @@ function renderList(list: Element, indent: string): string {
   const orderedDelimiter = familyIndex % 2 === 0 ? "." : ")";
   const bulletMarker = familyIndex % 2 === 0 ? "-" : "+";
   const items = Array.from(list.children).filter((child) => tagOf(child) === "LI");
-  const hasSiblings = items.length > 1;
+  const loose = items.some((item) => Array.from(item.children).some((child) => tagOf(child) === "P"));
   const lines: string[] = [];
   let itemIndex = 0;
   for (const child of items) {
     const marker = ordered ? `${start + itemIndex}${orderedDelimiter} ` : `${bulletMarker} `;
-    lines.push(...renderListItem(child, marker, indent, hasSiblings));
+    lines.push(...renderListItem(child, marker, indent));
+    if (loose && itemIndex < items.length - 1) lines.push("");
     itemIndex += 1;
   }
   return lines.join("\n");
@@ -699,6 +713,7 @@ function selectionFormatsForRange(range: Range, messageRoot: Element, selectedTe
     const doc = range.startContainer.ownerDocument ?? document;
     const container = doc.createElement("div");
     container.appendChild(cloneRangeContents(range, messageRoot));
+    clipNestedListWrappers(container);
     const html = htmlFromNode(container) || escapeHtml(text);
     const markdown = tidyMarkdown(markdownFromNode(container)) || text;
     return { text, html, markdown };

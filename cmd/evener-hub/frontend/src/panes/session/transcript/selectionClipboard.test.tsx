@@ -186,6 +186,7 @@ test("does not prepend an outer marker when only nested list items are selected"
     if (!first || !last) throw new Error("fixture has no nested items");
     const formats = selectionFormatsForRanges([selectRange(first, 0, last, 3)], messageRoot);
     expect(formats.markdown).toBe("- one\n- two");
+    expect(formats.html).toBe("<ul><li>one</li><li>two</li></ul>");
   });
 });
 
@@ -773,5 +774,17 @@ test("keeps the numbered parent marker when selection covers a list with only a 
     expect(formats.markdown).toBe("1.\n   - Run tests");
     const { container } = render(<Markdown source={formats.markdown} />);
     expect(container.querySelector("ol > li > ul > li")?.textContent).toBe("Run tests");
+  });
+});
+
+test("keeps blank lines between selected loose list items", () => {
+  withFixture("<ul><li><p>one</p></li><li><p>two</p></li></ul>", (root, messageRoot) => {
+    const formats = selectionFormatsForRanges([selectRange(root, 0, root, root.childNodes.length)], messageRoot);
+    expect(formats.markdown).toBe("- one\n\n- two");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(Array.from(container.querySelectorAll("ul > li > p")).map((item) => item.textContent)).toEqual([
+      "one",
+      "two",
+    ]);
   });
 });
