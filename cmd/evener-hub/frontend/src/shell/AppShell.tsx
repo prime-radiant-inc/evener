@@ -554,7 +554,10 @@ function AppShellContent({ client: injectedClient, bannerDelayMs, bannerCreateCl
     installKeybindings();
     const registry = keybindingsRegistry.getState();
     const unregisterActions = [
-      registry.registerAction(ACTIONS.paletteOpen, () => openPalette()),
+      registry.registerAction(ACTIONS.paletteOpen, () => {
+        const drawer = document.querySelector("[data-rail-overlay]");
+        openPalette("", drawer ? navigationSearchTriggers.get(drawer) : undefined);
+      }),
       registry.registerAction(ACTIONS.composerFocus, () => {
         const ref = focusedSessionRef();
         const paneId = focusedSessionPaneId();

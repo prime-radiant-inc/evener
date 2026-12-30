@@ -22,7 +22,7 @@ import { chromeStore, useChromeStore } from "../chromeStore";
 import { useDesktopEdges } from "../desktopEdges";
 import { EvenerMark } from "../EvenerMark";
 import { installKeybindings } from "../installKeybindings";
-import { NavigationChromeProvider, useDismissNavigationChrome } from "../navigationChrome";
+import { NavigationChromeProvider, navigationSearchTriggers, useDismissNavigationChrome } from "../navigationChrome";
 import { PaneVisibilityContext } from "../paneVisibility";
 import { useIsMobile } from "../useIsMobile";
 import { Rail } from "./Rail";
@@ -97,6 +97,9 @@ function DesktopRailFrame({
       <m.aside
         className={drawer ? styles.overlay : CLASS.railFrame}
         data-rail-overlay={drawer && present ? "" : undefined}
+        ref={(element) => {
+          if (element && drawer) navigationSearchTriggers.set(element, drawer.dismiss);
+        }}
         aria-label="Sessions"
         aria-hidden={offscreen || undefined}
         inert={offscreen || undefined}

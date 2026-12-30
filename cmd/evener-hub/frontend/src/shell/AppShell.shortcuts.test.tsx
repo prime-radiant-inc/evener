@@ -76,6 +76,31 @@ test("Cmd+K opens the command palette from anywhere in the app", async () => {
   expect(await screen.findByRole("dialog", { name: "Command palette" })).toBeTruthy();
 });
 
+test("keyboard search keeps the temporary drawer until a destination commits", async () => {
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    media: query,
+    addEventListener() {},
+    removeEventListener() {},
+    addListener() {},
+    removeListener() {},
+    onchange: null,
+    dispatchEvent: () => false,
+    matches: /^\(max-width: \d{4}px\)$/.test(query),
+  }));
+  const user = userEvent.setup();
+  render(<AppShell client={new FakeClient("ready")} />);
+  await findShellLandmark("welcome");
+  await user.keyboard("{Meta>}b{/Meta}");
+  await waitFor(() => expect(document.querySelector("[data-rail-overlay]")).toBeTruthy());
+  await user.keyboard("{Meta>}k{/Meta}");
+  const dismiss = paletteStore.getState().dismissNavigation;
+  expect(dismiss).toBeTypeOf("function");
+  await user.keyboard("{Escape}");
+  expect(document.querySelector("[data-rail-overlay]")).toBeTruthy();
+  act(() => dismiss?.());
+  await waitFor(() => expect(document.querySelector("[data-rail-overlay]")).toBeNull());
+});
+
 test("Ctrl+K opens the command palette", async () => {
   const user = userEvent.setup();
   render(<AppShell client={new FakeClient("ready")} />);

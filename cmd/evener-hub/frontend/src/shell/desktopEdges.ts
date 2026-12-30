@@ -7,8 +7,9 @@ import {
   usePrefsStore,
 } from "../stores/prefs";
 import { useActivitySidebarStore } from "./activitybar/activitySidebarStore";
+import { useChromeStore } from "./chromeStore";
 import { useMediaQuery } from "./useIsMobile";
-import { useWorkspaceStore } from "./workspace";
+import { presentedPanes, useWorkspaceStore } from "./workspace";
 
 // A split shares the center evenly. Allow 380px for each pane. A
 // deeper stack can collapse ancestors into its path control.
@@ -20,7 +21,10 @@ function onResize(update: () => void) {
 }
 
 export function useDesktopEdges() {
-  const split = useWorkspaceStore((s) => s.panes.some((p) => p.type === "sessionZoom"));
+  const documents = useChromeStore((s) => s.paneDocuments);
+  const split = useWorkspaceStore((s) =>
+    presentedPanes(s.panes).some((p) => p.type === "sessionZoom" && (documents.get(p.id) ?? document) === document),
+  );
   const width = usePrefsStore((s) => clampSidebarWidth(s.sidebarWidth));
   // Give a docked Overview space before reserving a permanent rail.
   // Opening the rail temporarily never changes either transcript's width.

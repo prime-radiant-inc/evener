@@ -115,10 +115,8 @@ its own paging control. Both can appear at once.
   alone can create that fold. Only when no Needs you band renders does
   **Needs you · +N older** appear after the bands. A failed read leaves
   loaded rows in place, shows an error, and lets you retry with the same
-  control. The queue can include a session
-  the rail files as archived by age: the tier never decays, and Next waiting
-  walks these rows in the hub's needs-you order. When both sections supply a
-  session, the rail uses its Needs you copy.
+  control. Aging out of Live does not remove a session from Needs you.
+  When both sections supply a session, the rail uses its Needs you copy.
 
   The web sidebar badge counts the queue, including failures. With a
   current manifest, [`selectNeedsYouCount`](../../appwire-client/typescript/state/navigation/selectors.ts)
@@ -248,10 +246,10 @@ If React discards a render, the unused controller has no subscriptions to
 leak. The provider replaces a disposed controller on a StrictMode remount.
 Disposal releases subscriptions, the popstate listener, and modal observation.
 
-The default Mod+J shortcut, floating button, and palette command share
-`runNext`. It follows the hub's `needs_you` order independently of the
-sidebar sort. Deduplicate by ref. Start at the first row if the focused
-session is absent. Otherwise advance one row and wrap at the end. A lone
+The default Mod+J shortcut, footer button, and palette command share
+`runNext`. The browser deduplicates loaded rows by ref and sorts them
+using the Sessions preference. The hub determines page membership.
+Start at the first row if the current session is absent. Otherwise advance one row and wrap at the end. A lone
 current session has no successor. While more rows remain, the last loaded
 row has no known successor. Wrapping there would skip sessions.
 

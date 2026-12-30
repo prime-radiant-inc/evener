@@ -51,12 +51,12 @@ function focusPaletteTrigger(trigger: EventTarget | null | undefined): void {
   }
 }
 
-export function openPalette(initialQuery = ""): void {
+export function openPalette(initialQuery = "", dismissNavigation?: () => void): void {
   paletteStore.setState((s) => ({
     open: true,
     query: initialQuery,
     searchFirst: false,
-    dismissNavigation: undefined,
+    dismissNavigation,
     openSeq: s.openSeq + 1,
   }));
   if (buildPaletteContext().sessionRef !== null) void useCommandCatalog.getState().refresh();
