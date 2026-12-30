@@ -97,7 +97,7 @@ git commit -m "fix(identifier): keep credentials and loopback spellings out of r
 - Test: `cmd/evener-hub/navigation_projection_test.go`
 
 **Interfaces:**
-- Produces: `TreeProject.Repository` is decided among sessions of one source only; a row merged across sources carries a `Repository` only when every merged group's `Repository` is equal.
+- Produces: `TreeProject.Repository` is decided among sessions of one source only. A row that has a repository is never path-merged across sources with a row that has a different repository or none; rows with no repository keep today's path merge.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -106,12 +106,18 @@ In `tree_source_repository_test.go`:
 ```go
 func TestGroupTopLevelKeepsRepositoryPerSource(t *testing.T) {
 	// Same directory path on "local" with origin A and on "sfo" with origin B:
-	// two projects, each with its own Repository, neither "".
+	// two rows, Repository A with Sources {""} and Repository B with Sources {"sfo"}.
 }
 
 func TestGroupTopLevelDoesNotLendRepositoryAcrossSources(t *testing.T) {
 	// Same directory path, "local" with no origin and "sfo" with origin B:
-	// the local project has Repository "" and the remote project has B.
+	// two rows; the local row has Repository "".
+}
+
+func TestGroupTopLevelMergesRepositoryWhenSourcesAgree(t *testing.T) {
+	// Local A and sfo A at the same path: one row with Repository A and Sources {"", "sfo"}.
+	// Two sources with no origin at the same path: one row, Repository "", as today
+	// (TestBuildTreeLiveFilterUsesEntrySourceForMergedProject must keep passing unchanged).
 }
 ```
 
@@ -131,7 +137,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Partition the accumulator key by source**
 
-In `groupTopLevel`, key the accumulator map by (source, project key) and apply `repositoryConflict` within one accumulator. In `navigationMergeProjectContext`, set the merged `Repository` to the common value only when every group's `Repository` is equal and non-empty.
+In `groupTopLevel`, accumulate per (source, project key) first, applying `repositoryConflict` within one source, then merge accumulators that share a project key only when their repository values are equal, where "" merges only with "". The merged row's `Repository` is that common value. In `navigationMergeProjectContext`, set the merged `Repository` to the common value only when every group's `Repository` is equal and non-empty.
 
 - [ ] **Step 4: Run the tree, projection and navigation tests**
 
@@ -153,8 +159,9 @@ git commit -m "fix(hub): decide a directory's repository among its own host's se
 - Modify: `cmd/evener-hub/app_threadread.go` (set `GitInfo.Repository` beside `OriginURL`)
 - Modify: `cmd/evener-hub/web_api_tree.go` (copy a remote row's `GitInfo.Repository` into tree meta)
 - Modify: `cmd/evener-hub/internal/hubcore/tree.go` (read the normalized value; normalize the raw origin only for the hub's own sessions)
+- Modify: `cmd/evener-hub/internal/hubcore/past_root_fingerprint.go` (classify `EnvInfo.GitRepository` in the shown-meta fingerprint lists so `TestShownMetaFieldsCoverSessionMeta` passes)
 - Test: `cmd/evener-hub/app_threadlist_metadata_test.go`, `cmd/evener-hub/app_threadread_project_identity_test.go`
-- Regenerate: `make generate`
+- Regenerate: `make generate` (also regenerates `docs/appwire-protocol.md`)
 
 **Interfaces:**
 - Produces: `appwire.GitInfo.Repository`, set by the owning hub to `identifier.NormalizeRepository(meta.EnvInfo.GitOriginURL)`; empty when there is none.
@@ -185,13 +192,13 @@ Set `Repository` wherever `GitInfo.OriginURL` is set from a row; copy it into `E
 
 - [ ] **Step 4: Run the hub read, list and tree tests**
 
-Run: `go test ./cmd/evener-hub/ -run 'TestThreadList|TestThreadRead|TestTree|TestNavigation'`
+Run: `go test ./cmd/evener-hub/internal/hubcore/ && go test ./cmd/evener-hub/ -run 'TestThreadList|TestThreadRead|TestTree|TestNavigation'`
 Expected: PASS.
 
 - [ ] **Step 5: Commit, including the schema and regenerated outputs**
 
 ```bash
-git add appwire/types_thread.go agent/schema/env_info.go cmd/evener-hub/app_threadread.go cmd/evener-hub/web_api_tree.go cmd/evener-hub/internal/hubcore/tree.go cmd/evener-hub/app_threadlist_metadata_test.go cmd/evener-hub/app_threadread_project_identity_test.go
+git add appwire/types_thread.go agent/schema/env_info.go cmd/evener-hub/app_threadread.go cmd/evener-hub/web_api_tree.go cmd/evener-hub/internal/hubcore/tree.go cmd/evener-hub/internal/hubcore/past_root_fingerprint.go cmd/evener-hub/app_threadlist_metadata_test.go cmd/evener-hub/app_threadread_project_identity_test.go docs/appwire-protocol.md
 git add -u appwire-client ios internal 2>/dev/null; git status --short   # confirm every regenerated file is staged
 git commit -m "feat(hub,appwire): carry the owning hub's normalized repository on thread rows"
 ```
@@ -203,16 +210,18 @@ git commit -m "feat(hub,appwire): carry the owning hub's normalized repository o
 - Test: `cmd/evener-hub/internal/hubcore/repository_index_test.go`
 - Modify: `cmd/evener-hub/navigation_projection.go` (build the index from the per-source rows before the path merge; `navigationCoalesceRepositoryProjectsContext` groups through it)
 - Modify: `hubapi/navigation.go` (`NavigationProjectSummary.Repository`)
+- Modify: `appwire-client/typescript/state/navigation/codec.ts` (`PROJECT_KEYS` gains `repository`; decoding preserves an absent value)
 - Modify: `cmd/evener-hub/navigation_projection.go` (`projectSummary`)
 - Test: `cmd/evener-hub/navigation_project_repository_test.go`
+- Test: `appwire-client/typescript/state/navigation/codec.test.ts`
+- Regenerate: `make generate`
 - Docs: `docs/product/subsystems.md` (navigation row)
 
 **Interfaces:**
 - Produces:
-  - `type RepositoryMember struct { Source, Key, WorkingDir string }`
-  - `type RepositoryIndex map[string][]RepositoryMember`
+  - `type RepositoryIndex map[string][]hubcore.TreeProjectMember`, reusing the existing member type and moving `navigationCollectProjectMembers`'s logic into the index builder.
   - `func BuildRepositoryIndex(projects []TreeProject) RepositoryIndex` keyed by `TreeProject.Repository`, local (`Source == ""`) first, then by source, key and directory.
-  - `hubapi.NavigationProjectSummary.Repository string` with JSON key `repository`.
+  - `hubapi.NavigationProjectSummary.Repository string` with JSON key `repository`, plus its entry in the navigation codec's key table (`appwire-client/typescript/state/navigation/codec.ts`, `PROJECT_KEYS`).
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -229,8 +238,8 @@ In `navigation_project_repository_test.go`:
 func TestCoalescingGroupsThroughRepositoryIndex(t *testing.T) {
 	// The same membership as the existing coalescing tests, produced through BuildRepositoryIndex built from the
 	// per-source rows: a local /work with repository A, a host /work with repository B and a host /q with repository A
-	// yields a coalesced row for A whose members are the local /work and the host /q, while the rail's path-merged
-	// /work row keeps no repository.
+	// yields a coalesced row for A whose members are the local /work and the host /q; the host /work stays its own row
+	// with repository B, and every session appears in exactly one project page.
 }
 
 func TestProjectSummaryCarriesRepository(t *testing.T) {
@@ -249,7 +258,7 @@ Expected: FAIL.
 
 - [ ] **Step 4: Run the navigation tests**
 
-Run: `go test ./cmd/evener-hub/internal/hubcore/ && go test ./cmd/evener-hub/ -run 'TestNavigation|TestCoalesc|TestProjectSummary'`
+Run: `make generate && go test ./cmd/evener-hub/internal/hubcore/ && go test ./cmd/evener-hub/ -run 'TestNavigation|TestCoalesc|TestProjectSummary' && make test-web`
 Expected: PASS.
 
 - [ ] **Step 5: Update the subsystem map row**
@@ -259,7 +268,8 @@ In `docs/product/subsystems.md`, the navigation row gains one sentence: a direct
 - [ ] **Step 6: Commit**
 
 ```bash
-git add cmd/evener-hub/internal/hubcore/repository_index.go cmd/evener-hub/internal/hubcore/repository_index_test.go cmd/evener-hub/navigation_projection.go hubapi/navigation.go cmd/evener-hub/navigation_project_repository_test.go docs/product/subsystems.md
+git add cmd/evener-hub/internal/hubcore/repository_index.go cmd/evener-hub/internal/hubcore/repository_index_test.go cmd/evener-hub/navigation_projection.go hubapi/navigation.go appwire-client/typescript/state/navigation/codec.ts appwire-client/typescript/state/navigation/codec.test.ts cmd/evener-hub/navigation_project_repository_test.go docs/product/subsystems.md docs/appwire-protocol.md
+git add -u appwire-client ios internal 2>/dev/null
 git commit -m "feat(hub): resolve a repository to its members through one index"
 ```
 
@@ -307,7 +317,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit, staging the regenerated outputs**
 
 ```bash
-git add appwire/session_tools.go internal/appserver/session_tools_connection.go internal/appserver/session_tools_connection_test.go cmd/evener-hub/internal/sshconn/ensure.go cmd/evener-hub/internal/sshconn/session_tools_peer_test.go
+git add appwire/session_tools.go internal/appserver/session_tools_connection.go internal/appserver/session_tools_connection_test.go cmd/evener-hub/internal/sshconn/ensure.go cmd/evener-hub/internal/sshconn/session_tools_peer_test.go docs/appwire-protocol.md
 git add -u appwire-client ios internal 2>/dev/null
 git commit -m "feat(hub): carry the dialing hub's display name in identify"
 ```
@@ -315,16 +325,15 @@ git commit -m "feat(hub): carry the dialing hub's display name in identify"
 ### Task 6: The host's project roster on the cross-hub operation
 
 **Files:**
-- Modify: `appwire/session_tools.go` (`SessionOperationRequest.Projects *ProjectRosterParams`; `type ProjectRosterParams struct { Source string; Facts ProjectRosterFacts }`; `type ProjectRosterFacts string`; `ProjectRosterFactsSend = "send"`)
-- Modify: `appwire/session_peers.go` (`SessionPeer.Repository`, `SessionPeer.ProjectKey`, `SessionPeer.InstanceID`; `ProjectRosterResponse{Projects []ProjectRosterProject; Sessions []SessionPeer}`)
+- Modify: `appwire/session_tools.go` (`SessionOperationRequest.Projects *ProjectRosterParams`, added to the exactly-one-operation check in `Validate`; `type ProjectRosterParams struct { Source, Cursor string }`, where `Source` is what the asking hub calls the answering one, as `SessionPeersRequest.Source` is; `type ProjectRosterProject struct { Key, Source, WorkingDir, Repository string }` mirroring `hubcore.TreeProjectMember`; `type ProjectRosterResponse struct { Projects []ProjectRosterProject; Sessions []SessionPeer; NextCursor string }`)
+- Modify: `appwire/session_peers.go` (`SessionPeer.Repository`, `SessionPeer.ProjectKey`, `SessionPeer.InstanceID`)
 - Create: `cmd/evener-hub/project_roster.go`
 - Modify: `cmd/evener-hub/session_peer_hubs.go` (`answerHub` gains the `Projects` case)
 - Test: `cmd/evener-hub/project_roster_test.go`
 - Regenerate: `make generate`
 
 **Interfaces:**
-- Produces: `func (o *sessionOperations) projectRoster(ctx context.Context, source string, params appwire.ProjectRosterParams) (appwire.ProjectRosterResponse, error)`, answered from the roster (rows through `peerFromEntry` and `peerRef(entry, source)`) and `BuildRepositoryIndex`.
-- Produces: `appwire.ProjectRosterProject` as `hubapi.NavigationProjectMember` plus `Repository string`.
+- Produces: `func (o *sessionOperations) projectRoster(ctx context.Context, params appwire.ProjectRosterParams) (appwire.ProjectRosterResponse, error)`, answered from the roster and `BuildRepositoryIndex`. Session rows carry the send's facts only (ref qualified with `params.Source`, instance, project key, repository, working directory, status); the branch and whiteboard a listing shows stay in `Peers`. The caller iterates `NextCursor` until empty.
 
 - [ ] **Step 1: Write the failing tests**
 
@@ -335,8 +344,8 @@ func TestProjectRosterReportsProjectsAndRunningSessions(t *testing.T) {
 	// qualified with the asking hub's source name.
 }
 
-func TestProjectRosterFactsSendSkipsDisplayWork(t *testing.T) {
-	// With Facts == "send", no git command runs and no whiteboard is read; with Facts == "" every row field is set.
+func TestProjectRosterPagesThroughAllSessions(t *testing.T) {
+	// With more running sessions than one page holds, following NextCursor returns every session once.
 }
 
 func TestAnswerHubRefusesProjectsFromNonBridgeCaller(t *testing.T) {
@@ -351,7 +360,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
-`answerHub` adds `case request.Projects != nil` calling `projectRoster`; rows reuse `localPeers`'s row builder and `peerRef` qualified with `source`. `facts == "send"` skips `peerBranch` and `AgentNote`.
+`answerHub` adds `case request.Projects != nil` calling `projectRoster`; session rows come from the roster through `peerFromEntry` with `peerRef` qualified by `params.Source`, skipping `peerBranch` and `AgentNote`; the connection's peer ID still identifies the caller. `Validate` counts `Projects` among the operations of which exactly one is set.
 
 - [ ] **Step 4: Run the hub tests and regenerate**
 
@@ -361,7 +370,7 @@ Expected: PASS.
 - [ ] **Step 5: Commit, staging the regenerated outputs**
 
 ```bash
-git add appwire/session_tools.go appwire/session_peers.go cmd/evener-hub/project_roster.go cmd/evener-hub/project_roster_test.go cmd/evener-hub/session_peer_hubs.go
+git add appwire/session_tools.go appwire/session_peers.go cmd/evener-hub/project_roster.go cmd/evener-hub/project_roster_test.go cmd/evener-hub/session_peer_hubs.go docs/appwire-protocol.md
 git add -u appwire-client ios internal 2>/dev/null
 git commit -m "feat(hub,appwire): let a hub report its projects and running sessions to a peer hub"
 ```
@@ -401,7 +410,7 @@ Expected: PASS. `docs/product/session-input.md` gains `scope`, `repository` and 
 - [ ] **Step 4: Commit, staging the regenerated outputs**
 
 ```bash
-git add appwire/session_peers.go appwire/session_tools.go cmd/evener-hub/session_peers.go cmd/evener-hub/session_peers_test.go cmd/evener-hub/session_peer_hubs_test.go docs/product/session-input.md docs/product/subsystems.md
+git add appwire/session_peers.go appwire/session_tools.go cmd/evener-hub/session_peers.go cmd/evener-hub/session_peers_test.go cmd/evener-hub/session_peer_hubs_test.go docs/product/session-input.md docs/product/subsystems.md docs/appwire-protocol.md
 git add -u appwire-client ios internal 2>/dev/null
 git commit -m "feat(hub): list peers with the caller's project scope and repository facts"
 ```
@@ -417,7 +426,7 @@ Branch: `repo-identity-message`. Base: `origin/main` after PR 2 merges. This PR 
 ### Task 8: Wire shapes
 
 **Files:**
-- Modify: `appwire/session_message.go` (`SessionMessageRequest.ToProject bool`; `SessionMessageRequest.ProjectDelivery bool` and `InstanceID string` for a delivery the hub sends on a listed receiver's behalf; `SessionMessageResponse.Project *SessionProjectReceipt`; `SessionProjectReceipt{MessageID string; KnownRecord bool; Scope SessionScope; Counts SessionProjectCounts; Delivered []SessionProjectDelivered; NotDelivered []SessionProjectNotDelivered; Unknown []string; Unreachable []string}`)
+- Modify: `appwire/session_message.go` (`SessionMessageRequest.ToProject bool`; `SessionMessageRequest.ProjectDelivery bool` and `InstanceID string` for a delivery the hub sends on a listed receiver's behalf; `SessionMessageResponse.Project *SessionProjectReceipt`; `SessionProjectReceipt` with its fields in this order, because the tool result cap keeps the end: `Delivered []SessionProjectDelivered`, `NotDelivered []SessionProjectNotDelivered`, `Unknown []string` (receiver refs), `Unreachable []string` (host names, as `SessionPeersResponse.Unreachable` spells them), `Counts SessionProjectCounts`, `Scope SessionScope`, `MessageID string`, `KnownRecord bool`)
 - Modify: `appwire/session_tools.go` (`Validate`: `toProject` requires an empty `ref`)
 - Test: `appwire/session_message_test.go`
 - Regenerate: `make generate`
@@ -444,7 +453,7 @@ Run: `make generate && go test ./appwire/`
 Expected: PASS.
 
 ```bash
-git add appwire/session_message.go appwire/session_tools.go appwire/session_message_test.go
+git add appwire/session_message.go appwire/session_tools.go appwire/session_message_test.go docs/appwire-protocol.md
 git add -u appwire-client ios internal 2>/dev/null
 git commit -m "feat(appwire): add the project message request, delivery kind and receipt shapes"
 ```
@@ -506,6 +515,11 @@ func TestProjectDeliveryNotCountedAtReceivingHub(t *testing.T) {
 	// Twenty-five project deliveries from one sender to this hub's sessions in ten minutes: all delivered, the sender's window unchanged.
 }
 
+func TestProjectDeliveryDoesNotResumeAndPinsInstance(t *testing.T) {
+	// A project delivery to an exited receiver is refused as not running and nothing starts; a delivery whose listed
+	// instance no longer matches is refused as cleared and the replacement session receives nothing.
+}
+
 func TestSessionMessageNoExchangeLimit(t *testing.T) {
 	// Two sessions exchange twelve messages without a user turn; the twelfth is delivered.
 }
@@ -518,7 +532,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
-Extend the in-memory record; in `deliverMessage`, consult it before `admitSessionMessage`, and skip `admit`'s count when `m.ProjectDelivery` is set; delete the lineage cap.
+Extend the in-memory record. In `deliverMessage`, consult it before `admitSessionMessage`, and skip `admit`'s count when `m.ProjectDelivery` is set; a project delivery runs under `withDeletionTargetOwnership` instead of `withSessionResume` and passes the listed `InstanceID` as `ExpectedInstanceID`, so an instance changed by a Clear is refused as cleared. `messageAcross` does not call `admitSenderMessageRate` for a project delivery; the send was charged once at entry by Task 11. Delete the lineage cap.
 
 - [ ] **Step 4: Run the session message tests and commit**
 
@@ -586,7 +600,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement**
 
-Resolve the caller's scope from the index; read each attached host's roster (`facts == "send"`, hosts in parallel); list receivers with their instance IDs; derive delivery IDs; deliver local receivers through `withDeletionTargetOwnership` with the archived check inside it and `DeliverSessionMessage` naming the instance; deliver remote receivers through `messageAcross` with `ProjectDelivery` and `InstanceID`, resent once with the same ID when the answer is lost; record each outcome; build the receipt with counts first.
+Resolve the caller's scope from the index; charge the send once with `admitSenderMessageRate` at entry; read each attached host's roster (hosts in parallel, following each `NextCursor`; a host that answers an invalid request, because it predates the member, is reported unreachable with that reason and the send continues); list receivers with their instance IDs; derive delivery IDs from each receiver's ref as its own hub spells it and that hub's verified hub ID, taking one source per hub ID so two names for one hub list a receiver once; deliver local receivers through `withDeletionTargetOwnership` with the archived check inside it and `DeliverSessionMessage` naming the instance; deliver remote receivers through `messageAcross` with `ProjectDelivery` and `InstanceID`, resent once with the same ID when the answer is lost; record each outcome; build the receipt with its summary last.
 
 - [ ] **Step 4: Run the hub message tests and update the docs**
 
@@ -648,7 +662,7 @@ git commit -m "feat(hub,agent): retry a project send from its records"
 ### Task 13: The tool surface
 
 **Files:**
-- Modify: `agent/internal/tool/definitions.go` (`to` accepts `"project"`; `retryMessageId` string property on the peer form)
+- Modify: `agent/internal/tool/definitions.go` (`to` accepts `"project"` in both `delegate_send` forms, `DefPeerSend` and `WithPeerRecipient`, and `peerRefDescription`; `retryMessageId` string property on both)
 - Modify: `agent/session_tools_peer_send.go` (`"project"` sets `ToProject`; `retryMessageId` sets the request's `ClientMutationID`)
 - Modify: `agent/session_tools_delegate.go` (`addressesPeer` accepts `"project"` so the native `delegate_send` dispatch routes it to the peer path)
 - Test: `agent/session_tools_peer_send_test.go`, `agent/session_tools_delegate_test.go`
@@ -701,7 +715,8 @@ Branch: `repo-identity-name`. Base: `origin/main` after PR 3 merges.
 - Modify: `cmd/evener-hub/session_messages.go` (`deliverMessage` passes `FromHub`)
 - Modify: `agent/session_peer_message.go` and the daemon's `handleAppSessionMessage` in `server/appwire_session_tools.go` (`PeerMessage.FromHub`; `from_hub` attribute)
 - Modify: `appwire/types_session.go` (`ServerInfo.HubID`) and the appserver initialize handler
-- Modify: `appwire-client/typescript/steeringNotifications.ts` and `ios/.../SteeringNotifications.swift` (parse `from_hub`; link rule)
+- Modify: `appwire-client/typescript/steeringNotifications.ts` and `ios/.../SteeringNotifications.swift` (parse `from_hub`)
+- Modify: the web `navigablePeerSessionRef` resolution and the phone `InlineAgent` row (the link rule, where each client resolves the link)
 - Test: `agent/session_peer_message_test.go`, `appwire-client/typescript/steeringNotifications.test.ts`
 - Regenerate: `make generate`
 - Docs: `docs/appwire-protocol.md`, `docs/product/session-input.md`
@@ -729,7 +744,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Implement through both producers and regenerate**
 
-`answerHub` sets `Hub` from the stored name; `deliverMessage` passes it; the daemon handler copies it into `PeerMessage`; `ServerInfo.HubID` comes from the hub's existing ID; both client parsers read `from_hub` and apply the link rule. The stored frame is never rewritten. Run `make generate`.
+`answerHub` sets `Hub` from the name the receiving hub has for the sender's hub: on a host, the controller's name stored from identify (Task 5); on the controller, the configured host name for the connection's peer hub ID. `deliverMessage` passes it; the daemon handler copies it into `PeerMessage`; `ServerInfo.HubID` comes from the hub's existing ID; both client parsers read `from_hub`, and each client applies the link rule where it resolves the link, so a controller sender opens the controller-local session from a remote transcript. The stored frame is never rewritten. Run `make generate`.
 
 - [ ] **Step 4: Run the tests and the frontend gates**
 
@@ -740,6 +755,7 @@ Expected: PASS.
 
 ```bash
 git add appwire/session_message.go cmd/evener-hub/session_peer_hubs.go cmd/evener-hub/session_messages.go agent/session_peer_message.go server/appwire_session_tools.go appwire/types_session.go appwire-client/typescript/steeringNotifications.ts appwire-client/typescript/steeringNotifications.test.ts ios/Packages/EvenerKit/Sources/EvenerCore/Transcript/SteeringNotifications.swift docs/appwire-protocol.md docs/product/session-input.md
+git add -u cmd/evener-hub/frontend/src ios/Packages/EvenerUI 2>/dev/null
 git add -u appwire-client ios internal 2>/dev/null
 git commit -m "feat(agent,clients): name the sending hub on a cross-hub session message"
 ```

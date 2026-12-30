@@ -111,25 +111,25 @@ A project's identity has two rungs. When git names a repository for the session'
 
 **A project delivery never resumes a session.** The single-message path delivers inside `withSessionResume` (`cmd/evener-hub/app_session_resume.go`), which holds the receiver's action ownership and deletion fence, then resumes an exited session and retries. A project delivery calls `withDeletionTargetOwnership` directly, so the fence holds and nothing is resumed. The list can be stale; the delivery rule is what holds.
 
-**Delivery IDs.** The agent creates one client mutation ID per call, as today. The hub derives each delivery's ID from that ID, the receiver's ref and the owning hub's ID, in the client mutation ID format. The derived ID is the daemon's deduplication key, the record key at every hub and the `message_id` the receiver sees, so a retry derives the same IDs and no receiver sees a delivery twice.
+**Delivery IDs.** The agent creates one client mutation ID per call, as today. The hub derives each delivery's ID from that ID, the receiver's ref as its own hub spells it, and the owning hub's verified hub ID, in the client mutation ID format; two configured names for one hub therefore derive one ID for a receiver. The derived ID is the daemon's deduplication key, the record key at every hub and the `message_id` the receiver sees, so a retry derives the same IDs and no receiver sees a delivery twice.
 
 **Receipt.** `SessionMessageResponse` gains a project receipt:
 
 ```json
 {"project": {
-  "messageId": "035Nk...",
-  "scope": {"repository": "github.com/prime-radiant-inc/evener"},
-  "counts": {"delivered": 4, "notDelivered": 1, "unknown": 1, "unreachable": 0},
   "delivered": [{"ref": "local:035K...", "delivery": "next_step"}],
   "notDelivered": [{"ref": "local:035Q...", "reason": "that session is archived"}],
-  "unknown": [{"ref": "sfo:035R..."}],
-  "unreachable": []
+  "unknown": ["sfo:035R..."],
+  "unreachable": ["sfo"],
+  "counts": {"delivered": 4, "notDelivered": 1, "unknown": 1, "unreachable": 1},
+  "scope": {"repository": "github.com/prime-radiant-inc/evener"},
+  "messageId": "035Nk..."
 }}
 ```
 
-`messageId` is the caller's client mutation ID. `scope` says which rung `project` resolved to, so a sender whose project lost its repository is told that its send reached one directory. `counts` is exact and comes first, because the tool result cap keeps the start of a long result. `delivery` uses the four values a single message uses. `notDelivered` names why each receiver did not accept. `unknown` means the delivery was sent and its outcome is unresolved: the message may have arrived. `unreachable` names a host the sending hub could not reach, with the reason; that host's sessions are not listed one by one. When the receipt is too long for the tool result, the tool layer's existing retention keeps the whole text and names where to read it, as it does for any long tool result. The single-session receipt stays as it is when `toProject` is not set.
+The lists come first and the summary last, because the tool result cap keeps the end of a long result: `messageId`, the caller's client mutation ID for a retry; `scope`, which rung `project` resolved to, so a sender whose project lost its repository is told that its send reached one directory; and `counts`, exact for every bucket. `delivery` uses the four values a single message uses. `notDelivered` names why each receiver did not accept. `unknown` lists receivers whose delivery was sent and whose outcome is unresolved: the message may have arrived. `unreachable` names the hosts the sending hub could not reach, in the shape the peer listing already uses for them; their sessions are not listed one by one. When the receipt is too long for the tool result, the tool layer's existing retention keeps the whole text and names where to read it. The single-session receipt stays as it is when `toProject` is not set.
 
-**Limits.** These are Jesse's decisions and the only limits:
+**Limits.** These are Jesse's decisions and the only limits. A project send is charged once, at entry, at the sender's own hub; no later step of the send charges the sender again:
 
 | Rule | Behaviour |
 |---|---|
@@ -142,7 +142,7 @@ A project's identity has two rungs. When git names a repository for the session'
 
 **Records, and retries.** Every hub that attempts a delivery keeps one record for it, keyed by the delivery ID: the sender, the receiver instance and the outcome (accepted with how the session read it, refused with the reason, or unknown). The sending hub keeps the envelope it sent, the text and lineage, under the caller's message ID with the list of delivery IDs. Both live as long as the hub's rate window, as extensions of the in-memory rate record (`sessionMessageRates`, `cmd/evener-hub/session_messages.go`). The first attempt runs to completion in the hub even when the caller's connection drops. One rule covers every retry: a request whose client mutation ID the hub knows is that send, answered from its records and delivered again only to receivers recorded as unknown or not yet attempted, with the recorded envelope; an unknown ID is a first attempt. The tool gains `retryMessageId`, which sets the call's client mutation ID to an earlier receipt's `messageId`, so a later retry never needs a new ID; its `content` must be empty or the same text. A retry whose ID the hub no longer knows, after the rate window or a hub restart, is a first attempt of that ID: it lists the sessions running then, the deliveries it repeats to receivers that accepted before are dropped by each receiving hub's record, so they see nothing twice, and sessions that started since may receive the message. The receipt says whether the hub found a record. The agent never replaces an uncertain first outcome with a later definite one: when the first attempt's answer was lost and the retry is refused or finds no receivers, the tool result reports both, the refusal and that the first attempt may have delivered.
 
-**What the receiver sees.** The same `<session-notification>` as today, with the sender's authenticated ref, name and project, plus `from_hub` when the sender is on another hub: that hub's display name as the receiving hub knows it, the controller's name from its identify or a host's configured name. Nothing says "project" to the receiver: it is one message from one session, and its authority label stays `peer`. A receiver replies with `from`, as today, through the session message path whether or not it is a Manager.
+**What the receiver sees.** The same `<session-notification>` as today, with the sender's authenticated ref, name and project, plus `from_hub` when the sender is on another hub: that hub's display name as the receiving hub knows it, the controller's name from its identify on a host, or the configured host name on the controller. Nothing says "project" to the receiver: it is one message from one session, and its authority label stays `peer`. A receiver replies with `from`, as today, through the session message path whether or not it is a Manager.
 
 **What Jesse sees of a cross-hub sender.** The "From session" row links the sender's ref when the ref's source is `local`, the serving hub's own hub ID, or a host name the client knows from its sources; the hub's own ID joins the initialize response so a client can recognize it. Any other ref is shown as text with the sender's name and the `from_hub` name, so the stored frame is never rewritten and the row needs no table of hubs.
 
@@ -156,14 +156,14 @@ The identify exchange already carries each hub's ID and a verified key. It gains
 
 ### The host's project roster
 
-`peers` between hubs is one operation a hub answers for another (`answerHub`): it lists the answering hub's own running sessions, page by page. The request gains a `projects` member, answered from the hub's roster and the repository index: project rows (`hubapi.NavigationProjectMember` plus `repository`) and session rows (`appwire.SessionPeer` with the fields Part 2 adds), qualified with the same `source` the asking hub names and carrying the same page cursor as `peers`. A `facts` selector lets a send ask for the facts it needs (ref, instance, project key, repository, working directory) without the branch and whiteboard a listing shows, so a send does not run git on every host. The controller uses the read for membership and for receivers. The thread list another hub serves is not the source: it omits the whiteboard and the current directory, carries the branch saved at launch, caps its past rows, and knows nothing of the host's kept projects.
+`peers` between hubs is one operation a hub answers for another (`answerHub`): it lists the answering hub's own running sessions, page by page. The request gains a `projects` member, answered from the hub's roster and the repository index: project rows (`key`, `source`, `working directory`, `repository`) and session rows (`appwire.SessionPeer` with the fields Part 2 adds), qualified with the same `source` the asking hub names and paged with the same cursor as `peers`. A session row carries the facts a send needs and skips the branch and whiteboard a listing shows, so a send does not run git on every host; a listing that shows those stays `peers`. The controller uses the read for membership and for receivers, following each page. The thread list another hub serves is not the source: it omits the whiteboard and the current directory, carries the branch saved at launch, caps its past rows, and knows nothing of the host's kept projects.
 
 ### Delivering a message from another hub
 
 A message that arrives from another hub and a local message go through one delivery path at the receiving hub, `deliverMessage` (`cmd/evener-hub/session_messages.go`). What that path already does stays: the sender's hub is the connection's, never a field on the wire; the sender ref must be local to that hub and is re-qualified to it; the target is a session of the receiving hub, which keeps two hosts of one controller from reaching each other; the actor is `peer`; the sender's name and project come from the sending hub; and the receiving hub's switch, size, rate and archive checks apply. The design changes three things there:
 
 1. **A delivery the hub's records already hold is answered from the record before any admission check**, so a retry of an accepted delivery is not refused by a later archive or switch change, and a delivery recorded as unknown stays unknown when admission would now refuse it.
-2. **A project delivery never resumes and is not counted.** The message says whether it is a direct message or a project delivery. A direct message resumes an exited receiver and counts against the sender's window at the receiving hub, as today. A project delivery names the session instance the sender's hub listed, delivers behind the deletion fence without resuming, and is not counted at the receiving hub, because the sending hub counted the send.
+2. **A project delivery never resumes, is not counted, and lands on the listed instance.** The message says whether it is a direct message or a project delivery. A direct message resumes an exited receiver and counts against the sender's window at the receiving hub, as today. A project delivery names the session instance the sender's hub listed; the receiving hub delivers behind the deletion fence without resuming, refuses a receiver whose instance changed as cleared, and does not count the delivery, because the sending hub charged the send once at entry.
 3. **A lost answer is resent with the same delivery ID** within the request's budget. A hub that knows the ID answers from its record and otherwise delivers. Only a hub still unreachable after that budget reports the receiver unknown.
 
 ### Replies
@@ -176,7 +176,7 @@ A controller session can reach every host its hub dials. A host session can reac
 
 ### Mixed versions
 
-An older host hub answers a cross-hub message with method-not-found, which today's send already maps to a refusal naming that host as needing an update (`messageAcross`). An older host also answers the `projects` member with method-not-found; a send reports that host's members as unreachable with that reason rather than guessing its projects.
+An older host hub answers a cross-hub message with method-not-found, which today's send already maps to a refusal naming that host as needing an update (`messageAcross`). An older host hub answers the `projects` member as an invalid request, because it does not know the member; a send reports that host as unreachable with that reason rather than guessing its projects, and continues with the hosts that answered.
 
 ## Security
 
