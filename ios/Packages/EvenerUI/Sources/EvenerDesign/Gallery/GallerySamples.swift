@@ -11,13 +11,18 @@ struct QuestionCardSample: View {
             session: Text(verbatim: "Port the transcript reducer"),
             age: Text(verbatim: "2m")
         ) {
-            Text(verbatim: "Two fixtures replay a turn that was cut off mid-stream. Should the reducer keep the partial reply, or drop it the way the web client does?")
+            Text(verbatim: "What should happen when a reply gets cut off?")
                 .textStyle(.prose)
+                .fontWeight(.semibold)
                 .foregroundStyle(Theme.ink)
         } actions: {
             VStack(spacing: 8) {
-                Button {} label: { Text(verbatim: "Keep the partial reply") }
-                Button {} label: { Text(verbatim: "Drop it, like the web client") }
+                Button {} label: {
+                    Label("Keep the partial reply", systemImage: "checkmark.circle.fill")
+                }
+                .buttonStyle(OptionButtonStyle(selected: true))
+                .accessibilityAddTraits(.isSelected)
+                Button {} label: { Text(verbatim: "Discard it") }
                 Button {} label: { Text(verbatim: "Something else…") }
             }
             .buttonStyle(.option)
@@ -158,19 +163,27 @@ struct ProjectRowSample: View {
     }
 }
 
-/// What the person wrote: an indigo bubble at the reading edge.
+/// The fill extends into the margin so the words align with the reply.
 struct PersonBubbleSample: View {
     let text: String
 
     var body: some View {
-        Text(verbatim: text)
-            .textStyle(.message)
-            .foregroundStyle(Theme.onFill)
-            .padding(.horizontal, 15)
-            .padding(.vertical, 10)
-            .background(Theme.accentFill, in: RoundedRectangle(cornerRadius: 21, style: .continuous))
-            .padding(.trailing, 56)
-            .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: Space.xs) {
+            Label("You", systemImage: "person.fill")
+                .textStyle(.groupLabel)
+                .foregroundStyle(Theme.inkSecondary)
+            Text(verbatim: text)
+                .textStyle(.message)
+                .accessibilityIdentifier("gallery.message")
+        }
+        .foregroundStyle(Theme.ink)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, Space.s)
+        .background {
+            RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
+                .fill(Theme.selection.opacity(0.35))
+                .padding(.horizontal, -Space.s)
+        }
     }
 }
 

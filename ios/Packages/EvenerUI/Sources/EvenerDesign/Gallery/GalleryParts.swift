@@ -256,9 +256,14 @@ private struct ButtonsPart: View {
             HStack(spacing: 12) {
                 GlassIconButton("Add", systemImage: "plus") {}
                 GlassIconButton("Jump to latest", systemImage: "arrow.down") {}
-                InkIconButton("Send", systemImage: "arrow.up") {}
-                InkIconButton("Stop", systemImage: "stop.fill") {}
-                InkIconButton("Send", systemImage: "arrow.up") {}
+                InkIconButton("Send", systemImage: "paperplane.fill") {}
+                Button("Stop", systemImage: "octagon.fill") {}
+                    .labelStyle(.iconOnly)
+                    .font(.title2)
+                    .foregroundStyle(Signal.failed.ink)
+                    .frame(width: Metrics.minimumTarget, height: Metrics.minimumTarget)
+                    .buttonStyle(.plain)
+                InkIconButton("Send", systemImage: "paperplane.fill") {}
                     .disabled(true)
             }
         }
@@ -278,7 +283,7 @@ private struct ComposerPart: View {
                     Text(verbatim: "Message")
                 }
             } action: {
-                InkIconButton("Send", systemImage: "arrow.up") {}
+                InkIconButton("Send", systemImage: "paperplane.fill") {}
                     .disabled(true)
             }
             ComposerCapsule {
@@ -289,7 +294,7 @@ private struct ComposerPart: View {
                 }
                 .lineLimit(1...6)
             } action: {
-                InkIconButton("Send", systemImage: "arrow.up") {}
+                InkIconButton("Send", systemImage: "paperplane.fill") {}
             }
         }
     }

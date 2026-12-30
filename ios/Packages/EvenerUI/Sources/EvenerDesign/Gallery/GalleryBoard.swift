@@ -2,7 +2,7 @@
 import SwiftUI
 
 /// A mock Board: the Needs-you deck, Working rows with their pulse traces,
-/// Recent, and Projects.
+/// Idle, and Projects.
 struct GalleryBoard: View {
     let open: (DesignGallery.Page) -> Void
 
@@ -163,7 +163,7 @@ private struct RecentSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            SectionHeader("Recent")
+            SectionHeader("Idle")
             Button {
                 open(.conversation)
             } label: {

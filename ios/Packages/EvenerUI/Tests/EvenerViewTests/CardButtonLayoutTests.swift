@@ -15,6 +15,10 @@ struct CardButtonLayoutTests {
     private static let width: CGFloat = 360
     /// The room inside a card, between its edges.
     private static let inside = Space.l...(width - Space.l)
+    private let app = AppModel(dependencies: AppDependencies(
+        credentials: InMemoryHubCredentialStore(), keyValues: InMemoryKeyValueStore(),
+        persistence: InMemoryPersistence(), http: URLSessionHubHTTPClient(),
+        client: ClientInfo(name: "evener-ios-tests", version: "1")))
 
     /// The pixels of `view`, at one a point, four bytes each.
     private func pixels(_ view: some View) throws -> (bytes: [UInt8], width: Int, height: Int) {
@@ -37,7 +41,8 @@ struct CardButtonLayoutTests {
     private func frame(filledWith fill: Color, in card: some View, size: DynamicTypeSize) throws -> CGRect {
         let swatch = try pixels(fill.frame(width: 1, height: 1)).bytes
         let drawn = try pixels(card.frame(width: Self.width).environment(\.dynamicTypeSize, size))
-        let shortestRun = 8
+        // The header dot shares the action color but is narrower than half a target.
+        let shortestRun = Int(Metrics.minimumTarget / 2)
         var frame = CGRect.null
         for y in 0..<drawn.height {
             var run = 0
@@ -64,10 +69,6 @@ struct CardButtonLayoutTests {
 
     /// The frames of an approval's two buttons on its card.
     private func approvalButtons(size: DynamicTypeSize) async throws -> (allow: CGRect, deny: CGRect) {
-        let app = AppModel(dependencies: AppDependencies(
-            credentials: InMemoryHubCredentialStore(), keyValues: InMemoryKeyValueStore(),
-            persistence: InMemoryPersistence(), http: URLSessionHubHTTPClient(),
-            client: ClientInfo(name: "evener-ios-tests", version: "1")))
         app.exploreDemo(.standard)
         defer { app.leaveDemo() }
         let session = try #require(app.hub).open(DemoHub.ref(of: .approval))
@@ -101,6 +102,26 @@ struct CardButtonLayoutTests {
     @Test func aCardsActionsStandEightUnderItsWords() {
         let added = cardHeight(actions: Color.clear.frame(height: 40)) - cardHeight(actions: EmptyView())
         #expect(abs(added - (40 + Space.s)) < 0.5)
+    }
+
+    @Test func onlyTheChosenAnswerHasAFullRowOfAccentTint() async throws {
+        app.exploreDemo(.standard)
+        defer { app.leaveDemo() }
+        let session = try #require(app.hub).open(DemoHub.ref(of: .question))
+        defer { session.release() }
+        let store = session.scope.questions
+        for _ in 0..<500 where store.onShow == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let question = try #require(store.onShow?.question)
+        let first = try #require(question.options.first)
+        store.setResolution(.option(labels: [first.label]), for: question.key)
+        let card = QuestionDock(scope: session.scope, room: nil, answered: {})
+        let selected = try frame(filledWith: Theme.accentTint, in: card, size: .large)
+        let others = try frame(filledWith: Theme.wash, in: card, size: .large)
+        #expect(fillsTheCard(selected))
+        #expect(selected.height >= Metrics.minimumTarget - 2)
+        #expect(selected.maxY < others.minY)
     }
 
     @Test(arguments: [DynamicTypeSize.accessibility1, .accessibility3])

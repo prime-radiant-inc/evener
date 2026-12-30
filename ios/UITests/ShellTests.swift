@@ -204,6 +204,25 @@ final class ShellTests: EvenerUITestCase {
         dismissTranscriptKeyboard()
     }
 
+    func testGalleryConversationShowsTheDecisionAlongsideFoldedWork() {
+        launch("-screen", "gallery", "-galleryPage", "conversation")
+        let sent = waitFor("gallery.message")
+        let steps = waitFor("gallery.steps")
+        let reply = waitFor("gallery.reply")
+        let question = waitFor("gallery.question")
+        XCTAssertEqual(sent.frame.minX, reply.frame.minX, accuracy: 2)
+        XCTAssertGreaterThanOrEqual(steps.frame.height, 44)
+        XCTAssertLessThanOrEqual(sent.frame.maxY, steps.frame.minY)
+        XCTAssertLessThanOrEqual(steps.frame.maxY, reply.frame.minY)
+        XCTAssertLessThanOrEqual(reply.frame.maxY, question.frame.minY)
+        XCTAssertFalse(element("gallery.work").exists)
+        shot("gallery-conversation")
+        steps.tap()
+        waitFor("gallery.work")
+        steps.tap()
+        waitUntilGone(element("gallery.work"))
+    }
+
     func testOpeningASessionAndSendingALine() {
         launch("-demo", "idle")
         waitFor("board.title")

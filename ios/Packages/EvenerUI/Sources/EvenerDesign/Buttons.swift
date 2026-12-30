@@ -45,15 +45,20 @@ public struct QuietButtonStyle: ButtonStyle {
 /// sideways. Answers sit in scrolling stacks, so a scroll or a swipe that
 /// starts on one would answer.
 public struct OptionButtonStyle: PrimitiveButtonStyle {
-    public init() {}
+    private let selected: Bool
+
+    public init(selected: Bool = false) {
+        self.selected = selected
+    }
 
     public func makeBody(configuration: Configuration) -> some View {
-        TapOnlyOption(configuration: configuration)
+        TapOnlyOption(configuration: configuration, selected: selected)
     }
 }
 
 private struct TapOnlyOption: View {
     let configuration: PrimitiveButtonStyleConfiguration
+    let selected: Bool
 
     @Environment(\.isEnabled) private var isEnabled
 
@@ -61,8 +66,15 @@ private struct TapOnlyOption: View {
         let shape = RoundedRectangle(cornerRadius: Radius.block, style: .continuous)
         FlatButtonFace(
             label: configuration.label, isPressed: false,
-            fill: Theme.wash, foreground: Theme.ink, shape: shape, alignment: .leading
+            fill: selected ? Theme.accentTint : Theme.wash,
+            foreground: Theme.ink, shape: shape, alignment: .leading
         )
+        .overlay {
+            if selected {
+                shape.strokeBorder(Theme.accent, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
+        }
         // A tap fails once the finger moves, and when a scroll takes the
         // touch.
         .onTapGesture {
@@ -168,7 +180,7 @@ public struct GlassIconButton: View {
     }
 }
 
-/// A round primary action showing one symbol: the composer's Send and Stop.
+/// A round primary action showing one symbol, such as Send.
 ///
 /// The disc is smaller than the tap target around it, so it nests in the
 /// corner of a `ComposerCapsule` with an even rim.

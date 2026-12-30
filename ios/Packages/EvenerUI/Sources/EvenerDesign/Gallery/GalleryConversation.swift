@@ -2,33 +2,57 @@
 import EvenerMarkdown
 import SwiftUI
 
-/// A mock stretch of conversation: the person's message, quiet machinery,
-/// an agent's reply set for reading, and a reply still streaming, over the
-/// glass composer.
+/// The reading edge, work disclosure and pending decision in a single turn.
 struct GalleryConversation: View {
+    @State private var showsWork = false
+
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                PersonBubbleSample(text: "Port the transcript reducer from the TypeScript client and run it against the recorded fixtures.")
-                MachinerySample()
-                ReplySample()
-                NoticeSample()
+            VStack(alignment: .leading, spacing: Space.s) {
+                PersonBubbleSample(text: "Port the transcript reducer to Swift and run the recorded fixtures.")
+                Button {
+                    showsWork.toggle()
+                } label: {
+                    HStack(spacing: Space.s) {
+                        Text(verbatim: "5 steps")
+                        Image(systemName: showsWork ? "chevron.down" : "chevron.forward")
+                    }
+                    .textStyle(.supporting)
+                    .foregroundStyle(Theme.inkSecondary)
+                    .frame(maxWidth: .infinity, minHeight: Metrics.minimumTarget, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityValue(showsWork ? Text("Expanded") : Text("Collapsed"))
+                .accessibilityIdentifier("gallery.steps")
+                if showsWork {
+                    VStack(alignment: .leading, spacing: 16) {
+                        MachinerySample()
+                        ReplySample()
+                        NoticeSample()
+                    }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("gallery.work")
+                }
+                Label("Evener", systemImage: "equal.circle.fill")
+                    .textStyle(.groupLabel)
+                    .foregroundStyle(Theme.inkSecondary)
                 StreamingReplySample()
+                    .accessibilityIdentifier("gallery.reply")
+                QuestionCardSample()
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("gallery.question")
             }
             .padding(.horizontal, Metrics.pageMargin)
             .padding(.vertical, 16)
         }
-        .defaultScrollAnchor(.bottom)
         .background(Theme.paper, ignoresSafeAreaEdges: .all)
         .safeAreaBar(edge: .bottom) {
             ComposerSample()
         }
-        // The composer is two rows of glass. Under the soft edge the prose
-        // passing beneath stays legible enough to fight the placeholder, so
-        // the transcript ends at a hard edge above it.
         .scrollEdgeEffectStyle(.hard, for: .bottom)
-        .navigationTitle(Text(verbatim: "Port the transcript reducer"))
-        .navigationSubtitle(Text(verbatim: "Working · 2 agents · 3m"))
+        .navigationTitle(Text(verbatim: "Transcript reducer"))
+        .navigationSubtitle(Text(verbatim: "evener · 2 agents"))
         .toolbarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -94,7 +118,7 @@ private struct MachineryLine: View {
     }
 }
 
-/// A finished reply: prose in New York, a code block, and a diff.
+/// A finished reply with a code block and a diff.
 private struct ReplySample: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -131,8 +155,7 @@ private struct ReplySample: View {
     """)
 }
 
-/// A system notice and a warning: a small caption, then the amber dot and
-/// its words.
+/// A system notice and a warning.
 private struct NoticeSample: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -140,10 +163,10 @@ private struct NoticeSample: View {
                 .textStyle(.caption)
                 .foregroundStyle(Theme.inkTertiary)
             HStack(spacing: Space.s) {
-                StatusMark(.needsYou)
+                StatusMark(.warning)
                 Text(verbatim: "Rate limited · retrying in 8s")
                     .textStyle(.row)
-                    .foregroundStyle(Signal.needsYou.ink)
+                    .foregroundStyle(Signal.warning.ink)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -152,7 +175,7 @@ private struct NoticeSample: View {
 
 private struct StreamingReplySample: View {
     var body: some View {
-        Text(verbatim: "Both failures come from the same guard. I'm changing it so a turn that was cut off keeps what it had, then running the suite again to make sure the other 39 still")
+        Text(verbatim: "The Swift port passes 39 of 41 fixtures. Both failures replay an interrupted reply.")
             .textStyle(.prose)
             .foregroundStyle(Theme.ink)
             .streamingCaret()
@@ -170,7 +193,7 @@ private struct ComposerSample: View {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 8) {
                     StatusMark(.working)
-                    Text(verbatim: "Working · running the fixture suite")
+                    Text(verbatim: "Checking the replay path")
                         .textStyle(.supporting)
                         .foregroundStyle(Theme.ink)
                 }
@@ -185,7 +208,8 @@ private struct ComposerSample: View {
                     }
                     .lineLimit(1...6)
                 } action: {
-                    InkIconButton("Stop", systemImage: "stop.fill") {}
+                    InkIconButton("Send", systemImage: "paperplane.fill") {}
+                        .disabled(draft.isEmpty)
                 }
             }
         }

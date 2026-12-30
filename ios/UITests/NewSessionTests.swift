@@ -89,6 +89,8 @@ final class NewSessionTests: EvenerUITestCase {
         let prompt = "Tidy the harbor changelog"
         type(prompt, into: "newSession.prompt")
         waitUntil(start, is: "isEnabled == true")
+        XCTAssertGreaterThanOrEqual(start.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(start.frame.height, 44)
         shot("new-session-ready")
 
         // A second press while the first start is out must not start twice.

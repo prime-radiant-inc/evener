@@ -270,6 +270,7 @@ private struct QuestionFields: View {
     private func prompt(lines: Int) -> some View {
         Text(MarkdownLinks.inline(question.question.components(separatedBy: "\n\n")[0]))
             .textStyle(.prose)
+            .fontWeight(.semibold)
             .foregroundStyle(Theme.ink)
             .lineLimit(lines)
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -325,6 +326,7 @@ struct QuestionProse: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             MarkdownView(content, compactHeadings: true)
+                .fontWeight(.semibold)
                 .task(id: question) { await content.update(question, isStreaming: false).value }
             if let why, !why.isEmpty {
                 SessionMarkdownText(why, style: .supporting)
@@ -412,7 +414,7 @@ private struct QuestionOptionButton: View {
                 }
             }
         }
-        .buttonStyle(.option)
+        .buttonStyle(OptionButtonStyle(selected: selected))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

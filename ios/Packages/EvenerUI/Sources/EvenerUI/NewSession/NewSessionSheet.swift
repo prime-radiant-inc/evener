@@ -93,20 +93,15 @@ struct NewSessionSheet: View {
                     }
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button {
+                    InkIconButton("Start", systemImage: "paperplane.fill") {
                         start()
-                    } label: {
-                        Label {
-                            Text("Start", comment: "Button that starts a new session.")
-                        } icon: {
-                            Image(systemName: "arrow.up")
-                        }
                     }
                     .disabled(launch.startBlockReason != nil)
                     .keyboardShortcut(.return, modifiers: .command)
                     .accessibilityHint(startHint ?? Text(verbatim: ""))
                     .accessibilityIdentifier("newSession.start")
                 }
+                .sharedBackgroundVisibility(.hidden)
             }
         }
         .accessibilityIdentifier("sheet.newSession")
