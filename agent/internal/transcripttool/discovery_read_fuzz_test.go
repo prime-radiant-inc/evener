@@ -1,6 +1,6 @@
 //go:build evenerfuzz
 
-package agent
+package transcripttool_test
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"primeradiant.com/evener/agent/internal/agenttest"
+	"primeradiant.com/evener/agent/internal/bucketref"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptsearch"
 	"primeradiant.com/evener/agent/internal/transcripttool"
@@ -27,8 +28,8 @@ import (
 // surface over a bounded state-home fixture. The fixture contains current and
 // sibling project buckets, a parent/child relationship, rich transcript turns,
 // and one recoverable corrupt line. It exercises discovery plus markdown,
-// outline, raw, and job-transcript reads without consulting a user state
-// directory, starting a provider request, or running a process.
+// outline, and raw reads without consulting a user state directory, starting
+// a provider request, or running a process.
 func FuzzTranscriptDiscoveryReadProgram(f *testing.F) {
 	for _, seed := range [][]byte{
 		nil,
@@ -44,7 +45,6 @@ func FuzzTranscriptDiscoveryReadProgram(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, program []byte) {
-		stmRunJobTranscriptContracts(t, program)
 		first := tdrpRun(t, program)
 		second := tdrpRun(t, program)
 		if first != second {
@@ -209,7 +209,7 @@ func tdrpFixture(t *testing.T, r *tdrpReader) (*transcripttool.Sources, *tool.Re
 			t.Fatalf("register transcript tool %q: %v", registered.Definition.Name, err)
 		}
 	}
-	return deps, reg, &agenttest.DenyEnv{WorkDir: root}, encodeRef("", currentID), encodeRef(otherProject, otherID), encodeRef("", parentID), contentNeedle
+	return deps, reg, &agenttest.DenyEnv{WorkDir: root}, bucketref.RefFor("", currentID), bucketref.RefFor(otherProject, otherID), bucketref.RefFor("", parentID), contentNeedle
 }
 
 var tdrpTime = time.Date(2026, 7, 11, 12, 0, 0, 0, time.UTC)
@@ -226,7 +226,7 @@ type tdrpSessionSpec struct {
 
 func tdrpWriteSession(t *testing.T, bucket string, spec tdrpSessionSpec) {
 	t.Helper()
-	path := transcriptPath(bucket, spec.id)
+	path := schema.SessionTranscriptPath(bucket, spec.id)
 	w, err := transcript.NewWriter(path, transcript.Header{SessionID: spec.id, CreatedAt: tdrpTime, Model: "openai/fuzz", ProfileID: "openai"})
 	if err != nil {
 		t.Fatalf("open transcript %q: %v", spec.id, err)

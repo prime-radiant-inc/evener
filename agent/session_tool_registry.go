@@ -185,8 +185,6 @@ type toolDeps struct {
 
 	// reasoningEffortLevels is captured once for the task_list tool definition.
 	reasoningEffortLevels []string
-
-	stateDir string
 }
 
 // sendTaskCompletionSteering keeps direct toolDeps constructions compatible
@@ -386,7 +384,6 @@ func newToolDeps(s *Session) *toolDeps {
 		skillLoadDoc:                      s.skillToolLoadDoc,
 		advertisedBundledFile:             s.readAdvertisedBundledFile,
 		reasoningEffortLevels:             s.profile.ReasoningEffortLevels(),
-		stateDir:                          s.stateDir,
 	}
 }
 
@@ -573,7 +570,7 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 	if err := registerSkillTool(reg, deps); err != nil {
 		return err
 	}
-	if err := deps.register(reg, doctortool.Tool(deps.stateDir, transcripttool.MaxChars)); err != nil {
+	if err := deps.register(reg, doctortool.Tool(s.stateDir, transcripttool.MaxChars)); err != nil {
 		return err
 	}
 	if err := registerCodeModeTools(reg, s); err != nil {

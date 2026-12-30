@@ -42,7 +42,7 @@ import (
 //     output under a test temp dir, then reads it through read_transcript. It
 //     asserts that the rendered transcript remains a well-formed markdown
 //     envelope and that unsupported formats stay clean errors. It runs from
-//     FuzzTranscriptDiscoveryReadProgram.
+//     FuzzStatefulSessionToolsProgram.
 //
 // Every Session uses only a ScriptedAdapter, FakeClock, DenyEnv, and test-owned
 // temp directories. DenyEnv never reads or writes a real workspace, executes a
