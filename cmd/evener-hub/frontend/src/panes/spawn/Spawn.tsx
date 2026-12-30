@@ -1197,6 +1197,12 @@ function SpawnForm({
         draft.fields.setState((fields) => ({ selectionRestoreRevision: fields.selectionRestoreRevision + 1 }));
       if (isCurrentDraft()) cursorRef.current = cursor;
     },
+    stagedRangeFor: (marker, kind) => ({
+      range: (draft.fields.getState().stagedImageRanges ?? []).find(
+        (item) => item.marker === marker && (kind === undefined || (item.kind ?? "image") === kind),
+      ),
+      positioned: false,
+    }),
   };
   // The menu is only ever open when a token matched AND the merged catalog
   // has at least one fuzzy label hit for it - a matched-but-empty token
@@ -2566,7 +2572,7 @@ function SpawnForm({
   const sessionModelExcluded = usesEvenerModels && (modelDecision.excluded || modelDecision.secondaryExcluded);
 
   function captureLaunchPrompt() {
-    const { prompt, promptRevision, pendingShares, skillNames, commandNames } = draft.fields.getState();
+    const { prompt, promptRevision, pendingShares, skillNames, commandNames, mentions } = draft.fields.getState();
     // Snapshot settled attachments and their tile keys together with the prompt
     // before directory preflight or creation awaits, so anything staged during
     // the wait stays in the draft rather than riding the earlier launch.
@@ -2577,7 +2583,7 @@ function SpawnForm({
     const attachmentStagedIds = new Set(stagedIdsOf(carriedTiles));
     return {
       revision: promptRevision,
-      message: spawnMessageKey({ prompt, skillNames, commandNames }, [...attachmentStagedIds]),
+      message: spawnMessageKey({ prompt, skillNames, commandNames, mentions }, [...attachmentStagedIds]),
       shareIds: pendingShares
         .filter((share) => shareIsPlaced(share, prompt, attachmentStagedIds))
         .map((share) => share.id),

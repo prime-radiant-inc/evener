@@ -632,6 +632,30 @@ test("successful submitted snapshot clears only its images and preserves newer e
   expect(screen.getByRole("button", { name: "View newer.png" })).toBeTruthy();
 });
 
+test("late successful start removes only its staged marker and preserves an identical pasted literal", async () => {
+  installImageDecode({ mode: "settle" });
+  const user = setupUser();
+  const started = deferred<ThreadStartResponse>();
+  const client = readyClient((fake) => fake.on("thread/start", () => started.promise));
+  window.history.pushState({}, "", "/new?dir=/tmp/literal-marker-a");
+  renderSpawn(client);
+  await fillPrompt(user, "go");
+  act(() => pastePngInto(promptField(), "staged.png"));
+  await screen.findByRole("button", { name: "View staged.png" });
+  expect(promptField().textContent).toBe("go[image 1]");
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(client.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await visitSpawnURL("/new?dir=/tmp/literal-marker-b");
+  insertEditorTextAt(promptField(), 0, "[image 1] ");
+  expect(promptField().textContent).toBe("[image 1] go[image 1]");
+
+  await act(async () => started.resolve(startResponse("local:literal-marker")));
+
+  expect(promptField().textContent).toBe("[image 1] go");
+  expect(screen.queryByRole("button", { name: "View staged.png" })).toBeNull();
+});
+
 test("late successful start preserves a shared attachment reusing a submitted marker", async () => {
   installCanvasStubs();
   const user = setupUser();

@@ -12,7 +12,7 @@ import * as pageReload from "../../shell/pageReload";
 import { connectionStore } from "../../stores/connection";
 import { requestResult } from "../../stores/idbConnection";
 import { resetNavigationStoreForTests } from "../../stores/navigation/store";
-import { insertEditorTextAt, replaceEditorText } from "../session/testing/editor";
+import { insertEditorTextAt, replaceEditorText, selectEditorText } from "../session/testing/editor";
 import { SignInsCard } from "../settings/sections/signIns";
 import { readAttachmentBytes, savedDrafts } from "./spawnDraftStorage";
 import { resetSpawnDraftsForTests, selectSpawnDirectory, spawnDraftsStore, updateSpawnPrompt } from "./spawnDrafts";
@@ -416,6 +416,50 @@ test("starting a saved prompt leaves another folder's independent copy of the sa
   await waitFor(() =>
     expect(savedDrafts().map((saved) => ({ cwd: saved.cwd, prompt: saved.fields.prompt }))).toEqual([
       { cwd: "/tmp/independent-copy-b", prompt: "same saved message" },
+    ]),
+  );
+});
+
+test("starting a form whose duplicate skill lost one occurrence leaves an earlier folder's saved copy", async () => {
+  const user = setupUser();
+  const client = capableClient();
+  window.history.pushState({}, "", "/new?dir=/tmp/skill-occurrence-a");
+  await openForm(client);
+  act(() =>
+    draft().fields.setState({
+      prompt: "/same and /same",
+      skillNames: ["same"],
+      mentions: [
+        { kind: "skill", name: "same", offset: 0 },
+        { kind: "skill", name: "same", offset: 10 },
+      ],
+    }),
+  );
+  await waitFor(() => expect(savedDrafts().some((saved) => saved.cwd === "/tmp/skill-occurrence-a")).toBe(true));
+
+  await visitSpawnURL("/new?dir=/tmp/skill-occurrence-b");
+  selectEditorText(promptField(), 0, 5);
+  await user.paste("/same");
+  expect(draft().fields.getState()).toMatchObject({
+    prompt: "/same and /same",
+    skillNames: ["same"],
+    mentions: [{ kind: "skill", name: "same", offset: 10 }],
+  });
+
+  await pressStart();
+  await waitFor(() =>
+    expect(
+      savedDrafts().map((saved) => ({
+        cwd: saved.cwd,
+        prompt: saved.fields.prompt,
+        skillNames: saved.fields.skillNames,
+      })),
+    ).toEqual([
+      {
+        cwd: "/tmp/skill-occurrence-a",
+        prompt: "/same and /same",
+        skillNames: ["same"],
+      },
     ]),
   );
 });
