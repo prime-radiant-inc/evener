@@ -188,7 +188,7 @@ func thirdCallParked(t *testing.T, reg *tool.Registry, name, a, b string) bool {
 	}
 	for i, args := range []string{a, b} {
 		res := exec(args)
-		if !res.IsError || res.PrevalOnly || res.BreakerParked || !strings.Contains(res.FullOutput, "99") {
+		if !res.IsError || res.Rejected || !strings.Contains(res.FullOutput, "99") {
 			t.Fatalf("call %d (%s) should fail in the executor for task 99: %s", i+1, args, res.FullOutput)
 		}
 	}
