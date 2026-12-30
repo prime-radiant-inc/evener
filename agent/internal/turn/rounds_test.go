@@ -2,6 +2,7 @@ package turn
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"testing"
 
@@ -48,7 +49,7 @@ func TestTurnRunRoundProgression(t *testing.T) {
 	t.Run("stop on the last round preserves partial output", func(t *testing.T) {
 		rounds := NewRounds(false, 1, 0)
 		text, atLimit, err := rounds.Run(func() RoundResult { return End("partial", context.Canceled) })
-		if atLimit || text != "partial" || err != context.Canceled {
+		if atLimit || text != "partial" || !errors.Is(err, context.Canceled) {
 			t.Fatalf("stop returned %q, atLimit=%t, err=%v", text, atLimit, err)
 		}
 	})

@@ -310,7 +310,8 @@ func TestWorktreeLiveWorkUnder_IgnoresSubagentWithoutEnvironment(t *testing.T) {
 func removalCandidate(t *testing.T) (*scriptedLaneRepo, string) {
 	t.Helper()
 	sr := newScriptedLaneRepo(t)
-	return sr, sr.addManagedLane(t, "lane")
+	path := sr.addManagedLane(t, "lane")
+	return sr, path
 }
 
 // When more than one remove guard would refuse, the earlier one wins and the
