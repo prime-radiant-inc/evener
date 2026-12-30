@@ -166,7 +166,7 @@ func TestEnvironmentContextTranscriptFailureDoesNotPublishOrAdvanceTracker(t *te
 		t.Cleanup(func() { _ = original.Close() })
 	}
 	s.transcript = writer
-	s.recorder.ready = true
+	s.recorder.Attach()
 	s.mu.Unlock()
 
 	if err := s.maybeAppendEnvironmentContext(); err == nil {
@@ -286,7 +286,7 @@ func TestEnvironmentContextWriteFailureAbortsUserAcceptance(t *testing.T) {
 		t.Cleanup(func() { _ = original.Close() })
 	}
 	s.transcript = writer
-	s.recorder.ready = true
+	s.recorder.Attach()
 	before := len(s.history)
 	s.mu.Unlock()
 
@@ -325,7 +325,7 @@ func TestEnvironmentContextFailureRestoresPublicMutationClaimsForRetry(t *testin
 				t.Cleanup(func() { _ = original.Close() })
 			}
 			s.transcript = writer
-			s.recorder.ready = true
+			s.recorder.Attach()
 			s.mu.Unlock()
 			fs.fail = true
 

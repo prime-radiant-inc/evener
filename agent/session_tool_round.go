@@ -484,7 +484,7 @@ func (s *Session) injectPostToolSteering(ctx context.Context, calls []llm.ToolCa
 	lastFailure := ""
 	for i, call := range calls {
 		// RawArguments is always empty here: calls come from resp.ToolCalls()
-		// (value copies), before assistantHistoryMessage sets RawArguments.
+		// (value copies), before conversation.AssistantHistoryMessage sets RawArguments.
 		*toolSigs = append(*toolSigs, loopToolSignature(call.Name, call.Arguments))
 		failed := haveResults && results[i].IsError
 		*toolSigFailed = append(*toolSigFailed, failed)

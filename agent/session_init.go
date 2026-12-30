@@ -616,7 +616,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 		// that carries its bytes; the synthetic boundary follows the prefix
 		// and carries no range.
 		inheritedBoundary = schema.NewTurn(schema.TurnSteering, llm.User("The conversation above is inherited context from your parent. You are a separate delegate. Use that history as background for the assignment that follows; your own role, tools, permissions, and working directory govern this session."))
-		s.recorder.held = append(s.recorder.held, inheritedBoundary)
+		s.recorder.Hold(inheritedBoundary, false)
 	}
 	if !s.cfg.ToolsOnly {
 		s.captureModelAvailability(selectedModels)
@@ -752,7 +752,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 			// A served session creates it before its first turn
 			// (createMissingTranscript); an unserved one runs without a
 			// transcript, as it always has.
-			s.recorder.missing = &hdr
+			s.recorder.CreateFailed(hdr)
 		}
 	}
 	if inheritedContext != nil {

@@ -271,7 +271,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	// base invariant ever break, and the ceiling keeps a shrunk log from
 	// doing the same to a stale snapshot's start.
 	s.mu.Lock()
-	pairTail := s.recorder.tail(snapAppends)
+	pairTail := s.recorder.Tail(snapAppends)
 	s.mu.Unlock()
 	var entries []transcript.Entry
 	if commit.stagedCompactionCount() > 0 && s.stateDir != "" {
@@ -296,9 +296,9 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 		// class refuseOnUnhealthyTranscript gates, and the rewrite cannot
 		// proceed without the forms.
 		for _, ref := range pairTail {
-			if ref.recorded && ref.ordinal >= uint64(len(entries)) {
+			if ref.Recorded() && ref.Ordinal() >= uint64(len(entries)) {
 				s.attentionMu.Unlock()
-				return false, fmt.Errorf("transcript is missing pair entry %d for the fold rewrite tail", ref.ordinal)
+				return false, fmt.Errorf("transcript is missing pair entry %d for the fold rewrite tail", ref.Ordinal())
 			}
 		}
 		retainedTail = retainedFoldReplayTail(entries, folded)
@@ -376,7 +376,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	// need the pruned entries, and snapAppends >= the recorder's base
 	// for the same reason, since only publications advance the base. A pair
 	// whose write failed cleanly is emptied to a tombstone ref
-	// (turnRecorder.discardPair) so these positions stay stable across a snapshot taken
+	// (Recorder.DiscardPair) so these positions stay stable across a snapshot taken
 	// mid-write: the ref keeps its slot, so a pair recorded after the failed
 	// one cannot shift into the dropped position. The start clamp
 	// bounds both ends as invariant armor, not an expected path: the floor
@@ -389,8 +389,8 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	// custody also selected them from the transcript.
 	concurrentOrdinals := make(map[uint64]bool)
 	for _, ref := range pairTail {
-		if ref.recorded {
-			concurrentOrdinals[ref.ordinal] = true
+		if ref.Recorded() {
+			concurrentOrdinals[ref.Ordinal()] = true
 		}
 	}
 	retainedTail = mergeFoldReplayTail(retainedTail, pendingAskTail, concurrentOrdinals)
@@ -401,7 +401,7 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	// The rewrite resolves each pair's form only when the fold's own markers
 	// land, in the transcript-commit phase below — the pairTail slice keeps
 	// the refs past the prune, because only the log's header is dropped.
-	s.recorder.prune()
+	s.recorder.Prune()
 	if onPublishLocked != nil {
 		onPublishLocked(published, restoredAt)
 	}
@@ -461,16 +461,16 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 	stage(transcript.PlaceSession, steering...)
 	if anchored {
 		for _, ref := range pairTail {
-			if !ref.recorded {
-				if ref.form != nil {
+			if !ref.Recorded() {
+				if form, held := ref.UnrecordedForm(); held {
 					// The write returned nil yet recorded nothing — a turn held
 					// until the transcript attaches, or a placement with nothing
 					// to place — so the ref holds the sole surviving copy.
-					stage(transcript.PlaceSession, *ref.form)
+					stage(transcript.PlaceSession, form)
 				}
 				continue // a tombstone: its write recorded nothing, so nothing re-appends
 			}
-			if original, ok := pendingByOrdinal[ref.ordinal]; ok {
+			if original, ok := pendingByOrdinal[ref.Ordinal()]; ok {
 				stage(transcript.PlaceVerbatim, original)
 				continue
 			}
@@ -479,11 +479,11 @@ func (s *Session) publishFoldTransaction(snapLen, snapRevision, snapAppends int,
 			// closed to pair writes for the transaction's whole span. The
 			// original's placement stamps are stripped: a copy must not read
 			// as a span member of its original.
-			persisted := entries[ref.ordinal].Turn
+			persisted := entries[ref.Ordinal()].Turn
 			persisted.Format = 0
 			persisted.TurnID = ""
 			persisted.TurnKind = ""
-			ordinal := ref.ordinal
+			ordinal := ref.Ordinal()
 			persisted.OriginalOrdinal = &ordinal
 			stage(transcript.PlaceSession, persisted)
 		}
@@ -672,7 +672,7 @@ func (s *Session) foldWithForceCompact(ctx context.Context, instructions string,
 		histCopy := append([]schema.Turn{}, s.history...)
 		snapLen := len(s.history)
 		snapRevision := s.historyRevision
-		snapAppends := s.recorder.position()
+		snapAppends := s.recorder.Position()
 		s.mu.Unlock()
 		// The summarizer reads turn bodies, so a stubbed snapshot is hydrated
 		// before it is folded. A damaged transcript refuses the fold rather than

@@ -1,0 +1,68 @@
+// Package conversation owns the ordered live history a session shows the
+// model and the recorder that pairs each turn with its transcript entry.
+// The live history and the persisted transcript are two projections of one
+// conversation: a live turn may carry private evidence the persisted form
+// replaces, so only a write that recorded the very message the model saw may
+// let the transcript evict the live copy.
+package conversation
+
+import (
+	"encoding/json"
+	"slices"
+
+	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/llm"
+)
+
+// History holds the model-visible turns. Their messages may include private
+// evidence the persisted projection deliberately omits.
+type History []schema.Turn
+
+func isTrailingSteeringTurn(turn schema.Turn) bool {
+	return turn.Kind == schema.TurnSteering
+}
+
+// InsertBeforeTrailingSteering places the environment turn before the
+// history's trailing steering turns, reporting the index it landed at so the
+// append can stamp that turn's transcript range there.
+func (h History) InsertBeforeTrailingSteering(turn schema.Turn) (History, int, bool) {
+	idx := len(h)
+	for i, turn := range slices.Backward(h) {
+		if isTrailingSteeringTurn(turn) {
+			idx = i
+			continue
+		}
+		if turn.Kind != schema.TurnModelSwitch {
+			break
+		}
+	}
+	if idx == len(h) {
+		return append(h, turn), len(h), false
+	}
+	return slices.Insert(h, idx, turn), idx, true
+}
+
+// AssistantHistoryMessage makes malformed tool arguments replayable in semantic
+// history without changing the provider response used for tool validation: the
+// raw bytes are kept in RawArguments so the durable record still shows what
+// the model actually sent, while Arguments carries the {} form every provider
+// round-trip needs.
+func AssistantHistoryMessage(message llm.Message) llm.Message {
+	var content []llm.ContentPart
+	for i, part := range message.Content {
+		if part.ToolCall == nil || len(part.ToolCall.Arguments) == 0 || json.Valid(part.ToolCall.Arguments) {
+			continue
+		}
+		if content == nil {
+			content = append([]llm.ContentPart(nil), message.Content...)
+		}
+		call := *part.ToolCall
+		call.RawArguments = string(call.Arguments)
+		call.Arguments = json.RawMessage(`{}`)
+		content[i].ToolCall = &call
+	}
+	if content != nil {
+		message.Content = content
+	}
+	return message
+}
