@@ -788,3 +788,14 @@ test("keeps blank lines between selected loose list items", () => {
     ]);
   });
 });
+
+test("keeps the list item marker when selecting inline text inside it", () => {
+  withFixture('<ol start="7"><li><strong>Retry</strong> after a timeout</li></ol>', (root, messageRoot) => {
+    const bold = root.querySelector("strong")?.firstChild;
+    if (!bold) throw new Error("fixture has no bold list text");
+    const text = bold.textContent ?? "";
+    const formats = selectionFormatsForRanges([selectRange(bold, 0, bold, text.length)], messageRoot);
+    expect(formats.markdown).toBe("7. **Retry**");
+    expect(formats.html).toBe('<ol start="7"><li><strong>Retry</strong></li></ol>');
+  });
+});

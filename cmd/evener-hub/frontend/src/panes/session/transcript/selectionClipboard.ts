@@ -199,6 +199,10 @@ function cloneSelectedNode(node: Node, range: Range, context: CloneContext): Nod
   return clone;
 }
 
+function isListElement(node: Node): boolean {
+  return isElement(node) && (tagOf(node) === "UL" || tagOf(node) === "OL");
+}
+
 function clipNestedListWrappers(node: Node): void {
   if (!isElement(node)) return;
   for (const child of Array.from(node.childNodes)) clipNestedListWrappers(child);
@@ -207,9 +211,12 @@ function clipNestedListWrappers(node: Node): void {
   const items = Array.from(node.children).filter((child) => tagOf(child) === "LI");
   const only = items[0];
   if (items.length !== 1 || !only || !only.hasAttribute(SELECTION_WRAPPER_ATTR)) return;
+  const children = Array.from(only.childNodes);
+  const nested = children[0];
+  if (children.length !== 1 || !nested || !isListElement(nested)) return;
   const parent = node.parentNode;
   if (!parent) return;
-  for (const child of Array.from(only.childNodes)) parent.insertBefore(child, node);
+  parent.insertBefore(nested, node);
   parent.removeChild(node);
 }
 
@@ -234,7 +241,7 @@ function cloneRangeContents(range: Range, messageRoot: Element): Node {
       }
     }
     if (tagOf(element) === "TABLE") alignClonedTable(clone, context.rowSources);
-    if (tagOf(element) === "LI") clone.setAttribute(SELECTION_WRAPPER_ATTR, "");
+    if (tagOf(element) === "LI" && isListElement(current)) clone.setAttribute(SELECTION_WRAPPER_ATTR, "");
     current = clone;
     element = element.parentElement;
   }
