@@ -43,7 +43,7 @@ interface OutputBodyProps {
 export function HeadClippedOutputBody({ item }: OutputBodyProps) {
   const output = item.output ?? "";
   if (output === "") return null;
-  return <CodeBlock text={clip(output, TOOL_BODY_MAX_CHARS)} copyLabel="Copy output" />;
+  return <CodeBlock text={clip(output, TOOL_BODY_MAX_CHARS)} copyText={output} copyLabel="Copy output" />;
 }
 
 // TailFoldedOutputBody mirrors renderer-tools.js's read_file/shell-specific
@@ -57,11 +57,11 @@ export function TailFoldedOutputBody({ item, live }: OutputBodyProps) {
   const output = item.output ?? "";
   if (output === "") return null;
   const text = live ? tailSlice(output, TOOL_BODY_MAX_CHARS) : tailFold(output, TOOL_BODY_MAX_CHARS);
-  return <CodeBlock text={text} copyLabel="Copy output" />;
+  return <CodeBlock text={text} copyText={output} copyLabel="Copy output" />;
 }
 
 export function EditDiffBody({ path, ops }: { path: string; ops: readonly EditOperation[] }) {
-  return <DiffBlock unified={editBatchDiffText(path, ops)} />;
+  return <DiffBlock unified={editBatchDiffText(path, ops)} namedPath={path} />;
 }
 
 // EditFileBody synthesizes an edit's diff from its edits[] or legacy

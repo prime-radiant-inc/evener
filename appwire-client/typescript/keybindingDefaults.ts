@@ -100,7 +100,7 @@ export const DEFAULT_BINDINGS: readonly DefaultBindingInput[] = [
   {
     id: ACTIONS.railToggle,
     actionId: ACTIONS.railToggle,
-    title: "Toggle the sidebar",
+    title: "Toggle Sessions",
     chord: "$mod+B",
     allowInEditable: false,
     allowInModal: true,
@@ -118,7 +118,7 @@ export const DEFAULT_BINDINGS: readonly DefaultBindingInput[] = [
   {
     id: ACTIONS.nextNeedsYou,
     actionId: ACTIONS.nextNeedsYou,
-    title: "Go to the next session needing you",
+    title: "Needs you",
     chord: "$mod+J",
     allowInEditable: true,
     legacyEitherMod: true,

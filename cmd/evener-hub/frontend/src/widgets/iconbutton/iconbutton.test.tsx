@@ -203,9 +203,7 @@ test("a caller-supplied aria-label arriving via untyped spread does not override
 // Same square rule one density step down, and matching Button's own xs height
 // (button.module.css) so a text button and an icon button in the same prompt
 // card row line up rather than one sitting a pixel taller than the other.
-// badge: a count riding the icon's corner (the hidden rail's Show sidebar,
-// the phone's Sessions trigger). It is part of the button, so it hides,
-// moves and clicks with it, and it never renames the button.
+// A badge moves with the button and never renames it.
 test("a badge renders its count inside the button without changing the accessible name", () => {
   render(<IconButton label="Sessions" icon={<DotIcon />} badge={{ count: 3, tone: "attention" }} />);
   const button = screen.getByRole("button", { name: "Sessions" });

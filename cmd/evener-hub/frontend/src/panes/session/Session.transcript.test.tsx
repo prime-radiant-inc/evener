@@ -253,6 +253,36 @@ test("treats a transcript whose only turn is the synthetic prelude (turn_system)
   expect(await screen.findByTestId("composer-slot")).toBeTruthy();
 });
 
+test("a failed SessionStart hook is visible before the first prompt", async () => {
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () =>
+    readResponse("ref_a", {
+      turns: [
+        {
+          id: "turn_system",
+          status: "completed",
+          itemsView: "full",
+          items: [
+            {
+              id: "startup",
+              turnId: "turn_system",
+              type: "systemMessage",
+              text: "SessionStart hook exit 2",
+              status: "completed",
+              eventKind: "hook_completed",
+              exitCode: 2,
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  renderFocusedSession(fake, "ref_a");
+  await screen.findByTestId("composer-slot");
+  expect(screen.queryByTestId("empty-state")).toBeNull();
+  expect(await screen.findByText(/SessionStart hook exit 2/)).toBeTruthy();
+});
+
 // The instant a real conversation exists alongside the prelude turn (the
 // common, non-dormant shape: PreludeTurn's system prompt PLUS turn_1's
 // actual exchange), the transcript is not empty and the prelude's own

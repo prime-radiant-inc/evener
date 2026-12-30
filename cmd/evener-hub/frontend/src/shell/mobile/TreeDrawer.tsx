@@ -18,7 +18,6 @@ export function TreeDrawer({ onToggle }: TreeDrawerProps) {
       icon={<SidebarIcon />}
       variant="quiet"
       onClick={onToggle}
-      badge={needsYou > 0 ? { count: needsYou, tone: "attention" } : undefined}
     />
   );
 }

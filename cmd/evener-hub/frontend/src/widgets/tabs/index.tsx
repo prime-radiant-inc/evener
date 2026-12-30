@@ -5,7 +5,7 @@
 // focus ring sits cleanly inside the cell without rounded corners colliding
 // with the straight underline.
 
-import { type KeyboardEvent as ReactKeyboardEvent, useEffect, useRef } from "react";
+import { type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, useEffect, useRef } from "react";
 import { requireClass } from "../internal/requireClass";
 import { useRovingRadio } from "../internal/rovingRadio";
 import styles from "./tabs.module.css";
@@ -42,6 +42,61 @@ const BASE_CLASS = {
   label: requireClass(styles.label, "tabs.module.css", "label"),
   detail: requireClass(styles.detail, "tabs.module.css", "detail"),
 };
+
+type SidebarTabProps = Omit<
+  ButtonHTMLAttributes<HTMLButtonElement>,
+  "type" | "className" | "role" | "aria-selected" | "aria-pressed"
+> &
+  ({ role: "tab"; "aria-selected": boolean } | { role?: never; "aria-pressed": boolean });
+
+// Both sidebars use this cell. The parent owns the selection model and
+// keyboard behavior (a status filter group or a tablist with a panel).
+export function SidebarTab({ onKeyDown, ...props }: SidebarTabProps) {
+  const selected = props.role === "tab" ? props["aria-selected"] : props["aria-pressed"];
+  function navigate(event: ReactKeyboardEvent<HTMLButtonElement>) {
+    onKeyDown?.(event);
+    if (event.defaultPrevented || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+    const button = event.currentTarget;
+    const cells = Array.from(
+      button.parentElement?.querySelectorAll<HTMLButtonElement>(":scope > [data-sidebar-tab]:enabled") ?? [],
+    );
+    const index = cells.indexOf(button);
+    if (index === -1) return;
+    let next: number;
+    switch (event.key) {
+      case "Home":
+        next = 0;
+        break;
+      case "End":
+        next = cells.length - 1;
+        break;
+      case "ArrowLeft":
+        next = (index + cells.length - 1) % cells.length;
+        break;
+      case "ArrowRight":
+        next = (index + 1) % cells.length;
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    const target = cells[next];
+    if (target && target !== button) {
+      target.focus();
+      target.click();
+    }
+  }
+  return (
+    <button
+      {...props}
+      type="button"
+      data-sidebar-tab=""
+      tabIndex={selected ? 0 : -1}
+      onKeyDown={navigate}
+      className={`${BASE_CLASS.tab} ${styles.sidebarTab}`}
+    />
+  );
+}
 
 export function Tabs<T extends string = string>({
   label,

@@ -5,6 +5,7 @@ import { act, fireEvent, screen, waitFor } from "@testing-library/react";
 import type userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
 import { connectionStore } from "../../stores/connection";
+import { prefsStore } from "../../stores/prefs";
 import { getToasts } from "../../widgets/toast/store";
 import { editorCursor, selectEditorText } from "../session/testing/editor";
 import {
@@ -145,6 +146,40 @@ test("typing further narrows the spawn slash menu live", async () => {
   await user.type(promptField(), "/sim");
 
   expect(slashOptions().map((el) => el.textContent)).toEqual([expect.stringContaining("/simplify")]);
+});
+
+test("Enter sends starts once from a nonempty prompt after completion and composition finish", async () => {
+  const user = setupUser();
+  const fake = readyClient((f) => {
+    f.on("evener/spawn/slashCatalog", () => ({
+      commands: [{ name: "review", description: "review the diff" }],
+      skills: [],
+    }));
+  });
+  prefsStore.getState().setEnterToSend(true);
+  try {
+    renderSpawn(fake);
+    await settled();
+    const enter = (init: KeyboardEventInit = {}) => fireEvent.keyDown(promptField(), { key: "Enter", ...init });
+    const starts = () => fake.calls.filter((call) => call.method === "thread/start");
+    enter();
+    await typeSlashQuery(user, fake, "/rev");
+    await user.keyboard("{Enter}");
+    expect(promptField().textContent).toBe("/review ");
+    await user.clear(promptField());
+    await user.type(promptField(), "Review the code");
+    enter({ isComposing: true });
+    enter({ keyCode: 229, ctrlKey: true });
+    enter({ shiftKey: true });
+    enter({ altKey: true });
+    enter({ repeat: true });
+    await settled();
+    expect(starts()).toHaveLength(0);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(starts()).toHaveLength(1));
+  } finally {
+    act(() => prefsStore.getState().setEnterToSend(false));
+  }
 });
 
 test("Tab and plain Enter commit the spawn menu; Mod+Enter submits instead", async () => {

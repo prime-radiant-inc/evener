@@ -147,8 +147,8 @@ is on (see the cheatsheet section below).
 | ⌘J / Ctrl+J | `next-needs-you` | global | `allowInEditable` | Go to the next session needing you — one shell-wide needs-you controller reads the shared `needs_you` section, demands at most one page and owns cancellation |
 | ⌘' / Ctrl+' | `selection.quote` | global | `allowInEditable`, `allowInModal` | Quote the selection into the composer |
 | ⌘, / Ctrl+, | `settings` | global | `allowInEditable` | Open settings (the action id IS the palette's `settings` command id) |
-| Alt+ArrowRight | `session.next` | global | — | Focus the next session pane |
-| Alt+ArrowLeft | `session.previous` | global | — | Focus the previous session pane |
+| Alt+ArrowRight | `session.next` | global | — | Focus the next session pane or go forward in session history |
+| Alt+ArrowLeft | `session.previous` | global | — | Focus the previous session pane or go back in session history |
 | Alt+Shift+ArrowRight | `session.liveNext` | global | — | Open the next live session |
 | Alt+Shift+ArrowLeft | `session.livePrevious` | global | — | Open the previous live session |
 | Alt+ArrowUp | `transcript.lineUp` | global | — | Scroll the focused pane's transcript up one line |
@@ -201,9 +201,13 @@ On desktop, Alt+ArrowRight (`session.next`) and Alt+ArrowLeft
 (`session.previous`) move focus through session panes in workspace order,
 wrapping at both ends. [`cycleSessionPane`](../../cmd/evener-hub/frontend/src/shell/sessionCycle.ts)
 skips parked panes and other pane types. From outside that set, Next picks
-the first session and Previous the last. With fewer than two eligible
-panes, neither moves focus. The handlers still claim the shortcut so that
-Alt+ArrowLeft doesn't trigger browser Back.
+the first session and Previous the last.
+
+With one session pane, the shortcuts move between adjacent session entries
+in [the current tab's history](../../cmd/evener-hub/frontend/src/shell/attentionHistory.ts).
+This includes the session you first opened by link. The shortcuts stop at
+other pages and at the bounds of the session history tracked since page load.
+With no session panes, neither shortcut moves focus.
 
 ## Live-session navigation
 
@@ -249,7 +253,7 @@ in. Every mounted conversation registers a handler
 (`src/panes/session/find/useFindInSession.ts`) and all but the focused one
 decline, by the same focused-pane-and-ref rule the floating Next control
 uses. A chord every handler declines is not `preventDefault`ed, so in any pane
-that is not a conversation the browser's own find still opens. Desktop session headers and single-pane `/thread/{ref}` share links keep a
+that is not a conversation the browser's own find still opens. Standalone `/thread/{ref}` share links keep a
 direct `Find in session` trigger; ordinary touch layouts route their
 magnifying-glass trigger to the command palette, whose `In session` section
 pages older unloaded history inline through the shared transcript paging owner

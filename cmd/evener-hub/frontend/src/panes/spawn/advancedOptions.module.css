@@ -16,11 +16,12 @@
  * (the disclosure body supplies the first half) and clear of the row's
  * closing hairline. */
 .reveal {
-  padding: var(--space-1) 0 var(--space-2);
+  padding: var(--space-2) var(--space-2) var(--space-3);
 }
 
 .panel {
-  composes: stack3 from "../../styles/surface.module.css";
+  --form-row-inset: 0px;
+  composes: stack4 from "../../styles/surface.module.css";
 }
 
 .instances,
@@ -45,4 +46,10 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+.panel > [data-launch-field]:focus {
+  outline: var(--focus-ring);
+  outline-offset: var(--space-1);
+  border-radius: var(--radius-control);
 }

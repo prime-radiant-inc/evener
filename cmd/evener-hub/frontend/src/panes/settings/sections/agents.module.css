@@ -6,11 +6,42 @@
 
 .help {
   composes: helpUi from "../../../styles/help.module.css";
+  line-height: var(--line-height-prose);
 }
 
 .list {
-  composes: stack2 from "../../../styles/surface.module.css";
-  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
   composes: listReset from "../../../styles/surface.module.css";
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
 }
 
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--space-3);
+  overflow-wrap: anywhere;
+  color: var(--ink-hi);
+  font-size: var(--font-size-body);
+  line-height: var(--line-height-ui);
+}
+
+.row strong {
+  font-weight: var(--font-weight-semibold);
+}
+
+.role {
+  flex-basis: 100%;
+  margin: var(--space-1) 0 0;
+  color: var(--ink-mid);
+  font-size: var(--font-size-activity);
+  line-height: var(--line-height-prose);
+}
+
+.editor {
+  composes: tapFloor from "../../../styles/tapfloor.module.css";
+  display: inline-flex;
+  max-width: 100%;
+  align-items: stretch;
+}

@@ -7,7 +7,6 @@ import {
   formatExactGap,
   formatQuietBucket,
   formatRetryCause,
-  formatSubagentCount,
   QUIET_THRESHOLD_MS,
   type RetryWait,
 } from "./liveness";
@@ -66,49 +65,12 @@ test("describeLiveness: stalled level's text names the exact-ish gap and reads a
   expect(text).toContain(formatExactGap(STUCK_AFTER_MS + 5_000));
 });
 
-// --- runningSubagents: "waiting on N subagents" (design brief principle 6) -
-// a wait explained by the active turn's own running children is not a stall
-// and must not be reported as one (kata aep5: a parent blocked on its children
-// looked identical to a genuinely stalled one, and the reader's correct action
-// - wait vs. intervene - is opposite in the two cases).
-//
-// The asymmetry below is deliberate: running children suppress "quiet", but
-// they do NOT suppress the stall report past the threshold. "A child is
-// running" is a claim this client cannot verify - a row that lost contact with
-// its child still reports running, because that is the honest default when
-// nothing bad is known. Letting that claim silence the stall report forever
-// would make the one case a reader most needs flagged - a parent wedged behind
-// a child that died quietly - the one case the UI stayed confident about.
-
-test("describeLiveness: a running child below the quiet threshold still shows nothing - the gap is the gate, not the child count", () => {
-  expect(describeLiveness(19_999, true, 1).level).toBe("none");
-});
-
-test("describeLiveness: at the quiet threshold, a running child reads 'waiting' instead of 'quiet'", () => {
-  const { level, text } = describeLiveness(20_000, true, 1);
-  expect(level).toBe("waiting");
-  expect(text).toContain(formatSubagentCount(1));
-});
-
-test("describeLiveness: below the stall threshold, a running child reads 'waiting' with no gap figure - the wait is fully explained", () => {
-  const { level, text } = describeLiveness(60_000, true, 2);
-  expect(level).toBe("waiting");
-  expect(text).toContain(formatSubagentCount(2));
-  expect(text).not.toContain(formatExactGap(60_000));
-});
-
-test("describeLiveness: a running child is never stuck, however long the silence", () => {
-  for (const gap of [STUCK_AFTER_MS, 999_999_999]) {
-    const { level, text } = describeLiveness(gap, true, 2);
-    expect(level).toBe("waiting");
-    expect(text).toContain(formatSubagentCount(2));
-    expect(text).not.toContain(formatExactGap(gap));
+test("running children suppress both quiet and stalled messages without duplicating the Agents count", () => {
+  for (const gap of [19_999, 20_000, 60_000, STUCK_AFTER_MS, 999_999_999]) {
+    for (const count of [1, 2, 24]) {
+      expect(describeLiveness(gap, true, count)).toEqual({ level: "none", text: null });
+    }
   }
-});
-
-test("describeLiveness: waiting text carries the pluralized subagent count", () => {
-  expect(describeLiveness(20_000, true, 1).text).toContain(formatSubagentCount(1));
-  expect(describeLiveness(20_000, true, 3).text).toContain(formatSubagentCount(3));
 });
 
 test("describeLiveness: once no children are running, the plain quiet/stalled decision applies again", () => {
@@ -118,29 +80,6 @@ test("describeLiveness: once no children are running, the plain quiet/stalled de
 
 test("describeLiveness: an inactive thread with running children still shows nothing - the active gate still comes first", () => {
   expect(describeLiveness(999_999, false, 3)).toEqual({ level: "none", text: null });
-});
-
-// formatSubagentCount: pluralizes the running-children count for the
-// "waiting" level's text - singular "1 subagent", plural otherwise (matching
-// the design brief mockup's own worked example: "waiting on 1 subagent").
-// The plural form for n, made from the form for 2 by swapping the number:
-// equal to formatSubagentCount(n) exactly when n reads as plural.
-function pluralForm(n: number): string {
-  return formatSubagentCount(2).replace("2", String(n));
-}
-
-test("formatSubagentCount: exactly one reads the singular form, not the plural", () => {
-  expect(formatSubagentCount(1)).toContain("1");
-  expect(formatSubagentCount(1)).not.toBe(pluralForm(1));
-});
-
-test("formatSubagentCount: more than one reads the plural form", () => {
-  expect(formatSubagentCount(11)).toBe(pluralForm(11));
-  expect(formatSubagentCount(11)).not.toBe(formatSubagentCount(1).replace("1", "11"));
-});
-
-test("formatSubagentCount: zero reads the plural form too - not a real describeLiveness input (guarded by runningSubagents > 0), but pinned since it's a small, independently reusable formatter", () => {
-  expect(formatSubagentCount(0)).toBe(pluralForm(0));
 });
 
 // formatQuietBucket: legacy parity bucketing (parity doc §16) - "<45s->

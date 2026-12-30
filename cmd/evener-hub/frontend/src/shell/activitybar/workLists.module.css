@@ -1,0 +1,23 @@
+/* Read commands in one column, with lifecycle and timing on a separate line. */
+.jobs [data-activity-anchor] {
+  min-width: 0;
+  align-items: start;
+  padding: 8px 4px;
+}
+.tasks {
+  composes: compact from "../../panes/session/chrome/taskspanel.module.css";
+}
+.watches { min-width: 0; }
+
+.jobs [data-activity-anchor] [title] {
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+}
+
+.jobs [data-activity-word] {
+  display: inline-block;
+  font-weight: 550;
+  color: var(--ink-mid);
+}
+.jobs [data-activity-word]::first-letter {text-transform: uppercase;}
+.jobs [data-activity-quiet] { margin-inline-start:var(--space-2); color: var(--ink-mid); }

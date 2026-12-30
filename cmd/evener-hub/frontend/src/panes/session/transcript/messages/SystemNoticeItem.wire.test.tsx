@@ -12,7 +12,7 @@ import {
   systemEventWireFailedTurnWithOtherError,
   systemEventWireItem,
 } from "@evener/appwire-client/testing/systemEventWireFixtures";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, test } from "vitest";
 import { resetDisclosureStoreForTests } from "../../../../widgets/disclosure/disclosureStore";
 import { TurnBlock } from "../TurnBlockTestUtils";
@@ -133,7 +133,32 @@ test("an approval decision says what was decided, on what, and when", () => {
   const texts = rows.map((row) => row.querySelector("[data-testid=system-notice-approval-text]")?.textContent ?? "");
   expect(texts[0]).toContain("/Users/j/sites/docs/index.md");
   expect(texts[1]).toContain("/etc/hosts");
+  expect(rows.map((row) => row.querySelector("bdi")?.textContent)).toEqual([
+    "/Users/j/sites/docs/index.md",
+    "/etc/hosts",
+  ]);
   for (const row of rows) expect(row.querySelector("time")).not.toBeNull();
+});
+
+test("a long approval path keeps the filename visible and reveals its directory on demand", () => {
+  const source = systemEventWireItem("approval-denied");
+  const path = "/workspace/trial/projects/0123456789/etc/hosts";
+  const item = {
+    ...source,
+    raw: { approvalDecision: { approved: false, tool: "read_file", deniedPath: path } },
+  } as ThreadItem;
+  render(
+    <TurnBlock turn={turnModel({ id: "turn_1", itemsView: "full", status: "completed", items: [item] } as Turn)} />,
+  );
+  const toggle = screen.getByRole("button", { name: `Denied: read ${path}` });
+  const directory = toggle.querySelector("bdi span");
+  expect(directory?.hasAttribute("hidden")).toBe(true);
+  expect(toggle.querySelector("bdi")?.textContent).toBe(path);
+  fireEvent.click(toggle);
+  expect(toggle.getAttribute("aria-expanded")).toBe("true");
+  expect(directory?.hasAttribute("hidden")).toBe(false);
+  fireEvent.click(toggle);
+  expect(directory?.hasAttribute("hidden")).toBe(true);
 });
 
 // A decision is not lifecycle churn: it never folds into a run of system

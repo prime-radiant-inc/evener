@@ -210,14 +210,14 @@ test("activity and provenance stay current without scanning unchanged rows", asy
     scans.mockClear();
   }
   expect(threadsStore.getState().threads.get(ref)?.conversationProvenance?.revision).toBe(2);
-  const heading = () => screen.getByRole("heading", { level: 2 }).textContent;
+  const heading = (name: string) => screen.getByRole("heading", { level: 2, name });
   const workTime = () => Number.parseInt(screen.getByTestId("status-row-work-time").textContent ?? "", 10);
   const editor = screen.getByRole("textbox", { name: "Message" });
-  expect(heading()).toBe(originalName);
+  expect(heading(originalName)).toBeTruthy();
   expect(workTime()).toBe(40);
   act(() => setNavigationTitle("local:unrelated", "t_812"));
   expect.soft(scans.mock.calls.length, "unrelated navigation publication").toBe(0);
-  expect(heading()).toBe(originalName);
+  expect(heading(originalName)).toBeTruthy();
   expect(status()).toBe("done");
   await act(async () =>
     client.emitNotification({
@@ -225,7 +225,7 @@ test("activity and provenance stay current without scanning unchanged rows", asy
       params: { threadId: "root", ref, name: newName },
     }),
   );
-  expect(heading()).toBe(newName);
+  expect(heading(newName)).toBeTruthy();
   expect(status()).toBe("done");
   const cadenceXs = () =>
     Array.from(cadence.getByTestId("cadence-trace").querySelectorAll("rect"), (rect) => rect.getAttribute("x"));
@@ -1305,14 +1305,15 @@ test.each(["primary", "secondary", "cascade leaf", "focus-only departure"] as co
 test("desktop session panes own separate location and activity footers", async ({ onTestFinished }) => {
   vi.mocked(StatusBarModule.StatusBar).mockRestore();
   onTestFinished(stubSessionSlots);
+  setNavigationTitle("local:one", "Build the CLI", true, { project: "evener" });
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   fake.on("thread/read", ({ ref }) => {
     if (ref === undefined) throw new Error("thread/read requires a ref");
-    return readResponse(ref, { cwd: `/work/${ref}` });
+    return readResponse(ref, { cwd: ref === "local:one" ? "/srv/evener/cmd" : `/work/${ref}` });
   });
   fake.on("evener/git/head", ({ cwd }) => ({
-    head: cwd.endsWith("local:one") ? "branch-one" : "branch-two",
+    head: cwd === "/srv/evener/cmd" ? "branch-one" : "branch-two",
     originUrl: "git@github.com:owner/repo.git",
   }));
   fake.on("evener/thread/activity/read", ({ ref, scope }) => ({
@@ -1348,8 +1349,9 @@ test("desktop session panes own separate location and activity footers", async (
   await waitFor(() => expect(threadsStore.getState().threads.has("local:two")).toBe(true));
   const first = within(bars[0]!);
   const second = within(bars[1]!);
-  expect(first.getByTestId("composer-repo-path").textContent).toBe("/work/local:one");
+  expect(first.getByTestId("composer-repo-path").textContent).toBe("/srv/evener/cmd");
   expect(second.getByTestId("composer-repo-path").textContent).toBe("/work/local:two");
+  expect(within(screen.getByRole("heading", { level: 2, name: "Build the CLI" })).getByText("evener")).toBeTruthy();
   expect(screen.getAllByTestId("composer-repo-location")).toHaveLength(2);
   expect((await first.findByTestId("composer-repo-ref")).textContent).toBe("owner/repo#branch-one");
   expect((await second.findByTestId("composer-repo-ref")).textContent).toBe("owner/repo#branch-two");
@@ -1359,7 +1361,7 @@ test("desktop session panes own separate location and activity footers", async (
   expect(activitySidebarStore.getState()).toMatchObject({ open: true, tab: "jobs" });
 });
 
-test("same-session pane headers keep Find per pane and offer no Overview action", async ({ onTestFinished }) => {
+test("same-session panes retain their own menus without duplicating search", async ({ onTestFinished }) => {
   vi.mocked(ComposerModule.Composer).mockRestore();
   vi.mocked(SessionChromeModule.SessionChrome).mockRestore();
   onTestFinished(stubSessionSlots);
@@ -1388,9 +1390,7 @@ test("same-session pane headers keep Find per pane and offer no Overview action"
       marker.getAttribute("data-pane-id"),
     ),
   ).toEqual(["overview-first", "overview-second"]);
-  const headers = await screen.findAllByRole("button", { name: "Find in session" });
-  expect(headers).toHaveLength(2);
-  expect(headers.map((header) => header.getAttribute("data-pane-id"))).toEqual(["overview-first", "overview-second"]);
+  expect(screen.queryAllByRole("button", { name: "Find in session" })).toEqual([]);
   expect(screen.queryAllByRole("button", { name: "Overview" })).toEqual([]);
 });
 

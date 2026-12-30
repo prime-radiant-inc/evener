@@ -296,8 +296,8 @@ test("the primary verb is Start, in the card's own corner, and the page is title
   await settled();
 
   const start = screen.getByTestId("spawn-submit");
-  // The verb is visible text, not an icon-only button named by aria-label.
-  expect(start.textContent).toBe(start.getAttribute("aria-label"));
+  expect(start.textContent).toBe("");
+  expect(start.getAttribute("aria-label")).toBe("Start");
   expect(chromeStore.getState().paneTitle).toBe("New session");
   // Inside the card, not in a detached actions strip below it.
   expect(screen.getByTestId("spawn-prompt-card").contains(start)).toBe(true);
@@ -364,11 +364,6 @@ test("session spawning Default omits the override and explicit Off sends false o
   });
 });
 
-// The word beside the paper plane collapses by PANE width, not viewport
-// width: a docked pane squeezed narrow on a desktop display needs the same
-// icon-only button the phone gets, and a viewport media query cannot see that.
-// The 559px boundary matches the composer cluster's own compact threshold
-// (the status row's first container query, statusrow.module.css).
 // Writing the prompt is what starting an agent IS, so the caret starts there
 // rather than on whichever field happens to be first in the DOM.
 test("the prompt field is focused on mount", async () => {

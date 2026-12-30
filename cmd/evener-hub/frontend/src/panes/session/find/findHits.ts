@@ -8,6 +8,7 @@
 // a folded tool run's and a call's summary line or body. Text a tool body folds
 // or clips away is shown by the row's own excerpt (toolCallHits.ts), never
 // counted and left unseen.
+
 import {
   findNeedle,
   findReadable,
@@ -34,6 +35,7 @@ import {
   notificationRendersBody,
   rawDisclosureId,
 } from "../transcript/messages/notificationText";
+import { SUMMARY_RATE_LIMITED, shortenedApprovalPath } from "../transcript/messages/systemGrouping";
 import { parseStreamItemType, stableEntryKey } from "../transcript/stableEntryKey";
 import { displayedIntentOf } from "../transcript/ToolCallItem";
 import { toolRendererFor } from "../transcript/toolRenderers";
@@ -263,8 +265,13 @@ function intentText(entry: Extract<ProjectedEntry, { kind: "intent" }>): string 
 // A tool call's own lines, as its row paints them: the intent line, the
 // descriptor's summary, and what only the body holds. The intent is the same
 // rule ToolCallItem paints (a delegate's clipped brief included).
-function toolCall(entry: Extract<ProjectedEntry, { kind: "item" | "critical" }>, cwd: string | undefined) {
-  return toolCallTexts(entry.item, { intent: displayedIntentOf(entry.item), cwd });
+function toolCall(
+  entry: Extract<ProjectedEntry, { kind: "item" | "critical" }>,
+  cwd: string | undefined,
+  config: TranscriptDisplayConfigV1 | undefined,
+  turn?: TurnModel,
+) {
+  return toolCallTexts(entry.item, { config, intent: displayedIntentOf(entry.item), cwd, turn });
 }
 
 /** Where a tool call holds the needle, and what hides that text - or null
@@ -275,8 +282,9 @@ function toolCallOpens(
   entry: Extract<ProjectedEntry, { kind: "item" | "critical" }>,
   needle: string,
   view: FindView,
+  turn?: TurnModel,
 ): readonly string[] | null {
-  const texts = toolCall(entry, view.cwd);
+  const texts = toolCall(entry, view.cwd, view.config, turn);
   if (texts === null) return null;
   if (holdsNeedle(texts.intent, needle)) return [];
   if (holdsNeedle(texts.summary, needle)) return [`summary:${entry.item.id}`];
@@ -308,10 +316,10 @@ function shownTexts(
   if (spans !== null) return [...spans.map((span) => span.text), ...notificationShownTexts(entry.item, version)];
   if (entry.item.type === "warning") return warningTexts(entry.item);
   if (entry.item.type === "systemMessage") {
-    return config === undefined ? [] : systemMessageTexts(entry.item, turn, config, version);
+    return config === undefined ? [] : systemMessageTexts(entry.item, turn, version);
   }
   if ((entry.kind === "item" || entry.kind === "critical") && entry.item.type === "commandExecution") {
-    const texts = toolCall(entry, cwd);
+    const texts = toolCall(entry, cwd, config, turn);
     return texts === null ? [] : [texts.intent, texts.summary, ...texts.body].filter((text) => text !== "");
   }
   if (entry.item.type === "reasoning") {
@@ -535,7 +543,9 @@ export function projectedSearchTexts(
 ): Map<string, readonly string[]> {
   const version = mermaidRenderVersion();
   const shown = new Map<string, readonly string[]>();
-  for (const { entry, turn } of searchEntries(transcriptRowsForProjection(projectThread(model, config)))) {
+  for (const { entry, turn } of searchEntries(
+    transcriptRowsForProjection(projectThread(model, config), undefined, config),
+  )) {
     const texts = shownTexts(entry, turn, config, version, model.cwd);
     if (texts.length > 0) shown.set(entry.item.id, texts);
   }
@@ -579,7 +589,7 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
     if ((entry.kind === "item" || entry.kind === "critical") && entry.item.type === "commandExecution") {
       // A tool call's own lines are classified by where they sit (its intent
       // line, its summary line, its body).
-      const own = toolCallOpens(entry, needle, view);
+      const own = toolCallOpens(entry, needle, view, turn);
       if (own === null) return;
       const opens = [...(groupId !== undefined ? [groupId] : []), ...own];
       hits.push({
@@ -600,6 +610,13 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
     // not - two matches in one card open the one disclosure that shows them.
     const cards = notificationCardsFor(entry.item, version) ?? [];
     const disclosures: string[] = [];
+    if (
+      (entry.item.type === "warning" || entry.item.type === "systemMessage") &&
+      texts[0] === SUMMARY_RATE_LIMITED &&
+      texts.slice(1).some((text) => readable(text).includes(needle))
+    ) {
+      disclosures.push(key);
+    }
     for (const card of cards) {
       if (!card.shown.some((text) => readable(text).includes(needle))) continue;
       // A static head has no disclosure to open; its words are the row.
@@ -637,7 +654,13 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
     // A thought opens its own row; no other rule applies to it. The row plan
     // has already decided this notice's grouping, so a standalone notice's
     // disclosure is read off the item the row renders.
-    else placement = standaloneSystemNoticePlacement(entry.item);
+    else {
+      const short = shortenedApprovalPath(entry.item);
+      placement =
+        short && ![short.prefix, short.leaf].some((part) => readable(part).includes(needle))
+          ? { opens: [key] }
+          : standaloneSystemNoticePlacement(entry.item);
+    }
     const { id, callId, roundId } = entry.item;
     const itemId = entry.kind === "intent" ? entry.sourceItemId : id;
     const opensSession = dividerSpans(entry.item, version)?.flatMap((span) =>
@@ -671,6 +694,6 @@ export function findHits(rows: readonly TranscriptBodyRow[], query: string, view
 /** The source items of `model` that hold `query` in an entry `config` shows:
  * the items a caller outside the transcript can send Find to. */
 export function findableItemIds(model: ThreadModel, config: TranscriptDisplayConfigV1, query: string): Set<string> {
-  const rows = transcriptRowsForProjection(projectThread(model, config));
+  const rows = transcriptRowsForProjection(projectThread(model, config), undefined, config);
   return new Set(findHits(rows, query, { config, cwd: model.cwd }).map((found) => found.itemId));
 }

@@ -1,4 +1,4 @@
-/* The box every form control draws: a hairline edge over the sunken field,
+/* The box every form control draws: a hairline edge on the reading surface,
  * strengthening on hover and focus, with the standard focus ring. Input,
  * Select, Textarea, the picker trigger and PathField's browse field all draw
  * it, so it is declared once here and each composes `.controlField`, keeping
@@ -8,8 +8,7 @@
 .controlField {
   border-radius: var(--field-radius, var(--radius-control));
   border: 1px solid var(--edge);
-  background: var(--field);
-  box-shadow: var(--shadow-inset-field);
+  background: var(--paper);
   color: var(--ink-hi);
   transition:
     background-color var(--motion-duration-hover) var(--motion-easing-standard),
@@ -19,7 +18,7 @@
 
 .controlField:hover:not(:disabled),
 .controlField:focus-within {
-  border-color: var(--edge-strong);
+  border-color: var(--control-edge);
 }
 
 .controlField:focus-visible {

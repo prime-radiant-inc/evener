@@ -22,21 +22,17 @@
   align-items: stretch;
   box-sizing: border-box;
   overflow: visible;
-  padding: 2px;
+  padding: var(--segmented-gap);
   gap: var(--segmented-gap);
-  border: 1px solid var(--edge);
-  border-radius: var(--radius-pill);
-  /* The canvas ground, not --field: the thumb is --surface-1, which is
-   * lighter than the canvas in both themes but darker than dark's --field. */
-  background: var(--surface-canvas);
-  box-shadow: var(--shadow-inset-field);
+  border-radius: var(--radius-control);
+  background: var(--segment-track);
 }
 
 .fullWidth {
   inline-size: 100%;
 }
 
-/* The one raised thumb marking the chosen option (the Move recipe). It is an
+/* The one sliding thumb marking the chosen option (the Move recipe). It is an
  * absolutely positioned child placed in the first option's grid cell, so it
  * takes that cell's exact box without joining auto-placement, and it travels
  * by whole steps of its own width plus the gap: every column is the same
@@ -51,10 +47,9 @@
   position: absolute;
   inset: 0;
   box-sizing: border-box;
-  border: 1px solid var(--edge);
-  border-radius: var(--radius-pill);
-  background: var(--surface-1);
-  box-shadow: var(--shadow-card);
+  border: none;
+  border-radius: calc(var(--radius-control) - var(--segmented-gap));
+  background: var(--segment-selected);
   pointer-events: none;
   transform: translateX(calc(var(--segmented-direction, 1) * var(--segmented-index, 0) * (100% + var(--segmented-gap))));
 }
@@ -73,7 +68,7 @@
   inline-size: 100%;
   /* A transparent edge at rest so the thumb's edge costs no box size. */
   border: 1px solid transparent;
-  border-radius: var(--radius-pill);
+  border-radius: calc(var(--radius-control) - var(--segmented-gap));
   padding-block: 0;
   padding-inline: var(--space-3);
   background: transparent;
@@ -93,9 +88,9 @@
   background: var(--hover-1);
 }
 
-/* The chosen option's text rides the thumb; the thumb paints the raise. */
+/* Selection uses fill and weight. Reserve the outline for keyboard focus. */
 .option[aria-checked="true"] {
-  color: var(--ink-hi);
+  color: var(--segment-ink);
   font-weight: var(--font-weight-semibold);
 }
 
@@ -186,4 +181,9 @@
   .thumb {
     transition: transform var(--motion-duration-hover) var(--motion-easing-standard);
   }
+}
+
+@media (forced-colors: active) {
+  .option[aria-checked="true"] { border-color: Highlight; }
+  .option:focus-visible { outline-color: CanvasText; }
 }

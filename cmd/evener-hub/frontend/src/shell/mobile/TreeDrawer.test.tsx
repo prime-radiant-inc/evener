@@ -73,36 +73,16 @@ test("renders a trigger button labeled Sessions", () => {
 });
 
 // UX fix: parity with RailHost's own hidden-rail ☰ chip, which already shows
-// Badge(needsYou) - the mobile trigger carries the same overlay so attention
-// is visible without opening the drawer first.
-test("the trigger carries the same needs-you Badge overlay the desktop chip has", () => {
+test("the trigger has no visible badge when sessions need attention", () => {
   setNeedsYou(2);
   render(<TreeDrawer onToggle={vi.fn()} />);
-  expect(screen.getByText("2")).toBeTruthy();
+  expect(screen.queryByText("2")).toBeNull();
 });
 
 test("no Badge overlay when nothing needs attention", () => {
   setNeedsYou(0);
   render(<TreeDrawer onToggle={vi.fn()} />);
   expect(screen.queryByText("0")).toBeNull();
-});
-
-// FIX 4 (real-browser report): the trigger's badge read
-// attentionSummary.needsYou, a SEPARATE, more narrowly-scoped aggregate
-// (hubcore's DeriveAttention: top-level, non-subagent, non-archived
-// sessions only - attention.go's own tierEligible) than tree.needs_you (the
-// server's own ordered needs-you list every OTHER needs-you surface in this
-// app reads from - see needsYouCycle.ts's own header comment on why it is
-// the one source of truth). A session that needs you but falls outside
-// attentionSummary's narrower population (e.g. reached only via the tree's
-// own needs_you list) left the drawer's rows showing "your move" while its
-// trigger stayed unbadged. Keying the badge off tree.needs_you.length
-// instead matches every other needs-you surface and can never disagree
-// with what the drawer's own rows show once opened.
-test("the trigger badge follows the bounded needs-you rows", () => {
-  setNeedsYou(1);
-  render(<TreeDrawer onToggle={vi.fn()} />);
-  expect(screen.getByText("1")).toBeTruthy();
 });
 
 test("trigger calls onToggle instead of opening a Sheet", async () => {
@@ -115,8 +95,6 @@ test("trigger calls onToggle instead of opening a Sheet", async () => {
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
-// The badge is decoration inside the button, so the count must also reach
-// the accessible name, as RailHost's Show-sidebar trigger does.
 test("a screen reader hears the needs-you count in the trigger's name", () => {
   setNeedsYou(3);
   const { rerender } = render(<TreeDrawer onToggle={vi.fn()} />);

@@ -57,6 +57,12 @@ export interface ProjectSectionProps {
  */
 export function ProjectSection({ host = LOCAL_HOST }: ProjectSectionProps) {
   const cwd = useQueryCwd();
+  // Scope the loaded layers with the form. A new directory must never
+  // compare its cached draft against the previous directory's settings.
+  return <ProjectSettings key={JSON.stringify([host, cwd])} host={host} cwd={cwd} />;
+}
+
+function ProjectSettings({ host, cwd }: { host: string; cwd: string }) {
   // The launch-config gateway for the selected host: the controller's own store
   // for the local hub, a per-host instance (over evener/host/request) for a
   // remote one. Resolved per render; the instance is stable per host. Every read
@@ -145,8 +151,7 @@ export function ProjectSection({ host = LOCAL_HOST }: ProjectSectionProps) {
       <div className={CLASS.root}>
         <h2 className={PANE_HEADING}>Project launch settings</h2>
         <p className={CLASS.help} data-reason="no-project">
-          No project selected. Open this page via the gear icon next to a project in the sidebar, or navigate here with
-          a <code>?cwd=</code> query parameter.
+          No project selected. Open the project menu in Sessions and choose Project settings.
         </p>
       </div>
     );
@@ -184,12 +189,13 @@ export function ProjectSection({ host = LOCAL_HOST }: ProjectSectionProps) {
             </RefreshErrorNotice>
           )}
           <LaunchConfigForm
+            projectPath={cwd}
             options={load.options}
             layer="project"
             current={load.current}
             globalDefaults={load.globalDefaults}
             resolvedDefaults={resolvedDefaults}
-            successToast="Project launch settings saved"
+            successToast="Project overrides saved"
             validatePath={(path, kind) => store.getState().validatePath(path, kind)}
             paths={paths}
             host={host}

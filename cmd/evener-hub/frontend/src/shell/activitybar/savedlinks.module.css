@@ -1,0 +1,54 @@
+.links {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.links > div > div:has([role="radiogroup"]) {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  align-items: stretch;
+  gap: 10px;
+}
+
+.links input[type="search"] {
+  width: 100%;
+  min-height: var(--tap-min, 36px);
+  padding: 9px 12px;
+  border: none;
+  box-shadow: none;
+  background: var(--surface-inset);
+  font-size: max(var(--font-size-control),var(--font-size-activity));
+}
+
+.links input[type="search"]:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.links [role="radiogroup"] {
+  width: 100%;
+}
+
+.links [role="radio"] {
+  font-size: var(--font-size-ui);
+  min-height: var(--tap-min, 28px);
+}
+
+
+.links [data-link-url] > :is(a, div) {
+  min-width: 0;
+  padding-block: var(--space-1);
+  font-size: var(--font-size-activity);
+}
+
+.links h3 {
+  font: 620 var(--font-size-activity)/1.45 var(--font-sans);
+  text-transform: none;
+  color: var(--ink-hi);
+  letter-spacing: -.01em;
+}
+
+
+.links [data-link-url] time {
+  white-space: nowrap;
+}

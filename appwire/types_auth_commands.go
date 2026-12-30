@@ -1141,11 +1141,8 @@ type SettingsStorageOverview struct {
 	StateDir string `json:"stateDir,omitempty"`
 }
 
-// SettingsAgentEntry is one row in Settings → Agents (cmd/evener-hub/templates/
-// partials/settings/agents.html) — today always exactly the three built-in
-// agent names compiled into the binary (defaultPersona.txt etc.).
-// Source: web_settings.go renderSettingsPartial's agentNames/agents
-// construction.
+// SettingsAgentEntry describes a role from the Hub's embedded agent catalog.
+// Sessions may additionally load plugin roles at launch.
 type SettingsAgentEntry struct {
 	Name string `json:"name"`
 	// EditPath is an editor:// deep link to the agent's definition file. Always

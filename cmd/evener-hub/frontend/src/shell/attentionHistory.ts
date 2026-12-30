@@ -11,6 +11,7 @@ import {
 } from "./attentionPlacement";
 import {
   navigate,
+  OVERVIEW_HISTORY_KEY,
   observeRouteHistory,
   paneToURL,
   refParam,
@@ -33,6 +34,7 @@ interface HistoryBinding {
   placement: AttentionPlacementEntry;
 }
 interface BranchEntry {
+  jobBefore?: boolean;
   token: Token | null;
   routeEntryId: string | null;
   url: string;
@@ -86,6 +88,10 @@ function branchIndex(token: Token | null, url: string, routeEntryId: string | nu
           : entry.token === null && entry.routeEntryId === null),
   );
 }
+function isJobLog(state: unknown): boolean {
+  const marker = state && typeof state === "object" && (state as Record<string, unknown>)[OVERVIEW_HISTORY_KEY];
+  return typeof marker === "string" && marker.startsWith("job:");
+}
 function onPopState(): void {
   cursor = branchIndex(tokenAt(history.state), currentURL(), routeHistoryEntryId(history.state));
 }
@@ -95,10 +101,17 @@ observeRouteHistory((previousState, nextState, previousURL, nextURL, transition)
   const previousToken = tokenAt(previousState);
   const previousEntryId = routeHistoryEntryId(previousState);
   const previousIndex = branchIndex(previousToken, previousURL, previousEntryId);
+  if (transition === "overlay") {
+    cursor = previousIndex;
+    branch = branch.slice(0, cursor + 1);
+    retainBranchEntries();
+    return;
+  }
   if (transition === "replace") {
     if (previousIndex >= 0) {
       const nextToken = tokenAt(nextState);
       branch[previousIndex] = {
+        jobBefore: isJobLog(previousState) || !!branch[previousIndex]?.jobBefore,
         token: nextToken?.generation === generation ? nextToken : null,
         routeEntryId: routeHistoryEntryId(nextState),
         url: nextURL,
@@ -110,7 +123,12 @@ observeRouteHistory((previousState, nextState, previousURL, nextURL, transition)
   }
   if (previousIndex >= 0) {
     cursor = previousIndex;
-  } else if (previousToken?.generation === generation && entries.has(key(previousToken))) {
+  } else if (
+    previousURL.startsWith("/s/") ||
+    (previousToken?.generation === generation && entries.has(key(previousToken)))
+  ) {
+    // A fresh deep link has no recorded push. This push proves its immediate
+    // predecessor, but tells us nothing about any earlier browser entry.
     branch = [{ token: previousToken, routeEntryId: previousEntryId, url: previousURL }];
     cursor = 0;
   } else {
@@ -124,6 +142,7 @@ observeRouteHistory((previousState, nextState, previousURL, nextURL, transition)
   }
   const nextToken = tokenAt(nextState);
   branch.push({
+    jobBefore: isJobLog(previousState),
     token: nextToken?.generation === generation ? nextToken : null,
     routeEntryId: routeHistoryEntryId(nextState),
     url: nextURL,
@@ -266,8 +285,8 @@ export function openAttentionSession(ref: string): void {
       const currentEntry = branch[cursor];
       if (index >= 0) cursor = index;
       else if (currentEntry?.url === currentURL() && currentEntry.token === null) {
-        branch[cursor] = { token, routeEntryId: entryId, url: currentURL() };
-      } else if (prior) branch[cursor] = { token, routeEntryId: entryId, url: currentURL() };
+        branch[cursor] = { ...currentEntry, token, routeEntryId: entryId, url: currentURL() };
+      } else if (prior) branch[cursor] = { ...currentEntry, token, routeEntryId: entryId, url: currentURL() };
     }
   }
   const targetToken = { generation, id: `entry-${++serial}` };
@@ -275,4 +294,24 @@ export function openAttentionSession(ref: string): void {
   if (!destination) return;
   entries.set(key(targetToken), { token: targetToken, url: target, placement: destination });
   navigate(target, { attentionEntry: targetToken });
+}
+
+// Only step between session entries tracked in this document. Never delegate a
+// single-pane shortcut to unbounded browser history (e.g. the sign-in page).
+export function stepSessionHistory(direction: "previous" | "next"): void {
+  const step = direction === "previous" ? -1 : 1;
+  // A job occupies a real browser entry but shares its session URL.
+  // Browser Back/Forward can visit it. The session shortcut stops at it.
+  if (isJobLog(history.state) || branch[step < 0 ? cursor : cursor + 1]?.jobBefore) return;
+  const target = branch[cursor + step];
+  if (
+    history.length <= 1 ||
+    cursor < 0 ||
+    !target ||
+    !target.url.startsWith("/s/") ||
+    !location.pathname.startsWith("/s/")
+  )
+    return;
+  if (branchIndex(tokenAt(history.state), currentURL(), routeHistoryEntryId(history.state)) !== cursor) return;
+  history.go(step);
 }

@@ -138,12 +138,33 @@ test("shows an N of M answered footer count that updates as questions are answer
   expect(answeredCount()).toEqual({ answered: "1", total: "2" });
 });
 
-test("Send is enabled even with nothing answered - an unresolved question composes as skip", async () => {
+test("custom answers survive choice switches without enabling whitespace submissions", async () => {
+  const fake = connectReadyFakeClient();
+  await hydrateWithOneAsk(fake);
+  render(<AskDock ref="ref_a" />);
+  const options = screen.getAllByRole("radio");
+  const free = options.at(-1)!;
+  fireEvent.click(free);
+  const field = screen.getByRole("textbox");
+  fireEvent.change(field, { target: { value: "   " } });
+  expect(screen.getByTestId("ask-primary")).toHaveProperty("disabled", true);
+  fireEvent.keyDown(field, { key: "Enter" });
+  expect(answeredCount().answered).toBe("0");
+  fireEvent.change(field, { target: { value: "my custom reply" } });
+  fireEvent.click(options[0]!);
+  fireEvent.change(field, { target: { value: "only a note" } });
+  fireEvent.click(free);
+  expect(field).toHaveProperty("value", "my custom reply");
+  expect(screen.getByTestId("ask-primary")).toHaveProperty("disabled", false);
+  fireEvent.click(options[0]!);
+  expect(field).toHaveProperty("value", "only a note");
+});
+test("A single unresolved question allows an explicit skip", async () => {
   const fake = connectReadyFakeClient();
   await hydrateWithOneAsk(fake);
   render(<AskDock ref="ref_a" />);
 
-  const sendBtn = screen.getByRole("button", { name: /send answers/i });
+  const sendBtn = screen.getByTestId("ask-primary");
   expect(sendBtn).not.toHaveProperty("disabled", true);
 });
 
@@ -157,7 +178,7 @@ test("clicking Send composes and submits through the plain send() path, then the
   const sendBatch = vi.spyOn(askDockStore, "sendBatch");
   try {
     await act(async () => {
-      fireEvent.click(screen.getByRole("button", { name: /send answers/i }));
+      fireEvent.click(screen.getByTestId("ask-primary"));
       await persisted;
 
       const [record] = (await readMutationPersistence("ref_a")).outbox;
@@ -221,7 +242,7 @@ test("has no residual askDockStore state for this ref after the batch settles an
   }));
   const { unmount } = render(<AskDock ref="ref_a" />);
 
-  await user.click(screen.getByRole("button", { name: /send answers/i }));
+  await user.click(screen.getByTestId("ask-primary"));
   await waitFor(() => expect(askDockStore.getState().byRef.get("ref_a")?.batches ?? []).toEqual([]));
   unmount();
 
@@ -417,7 +438,7 @@ test("the primary button sends once the last unanswered question is answered - t
   await user.type(screen.getByPlaceholderText(/type your answer/i), "second");
 
   const persisted = nextMutationPersistence("ref_a");
-  await user.click(screen.getByRole("button", { name: /send answers/i }));
+  await user.click(screen.getByTestId("ask-primary"));
   // Persistence is announced before sendBatch settles the batch, a few
   // microtasks later, so the wait runs inside act, as the Mod+Enter sends'
   // below do.
@@ -475,7 +496,7 @@ test("Send is disabled on the last question while it is the only unanswered one"
 
   await user.click(screen.getByRole("radio", { name: "a" })); // auto-advances to q2
 
-  const sendBtn = screen.getByRole("button", { name: /send answers/i });
+  const sendBtn = screen.getByTestId("ask-primary");
   expect(sendBtn).toHaveProperty("disabled", true);
 });
 
@@ -863,7 +884,7 @@ test("a fresh pending set after a fully resolved one re-activates auto-focus", a
   await hydrateWithOneAsk(fake);
   fake.on("turn/start", () => new Promise(() => {}));
   const first = render(<AskDock ref="ref_a" />);
-  await user.click(screen.getByRole("button", { name: /send answers/i }));
+  await user.click(screen.getByTestId("ask-primary"));
   await waitFor(() => expect(askDockStore.getState().byRef.get("ref_a")?.batches ?? []).toEqual([]));
   first.unmount();
 
@@ -1237,7 +1258,7 @@ async function renderTwoBatches(
   fake.on("turn/start", () => new Promise(() => {}));
   render(<AskDock ref="ref_a" />);
   await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: /send answers/i }));
+    fireEvent.click(screen.getByTestId("ask-primary"));
     ackAskUserCall(fake, "ref_a", "turn_1", "item_2", "call_2", secondQuestions);
   });
   expect(askDockStore.getState().byRef.get("ref_a")?.batches.length).toBe(2);
@@ -1373,7 +1394,7 @@ test("a send that empties the dock requests composer focus", async () => {
   );
 
   const persisted = nextMutationPersistence("ref_a");
-  await user.click(screen.getByRole("button", { name: /send answers/i }));
+  await user.click(screen.getByTestId("ask-primary"));
   await persisted;
 
   await waitFor(() => expect(screen.getByText("requested")).toBeTruthy());
@@ -1405,7 +1426,7 @@ test("a send that empties the dock requests focus only at the dock's own seat", 
   );
 
   const persisted = nextMutationPersistence("ref_a");
-  await user.click(screen.getByRole("button", { name: /send answers/i }));
+  await user.click(screen.getByTestId("ask-primary"));
   await persisted;
 
   await waitFor(() => expect(screen.getByTestId("focus-probe-pane_b").textContent).toBe("requested"));
@@ -1427,7 +1448,7 @@ test("post-send focus lands on the first NON-sending remaining batch when severa
 
   // Batch 1 sends; the late ask mints batch 2 beside it.
   await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: /send answers/i }));
+    fireEvent.click(screen.getByTestId("ask-primary"));
     ackAskUserCall(fake, "ref_a", "turn_1", "item_2", "call_2", SECOND_ASK);
   });
   expect(askDockStore.getState().byRef.get("ref_a")?.batches.length).toBe(2);
@@ -1438,7 +1459,7 @@ test("post-send focus lands on the first NON-sending remaining batch when severa
     fireEvent.click(screen.getByRole("radio", { name: "later-opt" }));
   });
   await act(async () => {
-    fireEvent.click(screen.getAllByRole("button", { name: /send answers/i })[1]!);
+    fireEvent.click(screen.getAllByTestId("ask-primary")[1]!);
     ackAskUserCall(fake, "ref_a", "turn_1", "item_3", "call_3", THIRD_ASK);
   });
   expect(askDockStore.getState().byRef.get("ref_a")?.batches.length).toBe(3);
@@ -1473,7 +1494,7 @@ test("a send with another batch still pending moves focus to the remaining batch
   screen.getByRole("radio", { name: "Yes" }).focus();
   const persisted = nextMutationPersistence("ref_a");
   await act(async () => {
-    fireEvent.click(screen.getByRole("button", { name: /send answers/i }));
+    fireEvent.click(screen.getByTestId("ask-primary"));
     ackAskUserCall(fake, "ref_a", "turn_1", "item_2", "call_2", SECOND_ASK);
   });
   expect(askDockStore.getState().byRef.get("ref_a")?.batches.length).toBe(2);

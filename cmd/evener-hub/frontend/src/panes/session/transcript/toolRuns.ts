@@ -9,21 +9,54 @@
 //
 //   - a LIVE turn never folds. While the agent is still working, each call
 //     appearing is the progress signal;
-//   - anything that is not a plain, completed, unremarkable call BREAKS the
+//   - anything other than a plain, completed call or system step breaks the
 //     run and stays visible on its own: a failure, a call still in flight, a
 //     descriptor that auto-expands, a `fold: "never"` card (a delegate, an
 //     ask, a task list), any descriptor that has not opted in at all (an
 //     unregistered or MCP tool may have side effects the reader must see,
 //     so only `fold: "quiet"` and `fold: "consequential"` join a run), and
-//     any non-tool entry (prose, reasoning, a system notice). A break
+//     other entries (prose, reasoning, a system notice). A break
 //     flushes the run rather than spanning it, so a folded row can never
 //     gather calls the reader saw separated by an answer;
 //   - a run has to be worth folding. Two rows are not clutter; three are.
-import { hasItemFailure, type ProjectedEntry, type ProjectedTurn } from "@evener/appwire-client";
+import {
+  hasItemFailure,
+  type ItemModel,
+  isAgentSteer,
+  isSuppressedSteeringKind,
+  type ProjectedEntry,
+  type ProjectedTurn,
+  steeringNotificationFragments,
+} from "@evener/appwire-client";
 import { stableEntryKey } from "./stableEntryKey";
-import { type ResolvedToolRendererDescriptor, type ToolSummaryContext, toolRendererFor } from "./toolRenderers";
+import { type ResolvedToolRendererDescriptor, toolRendererFor } from "./toolRenderers";
 
-export type ToolItemEntry = Extract<ProjectedEntry, { kind: "item" }>;
+import { weakMemo } from "./tools/toolFields";
+
+type SystemStep = Extract<ProjectedEntry, { kind: "critical" }>;
+
+/** Only the ordinary system divider is a step. Messages, notes and notification
+ * cards (including older ones identified by their markup) keep their own rows. */
+export function isSystemStep(entry: ProjectedEntry): entry is SystemStep {
+  return entry.kind === "critical" && entry.item.type === "steering" && isSystemDivider(entry.item);
+}
+
+const isSystemDivider = weakMemo((item: ItemModel) => {
+  return (
+    item.source !== "user" &&
+    !isAgentSteer(item.source) &&
+    item.steeringKind !== "human-note" &&
+    item.steeringKind !== "notification" &&
+    item.steeringKind !== "session-message" &&
+    !isSuppressedSteeringKind(item.steeringKind) &&
+    !item.bodyOmitted &&
+    !hasItemFailure(item) &&
+    !!item.text &&
+    !steeringNotificationFragments(item.text)
+  );
+});
+
+export type ToolItemEntry = Extract<ProjectedEntry, { kind: "item" }> | SystemStep;
 
 export interface ToolRun {
   kind: "run";
@@ -46,6 +79,7 @@ export function toolRunMemberAliases(run: ToolRun): readonly string[] {
 export interface FoldOptions {
   /** False while the turn is still running - see the header. */
   turnSettled: boolean;
+  grouped?: ReadonlyMap<ProjectedEntry, unknown>;
   descriptorFor: (
     toolName: string,
   ) => Pick<ResolvedToolRendererDescriptor, "summary" | "fold" | "failed" | "autoExpand">;
@@ -56,7 +90,9 @@ export interface FoldOptions {
 const MIN_RUN = 3;
 
 function foldable(entry: ProjectedEntry, opts: FoldOptions): entry is ToolItemEntry {
-  if (entry.kind !== "item" || entry.item.type !== "commandExecution") return false;
+  if (opts.grouped?.has(entry)) return false;
+  if (isSystemStep(entry)) return true;
+  if (!isToolStep(entry)) return false;
   const { item } = entry;
   if (item.status !== "completed") return false;
   // The same failure the row itself renders (protocol/itemFailure.ts), not a
@@ -64,10 +100,6 @@ function foldable(entry: ProjectedEntry, opts: FoldOptions): entry is ToolItemEn
   // not fold away behind a quiet run summary, and an error string with nothing
   // in it is not a reason to keep a clean call out of one.
   //
-  // A call whose ONLY problem is a nonzero exit is NOT a failure (Jesse,
-  // 2026-10-16), so it does fold — like any other clean call. Its small inline
-  // exit mark is not lost: the folded run keeps every step, and expanding the
-  // run draws each step's mark (ToolCallItem at the member).
   if (hasItemFailure(item)) return false;
   const descriptor = opts.descriptorFor(item.toolName ?? "");
   if (descriptor.fold !== "quiet" && descriptor.fold !== "consequential") return false;
@@ -107,23 +139,9 @@ export function foldToolRuns(entries: readonly ProjectedEntry[], opts: FoldOptio
   return out;
 }
 
-// The summary a folded run wears: how many steps, and what the run amounted
-// to. The named step is the LAST consequential one (a mutation - an edit, a
-// shell command, a worktree change), because that is what the run did; with
-// none, the last call, because that is where the run ended up.
-// ctx is the same ToolSummaryContext an expanded row hands its descriptor
-// (ToolCallItem passes the thread's cwd), so a shell step's label drops the
-// redundant "cd <cwd> && " prefix exactly as the row beneath it does.
-export function runLabel(run: ToolRun, descriptorFor: FoldOptions["descriptorFor"], ctx?: ToolSummaryContext): string {
-  const newestFirst = [...run.entries].reverse();
-  const named =
-    newestFirst.find((entry) => descriptorFor(entry.item.toolName ?? "").fold === "consequential") ?? newestFirst[0];
-  const steps = `${run.entries.length} steps`;
-  // foldToolRuns never mints a run below MIN_RUN, so there is always a step
-  // to name; the bare count keeps the row honest rather than throwing if a
-  // future caller ever hands one over empty.
-  if (!named) return steps;
-  return `${steps} · ${descriptorFor(named.item.toolName ?? "").summary(named.item, ctx)}`;
+// Keep command and file details inside the disclosure.
+export function runLabel(run: ToolRun): string {
+  return `${run.entries.length} steps`;
 }
 
 /**
@@ -134,10 +152,14 @@ export function runLabel(run: ToolRun, descriptorFor: FoldOptions["descriptorFor
  * while the run is closed. "inProgress" is TurnModel.status's live literal
  * (the projector reads the same one).
  */
-export function foldTurnEntries(turn: ProjectedTurn): (ProjectedEntry | ToolRun)[] {
+export function foldTurnEntries(
+  turn: ProjectedTurn,
+  grouped?: ReadonlyMap<ProjectedEntry, unknown>,
+): (ProjectedEntry | ToolRun)[] {
   return foldToolRuns(turn.entries, {
     turnSettled: turn.source.status !== "inProgress",
     descriptorFor: toolRendererFor,
+    ...(grouped ? { grouped } : {}),
   });
 }
 
@@ -148,7 +170,15 @@ export function intentGroupId(firstEntryId: string | undefined): string {
   return `intent-group:${firstEntryId ?? "empty"}`;
 }
 
-export type IntentGroupEntry = Extract<ProjectedEntry, { kind: "intent" }>;
+export type IntentGroupEntry = Extract<ProjectedEntry, { kind: "intent" }> | ToolItemEntry;
+
+// The projector keeps interactions such as questions in critical rows.
+export function isToolStep(
+  entry: ProjectedEntry,
+): entry is Extract<ProjectedEntry, { kind: "item" }> & { item: { type: "commandExecution" } } {
+  // Published HTML is a message. Folding it would dispose its live frame.
+  return entry.kind === "item" && !entry.isMessage && entry.item.type === "commandExecution";
+}
 
 export interface ActionGroupFacts {
   readonly firstAction: IntentGroupEntry | undefined;
@@ -156,12 +186,12 @@ export interface ActionGroupFacts {
 }
 
 /** The one rule for which entry names an action group and how many actions it
- * counts: the first intent entry in reading order, never a thought. */
+ * counts: the first intent, tool call or system step in reading order, never a thought. */
 export function actionGroupFacts(entries: readonly ProjectedEntry[]): ActionGroupFacts {
   let firstAction: IntentGroupEntry | undefined;
   let actionCount = 0;
   for (const entry of entries) {
-    if (entry.kind !== "intent") continue;
+    if (entry.kind !== "intent" && !isSystemStep(entry) && !isToolStep(entry)) continue;
     firstAction ??= entry;
     actionCount += 1;
   }

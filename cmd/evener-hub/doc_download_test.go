@@ -152,6 +152,9 @@ func TestDocDownload_HeadHasNoBody(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
 	}
+	if !imageShaRegexp.MatchString(rec.Header().Get("X-Doc-Version")) {
+		t.Fatal("HEAD missing opaque document version")
+	}
 	if rec.Body.Len() != 0 {
 		t.Fatalf("HEAD carried %d bytes", rec.Body.Len())
 	}

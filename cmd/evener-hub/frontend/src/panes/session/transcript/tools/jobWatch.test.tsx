@@ -293,6 +293,13 @@ test.each(summaryCases)("$name", ({ args, raw, summary }) => {
 
 const summaryTextCases: TextCase[] = [
   {
+    name: "progress only watch on an already completed job never implies a scan",
+    args: { operation: "create", progress_interval_ms: 60000 },
+    raw: { watching: false, terminal_catchup: true, fired: false, status: "completed" },
+    contains: ["Did not fire", "completed"],
+    missing: ["No match"],
+  },
+  {
     name: "create condition summary names source, pattern and cadence without raw milliseconds",
     args: { operation: "create" },
     raw: CONDITION_RAW,
@@ -320,10 +327,10 @@ const summaryTextCases: TextCase[] = [
     contains: ["Cleared"],
   },
   {
-    name: "terminal catch-up summary names the ended job and outcome",
+    name: "terminal catch-up leaves the source to its details",
     args: { operation: "create" },
     raw: { source: "job_a1b2", watching: false, terminal_catchup: true, fired: false, status: "completed" },
-    contains: ["job_a1b2", "ended", "completed"],
+    missing: ["job_a1b2"],
   },
   {
     name: "a 60-second timer summary reads as one minute",
@@ -457,6 +464,28 @@ test.each(summaryTextCases)("$name", ({ args, raw, contains = [], missing = [], 
 });
 
 const createBodyCases: TextCase[] = [
+  {
+    name: "terminal catch-up retains the source in details",
+    args: { operation: "create" },
+    raw: { source: "job_a1b2", watching: false, terminal_catchup: true, fired: false, status: "completed" },
+    contains: ["job_a1b2"],
+  },
+  {
+    // A send-branch terminal catch-up raw carries watch_id + watching:false +
+    // terminal_catchup:true. Without operation args it must read as a
+    // catch-up (terminal outcome), never as "Cleared …".
+    name: "arg-less send-branch catch-up retains the source in details",
+    args: "",
+    raw: {
+      watch_id: "watch_cu",
+      source: "job_a1b2",
+      watching: false,
+      terminal_catchup: true,
+      fired: true,
+      status: "completed",
+    },
+    contains: ["job_a1b2"],
+  },
   {
     name: "single-watch create body never shows the watch id",
     args: { operation: "create" },
@@ -1124,7 +1153,7 @@ test.each(expandedRowCases)("$name", async ({ args, raw, contains = [], missing 
   for (const text of missing) expect(detail).not.toContain(text);
 });
 
-// Clear and terminal catch-up results render nothing in the body, so those
+// Clear and unsourced terminal catch-up results render nothing in the body, so those
 // rows offer no disclosure that opens to nothing.
 const hasBodyCases: HasBodyCase[] = [
   {
@@ -1134,9 +1163,15 @@ const hasBodyCases: HasBodyCase[] = [
     hasBody: false,
   },
   {
-    name: "terminal catch-up results are not expandable",
+    name: "terminal catch-up details disclose the source when available",
     args: { operation: "create" },
     raw: { source: "job_a1b2", watching: false, terminal_catchup: true, fired: false, status: "completed" },
+    hasBody: true,
+  },
+  {
+    name: "unsourced terminal catch-up has no details",
+    args: { operation: "create" },
+    raw: { watching: false, terminal_catchup: true, fired: true, status: "command_exited_nonzero" },
     hasBody: false,
   },
   {
@@ -1186,9 +1221,9 @@ const emptyBodyCases: EmptyBodyCase[] = [
     raw: { watch_id: "watch_034KEfjYFbfoUaPeHJcLXY", source: "", watching: false },
   },
   {
-    name: "terminal catch-up body is empty",
+    name: "unsourced terminal catch-up body is empty",
     args: { operation: "create" },
-    raw: { source: "job_a1b2", watching: false, terminal_catchup: true, fired: false, status: "completed" },
+    raw: { watching: false, terminal_catchup: true, fired: false, status: "completed" },
   },
   {
     // A recognized create with only a source (no timer, no condition) has no
@@ -1197,21 +1232,6 @@ const emptyBodyCases: EmptyBodyCase[] = [
     name: "sourceless-condition create renders no body card",
     args: { operation: "create" },
     raw: { watch_id: "watch_bare", source: "self", watching: true },
-  },
-  {
-    // A send-branch terminal catch-up raw carries watch_id + watching:false +
-    // terminal_catchup:true. Without operation args it must read as a
-    // catch-up (terminal outcome), never as "Cleared …".
-    name: "arg-less send-branch catch-up body is empty",
-    args: "",
-    raw: {
-      watch_id: "watch_cu",
-      source: "job_a1b2",
-      watching: false,
-      terminal_catchup: true,
-      fired: true,
-      status: "completed",
-    },
   },
 ];
 

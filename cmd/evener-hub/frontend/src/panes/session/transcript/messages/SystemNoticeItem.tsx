@@ -23,7 +23,7 @@
 // all, so no disclosure can hold it behind a summary describing a different
 // item.
 
-import type { ItemModel, TranscriptMetadataVisibility, TurnModel } from "@evener/appwire-client";
+import type { ItemModel, TurnModel } from "@evener/appwire-client";
 import {
   APPROVAL_DECISION_EVENT_KIND,
   approvalDecisionOf,
@@ -43,12 +43,21 @@ import {
   expandDetailsByDefault,
   useTranscriptRenderContext,
 } from "../../../../transcriptDisplay/renderContext";
-import { Disclosure, disclosureDefault, FailureGlyph, isDisclosureOpen, Markdown } from "../../../../widgets";
+import {
+  Button,
+  Chevron,
+  Disclosure,
+  disclosureDefault,
+  FailureGlyph,
+  isDisclosureOpen,
+  Markdown,
+} from "../../../../widgets";
+import { toggleDisclosure } from "../../../../widgets/disclosure/disclosureStore";
 import { requireClass } from "../../../../widgets/internal/requireClass";
 import { MissingBody, useBodyHydration, useBodyMissing, useHydratedItem } from "../bodyHydration";
 import { stableItemKey } from "../stableEntryKey";
 import type { MemberAnchorAttributes } from "../ToolRunGroup";
-import { SYSTEM_PROMPT_ITEM_ID } from "../transcriptVisibility";
+import { isHookFailure, SYSTEM_PROMPT_ITEM_ID } from "../transcriptVisibility";
 import { FAILURE_FALLBACK_LABEL, failureText } from "../turnFailure";
 import { type ItemRenderProps, registerItemRenderer } from "../types";
 import { AgentMarkdown } from "./AgentMarkdown";
@@ -57,13 +66,13 @@ import { MessageTimestamp } from "./MessageTimestamp";
 import { pctLabel, roundTimingsHeadline, roundTimingsSummary } from "./roundTimingsView";
 import {
   FALLBACK_LABEL,
-  isCompactHookFailure,
   isRoundTimingsItem,
   isScaffoldItem,
   noticeText,
-  renderSystemRunFor,
   type SystemRun,
+  shortenedApprovalPath,
   shouldGroup,
+  systemRunFor,
 } from "./systemGrouping";
 import styles from "./systemnoticeitem.module.css";
 import { useTranscriptDisclosure } from "./useTranscriptDisclosure";
@@ -233,9 +242,19 @@ function RoundTimingsLine({ item }: { item: ItemModel }) {
 // history: "Allowed: write /path" and when. It is a decision the reader
 // made, like a question's answer, so it reads at the quiet line's size but
 // never folds into a run (systemGrouping's joinsRun).
-function ApprovalDecisionLine({ item }: { item: ItemModel }) {
+function ApprovalDecisionLine({ item, sessionRef }: { item: ItemModel; sessionRef?: string }) {
   const decidedAt = Date.parse(item.startedAt ?? "");
   const decision = approvalDecisionOf(item);
+  const text = noticeText(item);
+  const path = decision?.deniedPath;
+  const short = shortenedApprovalPath(item);
+  const context = useTranscriptRenderContext();
+  const disclosure = useTranscriptDisclosure({
+    scope: disclosureScopeForSession(context, sessionRef),
+    id: stableItemKey(item),
+    defaultOpen: false,
+  });
+  const expanded = disclosure.open;
   return (
     <div
       className={CLASS.approval}
@@ -243,7 +262,32 @@ function ApprovalDecisionLine({ item }: { item: ItemModel }) {
       data-approved={decision ? String(decision.approved) : undefined}
     >
       <span data-testid="system-notice-approval-text" data-message-body="">
-        {noticeText(item)}
+        {path && text.endsWith(path) ? (
+          short ? (
+            <Button
+              variant="quiet"
+              size="sm"
+              wrap
+              aria-label={text}
+              aria-expanded={expanded}
+              onClick={() => toggleDisclosure(disclosure.key, disclosure.fallback)}
+            >
+              <span>{short.prefix}</span>
+              <bdi dir="ltr">
+                <span hidden={!expanded}>{short.directory}</span>
+                {short.leaf}
+              </bdi>
+              <Chevron open={expanded} />
+            </Button>
+          ) : (
+            <>
+              <span>{text.slice(0, -path.length)}</span>
+              <bdi dir="ltr">{path}</bdi>
+            </>
+          )
+        ) : (
+          text
+        )}
       </span>
       {Number.isFinite(decidedAt) && <MessageTimestamp value={decidedAt} />}
     </div>
@@ -294,23 +338,21 @@ function QuietYieldLine({ item }: { item: ItemModel }) {
   );
 }
 
-function SystemLine({
-  item,
-  turn,
-  sessionRef,
-  metadata,
-}: {
-  item: ItemModel;
-  turn: TurnModel;
-  sessionRef?: string;
-  metadata: TranscriptMetadataVisibility;
-}) {
-  if (isErrorEvent(item)) return <FailureLine item={item} turn={turn} />;
-  if (isCompactHookFailure(item, metadata.hookExits)) return <FailureLine item={item} turn={turn} />;
+function SystemLine({ item, turn, sessionRef }: { item: ItemModel; turn: TurnModel; sessionRef?: string }) {
+  if (isErrorEvent(item) || isHookFailure(item)) return <FailureLine item={item} turn={turn} />;
   // A daemon warning a human should see (not an informational one) gets the
   // warning block a type:"warning" item gets, not the quiet line (#3387).
   const attention = attentionWarningNotice(item);
-  if (attention) return <WarningBlock title={attention.title} message={attention.message} hint={attention.hint} />;
+  if (attention)
+    return (
+      <WarningBlock
+        item={item}
+        sessionRef={sessionRef}
+        title={attention.title}
+        message={attention.message}
+        hint={attention.hint}
+      />
+    );
   // A memory refresh is its own notification, never read as a generic system
   // line: the steering-style "Refreshed my memory" disclosure with a formatted
   // body and a folded literal source.
@@ -319,7 +361,8 @@ function SystemLine({
   }
   if (isScaffoldItem(item)) return <ScaffoldDisclosure item={item} sessionRef={sessionRef} />;
   if (isRoundTimingsItem(item)) return <RoundTimingsLine item={item} />;
-  if (item.eventKind === APPROVAL_DECISION_EVENT_KIND) return <ApprovalDecisionLine item={item} />;
+  if (item.eventKind === APPROVAL_DECISION_EVENT_KIND)
+    return <ApprovalDecisionLine item={item} sessionRef={sessionRef} />;
   if (isQuietYield(item)) return <QuietYieldLine item={item} />;
   return <NoticeLine text={noticeText(item)} fallback={!systemEventWords(item).text} />;
 }
@@ -328,13 +371,11 @@ function SystemGroup({
   run,
   turn,
   sessionRef,
-  metadata,
   memberAnchorFor,
 }: {
   run: SystemRun;
   turn: TurnModel;
   sessionRef?: string;
-  metadata: TranscriptMetadataVisibility;
   memberAnchorFor?: (item: ItemModel) => MemberAnchorAttributes | undefined;
 }) {
   const count = run.items.length;
@@ -372,10 +413,10 @@ function SystemGroup({
             const anchor = memberAnchorFor?.(it);
             return anchor ? (
               <div key={it.id} {...anchor}>
-                <SystemLine item={it} turn={turn} sessionRef={sessionRef} metadata={metadata} />
+                <SystemLine item={it} turn={turn} sessionRef={sessionRef} />
               </div>
             ) : (
-              <SystemLine key={it.id} item={it} turn={turn} sessionRef={sessionRef} metadata={metadata} />
+              <SystemLine key={it.id} item={it} turn={turn} sessionRef={sessionRef} />
             );
           })}
       </div>
@@ -398,13 +439,11 @@ export function SystemNoticeGroup({
   sessionRef?: string;
   memberAnchorFor?: (item: ItemModel) => MemberAnchorAttributes | undefined;
 }) {
-  const { metadata } = useTranscriptRenderContext();
   return (
     <SystemGroup
       run={{ items: [...items], isFirst: true }}
       turn={turn}
       sessionRef={sessionRef}
-      metadata={metadata}
       memberAnchorFor={memberAnchorFor}
     />
   );
@@ -425,16 +464,15 @@ export function SystemNoticeGroup({
 // divs, no markdown/diff work - unlike the heavy renderers ignoringTurn
 // exists to protect.
 export function SystemNoticeItem({ item, turn, sessionRef }: ItemRenderProps) {
-  const { metadata } = useTranscriptRenderContext();
-  const run = renderSystemRunFor(turn.items, item.id, metadata);
+  const run = systemRunFor(turn.items, item.id);
   if (!run) return null; // defensive - the registry only dispatches systemMessage items here
 
   if (shouldGroup(run)) {
     if (!run.isFirst) return null; // absorbed into the run's first member
-    return <SystemGroup run={run} turn={turn} sessionRef={sessionRef} metadata={metadata} />;
+    return <SystemGroup run={run} turn={turn} sessionRef={sessionRef} />;
   }
 
-  return <SystemLine item={item} turn={turn} sessionRef={sessionRef} metadata={metadata} />;
+  return <SystemLine item={item} turn={turn} sessionRef={sessionRef} />;
 }
 
 registerItemRenderer("systemMessage", SystemNoticeItem);

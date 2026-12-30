@@ -1,7 +1,8 @@
 import type { LaunchConfigLayer, LaunchOptionSchemaResponse } from "@evener/appwire-client";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
+import { navigate } from "../../../shell/routing";
 import { resetConnectionStoreForTests } from "../../../stores/connection";
 import { resetLaunchConfigStoreForTests } from "../../../stores/launchConfig";
 import { connectReadyFakeClient } from "../../../testing/connectionTestUtils";
@@ -89,6 +90,29 @@ describe("no cwd in the query string", () => {
 });
 
 describe("3-state loaded contract", () => {
+  test("Back restores a project draft even when another project has saved that same value", async () => {
+    setQueryCwd("/one");
+    const fake = connectReadyFakeClient();
+    fake.on("evener/launch/schema", () => SCHEMA);
+    fake.on("evener/launch/getLayer", ({ layer, cwd }) =>
+      layer === "project" && cwd === "/two" ? { agent: "shared-agent" } : {},
+    );
+    fake.on("evener/launch/resolve", () => ({ effective: {}, layers: {}, provenance: {} }));
+    render(<ProjectSection sectionId="project" />);
+    const user = userEvent.setup();
+    await user.type(await screen.findByRole("textbox"), "shared-agent");
+    act(() => navigate("/settings/project?cwd=/two"));
+    expect(await screen.findByRole("textbox")).toHaveProperty("value", "shared-agent");
+    expect(screen.getByTestId("save-defaults").closest("[data-dirty]")).toBeNull();
+    const back = new Promise<void>((resolve) => window.addEventListener("popstate", () => resolve(), { once: true }));
+    await act(async () => {
+      window.history.back();
+      await back;
+    });
+    expect(await screen.findByRole("textbox")).toHaveProperty("value", "shared-agent");
+    expect(screen.getByTestId("save-defaults").closest("[data-dirty]")).toBeTruthy();
+  });
+
   test("loading, then ready: fetches schema + project layer + global layer (global read-only, for hints)", async () => {
     setQueryCwd("/repo");
     const fake = connectReadyFakeClient();
@@ -162,7 +186,7 @@ describe("save", () => {
     const user = userEvent.setup();
     await user.type(await screen.findByLabelText("Agent"), "local-agent");
     await waitFor(() => expect(screen.getByTestId("inrepo-status").getAttribute("data-state")).toBe("error"));
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(saved).toHaveLength(1));
     expect(saved[0]).toMatchObject({ cwd: "/repo", layer: "project", config: { agent: "local-agent" } });
   });
@@ -185,7 +209,7 @@ describe("save", () => {
     );
     await screen.findByLabelText("Agent");
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+    await user.click(screen.getByTestId("save-defaults"));
     await waitFor(() => expect(screen.getByTestId("launch-config-status").getAttribute("data-state")).toBe("saved"));
     expect(getToasts().at(-1)?.kind).toBe("success");
   });
@@ -194,7 +218,7 @@ describe("save", () => {
 describe("resolved-default labels", () => {
   // A boolean field is the readable case: on the project layer its unset
   // marker is "(use global default)", which the resolve's effective layer
-  // turns into "true (use global default)".
+  // turns into "On (use global default)".
   const BOOL_SCHEMA: LaunchOptionSchemaResponse = {
     options: [
       {
@@ -226,7 +250,7 @@ describe("resolved-default labels", () => {
     render(<ProjectSection sectionId="project" />);
 
     await screen.findByLabelText("Sandbox network egress");
-    await waitFor(() => expect(boolOptionLabels()).toEqual(["true (use global default)", "true", "false"]));
+    await waitFor(() => expect(boolOptionLabels()).toEqual(["On (use global default)", "On", "Off"]));
   });
 
   test("a failed resolve leaves the plain (use global default) marker", async () => {
@@ -240,7 +264,7 @@ describe("resolved-default labels", () => {
     render(<ProjectSection sectionId="project" />);
 
     await screen.findByLabelText("Sandbox network egress");
-    expect(boolOptionLabels()).toEqual(["(use global default)", "true", "false"]);
+    expect(boolOptionLabels()).toEqual(["(use global default)", "On", "Off"]);
   });
 
   test("saving refreshes the labels from setLayer's own returned resolved config", async () => {
@@ -253,10 +277,10 @@ describe("resolved-default labels", () => {
     render(<ProjectSection sectionId="project" />);
 
     await screen.findByLabelText("Sandbox network egress");
-    await waitFor(() => expect(boolOptionLabels()).toEqual(["true (use global default)", "true", "false"]));
+    await waitFor(() => expect(boolOptionLabels()).toEqual(["On (use global default)", "On", "Off"]));
 
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
-    await waitFor(() => expect(boolOptionLabels()).toEqual(["false (use global default)", "true", "false"]));
+    await user.click(screen.getByTestId("save-defaults"));
+    await waitFor(() => expect(boolOptionLabels()).toEqual(["Off (use global default)", "On", "Off"]));
   });
 });

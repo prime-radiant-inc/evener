@@ -10,6 +10,7 @@ import { requireClass } from "../../widgets/internal/requireClass";
 import { activitySidebarStore } from "../activitybar/activitySidebarStore";
 import { ACTIVITY_TABS } from "../activitybar/activityTabs";
 import { workspaceStore } from "../workspace";
+import { useScopeTitle } from "./ScopeCrumbs";
 import styles from "./statusbar.module.css";
 import { useActivityScope } from "./useActivityScope";
 
@@ -19,11 +20,13 @@ const CLASS = {
 
 export interface ActivityChipsProps {
   sessionRef: string;
+  agentTreeRef?: string;
   paneId?: string;
 }
 
-export const ActivityChips = memo(function ActivityChips({ sessionRef, paneId }: ActivityChipsProps) {
-  const { counts } = useActivityScope(sessionRef);
+export const ActivityChips = memo(function ActivityChips({ sessionRef, agentTreeRef, paneId }: ActivityChipsProps) {
+  const owner = useScopeTitle(agentTreeRef ?? sessionRef, "the session");
+  const { counts } = useActivityScope(sessionRef, agentTreeRef);
   return (
     <div className={CLASS.chips}>
       {ACTIVITY_TABS.filter((tab) => tab.chipVisible(counts)).map((tab) => (
@@ -35,9 +38,9 @@ export const ActivityChips = memo(function ActivityChips({ sessionRef, paneId }:
           glyph={tab.glyph}
           label={tab.label}
           count={tab.chipCount(counts)}
-          accessibleLabel={`${tab.chipLabel(counts)} - open Overview`}
-          title={tab.chipLabel(counts)}
-          chrome="pill"
+          accessibleLabel={`${tab.chipLabel(counts)}${tab.id === "agents" ? ` across ${owner}` : ""} - open Overview`}
+          title={tab.id === "agents" ? `Agents · ${tab.chipCount(counts)} across ${owner}` : tab.chipLabel(counts)}
+          chrome="wash"
           onClick={(event) => {
             if (paneId) workspaceStore.getState().focusPane(paneId);
             // A chip is a focus-based request: it releases any held column

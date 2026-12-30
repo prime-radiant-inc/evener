@@ -515,7 +515,7 @@ export function HubUpdates() {
           </div>
         )}
       </div>
-      <Card variant="outlined" padding="none">
+      <Card data-settings-surface="" variant="outlined" padding="none">
         <div className={CLASS.summary}>
           <div className={CLASS.status} data-testid="hub-update-status" data-state={updateState} aria-live="polite">
             <strong>{status()}</strong>

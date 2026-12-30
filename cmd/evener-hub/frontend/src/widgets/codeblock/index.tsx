@@ -99,6 +99,12 @@ export function codeBlockHtml({ text, language }: { text: string; language?: str
 // reader who scrolled this far actually came for.
 const TAIL_VISIBLE_LINES = 100;
 
+/** The text mounted by a plain foldable block before Show more is used. */
+export function codeBlockPreviewText(text: string): string {
+  const lines = text.split("\n");
+  return lines.length <= TAIL_VISIBLE_LINES ? text : lines.slice(-TAIL_VISIBLE_LINES).join("\n");
+}
+
 /**
  * A block of source/tool-output text: mono font, an optional language label
  * and line-number gutter, and a copy control inset into the block's top-right
@@ -129,7 +135,7 @@ export function CodeBlock({
   const visibleLines = folded ? allLines.slice(tailStart) : allLines;
   const hiddenCount = tailStart;
   return (
-    <div className={CLASS.root}>
+    <div className={CLASS.root} data-code-block="">
       {/* The banner sits ABOVE the tail it's folding away: the hidden lines
           would render here if revealed, so this is where "reveal them" belongs -
           not a footer, which would put the control past the content it's about. */}

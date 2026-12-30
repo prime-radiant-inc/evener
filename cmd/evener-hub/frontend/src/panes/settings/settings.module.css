@@ -1,52 +1,7 @@
 .shell {
   display: flex;
-  gap: var(--space-5);
+  gap: 0;
   height: 100%;
-}
-
-.nav {
-  composes: stack1 from "../../styles/surface.module.css";
-  flex: none;
-  box-sizing: border-box;
-  width: calc(200px + 2 * var(--space-1));
-  /* The scroll port clips at its padding edge: this inset is the room the
-   * selected row's ring and the filter's focus ring are drawn in. */
-  padding-inline: var(--space-1);
-  overflow-y: auto;
-}
-
-.filterRow {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  margin-bottom: var(--space-2);
-  padding-block: var(--space-1);
-}
-
-.clusterHeader {
-  margin-top: var(--space-3);
-  padding: var(--space-1) var(--space-2);
-}
-
-/* A cluster's rows on desktop: a stack with a hair of air between the
- * pills. */
-.clusterRows {
-  composes: stack1 from "../../styles/surface.module.css";
-}
-
-/* A cluster's rows on a phone, where the nav is the master list: one grouped
- * surface (styles/surface.module.css) with a hairline between rows. The pane
- * follows the workspace's mobile layout. */
-.clusterRowsGrouped {
-  composes: grouped from "../../styles/surface.module.css";
-  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
-  composes: groupedRows from "../../styles/surface.module.css";
-}
-
-/* One nav row's layout box. The row itself is a ListRow, which owns the
- * rounded hover wash and the selected lift; position: relative anchors the
- * phone drill-in chevron to the row's edge. */
-.navRow {
-  position: relative;
 }
 
 .content {
@@ -55,50 +10,101 @@
   min-width: 0;
   /* One reading measure, shared with the transcript: label/value hairlines
    * that spanned 900px+ read as a spreadsheet (critique finding 8). */
-  max-width: var(--session-measure);
+  max-width: 832px;
+  padding: 2px clamp(22px, 2.2vw, 36px) 48px;
+  box-sizing: border-box;
+  scrollbar-gutter: stable;
+  scroll-padding: 14px;
+  overflow-wrap: anywhere;
   overflow-y: auto;
 }
 
-/* The drill-in chevron each nav row carries on mobile (decorative - the
- * row's button already names itself). Desktop hides it: the rail's rows
- * switch content beside them, they don't drill anywhere. */
-.linkChevron {
-  display: none;
+.nav {
+  flex: 0 0 max(218px, calc(218px * var(--font-scale)));
+  min-width: 0;
+  padding: 0 14px 20px 4px;
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
+.filterRow {
+  position: sticky;
+  top: 0;
+  z-index: var(--z-sticky-bar);
+  padding: 4px 4px 8px;
+  background: var(--paper);
+}
+.filterRow input { width:100%; min-height:max(34px,var(--tap-min,0px)); }
+.clusterHeader { margin:15px 10px 5px; font-weight:600; font-size:var(--font-size-ui); color:var(--ink-mid); }
 
-/* The mobile workspace drills into one section at a time. Keep the list
- * mounted behind a detail so its filter and scroll position survive Back. */
-.shell:where([data-mobile-view]) {
-  .nav {
-    width: 100%;
-  }
+.clusterRows, .clusterRowsGrouped {display:grid; gap:1px;}
+.navRow {position:relative; min-width:0;}
+.navRow button {
+  width:100%;
+  min-height:max(32px,var(--tap-min,0px));
+  padding:5px 10px;
+  border-radius:var(--radius-control);
+  color:var(--ink-hi);
+  font-size:var(--font-size-body);
+}
+.navRow button[aria-current=page] {color:var(--accent-ink); background:var(--accent-bg); box-shadow:none; font-weight:600;}
+.linkChevron {display:none;}
+.shell[data-mobile-view] {
+  .content {padding: 0 0 calc(40px + env(safe-area-inset-bottom)); scrollbar-gutter: auto;}
+  .nav {flex:1; width:100%; padding-inline:4px;}
+  &[data-mobile-view="detail"] .nav {display:none;}
+  .navRow button {min-height:44px; padding-right:32px; font-size:calc(16px * var(--font-scale));}
+  .clusterHeader {margin-top:20px;}
+  .filterRow input {font-size:var(--font-size-control); min-height:44px;}
+  .linkChevron {display:inline-flex; position:absolute; inset-block:0; inset-inline-end:10px;align-items:center;color:var(--ink-low); pointer-events:none;}
+}
+.hostPicker {
+  display:grid;
+  grid-template-columns:auto minmax(0, 1fr);
+  align-items:center;
+  gap:16px;
+  min-width:0;
+  max-width:27rem;
+  font-size:var(--font-size-body);
+  font-weight:600;
+  & > :last-child {min-width:0;}
+  & select {width:100%;min-width:0;}
+}
+.content {container: settingsContent / inline-size;}
+.content :is(h3,h4) {
+  letter-spacing: -.018em;
+  color:var(--ink-hi);
+  margin-block:0;
+  line-height:1.4;
+}
+.content h3 {font-size: calc(16px * var(--font-scale)); font-weight: 620;}
+.content h4 {font-size: var(--font-size-activity); font-weight: 600;}
+.content :where(p, li, dd):not(:where([data-conversation-preview] *)) {line-height:1.52;}
+.content :where(input,select,textarea) {max-width:100%}
+.content > * {min-width:0;max-width:100%}
+.content :where(button:not([role="radio"],[role="switch"])) {text-wrap:pretty;}
+.content :is([data-settings-surface]) {
+  border:none;
+  box-shadow:none;
+  border-radius:0;
+  background:transparent;
+  padding:0;
+}
+.content[data-settings-section="hub"] > div > section+section,
+.content[data-settings-section="clients"] > div > [data-settings-surface]+[data-settings-surface] {
+  border-top:1px solid var(--edge);
+  padding-top:22px;
+}
+/* Value fields follow the body scale. Leave search and filters compact. */
+.content :is(input:not([type="checkbox"],[type="radio"],[type="search"]),select,textarea) {
+  font-size:max(var(--font-size-body),var(--font-size-control));
+}
+.nav {scroll-padding-top:56px;}
 
-  &[data-mobile-view="detail"] .nav {
-    display: none;
-  }
 
-  /* The rows sit a hair inside the grouped surface, between its hairlines. */
-  .navRow {
-    padding: var(--space-1);
-  }
-
-  /* The drill-in chevron sits at the row's trailing edge, not beside the
-   * label: it is anchored to the row, and passes pointer events through to
-   * the row's button beneath it. */
-  .linkChevron {
-    display: inline-flex;
-    position: absolute;
-    inset-block: 0;
-    inset-inline-end: var(--space-3);
-    align-items: center;
-    color: var(--ink-low);
-    pointer-events: none;
-  }
-
-  .filterRow {
-    position: sticky;
-    top: 0;
-    z-index: var(--z-sticky-bar);
-    background: var(--surface-0);
-  }
+@media (min-width:900px) and (max-height:840px) and (pointer:fine) {
+  .nav .clusterHeader {margin-block:9px 3px;}
+  .nav .navRow button {min-height:max(28px,var(--tap-min,0px)); padding-block:3px;}
+  .nav .clusterRows {gap:0;}
+  .nav {padding-bottom:8px;}
 }

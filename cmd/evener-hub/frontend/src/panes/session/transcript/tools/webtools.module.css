@@ -1,0 +1,9 @@
+.results {
+  margin: 0;
+  padding-inline-start: 1.2em;
+  overflow-wrap: anywhere;
+}
+
+.results li + li {
+  margin-block-start: var(--space-1);
+}

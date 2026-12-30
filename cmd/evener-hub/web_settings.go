@@ -8,12 +8,6 @@ import (
 	"time"
 )
 
-// builtinAgentNames are the agents compiled into the binary (defaultPersona.txt
-// etc.) and shown on Settings → Agents. They have no on-disk file to open, so
-// every row's EditPath stays empty. Consumed by hubSettingsOverview
-// (evener/settings/overview), the appwire data path behind Settings → Agents.
-var builtinAgentNames = []string{"default", "explorer", "subagent"}
-
 // handleSettings serves the SPA shell for /settings and /settings/{section};
 // client-side routing selects the section.
 func (s *WebServer) handleSettings(w http.ResponseWriter, r *http.Request) {

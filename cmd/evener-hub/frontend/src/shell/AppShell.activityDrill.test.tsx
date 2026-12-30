@@ -348,21 +348,25 @@ test.each([
     client.on("evener/thread/delegates/list", ({ ref, scope }) => ({
       context: context(ref),
       scope: scope ?? "session",
-      delegates:
-        ref === "local:grandchild"
-          ? []
-          : [
-              activityDelegate({
-                ownerRef: ref,
-                rootRef: "local:owner",
-                childRef: ref === "local:owner" ? "local:child" : "local:grandchild",
-                name: ref === "local:owner" ? "observer" : "grandchild",
-                terminal: true,
-                lifecycle: "idle",
-                phase: "done",
-                status: "completed",
-              }),
-            ],
+      // The Agents view reads the entire family from its root.
+      delegates: (ref === "local:grandchild"
+        ? []
+        : ref === "local:owner" && scope === "subtree"
+          ? [ref, "local:child"]
+          : [ref]
+      ).map((ownerRef) =>
+        activityDelegate({
+          ownerRef,
+          rootRef: "local:owner",
+          childRef: ownerRef === "local:owner" ? "local:child" : "local:grandchild",
+          name: ownerRef === "local:owner" ? "observer" : "grandchild",
+          delegateId: ownerRef === "local:owner" ? "d1" : "d2",
+          terminal: true,
+          lifecycle: "idle",
+          phase: "done",
+          status: "completed",
+        }),
+      ),
       page: { complete: true, issues: [] },
     }));
     client.on("evener/thread/jobs/list", ({ ref }) => ({
@@ -551,10 +555,16 @@ test.each([
       const revealInactive = async (row: RegExp): Promise<void> => {
         if (sidebarNow().queryByRole("button", { name: row })) return;
         const fold = screen.getByTestId("activity-sidebar").querySelector("details:not([open]) > summary");
-        if (!fold) throw new Error(`No closed inactive-subagent fold while waiting for ${row}`);
-        await act(async () => {
-          fireEvent.click(fold);
-        });
+        if (fold)
+          await act(async () => {
+            fireEvent.click(fold);
+          });
+        const branch = sidebarNow().queryByRole("button", { name: "Expand observer" });
+        if (branch && !sidebarNow().queryByRole("button", { name: row })) {
+          await act(async () => {
+            fireEvent.click(branch);
+          });
+        }
         expect(sidebarNow().getByRole("button", { name: row })).toBeTruthy();
       };
       act(() => {
@@ -583,7 +593,7 @@ test.each([
       act(() => activitySidebarStore.getState().openWith("agents"));
       step = "sidebar first fold";
       const firstScope = source === "nested" ? "local:child" : "local:owner";
-      const first = source === "nested" ? /grandchild/ : /observer/;
+      const first = source === "nested" ? /grandchild/ : /^(?!Expand |Collapse ).*observer/;
       expect(activitySidebarScopeRef()).toBe(firstScope);
       await settleDelegates(firstScope);
       await revealInactive(first);
@@ -618,19 +628,13 @@ test.each([
       expect(conversationPaneLifetime(original)).toBe(lifetime);
       expect(workspaceStore.getState().focusedPaneId).toBe(inspectorId);
       expect((inspectorPane()?.params as { ref?: string })?.ref).toBe("local:grandchild");
-      // The origin conversation never renders in the pane. The nested source
-      // (local:child) is the drilled leaf's immediate parent, so removing it
-      // leaves the owner as the only spine and the leaf the only column. A
-      // main or transcript origin (local:owner) is the path's root, so the
-      // child stays the readable parent and no spine renders at all.
+      // One readable column and the folded parent share the inspector.
       const spines = screen.queryAllByTestId("cascade-spine");
-      expect(spines.map((spine) => spine.getAttribute("data-scope-ref"))).toEqual(
-        source === "nested" ? ["local:owner"] : [],
-      );
+      expect(spines.map((spine) => spine.getAttribute("data-scope-ref"))).toEqual(["local:child"]);
       for (const spine of spines) expect(within(spine).queryByText("report-local:owner")).toBeNull();
-      expect(screen.getAllByTestId("cascade-column").map((column) => column.getAttribute("data-scope-ref"))).toEqual(
-        source === "nested" ? ["local:grandchild"] : ["local:child", "local:grandchild"],
-      );
+      expect(screen.getAllByTestId("cascade-column").map((column) => column.getAttribute("data-scope-ref"))).toEqual([
+        "local:grandchild",
+      ]);
       expect(workspaceStore.getState().panes.some((p) => p.id === historyPane)).toBe(true);
       expect(workspaceStore.getState().panes.filter(isRefOnlyChild)).toHaveLength(retained ? 1 : 0);
       // The cascade column's "Open conversation" link is gone - the column
@@ -639,20 +643,18 @@ test.each([
       // focus guarantees live on in the crumb-pop assertions below.
       act(() => workspaceStore.getState().focusPane(inspectorId));
       step = "crumb pop";
-      // The origin conversation never renders, so its crumb is not offered
-      // and the cascade cannot pop to it; the nearest rendered ancestor
-      // crumb still pops. Nested: the origin is local:child, so local:owner
-      // is the working pop target above it.
-      if (source !== "nested") expect(sidebarNow().queryByRole("button", { name: "local:owner" })).toBeNull();
-      const target = source === "nested" ? "local:owner" : "local:child";
+      // The breadcrumb switches the readable column without truncating the path.
+      const target = "local:child";
       await act(async () => {
-        fireEvent.click(sidebarNow().getByRole("button", { name: target }));
+        fireEvent.click(
+          screen.getByTestId("activity-sidebar").querySelector('[data-session-navigation-ref="local:child"]')!,
+        );
       });
       step = "popped column";
       expect(workspaceStore.getState().focusedPaneId).toBe(inspectorId);
       expect(sourcePane()).toBe(original);
       expect(inspectorPane()?.type).toBe("sessionZoom");
-      expect((inspectorPane()?.params as { ref?: string })?.ref).toBe(target);
+      expect((inspectorPane()?.params as { ref?: string })?.ref).toBe("local:grandchild");
       await hydrateThread(target);
       const poppedColumn = screen.getByTestId("cascade-column");
       expect(within(poppedColumn).getByText(`report-${target}`)).toBeTruthy();
@@ -660,7 +662,7 @@ test.each([
       step = "disclosure after pop";
       // Disclosure persistence belongs to the retention suite; this journey
       // verifies navigation and focus with the core sidebar's local disclosure.
-      const disclosed = source === "nested" ? /observer/ : /grandchild/;
+      const disclosed = /grandchild/;
       expect(activitySidebarScopeRef()).toBe(target);
       await settleDelegates(target);
       await revealInactive(disclosed);

@@ -14,6 +14,34 @@ const MESSAGE_MAX = 8000;
 const RESULT_ROWS_MAX = 100;
 const RESULT_VALUE_MAX = 2000;
 
+/** Watch deliveries already expose both identifiers in the details. Keep
+ * the trigger in the head and retain the complete frame for Raw and Find. */
+export function watchDisplay(notification: ParsedNotification): ParsedNotification {
+  if (notification.type !== "watch" || !notification.jobId) return notification;
+  const { title, secondary, jobId } = notification;
+  const source = jobId === "self" ? "this session" : jobId;
+  if (title === `Output matched on ${source}`) {
+    const match = secondary.startsWith("output_match:") ? secondary.slice("output_match:".length).trim() : secondary;
+    return {
+      ...notification,
+      title: jobId === "self" ? title : "Output matched",
+      secondary: match,
+    };
+  }
+  if (jobId !== "self" && title === `Watch fired on ${jobId}`) {
+    return {
+      ...notification,
+      title: "Watch triggered",
+      secondary: secondary === "progress_tick" ? "Progress update" : secondary,
+    };
+  }
+  if (jobId !== "self" && title.startsWith(`Event on ${jobId}: `)) {
+    const event = title.slice(`Event on ${jobId}: `.length);
+    return { ...notification, title: "Watch event", secondary: event };
+  }
+  return notification;
+}
+
 /** The words a delegate report's message is rendered from: bounded as the
  * card's Markdown bubble bounds it. */
 export function boundedMessage(message: string): string {

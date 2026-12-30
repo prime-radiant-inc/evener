@@ -27,7 +27,7 @@
 // in the package's keybindingDefaults.ts.
 
 import { GLOBAL_SCOPE, type KeybindingsRegistry, type KeybindingsState, serializeChord } from "@evener/appwire-client";
-import { createKeybindingsHandler, type KeybindingsMap } from "tinykeys";
+import { createKeybindingsHandler, type KeybindingsMap, matchKeybindingPress } from "tinykeys";
 import { keybindingsRegistry } from "./appRegistry";
 
 export type ModalOpenPredicate = (event: KeyboardEvent) => boolean;
@@ -110,6 +110,25 @@ export const isModalOpenTarget: ModalOpenPredicate = (event) => {
   const target = event.target;
   return target instanceof Element && target.closest('[aria-modal="true"]') !== null;
 };
+
+// Local navigation runs before the window dispatcher. Leave every press
+// of an active binding to it, including prefixes of multi-key shortcuts.
+export function canUseAgentShortcut(event: KeyboardEvent, ownDialog?: Element | null): boolean {
+  if (event.defaultPrevented || isIMECompositionKeydown(event) || isEditableTarget(event.target)) return false;
+  if (event.target instanceof Element) {
+    if (event.target.closest('[role="textbox"], [role="menu"]')) return false;
+    const dialog = event.target.closest('[aria-modal="true"], [role="dialog"], dialog[open]');
+    if (dialog && dialog !== ownDialog) return false;
+  }
+  const { bindings, scopeStack } = keybindingsRegistry.getState();
+  return !bindings.some(
+    (binding) =>
+      (binding.scope === GLOBAL_SCOPE || scopeStack.includes(binding.scope)) &&
+      binding.chord.some(({ modifiers, optionalModifiers, key }) =>
+        matchKeybindingPress(event, [modifiers, optionalModifiers, key]),
+      ),
+  );
+}
 
 export interface DispatcherOptions {
   /** Defaults to the app-wide registry (appRegistry.ts). */

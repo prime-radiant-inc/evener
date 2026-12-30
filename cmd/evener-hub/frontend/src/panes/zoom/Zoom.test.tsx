@@ -11,6 +11,7 @@ import { accessibleName } from "../../accessibleNameTestUtils";
 import { chromeStore } from "../../shell/chromeStore";
 import { ClientProvider } from "../../shell/clientContext";
 import { NeedsYouProvider } from "../../shell/NeedsYouProvider";
+import { PaneDocumentContext } from "../../shell/paneDocument";
 import { conversationPaneLifetime } from "../../shell/paneLifetime";
 import { installFocusedScope, summaryOf } from "../../shell/statusbar/scopeTestUtils";
 import {
@@ -49,6 +50,15 @@ import "./index";
 
 let height: PropertyDescriptor | undefined;
 beforeEach(() => {
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+
   installLocalStorage(new MemoryStorage());
   resetConnectionStoreForTests();
   resetThreadsStoreForTests();
@@ -102,23 +112,28 @@ function fixture(ancestryKnown = true, leafRef = "child") {
     child: ["root"],
     sibling: ["root"],
     grandchild: ["root", "child"],
+    "grandchild-resumed": ["root", "child-resumed"],
     greatgrandchild: ["root", "child", "grandchild"],
   };
   const PARENT_REF: Record<string, string> = {
     child: "root",
     sibling: "root",
     grandchild: "child",
+    "grandchild-resumed": "child-resumed",
     greatgrandchild: "grandchild",
   };
   const DELEGATE_ID: Record<string, string> = { child: "d1", grandchild: "d2", greatgrandchild: "d4", sibling: "d3" };
   const lineage = (ref: string) => LINEAGE[ref] ?? ["root"];
   const context = (ref: string): SessionActivityContext => ({
     ...activityContext(ref),
+
     sessionId: identities.get(ref) ?? ref,
     rootRef: "root",
     epoch,
     ancestryKnown,
-    ...(ref === "root" ? {} : { parentRef: PARENT_REF[ref] ?? "root", delegateId: DELEGATE_ID[ref] ?? "d1" }),
+    ...(ref === "root"
+      ? {}
+      : { parentRef: PARENT_REF[ref] ?? "root", delegateId: DELEGATE_ID[ref.replace(/-resumed$/, "")] ?? "d1" }),
     ancestors: lineage(ref).map((ancestor) => ({
       ref: ancestor,
       sessionId: identities.get(ancestor) ?? ancestor,
@@ -135,7 +150,7 @@ function fixture(ancestryKnown = true, leafRef = "child") {
         ...read.thread,
         id: `wire-${identity}`,
         sessionId: identity,
-        name: ref,
+        name: ref === "child" ? "Tax review" : ref,
         status: { type: statuses.get(ref) ?? "idle" },
         evener: {
           ...read.thread.evener,
@@ -170,7 +185,15 @@ function fixture(ancestryKnown = true, leafRef = "child") {
   const params: SessionZoomParams = {
     ref: leafRef,
     source: { type: "session", params: { ref: "root" } },
-    edges: [{ ownerRef: "root", childRef: leafRef, delegateId: "d1" }],
+    edges:
+      leafRef === "root"
+        ? []
+        : leafRef === "grandchild"
+          ? [
+              { ownerRef: "root", childRef: "child", delegateId: "d1" },
+              { ownerRef: "child", childRef: "grandchild", delegateId: "d2" },
+            ]
+          : [{ ownerRef: "root", childRef: leafRef, delegateId: "d1" }],
   };
   const pane: OpenPaneRecord = { id: "cascade", type: "sessionZoom", slot: "main", params };
   workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
@@ -251,42 +274,41 @@ function inspectedCascade() {
   return { source, inspector };
 }
 
-test.each(["loading", "deleted"])("a %s nested seat keeps its Verbosity control and composer source", async (state) => {
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      observe() {}
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  const { fake, response } = fixture();
-  const pending = deferred<ThreadReadResponse>();
-  fake.on("thread/read", ({ ref, requestGeneration }) => {
-    if (ref === "child") {
-      if (state === "loading") return pending.promise;
-      throw new WireError("child deleted", -32001, {
-        evenerErrorInfo: "actionUnavailable",
-        mutationOutcome: "targetDeleted",
-        retryDisposition: "none",
-      });
-    }
-    return { ...response(ref!), requestGeneration };
-  });
-  mount(fake);
-  await waitFor(() => expect(conversationPaneLifetime(currentPane()).composers.get("child")).toBeDefined());
-  if (state === "deleted") await waitFor(() => expect(threadsStore.getState().deletedRefs.has("child")).toBe(true));
-  const pane = currentPane();
-  const source = conversationPaneLifetime(pane).composers.get("child");
-  expect(source).toBeDefined();
-  const url = window.location.href;
-  fireEvent.click(within(cascadeScope("child", "cascade-column")).getByRole("button", { name: "Verbosity" }));
-  expect(screen.getByRole("dialog", { name: "Verbosity" })).toBeTruthy();
-  expect(currentPane()).toBe(pane);
-  expect(conversationPaneLifetime(currentPane()).composers.get("child")).toBe(source);
-  expect(window.location.href).toBe(url);
-  expect(within(cascadeScope("child", "cascade-column")).getByRole("button", { name: "Verbosity" })).toBeTruthy();
-});
+test.each(["loading", "deleted"])(
+  "a %s nested seat keeps its Conversation display control and composer source",
+  async (state) => {
+    const { fake, response } = fixture();
+    const pending = deferred<ThreadReadResponse>();
+    fake.on("thread/read", ({ ref, requestGeneration }) => {
+      if (ref === "child") {
+        if (state === "loading") return pending.promise;
+        throw new WireError("child deleted", -32001, {
+          evenerErrorInfo: "actionUnavailable",
+          mutationOutcome: "targetDeleted",
+          retryDisposition: "none",
+        });
+      }
+      return { ...response(ref!), requestGeneration };
+    });
+    mount(fake);
+    await waitFor(() => expect(conversationPaneLifetime(currentPane()).composers.get("child")).toBeDefined());
+    if (state === "deleted") await waitFor(() => expect(threadsStore.getState().deletedRefs.has("child")).toBe(true));
+    const pane = currentPane();
+    const source = conversationPaneLifetime(pane).composers.get("child");
+    expect(source).toBeDefined();
+    const url = window.location.href;
+    fireEvent.click(
+      within(cascadeScope("child", "cascade-column")).getByRole("button", { name: "Conversation display" }),
+    );
+    expect(screen.getByRole("dialog", { name: "Conversation display" })).toBeTruthy();
+    expect(currentPane()).toBe(pane);
+    expect(conversationPaneLifetime(currentPane()).composers.get("child")).toBe(source);
+    expect(window.location.href).toBe(url);
+    expect(
+      within(cascadeScope("child", "cascade-column")).getByRole("button", { name: "Conversation display" }),
+    ).toBeTruthy();
+  },
+);
 
 test("genuine cascade column movement supersedes reflow without Return or neighboring movement", async () => {
   const { fake, response } = fixture();
@@ -299,15 +321,14 @@ test("genuine cascade column movement supersedes reflow without Return or neighb
       thread: { ...read.thread, turns: includeTurns === false ? [] : readerWireTurns(ref) },
     };
   });
-  const rootGeometry = { width: 152, viewportHeight: 400, rowHeights: [1600, 1000] };
+  const grandchildGeometry = { width: 152, viewportHeight: 400, rowHeights: [1600, 1000] };
   const childGeometry = { width: 400, viewportHeight: 400, rowHeights: [1600, 1000] };
   const external = installTranscriptGeometry((element) =>
-    element.closest('[data-scope-ref="root"]') ? rootGeometry : childGeometry,
+    element.closest('[data-scope-ref="grandchild"]') ? grandchildGeometry : childGeometry,
   );
   const frames = holdReaderFrames();
   const mounted = mount(fake);
   try {
-    await screen.findByText("root current reading content");
     await screen.findByText("child current reading content");
     const portFor = (ref: string) => {
       const port = mounted.container.querySelector<HTMLElement>(
@@ -316,70 +337,71 @@ test("genuine cascade column movement supersedes reflow without Return or neighb
       if (!port) throw new Error("Real cascade column has no scroll port");
       return port;
     };
-    const root = portFor("root");
     const child = portFor("child");
     await act(async () => external.notify());
     await act(async () => frames.release());
     await act(async () => frames.release());
     await act(async () => {
-      fireEvent.wheel(root, { deltaY: -100 });
-      root.scrollTop = 1000;
-      fireEvent.scroll(root);
       fireEvent.wheel(child, { deltaY: -100 });
       child.scrollTop = 600;
       fireEvent.scroll(child);
     });
     await act(async () => {
-      root.scrollTop = 900;
-      fireEvent.scroll(root);
       child.scrollTop = 500;
       fireEvent.scroll(child);
     });
+    act(() =>
+      enterAgentCascade(activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "d2" }), "cascade"),
+    );
+    await screen.findByText("grandchild current reading content");
+    const grandchild = portFor("grandchild");
+    await act(async () => external.notify());
+    await act(async () => frames.release());
+    await act(async () => frames.release());
     const inspect = statusbarChip(/^Agents,/);
     inspect.focus();
-    rootGeometry.width = 352;
-    rootGeometry.rowHeights[0] = 700;
-    await act(async () => external.notify((target) => target === root));
+    grandchildGeometry.width = 352;
+    grandchildGeometry.rowHeights[0] = 700;
+    await act(async () => external.notify((target) => target === grandchild));
     await act(async () => {
-      fireEvent.wheel(root, { deltaY: -800 });
-      root.scrollTop = 100;
-      fireEvent.scroll(root);
+      fireEvent.wheel(grandchild, { deltaY: -800 });
+      grandchild.scrollTop = 100;
+      fireEvent.scroll(grandchild);
     });
     await act(async () => external.notify());
-    expect(child.scrollTop).toBe(500);
-    expect(root.scrollTop).toBe(100);
+    expect(child.isConnected).toBe(false);
+    expect(grandchild.scrollTop).toBe(100);
     expect(document.activeElement).toBe(inspect);
-    expect(columnRefs()).toEqual(["root", "child"]);
+    expect(columnRefs()).toEqual(["grandchild"]);
+    openFold("child");
+    await screen.findByText("child current reading content");
+    await act(async () => external.notify());
+    await act(async () => frames.release());
+    await act(async () => frames.release());
+    expect(portFor("child").scrollTop).toBe(500);
   } finally {
     mounted.unmount();
     external.restore();
     frames.restore();
   }
 });
+function openFold(ref: string) {
+  act(() => fireEvent.click(within(cascadeScope(ref, "cascade-spine")).getByRole("button")));
+}
 
-test("root and child render through real conversation readers inside one scaffold", async () => {
+test("only the selected reader and its composer occupy the scaffold", async () => {
   const { fake } = fixture();
   const mounted = mount(fake);
-  await screen.findByText("root content old-root");
   await screen.findByText("child content child-id");
-  expect(columnRefs()).toEqual(["root", "child"]);
+  expect(screen.queryByText("root content old-root")).toBeNull();
+  expect(columnRefs()).toEqual(["child"]);
+  expect(spineRefs()).toEqual([]);
   expect(mounted.container.querySelectorAll('[data-pane-scaffold="cascade"]')).toHaveLength(1);
-  // Desktop leaf columns omit per-column activity controls so the bottom
-  // StatusBar stays the single activity strip; a desktop non-leaf parent keeps
-  // compact header peeks above its transcript rather than a second bottom bar.
-  // A saved legacy in-place cascade (no params.inspection) still keeps its
-  // desktop Return action because the main group hides its tab strip.
-  expect(screen.getAllByTestId("transcript-virtual-list")).toHaveLength(2);
-  const [parentColumn, leafColumn] = screen.getAllByTestId("cascade-column");
-  if (!parentColumn || !leafColumn) throw new Error("expected parent and leaf cascade columns");
-  expect(within(leafColumn).queryByTestId("cascade-activity-controls")).toBeNull();
-  const parentControls = within(parentColumn).getByTestId("cascade-activity-controls");
-  const parentContent = within(parentColumn).getByTestId("cascade-column-content");
-  expect(parentControls.compareDocumentPosition(parentContent) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getAllByTestId("transcript-virtual-list")).toHaveLength(1);
+  expect(screen.queryByTestId("cascade-activity-controls")).toBeNull();
   expect(screen.getByTestId("statusbar")).toBeTruthy();
-  // Every readable column renders its conversation: one composer each, no
-  // more than the columns on screen.
-  expect(screen.getAllByRole("textbox")).toHaveLength(2);
+  expect(screen.getAllByRole("textbox")).toHaveLength(1);
+
   const legacyReturn = screen.getByRole("button", { name: "Return to previous view" });
   act(() => fireEvent.click(legacyReturn));
   expect(currentPane()).toMatchObject({ id: "cascade", type: "session", params: { ref: "root" } });
@@ -433,72 +455,64 @@ test("only the focused leaf offers attention navigation", async () => {
   // active keyboard-scroll leaf and the exact focused ref, not the broad seat.
   expect(leaf?.querySelector('[role="textbox"]')).toBeTruthy();
 
-  const root = screen
-    .getAllByTestId("cascade-column")
-    .find((column) => column.getAttribute("data-scope-ref") === "root");
-  expect(root).toBeTruthy();
-  expect(root?.querySelector('[role="textbox"]')).toBeTruthy();
-  expect(root?.querySelector('[data-testid="next-needs-you"]')).toBeNull();
+  expect(spineRefs()).toEqual([]);
+  expect(screen.getAllByRole("textbox")).toHaveLength(1);
   mounted.unmount();
 });
 
-test("an unloaded scope uses its navigation title through column, spine and pop", async () => {
+test("an unloaded scope uses its navigation title through column, fold and reopen", async () => {
   const navigationTitle = "nav-4212-root";
   const liveTitle = "model-4212-root";
-  installFocusedScope("child", summaryOf({ ref: "root", title: navigationTitle }));
-  const { fake, response } = fixture();
+  installFocusedScope("child", summaryOf({ ref: "child", title: navigationTitle }));
+  const { fake, response } = fixture(true, "grandchild");
   const held = deferred<ThreadReadResponse>();
-  const rootRead = response("root");
-  const namedRoot = { ...rootRead, thread: { ...rootRead.thread, name: liveTitle } };
+  const childRead = response("child");
+  const namedChild = { ...childRead, thread: { ...childRead.thread, name: liveTitle } };
   fake.on("thread/read", async ({ ref, requestGeneration, includeTurns }) => {
     if (!ref) throw new Error("thread/read requires ref");
-    const read = ref === "root" ? await held.promise : response(ref);
+    const read = ref === "child" ? await held.promise : response(ref);
     return { ...read, requestGeneration, thread: includeTurns === false ? { ...read.thread, turns: [] } : read.thread };
   });
   mount(fake);
   try {
-    await screen.findByText("child content child-id");
-    expect(threadsStore.getState().threads.has("root")).toBe(false);
-    const rootColumn = cascadeScope("root", "cascade-column");
-    const crumb = screen
-      .getByRole("navigation", { name: "Scope" })
-      .querySelector('[data-session-navigation-ref="root"]');
-    expect(crumb?.textContent).toBe(navigationTitle);
-    expect.soft(within(rootColumn).getByRole("heading", { level: 3 }).textContent).toBe(navigationTitle);
-    expect.soft(rootColumn.getAttribute("aria-label")).toBe(navigationTitle);
-
-    act(() =>
-      enterAgentCascade(activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "d2" }), "cascade"),
-    );
     await screen.findByText("grandchild content grandchild-id");
-    expect(threadsStore.getState().threads.has("root")).toBe(false);
-    const spine = cascadeScope("root", "cascade-spine");
+    openFold("child");
+    expect(threadsStore.getState().threads.has("child")).toBe(false);
+    const childColumn = cascadeScope("child", "cascade-column");
+    expect.soft(within(childColumn).getByRole("heading", { level: 3 }).textContent).toBe(navigationTitle);
+    expect.soft(childColumn.getAttribute("aria-label")).toBe(navigationTitle);
+
+    openFold("grandchild");
+    await screen.findByText("grandchild content grandchild-id");
+    expect(threadsStore.getState().threads.has("child")).toBe(false);
+    const spine = cascadeScope("child", "cascade-spine");
     const pop = spine.querySelector<HTMLButtonElement>("button[aria-label]");
     if (!pop) throw new Error("Missing spine pop control");
     expect.soft(pop.textContent).toBe(navigationTitle);
     expect.soft(accessibleName(pop)).toContain(navigationTitle);
     expect.soft(spine.getAttribute("aria-label")).toBe(navigationTitle);
     act(() => fireEvent.click(pop));
-    expect(currentParams().ref).toBe("root");
-    expect(currentParams().edges).toEqual([]);
-    expect(columnRefs()).toEqual(["root"]);
+    expect(currentParams().ref).toBe("grandchild");
+    expect(spineRefs()).toEqual(["grandchild"]);
+    expect(columnRefs()).toEqual(["child"]);
     expect
-      .soft(within(cascadeScope("root", "cascade-column")).getByRole("heading", { level: 3 }).textContent)
+      .soft(within(cascadeScope("child", "cascade-column")).getByRole("heading", { level: 3 }).textContent)
       .toBe(navigationTitle);
   } finally {
-    await act(async () => held.resolve(namedRoot));
+    await act(async () => held.resolve(namedChild));
   }
-  await screen.findByText("root content old-root");
-  expect(within(cascadeScope("root", "cascade-column")).getByRole("heading", { level: 3 }).textContent).toBe(liveTitle);
-  expect(currentParams().ref).toBe("root");
+  await screen.findByText("child content child-id");
+  expect(within(cascadeScope("child", "cascade-column")).getByRole("heading", { level: 3 }).textContent).toBe(
+    liveTitle,
+  );
+  expect(currentParams().ref).toBe("grandchild");
 });
-
 test("a rebound scope rejects its stale model name and transcript until a matching image recovers", async () => {
   const navigationTitle = "nav-4212-rebound";
   const staleTitle = "model-4212-stale";
   const liveTitle = "model-4212-recovered";
   installFocusedScope("child", summaryOf({ ref: "root", title: navigationTitle }));
-  const { fake, response, identities } = fixture();
+  const { fake, response, identities } = fixture(true, "root");
   const held = deferred<ThreadReadResponse>();
   let holdRoot = false;
   fake.on("thread/read", async ({ ref, requestGeneration, includeTurns }) => {
@@ -516,6 +530,7 @@ test("a rebound scope rejects its stale model name and transcript until a matchi
   });
   mount(fake);
   await screen.findByText("root content old-root");
+  act(() => enterAgentCascade(activityDelegate({ ownerRef: "root", childRef: "child", delegateId: "d1" }), "cascade"));
   await screen.findByText("child content child-id");
   const childView = retainedTranscriptReadView(conversationPaneLifetime(currentPane()), "child", "cascade");
   holdRoot = true;
@@ -543,6 +558,16 @@ test("a rebound scope rejects its stale model name and transcript until a matchi
   await screen.findByText("root content new-root");
   expect(within(cascadeScope("root", "cascade-column")).getByRole("heading", { level: 3 }).textContent).toBe(liveTitle);
   expect(currentParams().ref).toBe("root");
+});
+test("a desktop inspector offers Overview only on the selected conversation", async () => {
+  const { fake } = fixture();
+  inspectedCascade();
+  mount(fake);
+  await screen.findByText("child content child-id");
+  const column = screen.getByTestId("cascade-column");
+  const [button] = screen.getAllByRole("button", { name: "Show Overview" });
+  expect(button?.closest("header")?.closest("[data-scope-ref]")).toBe(column);
+  expect(button?.getAttribute("data-session-overview-ref")).toBe(column.getAttribute("data-scope-ref"));
 });
 
 test("separated Zoom Return closes inspection and focuses its surviving source", async () => {
@@ -619,21 +644,19 @@ test("a live origin conversation never renders in the pane, at any depth", async
   // The deleted path nav carried the pane's positive name resolution; its
   // replacement surface is the mobile top bar's published title: the
   // selected conversation's resolved name, never a pane-generic label.
-  expect(chromeStore.getState().paneTitle).toBe("child");
+  expect(chromeStore.getState().paneTitle).toBe("Tax review");
   // The single column fills the pane rather than pinning at 440px, so the
   // first drill reads as the subagent's own conversation pane.
   expect(columnRefs()).toEqual(["child"]);
   expect(spineRefs()).toEqual([]);
-  expect(screen.getByTestId("cascade-column").style.width).toBe("100%");
-  // Deeper drills keep the readable pair above the removed origin: level 2
-  // has no spines at all, and level 3 collapses the first non-origin
-  // ancestor while the origin stays absent.
+  expect(screen.getByTestId("cascade-column").style.width).toBe("auto");
+  // Each deeper drill folds the previously active agent.
   act(() =>
     enterAgentCascade(activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "d2" }), inspector.id),
   );
   await screen.findByText("grandchild content grandchild-id");
-  expect(columnRefs()).toEqual(["child", "grandchild"]);
-  expect(spineRefs()).toEqual([]);
+  expect(columnRefs()).toEqual(["grandchild"]);
+  expect(spineRefs()).toEqual(["child"]);
   act(() =>
     enterAgentCascade(
       activityDelegate({ ownerRef: "grandchild", childRef: "greatgrandchild", delegateId: "d4" }),
@@ -641,22 +664,21 @@ test("a live origin conversation never renders in the pane, at any depth", async
     ),
   );
   await screen.findByText("greatgrandchild content greatgrandchild-id");
-  expect(columnRefs()).toEqual(["grandchild", "greatgrandchild"]);
-  expect(spineRefs()).toEqual(["child"]);
+  expect(columnRefs()).toEqual(["greatgrandchild"]);
+  expect(spineRefs()).toEqual(["child", "grandchild"]);
   // Popping back to depth one keeps the origin filtered while it lives...
   act(() => popAgentCascade(inspector.id, "child"));
   await screen.findByText("child content child-id");
   expect(columnRefs()).toEqual(["child"]);
   expect(spineRefs()).toEqual([]);
-  // ...and closing the origin retires the association, so the readable
-  // parent column returns without disturbing the selected leaf.
+  // Closing the source must not insert it into the accordion.
   act(() => workspaceStore.getState().closePane(source.id));
-  await screen.findByText("root content old-root");
-  expect(columnRefs()).toEqual(["root", "child"]);
+  expect(screen.queryByText("root content old-root")).toBeNull();
+  expect(columnRefs()).toEqual(["child"]);
   expect(spineRefs()).toEqual([]);
 });
 
-test("a cascade with no live origin keeps the readable parent column", async () => {
+test("a cascade with no live origin keeps the parent outside the accordion", async () => {
   const { fake } = fixture();
   const inspector: OpenPaneRecord = {
     ...currentPane(),
@@ -670,11 +692,10 @@ test("a cascade with no live origin keeps the readable parent column", async () 
   };
   workspaceStore.setState({ panes: [inspector], focusedPaneId: inspector.id });
   mount(fake);
-  await screen.findByText("root content old-root");
+  expect(screen.queryByText("root content old-root")).toBeNull();
   await screen.findByText("child content child-id");
-  expect(columnRefs()).toEqual(["root", "child"]);
+  expect(columnRefs()).toEqual(["child"]);
 });
-
 test("a local notLoaded column with no send surface keeps its session actions menu", async () => {
   // The drilled column's conversation is a local notLoaded snapshot with
   // send:false, no recovery obligation and no retained owner. The embedded
@@ -729,16 +750,16 @@ test.each(["deleted", "missing"] as const)(
       return { ...activitySummary(ref, scope), context: context(ref) };
     });
     mount(fake);
-    await screen.findByText("root content old-root");
+
     const child = cascadeScope("child", "cascade-column");
     await waitFor(() => expect(emptyStateReasons(child)).toEqual([failure === "deleted" ? "deleted" : "unavailable"]));
     expect(within(child).queryByRole("status", { name: "Loading" })).toBeNull();
-    expect(screen.getByText("root content old-root")).toBeTruthy();
+    expect(screen.queryByText("root content old-root")).toBeNull();
     if (failure === "deleted") expect(threadsStore.getState().deletedRefs.has("child")).toBe(true);
     act(() => popAgentCascade("cascade", "root"));
     expect(currentParams().ref).toBe("root");
     expect(columnRefs()).toEqual(["root"]);
-    expect(screen.getByText("root content old-root")).toBeTruthy();
+    await screen.findByText("root content old-root");
     act(() => returnFromAgentCascade("cascade"));
     expect(currentPane()).toMatchObject({ id: "cascade", type: "session", params: { ref: "root" } });
     expect(fake.calls.filter((call) => /send|resume|steer|interrupt/.test(call.method))).toHaveLength(0);
@@ -748,7 +769,7 @@ test.each(["deleted", "missing"] as const)(
 test("a deleted child hides its retained transcript without hiding the parent", async () => {
   const { fake, response } = fixture();
   mount(fake);
-  await screen.findByText("root content old-root");
+
   await screen.findByText("child content child-id");
   fake.on("thread/read", ({ ref, requestGeneration, includeTurns }) => {
     if (!ref) throw new Error("thread/read requires ref");
@@ -768,7 +789,8 @@ test("a deleted child hides its retained transcript without hiding the parent", 
   expect(threadsStore.getState().threads.get("child")).toBeDefined();
   expect(emptyStateReasons(cascadeScope("child", "cascade-column"))).toEqual(["deleted"]);
   expect(screen.queryByText("child content child-id")).toBeNull();
-  expect(screen.getByText("root content old-root")).toBeTruthy();
+  act(() => popAgentCascade("cascade", "root"));
+  await screen.findByText("root content old-root");
 });
 
 test("unsupported child activity does not hide its healthy transcript", async () => {
@@ -781,7 +803,7 @@ test("unsupported child activity does not hide its healthy transcript", async ()
   await screen.findByText("child content child-id");
   expect(emptyStateReasons(cascadeScope("child", "cascade-column"))).toEqual([]);
   expect(currentParams().ref).toBe("child");
-  expect(columnRefs()).toEqual(["root", "child"]);
+  expect(columnRefs()).toEqual(["child"]);
 });
 
 test("a transient child read failure recovers through the existing owner without changing the cascade", async () => {
@@ -812,25 +834,26 @@ test("a transient child read failure recovers through the existing owner without
     fake.emitNotification({ method: "evener/thread/resync", params: { ref: "child", threadId: "wire-child-id" } }),
   );
   await screen.findByText("child content child-id");
-  await screen.findByText("root content old-root");
+
   expect(currentPane()).toBe(source);
-  expect(columnRefs()).toEqual(["root", "child"]);
+  expect(columnRefs()).toEqual(["child"]);
   expect(workspaceStore.getState().focusedPaneId).toBe("cascade");
 });
-
 test("a store-driven resume replaces the drilled column's identity in place", async () => {
   const { fake } = fixture();
   mount(fake);
-  await screen.findByText("root content old-root");
+
   await screen.findByText("child content child-id");
   act(() =>
     enterAgentCascade(activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "d2" }), "cascade"),
   );
   await screen.findByText("grandchild content grandchild-id");
-  expect(columnRefs()).toEqual(["child", "grandchild"]);
+  expect(columnRefs()).toEqual(["grandchild"]);
   const lifetime = conversationPaneLifetime(currentPane());
   const childView = retainedTranscriptReadView(lifetime, "child", "cascade");
   // A draft typed in the parent column must follow the resumed identity.
+  openFold("child");
+  await screen.findByText("child content child-id");
   const editor = within(cascadeScope("child")).getByRole("textbox", { name: "Message" });
   replaceEditorText(editor, "draft follows the resume");
 
@@ -850,8 +873,8 @@ test("a store-driven resume replaces the drilled column's identity in place", as
   // The path entry is replaced in place: the column keeps its position, the
   // drilled descendant keeps its edge, and the superseded identity's retained
   // reader is retired.
-  expect(columnRefs()).toEqual(["child-resumed", "grandchild"]);
-  expect(screen.getByText("grandchild content grandchild-id")).toBeTruthy();
+  expect(columnRefs()).toEqual(["child-resumed"]);
+  expect(spineRefs()).toEqual(["grandchild"]);
   expect(childView.alive).toBe(false);
   expect(currentParams()).toEqual({
     ref: "grandchild",
@@ -867,17 +890,16 @@ test("a store-driven resume replaces the drilled column's identity in place", as
     ),
   );
 });
-
 test("simultaneous parent and leaf resumes each replace their own scope", async () => {
   const { fake } = fixture();
   mount(fake);
-  await screen.findByText("root content old-root");
+
   await screen.findByText("child content child-id");
   act(() =>
     enterAgentCascade(activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "d2" }), "cascade"),
   );
   await screen.findByText("grandchild content grandchild-id");
-  expect(columnRefs()).toEqual(["child", "grandchild"]);
+  expect(columnRefs()).toEqual(["grandchild"]);
 
   // One commit carries both columns' identity changes: both callbacks hold
   // the same pane record, and whichever resume runs first retypes it before
@@ -893,7 +915,7 @@ test("simultaneous parent and leaf resumes each replace their own scope", async 
         .set("grandchild", "grandchild-resumed"),
     })),
   );
-  await screen.findByText("child-resumed content child-resumed");
+
   expect(currentParams().ref).toBe("grandchild-resumed");
   expect(currentParams().edges).toEqual([
     { ownerRef: "root", childRef: "child-resumed", delegateId: "d1" },
@@ -901,17 +923,20 @@ test("simultaneous parent and leaf resumes each replace their own scope", async 
   ]);
   // The leaf column's conversation renders the resumed identity too.
   await screen.findByText("grandchild-resumed content grandchild-resumed");
+  openFold("child-resumed");
+  await screen.findByText("child-resumed content child-resumed");
 });
-
 test("resuming the rendered source moves the cascade's source ownership to the resumed identity", async () => {
-  const { fake } = fixture();
+  const { fake } = fixture(true, "root");
   mount(fake);
   await screen.findByText("root content old-root");
-  await screen.findByText("child content child-id");
+
   // A draft typed in the source column follows the resumed identity.
   const editor = within(cascadeScope("root")).getByRole("textbox", { name: "Message" });
   replaceEditorText(editor, "source draft carries to the resumed identity");
 
+  act(() => enterAgentCascade(activityDelegate({ ownerRef: "root", childRef: "child", delegateId: "d1" }), "cascade"));
+  await screen.findByText("child content child-id");
   await act(async () => {
     await threadsStore.getState().ensureThread("root-resumed");
   });
@@ -920,11 +945,13 @@ test("resuming the rendered source moves the cascade's source ownership to the r
       resumedIdentities: new Map(state.resumedIdentities).set("root", "root-resumed"),
     })),
   );
+  await waitFor(() => expect(currentParams().source.params.ref).toBe("root-resumed"));
+  act(() => popAgentCascade("cascade", "root-resumed"));
   await screen.findByText("root-resumed content root-resumed");
 
   // The source column moved onto the resumed identity, and the source
   // descriptor and retained source ownership moved with it.
-  expect(columnRefs()).toEqual(["root-resumed", "child"]);
+  expect(columnRefs()).toEqual(["root-resumed"]);
   expect(currentParams().source).toMatchObject({ type: "session", params: { ref: "root-resumed" } });
   expect(conversationPaneLifetime(currentPane()).sourceRef).toBe("root-resumed");
   const resumedEditor = within(cascadeScope("root-resumed")).getByRole("textbox", { name: "Message" });
@@ -942,11 +969,11 @@ test("resuming the rendered source moves the cascade's source ownership to the r
   act(() => returnFromAgentCascade("cascade"));
   expect(currentPane()).toMatchObject({ type: "session", params: { ref: "root-resumed" } });
 });
-
-test("deeper drill retains the root view as a paused spine and pop reuses its source role", async () => {
-  const { fake } = fixture();
+test("deeper drill retains the root view while hidden and pop reuses its source role", async () => {
+  const { fake } = fixture(true, "root");
   mount(fake);
   await screen.findByText("root content old-root");
+  act(() => enterAgentCascade(activityDelegate({ ownerRef: "root", childRef: "child", delegateId: "d1" }), "cascade"));
   await screen.findByText("child content child-id");
   const lifetime = conversationPaneLifetime(currentPane());
   const rootView = retainedTranscriptReadView(lifetime, "root", "session");
@@ -954,8 +981,8 @@ test("deeper drill retains the root view as a paused spine and pop reuses its so
     enterAgentCascade(activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "d2" }), "cascade"),
   );
   await screen.findByText("grandchild content grandchild-id");
-  expect(columnRefs()).toEqual(["child", "grandchild"]);
-  expect(screen.getByTestId("cascade-spine").getAttribute("data-scope-ref")).toBe("root");
+  expect(columnRefs()).toEqual(["grandchild"]);
+  expect(screen.getByTestId("cascade-spine").getAttribute("data-scope-ref")).toBe("child");
   expect(rootView.alive).toBe(true);
   expect(rootView.readable).toBe(false);
   act(() => popAgentCascade("cascade", "root"));
@@ -965,25 +992,12 @@ test("deeper drill retains the root view as a paused spine and pop reuses its so
   expect(screen.queryByTestId("cascade-spine")).toBeNull();
 });
 
-// The deeper drill leaves two readable columns (the leaf and its immediate
-// parent) sharing one hosting pane, and the dispatcher runs same-action
-// handlers in registration order until one accepts - so keyboard scroll
-// must belong to the leaf alone, or the parent column's registration would
-// swallow every Alt+Arrow and Alt+Home/End keypress forever.
+// A folded parent must release its keyboard scroll registration.
 test("keyboard scroll drives the drilled leaf column, not the first-registered parent", async () => {
   const { fake } = fixture();
   mount(fake);
-  await screen.findByText("root content old-root");
-  await screen.findByText("child content child-id");
-  act(() =>
-    enterAgentCascade(activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "d2" }), "cascade"),
-  );
-  await screen.findByText("grandchild content grandchild-id");
-  expect(columnRefs()).toEqual(["child", "grandchild"]);
-  expect(workspaceStore.getState().focusedPaneId).toBe("cascade");
 
-  // VirtualList's markup is port > sizer > item > row, so each column's
-  // scroll port is three parents above one of its transcript rows.
+  await screen.findByText("child content child-id");
   const scrollPort = (column: HTMLElement) => {
     const row = column.querySelector('[data-testid="transcript-row"]');
     const port = row?.parentElement?.parentElement?.parentElement ?? null;
@@ -991,6 +1005,15 @@ test("keyboard scroll drives the drilled leaf column, not the first-registered p
     return port;
   };
   const parentPort = scrollPort(cascadeScope("child", "cascade-column"));
+  act(() =>
+    enterAgentCascade(activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "d2" }), "cascade"),
+  );
+  await screen.findByText("grandchild content grandchild-id");
+  expect(columnRefs()).toEqual(["grandchild"]);
+  expect(workspaceStore.getState().focusedPaneId).toBe("cascade");
+
+  // VirtualList's markup is port > sizer > item > row, so each column's
+  // scroll port is three parents above one of its transcript rows.
   const leafPort = scrollPort(cascadeScope("grandchild", "cascade-column"));
   const parentBefore = parentPort.scrollTop;
   const leafBefore = leafPort.scrollTop;
@@ -1003,114 +1026,34 @@ test("keyboard scroll drives the drilled leaf column, not the first-registered p
   expect(parentPort.scrollTop).toBe(parentBefore);
 });
 
-// The drill reveals the leaf by scrolling the column track to its end. The
-// pane can narrow right after (on narrow desktop, a sidebar taking its width
-// mid-drill), and columns keep animating their widths, which leaves the leaf
-// past the track's right edge unless the track keeps to its end.
-type Geometry = { scrollWidth: number; clientWidth: number };
-
-function trackGeometry() {
-  const resized: ResizeObserverCallback[] = [];
-  const observed = new Set<Element>();
-  vi.stubGlobal(
-    "ResizeObserver",
-    class {
-      constructor(callback: ResizeObserverCallback) {
-        resized.push(callback);
-      }
-      observe(target: Element) {
-        observed.add(target);
-      }
-      unobserve() {}
-      disconnect() {}
-    },
-  );
-  const geometry: Geometry = { scrollWidth: 1172, clientWidth: 372 };
-  return {
-    geometry,
-    observed,
-    attach(track: HTMLElement) {
-      Object.defineProperty(track, "scrollWidth", { configurable: true, get: () => geometry.scrollWidth });
-      Object.defineProperty(track, "clientWidth", { configurable: true, get: () => geometry.clientWidth });
-    },
-    resize(change: Partial<Geometry>) {
-      Object.assign(geometry, change);
-      act(() => {
-        for (const callback of resized) callback([], {} as ResizeObserver);
-      });
-    },
-  };
-}
-
-type TrackStep = (element: HTMLElement, geometry: Geometry) => void;
-const scrollTo = (element: HTMLElement, left: number) => {
-  element.scrollLeft = left;
-  fireEvent.scroll(element);
-};
-const narrow = { clientWidth: 152 };
-
-test.each<{ name: string; before?: TrackStep; change: Partial<Geometry>; want: number }>([
-  { name: "the drilled leaf stays revealed when the track narrows", change: narrow, want: 1172 - 152 },
-  {
-    name: "a reader who scrolled back keeps their place when the track narrows",
-    before: (element) => scrollTo(element, 100),
-    change: narrow,
-    want: 100,
-  },
-  {
-    name: "a reader who scrolls back to the end follows the leaf again",
-    before: (element) => {
-      scrollTo(element, 100);
-      scrollTo(element, 1172 - 372);
-    },
-    change: narrow,
-    want: 1172 - 152,
-  },
-  {
-    name: "the reveal's own scroll event, after a column briefly widened the track, keeps the leaf followed",
-    before: (element, geometry) => {
-      geometry.scrollWidth = 1182;
-      fireEvent.scroll(element);
-    },
-    change: narrow,
-    want: 1182 - 152,
-  },
-  {
-    name: "a scroll the browser clamped to a shrunk end keeps the leaf followed",
-    before: (element, geometry) => {
-      geometry.scrollWidth = 1150;
-      scrollTo(element, 1150 - 372);
-    },
-    change: narrow,
-    want: 1150 - 152,
-  },
-  {
-    name: "a column widening after the reveal keeps the leaf revealed",
-    change: { scrollWidth: 1600 },
-    want: 1600 - 372,
-  },
-])("$name", async ({ before, change, want }) => {
-  const track = trackGeometry();
-  const { fake } = fixture();
+// The active column flexes in place even when a sidebar takes space.
+test.each([
+  ["child", 372, 152],
+  ["grandchild", 372, 152],
+  ["child", 152, 600],
+  ["grandchild", 152, 600],
+  ["child", 600, 372],
+  ["grandchild", 600, 372],
+] as const)("keeps %s selected when the accordion resizes from %i to %i", async (ref, before, after) => {
+  const { fake } = fixture(true, "grandchild");
   mount(fake);
-  await screen.findByText("child content child-id");
-  const element = screen.getAllByTestId("cascade-column")[0]?.parentElement;
-  if (!element) throw new Error("Missing cascade track");
-  track.attach(element);
-  act(() =>
-    enterAgentCascade(activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "d2" }), "cascade"),
-  );
   await screen.findByText("grandchild content grandchild-id");
-  expect(element.scrollLeft).toBe(1172 - 372);
-  // Columns change the track's content width without resizing the track.
-  for (const column of element.children) expect(track.observed.has(column)).toBe(true);
-  before?.(element, track.geometry);
-
-  track.resize(change);
-
-  expect(element.scrollLeft).toBe(want);
+  if (ref === "child") openFold(ref);
+  await screen.findByText(new RegExp(`${ref} content ${ref}-id`));
+  const column = cascadeScope(ref, "cascade-column");
+  const track = column.parentElement;
+  if (!track) throw new Error("Missing accordion track");
+  const editor = within(column).getByRole("textbox", { name: "Message" });
+  editor.focus();
+  for (const width of [before, after]) {
+    track.style.width = `${width}px`;
+    fireEvent.resize(window);
+    expect(track.scrollLeft).toBe(0);
+    expect(cascadeScope(ref, "cascade-column")).toBe(column);
+    expect(spineRefs()).toEqual([ref === "child" ? "grandchild" : "child"]);
+    expect(document.activeElement).toBe(editor);
+  }
 });
-
 test.each([
   ["active", "Active", "working"],
   // A finished turn is Idle: no family glyph on the compact spine (#2629).
@@ -1120,7 +1063,7 @@ test.each([
   ["systemError", "SystemError", "failed"],
   ["idle", "Idle", null],
   ["closed", "Closed", null],
-  ["notLoaded", "NotLoaded", null],
+  ["notLoaded", "Not loaded", null],
   ["futureState", "FutureState", null],
 ] as const)(
   "a %s ancestor keeps the session-list signal glyph but hides its own family label from assistive tech",
@@ -1130,7 +1073,7 @@ test.each([
     // expected output for this fixture, asserted rather than silenced.
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { fake, statuses } = fixture();
-    statuses.set("root", state);
+    statuses.set("child", state);
     mount(fake);
     await screen.findByText("child content child-id");
     act(() =>
@@ -1152,14 +1095,18 @@ test.each([
     } else {
       expect(glyph).toBeNull();
     }
-    expect(columnRefs()).toEqual(["child", "grandchild"]);
-    act(() => fireEvent.click(within(spine).getByRole("button", { name: "Show root" })));
-    await screen.findByText("root content old-root");
+    expect(columnRefs()).toEqual(["grandchild"]);
+    act(() => fireEvent.click(within(spine).getByRole("button", { name: "Show Tax review" })));
+    await screen.findByText("child content child-id");
     const column = screen.getByTestId("cascade-column");
-    expect(within(column).getByText(runtimeText).getAttribute("data-runtime-state")).toBe(state);
-    expect(screen.queryByTestId("cascade-spine")).toBeNull();
+    expect(
+      within(column)
+        .getByText(state === "active" ? "Working" : runtimeText)
+        .getAttribute("data-runtime-state"),
+    ).toBe(state);
+    expect(spineRefs()).toEqual(["grandchild"]);
     if (state === "active") {
-      expect(warn).toHaveBeenCalledWith(expect.stringContaining("no Stop"), expect.objectContaining({ ref: "root" }));
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining("no Stop"), expect.objectContaining({ ref: "child" }));
     } else {
       expect(warn).not.toHaveBeenCalled();
     }
@@ -1169,7 +1116,7 @@ test.each([
 
 test("a paused ancestor updates its signal through runtime changes without replacing the selected branch", async () => {
   const { fake, statuses } = fixture();
-  statuses.set("root", "active");
+  statuses.set("child", "active");
   mount(fake);
   await screen.findByText("child content child-id");
   act(() =>
@@ -1189,7 +1136,7 @@ test("a paused ancestor updates its signal through runtime changes without repla
     act(() =>
       fake.emitNotification({
         method: "thread/status/changed",
-        params: { ref: "root", threadId: "wire-old-root", status: { type: state } },
+        params: { ref: "child", threadId: "wire-child-id", status: { type: state } },
       }),
     );
     const runtime = within(spine).getByTitle(text);
@@ -1198,14 +1145,14 @@ test("a paused ancestor updates its signal through runtime changes without repla
     if (glyphState) expect(glyph?.getAttribute("data-state")).toBe(glyphState);
     else expect(glyph).toBeNull();
     expect(currentPane()).toBe(branch);
-    expect(columnRefs()).toEqual(["child", "grandchild"]);
+    expect(columnRefs()).toEqual(["grandchild"]);
   }
 });
 
 test("a compact ancestor's pending question keeps its attention glyph without a navigation row", async () => {
   const { fake, statuses, askPending } = fixture();
-  statuses.set("root", "awaiting");
-  askPending.set("root", true);
+  statuses.set("child", "awaiting");
+  askPending.set("child", true);
   mount(fake);
   await screen.findByText("child content child-id");
   act(() =>
@@ -1221,11 +1168,11 @@ test("an ancestor with pending runtime metadata stays explicitly unknown until i
   const held = deferred<ThreadReadResponse>();
   fake.on("thread/read", async ({ ref, requestGeneration, includeTurns }) => {
     if (!ref) throw new Error("thread/read requires ref");
-    const read = ref === "root" ? await held.promise : response(ref);
+    const read = ref === "child" ? await held.promise : response(ref);
     return { ...read, requestGeneration, thread: includeTurns === false ? { ...read.thread, turns: [] } : read.thread };
   });
   mount(fake);
-  await screen.findByText("child content child-id");
+  await waitFor(() => expect(fake.calls.some((c) => c.method === "thread/read")).toBe(true));
   act(() =>
     enterAgentCascade(activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "d2" }), "cascade"),
   );
@@ -1243,26 +1190,25 @@ test("an ancestor with pending runtime metadata stays explicitly unknown until i
     expect(accessibleName(runtime)).toBe(label?.textContent?.trim());
     expect(within(runtime).queryByRole("img")).toBeNull();
   } finally {
-    await act(async () => held.resolve(response("root")));
+    await act(async () => held.resolve(response("child")));
   }
   await waitFor(() => expect(spine.querySelector('[data-runtime-state="idle"]')).not.toBeNull());
   expect(within(spine).queryByRole("img")).toBeNull();
   expect(currentPane()).toBe(branch);
-  expect(columnRefs()).toEqual(["child", "grandchild"]);
+  expect(columnRefs()).toEqual(["grandchild"]);
 });
-
 test("unknown ancestry labels the proven clicked segment without blocking child reading", async () => {
   const { fake } = fixture(false);
   mount(fake);
   await screen.findByText("child content child-id");
   expect(screen.getByTestId("cascade-ancestry-incomplete")).toBeTruthy();
-  expect(columnRefs()).toEqual(["root", "child"]);
+  expect(columnRefs()).toEqual(["child"]);
 });
 
 test("a rebound root retires old child edges and readers before replacement content is visible", async () => {
   const { fake, identities } = fixture();
   const mounted = mount(fake);
-  await screen.findByText("root content old-root");
+
   await screen.findByText("child content child-id");
   const lifetime = conversationPaneLifetime(currentPane());
   const childView = retainedTranscriptReadView(lifetime, "child", "cascade");
@@ -1293,7 +1239,6 @@ test("a rebound root retires old child edges and readers before replacement cont
     observer.disconnect();
   }
 });
-
 test("a rebound live origin retires its stale descendants even though it never renders", async () => {
   const { fake, identities } = fixture();
   inspectedCascade();
@@ -1391,7 +1336,7 @@ test("a replaced nested origin never renders a non-leaf column on the phone", as
   expect(columnRefs()).toEqual([]);
   expect(spineRefs()).toEqual([]);
   expect(screen.queryByRole("button", { name: "Return to previous view" })).toBeNull();
-  expect(chromeStore.getState().paneTitle).toBe("child");
+  expect(chromeStore.getState().paneTitle).toBe("Subagent");
 });
 
 test("the phone cascade keeps one title, with the conversation's composer at the column bottom", async ({
@@ -1403,7 +1348,7 @@ test("the phone cascade keeps one title, with the conversation's composer at the
   await screen.findByText("child content child-id");
   // The mobile top bar owns the conversation name: the column's own h3 title
   // is desktop-only, so the phone shows no duplicate title row.
-  expect(chromeStore.getState().paneTitle).toBe("child");
+  expect(chromeStore.getState().paneTitle).toBe("Tax review");
   expect(document.querySelector('[data-testid="cascade-column"] h3')).toBeNull();
   // The pane footer's status bar is desktop-only on the cascade: the
   // column's own controls below the transcript carry the activity, so no
@@ -1428,7 +1373,7 @@ test("the desktop cascade column keeps its own title and the pane footer status 
   mount(fake);
   await screen.findByText("child content child-id");
   const childColumn = document.querySelector('[data-scope-ref="child"]') as HTMLElement;
-  expect(childColumn.querySelector("h3")?.textContent).toBe("child");
+  expect(childColumn.querySelector("h3")?.textContent).toBe("Tax review");
   expect(screen.queryByTestId("cascade-column-footer")).toBeNull();
   expect(screen.getByTestId("statusbar")).toBeTruthy();
   const inColumn = within(childColumn);
@@ -1452,7 +1397,7 @@ test("the desktop cascade column keeps its own title and the pane footer status 
 test("a new cursor epoch for the same root preserves child branch and retained readers", async () => {
   const { fake, setEpoch } = fixture();
   mount(fake);
-  await screen.findByText("root content old-root");
+
   await screen.findByText("child content child-id");
   const childView = retainedTranscriptReadView(conversationPaneLifetime(currentPane()), "child", "cascade");
   // The root's session summary; its subtree summary (the Agents count) re-reads too.
@@ -1471,7 +1416,7 @@ test("a new cursor epoch for the same root preserves child branch and retained r
   await waitFor(() => expect(rootReads()).toBe(initialReads + 1));
   expect(currentParams().ref).toBe("child");
   expect(childView.alive).toBe(true);
-  expect(columnRefs()).toEqual(["root", "child"]);
+  expect(columnRefs()).toEqual(["child"]);
 });
 
 test("a held abandoned grandchild read cannot replace a later sibling or move focus", async () => {
@@ -1508,8 +1453,34 @@ test("a held abandoned grandchild read cannot replace a later sibling or move fo
   });
   await act(async () => held.resolve(response("grandchild")));
   expect(currentParams().ref).toBe("sibling");
-  expect(columnRefs()).toEqual(["root", "sibling"]);
+  expect(columnRefs()).toEqual(["sibling"]);
   expect(screen.queryByText("grandchild content grandchild-id")).toBeNull();
   expect(workspaceStore.getState().focusedPaneId).toBe("cascade");
   expect(document.activeElement).toBe(open);
+});
+
+test("a detached agent can revisit the path and return to its leaf without a second popout", async () => {
+  const { fake } = fixture();
+  const detached = document.implementation.createHTMLDocument("Detached");
+  render(
+    <PaneDocumentContext.Provider value={detached}>
+      <ClientProvider client={fake}>
+        <CommittedZoom />
+      </ClientProvider>
+    </PaneDocumentContext.Provider>,
+  );
+  await screen.findByText("child content child-id");
+  act(() =>
+    enterAgentCascade(activityDelegate({ ownerRef: "child", childRef: "grandchild", delegateId: "d2" }), "cascade"),
+  );
+  await screen.findByText("grandchild content grandchild-id");
+  const picker = screen.getByRole("combobox", { name: "Agent path" });
+  expect(screen.queryByRole("button", { name: "Pop out" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Close agent view" })).toBeTruthy();
+  fireEvent.change(picker, { target: { value: "child" } });
+  await screen.findByText("child content child-id");
+  expect(columnRefs()).toEqual(["child"]);
+  fireEvent.change(picker, { target: { value: "grandchild" } });
+  await screen.findByText("grandchild content grandchild-id");
+  expect(columnRefs()).toEqual(["grandchild"]);
 });

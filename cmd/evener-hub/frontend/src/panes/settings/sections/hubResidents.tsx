@@ -392,7 +392,7 @@ export function HubResidents() {
       {loading && data === null && <Skeleton lines={3} />}
 
       {data !== null && data.daemons.length === 0 && (
-        <Card variant="outlined" padding="none">
+        <Card data-settings-surface="" variant="outlined" padding="none">
           <EmptyState
             size="compact"
             reason="empty"
@@ -403,7 +403,7 @@ export function HubResidents() {
       )}
 
       {data !== null && data.daemons.length > 0 && (
-        <Card variant="outlined" padding="none">
+        <Card data-settings-surface="" variant="outlined" padding="none">
           <ul className={`${CLASS.list}${hubRestarting ? ` ${CLASS.listRestarting}` : ""}`}>
             {data.daemons.map((daemon) => {
               const rowKey = residentRowKey(daemon.identity);

@@ -17,16 +17,18 @@ import {
 import Upload from "lucide-react/icons/upload";
 import { type ReactNode, useId, useLayoutEffect, useState } from "react";
 import { iPhoneHost, tellIPhoneHost } from "../../shell/iPhoneHost";
+import { PanelControls } from "../../shell/PanelControls";
 import type { PaneProps } from "../../shell/paneRegistry";
 import { usePaneVisible } from "../../shell/paneVisibility";
-import { documentPaneState, recordDocumentPaneState, useWorkspaceStore } from "../../shell/workspace";
+import { useIsMobile } from "../../shell/useIsMobile";
+import { documentPaneState, recordDocumentPaneState, useWorkspaceStore, workspaceStore } from "../../shell/workspace";
 import { useThreadsStore } from "../../stores/threads";
 import { useThreadClaim } from "../../stores/useThreadModel";
 import symbolStyles from "../../styles/actionSymbol.module.css";
 import {
   Button,
   Chip,
-  CodeBlock,
+  CopyButton,
   Dialog,
   EmptyState,
   InlineNotice,
@@ -36,6 +38,7 @@ import {
   Skeleton,
   ZoomableMedia,
 } from "../../widgets";
+import { CodeBlockPre } from "../../widgets/codeblock";
 import { ICON_STROKE } from "../../widgets/internal/iconStroke";
 import { requireClass } from "../../widgets/internal/requireClass";
 import { SnapshotPane } from "../session/transcript/tools/displayHtml";
@@ -106,7 +109,17 @@ async function downloadVerifiedDocument(url: string, filename: string, expectedS
 
 type DocView = "rendered" | "raw";
 
+function FileControls({ paneId }: { paneId: string }) {
+  const mobile = useIsMobile();
+  const secondary = useWorkspaceStore((s) => s.panes.some((p) => p.id === paneId && p.slot === "secondary"));
+  if (mobile || !secondary) return null;
+  return <PanelControls closeLabel="Close file" onClose={() => workspaceStore.getState().closePane(paneId)} />;
+}
+
 function DocActions({
+  copyText,
+  truncated,
+  reload,
   downloadURL,
   filename,
   view,
@@ -115,6 +128,9 @@ function DocActions({
   expectedSha,
   onDownloadError,
 }: {
+  copyText?: string;
+  truncated?: boolean;
+  reload: () => void;
   downloadURL: string;
   filename: string;
   view?: DocView;
@@ -140,7 +156,7 @@ function DocActions({
         />
       )}
       <Button
-        variant="secondary"
+        variant="quiet"
         size="sm"
         data-testid="doc-download"
         aria-describedby={remote ? downloadHelpId : undefined}
@@ -157,6 +173,10 @@ function DocActions({
       >
         Download
       </Button>
+      <Button size="sm" variant="quiet" onClick={reload}>
+        Reload
+      </Button>
+      {copyText !== undefined && <CopyButton text={copyText} label={truncated ? "Copy excerpt" : undefined} />}
       {remote && (
         <span className={CLASS.caption} id={downloadHelpId}>
           On older hubs, update Evener on the session's host to download files.
@@ -169,13 +189,14 @@ function DocActions({
 type DocFileViewProps = {
   content: DocFileContent;
   path: string;
+  reload: () => void;
   downloadURL: string;
   remote: boolean;
   expectedSha?: string;
   onDownloadError?: (message: string | undefined) => void;
 };
 
-function DocFileView({ content, path, downloadURL, remote, expectedSha, onDownloadError }: DocFileViewProps) {
+function DocFileView({ reload, content, path, downloadURL, remote, expectedSha, onDownloadError }: DocFileViewProps) {
   // Rendered | Raw belongs to a format this pane renders as prose. The mode is
   // local to this document view, so a different file starts rendered while a
   // same-file refresh keeps the reader's choice.
@@ -184,6 +205,9 @@ function DocFileView({ content, path, downloadURL, remote, expectedSha, onDownlo
   return (
     <>
       <DocActions
+        truncated={content.truncated}
+        copyText={!content.binary && (!markdown || view === "raw") ? content.text : undefined}
+        reload={reload}
         downloadURL={downloadURL}
         filename={filenameOf(path)}
         view={markdown ? view : undefined}
@@ -212,7 +236,9 @@ function DocFileView({ content, path, downloadURL, remote, expectedSha, onDownlo
           <Markdown source={content.text} />
         </div>
       ) : (
-        <CodeBlock text={content.text} fold={false} />
+        <CodeBlockPre wrap={false} className={styles.source}>
+          {content.text}
+        </CodeBlockPre>
       )}
     </>
   );
@@ -243,7 +269,7 @@ function BoundDocument({
   reopen,
   visible,
 }: PaneProps<DocParams> & { reference: FileReference; reopen: number; visible: boolean }) {
-  const read = useDocumentRead(params.session, reference, reopen, visible);
+  const read = useDocumentRead(params.session, reference, reopen, visible, browserDocPort, true);
   const [downloadError, setDownloadError] = useState<string | undefined>(undefined);
   const hasContent = read.content !== undefined || read.imageGeneration !== undefined;
   const integrity = read.content?.integrity;
@@ -259,6 +285,7 @@ function BoundDocument({
     body = (
       <>
         <DocActions
+          reload={read.reload}
           downloadURL={downloadURL}
           filename={filenameOf(reference.path)}
           remote={!local}
@@ -275,6 +302,7 @@ function BoundDocument({
   } else if (read.content)
     body = (
       <DocFileView
+        reload={read.reload}
         content={read.content}
         path={reference.path}
         downloadURL={downloadURL}
@@ -295,6 +323,7 @@ function BoundDocument({
   return (
     <PaneScaffold
       title={filenameOf(reference.path)}
+      scaffoldMarker="file-viewer"
       paneId={paneId}
       focused={focused}
       footer={
@@ -326,9 +355,14 @@ function BoundDocument({
         ) : undefined
       }
       actions={
-        <Button size="sm" variant="quiet" onClick={read.reload}>
-          Reload
-        </Button>
+        <>
+          {!hasContent && (
+            <Button size="sm" variant="quiet" onClick={read.reload}>
+              Reload
+            </Button>
+          )}
+          <FileControls paneId={paneId} />
+        </>
       }
     >
       {hasContent && integrityNotice !== undefined && (
@@ -341,7 +375,7 @@ function BoundDocument({
           {downloadError}
         </InlineNotice>
       )}
-      {hasContent && read.notice && <InlineNotice>{read.notice}</InlineNotice>}
+      {hasContent && read.notice && <InlineNotice>Showing the last available copy. {read.notice}</InlineNotice>}
       {body}
     </PaneScaffold>
   );
@@ -371,9 +405,8 @@ function FileDocPane({ params, paneId, focused }: PaneProps<DocParams>) {
   useThreadClaim(params.session);
 
   let reference: FileReference | undefined;
-  if (retained) {
-    if (cwd && retained.reference && cwd !== retained.reference.cwd)
-      reference = rebindFileReference(retained.reference, cwd);
+  if (retained?.reference) {
+    if (cwd && cwd !== retained.reference.cwd) reference = rebindFileReference(retained.reference, cwd);
     else reference = retained.reference;
   } else if (params.root === "artifacts") {
     // A restored artifacts document: bind the concrete target this pane
@@ -417,7 +450,7 @@ function FileDocPane({ params, paneId, focused }: PaneProps<DocParams>) {
   // an attached upload's target is outside every served root, so the absence of
   // a scratch directory says nothing about it.
   const targetRejected =
-    !retained &&
+    !retained?.reference &&
     !shellOnly &&
     // An attached upload names its own absolute target; a missing or invalid
     // one can never bind, so it is unavailable now, not still loading.
@@ -427,7 +460,13 @@ function FileDocPane({ params, paneId, focused }: PaneProps<DocParams>) {
           (params.root === "scratch" && params.scratchTarget !== undefined))));
   if (targetRejected && !reference)
     return (
-      <PaneScaffold title={filenameOf(params.path)} paneId={paneId} focused={focused}>
+      <PaneScaffold
+        scaffoldMarker="file-viewer"
+        actions={<FileControls paneId={paneId} />}
+        title={filenameOf(params.path)}
+        paneId={paneId}
+        focused={focused}
+      >
         <EmptyState
           title="File not available"
           hint="This report belonged to an earlier session and is not in this one."
@@ -437,7 +476,13 @@ function FileDocPane({ params, paneId, focused }: PaneProps<DocParams>) {
     );
   if (!reference)
     return (
-      <PaneScaffold title={filenameOf(params.path)} paneId={paneId} focused={focused}>
+      <PaneScaffold
+        scaffoldMarker="file-viewer"
+        actions={<FileControls paneId={paneId} />}
+        title={filenameOf(params.path)}
+        paneId={paneId}
+        focused={focused}
+      >
         {thread?.status.type === "" && thread.history?.failed !== undefined ? (
           <EmptyState
             title="Session metadata unavailable"
@@ -462,6 +507,15 @@ function FileDocPane({ params, paneId, focused }: PaneProps<DocParams>) {
 }
 
 export default function DocPane(props: PaneProps<DocPaneParams>) {
-  if (props.params.kind === "snapshot") return <SnapshotPane params={props.params} />;
+  if (props.params.kind === "snapshot") {
+    return (
+      <SnapshotPane
+        params={props.params}
+        paneId={props.paneId}
+        focused={props.focused}
+        actions={<FileControls paneId={props.paneId} />}
+      />
+    );
+  }
   return <FileDocPane params={props.params} paneId={props.paneId} focused={props.focused} />;
 }

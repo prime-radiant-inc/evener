@@ -3,6 +3,7 @@ import { createTranscriptProjector, makeTranscriptDisplayConfig, projectThread }
 import { notificationWireItem } from "@evener/appwire-client/testing/notificationWireFixtures";
 import { describe, expect, test } from "vitest";
 import "./tools";
+import { actionGroupFacts, runLabel } from "./toolRuns";
 import {
   createTranscriptAnchorPlanner,
   createTranscriptRowPlanner,
@@ -64,6 +65,21 @@ function groupIds(row: TranscriptBodyRow | undefined): string[] {
     ? row.entries.map((entry) => entry.item.id)
     : [];
 }
+
+test("Tools groups live and settled calls under one stable Steps disclosure", () => {
+  const config = preset("tools");
+  const plan = createTranscriptRowPlanner();
+  const rows = (count: number, status: string) => {
+    const calls = Array.from({ length: count }, (_, i) => readCall(String(i), "t"));
+    const projection = projectThread(threadWith([turn("t", calls, { status })]), config);
+    return plan(projection, undefined, config);
+  };
+  const first = rows(2, "inProgress")[0];
+  const settled = rows(3, "completed")[0];
+  expect(groupIds(first)).toEqual(["0", "1"]);
+  expect(groupIds(settled)).toEqual(["0", "1", "2"]);
+  expect(first?.id).toBe(settled?.id);
+});
 
 let turnSequence = 0;
 function rowId(prefix: string): string {
@@ -579,6 +595,67 @@ describe("transcriptRowsForProjection action groups", () => {
     if (footer?.kind !== "turnFooter") throw new Error("expected the final turn's footer");
     expect(footer.id).toBe("turn-footer:turn_2");
     expect(footer.showTurnSeparator).toBe(true);
+  });
+
+  test.each(["intent", "tools", "full"] as const)(
+    "system steering counts as a step between calls at %s detail",
+    (level) => {
+      const model = threadWith([
+        turn("turn_1", [
+          readCall("before", "turn_1"),
+          item("system", "steering", { text: "Use the current workspace." }),
+          readCall("after", "turn_1"),
+        ]),
+      ]);
+      const rows = transcriptRowsForProjection(projectThread(model, preset(level)));
+      expect(rows).toHaveLength(1);
+      const [group] = rows;
+      if (group?.kind === "intentGroup") {
+        expect(actionGroupFacts(group.entries).actionCount).toBe(3);
+        expect(groupIds(group)).toEqual(["before", "system", "after"]);
+      } else if (group?.kind === "toolRun") {
+        expect(runLabel(group.run)).toBe("3 steps");
+        expect(group.run.entries.map((entry) => entry.item.id)).toEqual(["before", "system", "after"]);
+      } else throw new Error("expected grouped steps");
+    },
+  );
+
+  test("Full reopens isolated system steering collapsed in Intent", () => {
+    const turns = [turn("turn_1", [item("system", "steering", { text: "Use the current workspace." })])];
+    const [group] = intentRows(turns);
+    if (group?.kind !== "intentGroup") throw new Error("expected a steering step");
+    const projection = projectThread(threadWith(turns), preset("full"));
+    const rows = transcriptRowsForProjection(projection);
+    expect(transcriptFullBaselineDisclosureIdsForRows(rows, projection)).toContain(group.id);
+  });
+
+  test("Full can reopen a folded run beginning with system steering", () => {
+    const model = threadWith([
+      turn("turn_1", [
+        item("system", "steering", { text: "Use the current workspace." }),
+        readCall("first", "turn_1"),
+        readCall("second", "turn_1"),
+      ]),
+    ]);
+    const projection = projectThread(model, preset("full"));
+    const rows = transcriptRowsForProjection(projection);
+    const [run] = rows;
+    if (run?.kind !== "toolRun") throw new Error("expected a folded tool run");
+    const ids = transcriptEligibleDisclosureIdsForRows(rows, projection);
+    expect(ids).toContain(run.id);
+    expect(ids).toContain("first");
+    expect(ids).not.toContain("system");
+  });
+
+  test.each(["user", "parent", "peer"])("steering from %s remains part of the conversation", (source) => {
+    const rows = intentRows([
+      turn("turn_1", [
+        readCall("before", "turn_1"),
+        item("message", "steering", { source, text: "Wait" }),
+        readCall("after", "turn_1"),
+      ]),
+    ]);
+    expect(rows.map((row) => row.kind)).toEqual(["intentGroup", "item", "intentGroup"]);
   });
 
   test("a hidden-steering turn does not split the action group around it", () => {
@@ -1359,7 +1436,7 @@ describe("createTranscriptRowPlanner row reuse", () => {
     expect(timedRows[0]).not.toBe(initial[0]);
     expectMatchesFreshRows(timedRows, timed);
 
-    const groupedProjection = projectThread(
+    const allExits = projectThread(
       threadWith([
         turn("turn_1", [
           item("system_1", "systemMessage", { transcriptKey: "key-1", eventKind: "environment", text: "one" }),
@@ -1375,15 +1452,16 @@ describe("createTranscriptRowPlanner row reuse", () => {
       preset("full", { hookExits: "all" }),
     );
     const hookPlan = createTranscriptRowPlanner();
-    const groupedRows = hookPlan(groupedProjection);
-    expect(groupedRows.map((row) => row.kind)).toEqual(["systemGroup"]);
+    const allRows = hookPlan(allExits);
+    expect(allRows.map((row) => row.kind)).toEqual(["item", "item", "item"]);
+    expectMatchesFreshRows(allRows, allExits);
     const compact: TranscriptProjection = {
-      ...groupedProjection,
-      metadata: { ...groupedProjection.metadata, hookExits: "none" },
+      ...allExits,
+      metadata: { ...allExits.metadata, hookExits: "none" },
     };
     const splitRows = hookPlan(compact);
     expect(splitRows.map((row) => row.kind)).toEqual(["item", "item", "item"]);
-    expect(splitRows[0]).not.toBe(groupedRows[0]);
+    expect(splitRows[0]).not.toBe(allRows[0]);
     expectMatchesFreshRows(splitRows, compact);
   });
 });

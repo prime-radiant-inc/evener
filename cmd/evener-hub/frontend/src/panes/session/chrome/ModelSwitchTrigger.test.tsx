@@ -844,3 +844,13 @@ test("the owning source's return reloads the catalogue and offers its rows again
   await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2));
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+test("one installed model has one choice even if it was used recently", async () => {
+  const user = userEvent.setup();
+  const models = catalog().models.slice(0, 1);
+  renderTrigger({ loadCatalog: async () => ({ models, recent: models }) });
+  await user.click(screen.getByTestId("trigger"));
+  const choice = await screen.findByRole("option", { name: /Sonnet/ });
+  expect(choice.getAttribute("aria-selected")).toBe("true");
+  expect(screen.getAllByRole("option")).toHaveLength(1);
+});

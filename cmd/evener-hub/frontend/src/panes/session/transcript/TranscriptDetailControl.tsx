@@ -54,11 +54,11 @@ function DetailActions({ localExists, editButtonRef, onClearLocal, onEditHubDefa
     <div className={CLASS.actions}>
       {localExists && (
         <Button size="sm" variant="secondary" onClick={clearLocal}>
-          Use hub default
+          Use shared default
         </Button>
       )}
       <Button ref={editButtonRef} size="sm" variant="quiet" onClick={onEditHubDefaults}>
-        Edit hub defaults
+        Edit shared defaults
       </Button>
     </div>
   );
@@ -80,7 +80,7 @@ function DetailPanel({
   const isMobile = layout === "mobile";
   const layoutName = layout === "desktop" ? "Desktop" : "Mobile";
   const statusMessages: { kind: "hub-loading" | "hub-unsupported"; text: string }[] = [];
-  if (hubLoading) statusMessages.push({ kind: "hub-loading", text: "Loading hub default…" });
+  if (hubLoading) statusMessages.push({ kind: "hub-loading", text: "Loading shared default…" });
   if (hubSupport === "unsupported")
     statusMessages.push({
       kind: "hub-unsupported",
@@ -97,7 +97,7 @@ function DetailPanel({
       data-testid="transcript-detail-control"
     >
       <p className={CLASS.scope} data-testid="transcript-detail-scope" data-scope={localExists ? "local" : "hub"}>
-        {localExists ? `Local ${layoutName} view` : "Using hub default"}
+        {localExists ? `Local ${layoutName} view` : "Using shared default"}
       </p>
       {statusMessages.length > 0 && (
         <InlineNotice tone="neutral">
@@ -182,7 +182,7 @@ export function TranscriptDetailControl({ open, onClose, layout, onEditHubDefaul
     <ResponsiveModal
       open={open}
       onClose={onClose}
-      title="Verbosity"
+      title="Conversation display"
       footer={isMobile ? footer : undefined}
       mobile={isMobile}
       sheetSize="wide"

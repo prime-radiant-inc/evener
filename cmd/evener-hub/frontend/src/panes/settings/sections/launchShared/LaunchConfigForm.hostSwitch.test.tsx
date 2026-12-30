@@ -90,7 +90,7 @@ test("a host switch re-seeds the draft, so Save emits the NEW host's values", as
 
   expect((screen.getByLabelText("Agent") as HTMLInputElement).value).toBe("beta-agent");
 
-  await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+  await user.click(screen.getByTestId("save-defaults"));
 
   expect(onSave).toHaveBeenCalledTimes(1);
   expect(onSave.mock.calls[0]?.[0]).toEqual({ agent: "beta-agent" });
@@ -157,7 +157,7 @@ test("the pending status timer is torn down when the form goes away", async () =
   const user = userEvent.setup();
   // Saving arms the self-clear timer (STATUS_CLEAR_MS), so a teardown is
   // pending when the form goes away.
-  await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+  await user.click(screen.getByTestId("save-defaults"));
 
   const clear = vi.spyOn(globalThis, "clearTimeout");
   unmount();
@@ -172,7 +172,7 @@ test("a host switch tears the status timer down exactly once", async () => {
   const onSave = vi.fn(async (_config: LaunchConfigLayer) => RESOLVED);
   const { rerender } = renderFormOnly("alpha", { agent: "alpha-agent" }, onSave);
   const user = userEvent.setup();
-  await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+  await user.click(screen.getByTestId("save-defaults"));
 
   const clear = vi.spyOn(globalThis, "clearTimeout");
   rerender(
@@ -245,7 +245,7 @@ test("a re-registration under the same name re-seeds the draft, so Save emits th
   );
 
   expect((screen.getByLabelText("Agent") as HTMLInputElement).value).toBe("beta-agent-new");
-  await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+  await user.click(screen.getByTestId("save-defaults"));
   expect(onSave).toHaveBeenCalledTimes(1);
   expect(onSave.mock.calls[0]?.[0]).toEqual({ agent: "beta-agent-new" });
 });

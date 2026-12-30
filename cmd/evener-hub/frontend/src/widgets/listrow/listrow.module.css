@@ -25,7 +25,7 @@
   composes: tapFloor from "../../styles/tapfloor.module.css";
   row-gap: var(--space-1);
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--edge);
+  border: var(--collection-border, 1px solid var(--edge));
   background: var(--surface-1);
 }
 

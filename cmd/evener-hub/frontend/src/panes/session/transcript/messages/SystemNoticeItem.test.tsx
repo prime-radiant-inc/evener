@@ -633,6 +633,7 @@ test("a clean quiet_yield notice renders in agent-message prose tokens with no d
   const quietLine = screen.getByTestId("system-notice-line");
   expect(quietLine.textContent?.trim()).toBe("quiet-line-sentinel");
   expect(quietLine.className).toBe(styles.quietYield);
+  expect(quietLine.closest("[data-prose]")).toBeTruthy();
   expect(quietLine.className).not.toBe(styles.line);
   expect(quietLine.getAttribute("data-message-body")).toBe("");
   expect(container.querySelector("details")).toBeNull();

@@ -95,14 +95,14 @@ test("inspection group offers Overview without Details", async () => {
   expect(screen.queryByRole("menuitem", { name: /Notes/ })).toBeNull();
 });
 
-test("pane-only Verbosity follows Overview, precedes the first separator, and dispatches its callback", async () => {
+test("pane-only Conversation display follows Overview, precedes the first separator, and dispatches its callback", async () => {
   const user = userEvent.setup();
   const onOpenVerbosity = vi.fn();
   renderMenu({ onOpenVerbosity });
   await openMenu(user);
 
   const menu = screen.getByRole("menu");
-  const verbosity = within(menu).getByRole("menuitem", { name: "Verbosity…" });
+  const verbosity = within(menu).getByRole("menuitem", { name: "Conversation display…" });
   const overview = within(menu).getByRole("menuitem", { name: "Overview" });
   const firstSeparator = within(menu).getAllByRole("separator")[0];
   if (!firstSeparator) throw new Error("Session menu is missing its first separator");
@@ -138,11 +138,11 @@ test("rail-style callers that omit the pane-only callback do not get Find", asyn
   expect(screen.queryByRole("menuitem", { name: /find/i })).toBeNull();
 });
 
-test("rail-style callers that omit the pane-only callback do not get Verbosity", async () => {
+test("rail-style callers that omit the pane-only callback do not get Conversation display", async () => {
   const user = userEvent.setup();
   renderMenu({ triggerLabel: "Actions for My session" });
   await user.click(screen.getByRole("button", { name: "Actions for My session" }));
-  expect(screen.queryByRole("menuitem", { name: "Verbosity…" })).toBeNull();
+  expect(screen.queryByRole("menuitem", { name: "Conversation display…" })).toBeNull();
 });
 
 test("live labels replace the plain Overview name", async () => {

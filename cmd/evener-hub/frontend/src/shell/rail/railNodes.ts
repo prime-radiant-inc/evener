@@ -119,6 +119,7 @@ export interface SessionRailNode extends WidgetTreeNode {
   // Set only on a row inside one of Live's bands: the attention class the
   // band was chosen from, which the row's why line is read from too.
   live?: BoardState;
+  liveBand?: RailBand;
   // A Live row with replies this browser has not read. Read progress, not a
   // status: the row's band and signal dot are unaffected by it.
   unseen?: boolean;
@@ -442,10 +443,11 @@ const liveSessionNodeCache = new WeakMap<object, Map<string, SessionRailNode>>()
 export function liveSessionNode(
   session: RailSession,
   state: BoardState,
+  band: RailBand,
   unseen: boolean | undefined,
   host?: { label: string; online: boolean },
 ): SessionRailNode {
-  const variant = `${state}|${unseen === true ? "unread" : "read"}${
+  const variant = `${band}|${state}|${unseen === true ? "unread" : "read"}${
     host ? `|${host.online ? "on" : "off"}|${host.label}` : ""
   }`;
   let variants = liveSessionNodeCache.get(session);
@@ -462,6 +464,7 @@ export function liveSessionNode(
       children: [],
       crossProjectTier: true,
       live: state,
+      liveBand: band,
     };
     if (unseen === true) node.unseen = true;
     if (host) node.liveHost = host;

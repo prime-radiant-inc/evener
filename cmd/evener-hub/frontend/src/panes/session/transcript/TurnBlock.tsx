@@ -23,6 +23,7 @@ import {
   useTranscriptRenderContext,
 } from "../../../transcriptDisplay/renderContext";
 import "./tools";
+import { useTranscriptDisplayStore } from "../../../stores/transcriptDisplay";
 import surfaceStyles from "../../../styles/surface.module.css";
 import { Disclosure } from "../../../widgets";
 import { disclosureDefault, isDisclosureOpen } from "../../../widgets/disclosure/disclosureStore";
@@ -35,7 +36,8 @@ import { SystemNoticeGroup } from "./messages/SystemNoticeItem";
 import { type StreamSettlementMap, sourceItemIdFor, stableEntryKey } from "./stableEntryKey";
 import { ToolRunGroup } from "./ToolRunGroup";
 import { TurnFailureEndCap } from "./TurnFailureEndCap";
-import { actionGroupFacts, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
+import { actionGroupFacts, intentGroupId, isToolStep, type ToolRun, toolRunMemberAliases } from "./toolRuns";
+import stepStyles from "./toolrungroup.module.css";
 import type {
   TranscriptIntentGroupRow,
   TranscriptItemRow,
@@ -134,8 +136,9 @@ function alignedTurn<T>(turns: readonly T[], index: number, group: string): T {
 /** Whether an intent group starts expanded with nothing recorded. ProjectedIntentGroup
  * and the height estimator's disclosure default read the same rule. */
 export function intentGroupDefaultOpen(config: TranscriptDisplayConfigV1, scope: string, identity: string): boolean {
-  const namedIntent = config.content.kind === "preset" && config.content.level === "intent";
-  return namedIntent || expandDetailsByDefault(config) || disclosureDefault(scope, identity, false);
+  const openSteps =
+    config.content.kind === "preset" && (config.content.level === "intent" || config.content.level === "tools");
+  return openSteps || expandDetailsByDefault(config) || disclosureDefault(scope, identity, false);
 }
 
 export interface ProjectedIntentGroupProps {
@@ -172,10 +175,53 @@ export function ProjectedIntentGroup({
   const scope = disclosureScopeForSession(context, undefined);
   const { firstAction, actionCount } = actionGroupFacts(entries);
   const firstEntry = firstAction ?? entries[0];
-  const identity = rowId ?? intentGroupId(firstEntry?.id);
+  const identity =
+    rowId ?? intentGroupId(firstEntry && isToolStep(firstEntry) ? stableEntryKey(firstEntry) : firstEntry?.id);
   const disclosureKey = scopedDisclosureId(scope, identity);
   const fallback = intentGroupDefaultOpen(config, scope, identity);
-  const open = isDisclosureOpen(disclosureKey, fallback);
+  // A single phone intent is already a disclosure. Keep the outer group for
+  // Chat (collapsed by design) and for groups that include other entries.
+  const mobile = useTranscriptDisplayStore((s) => s.viewport === "mobile");
+  const standalone =
+    mobile &&
+    entries.length === 1 &&
+    actionCount === 1 &&
+    config.content.kind === "preset" &&
+    config.content.level === "intent";
+  // isDisclosureOpen subscribes to the store. A live group can become a
+  // standalone row (or vice versa) without remounting when the preset changes.
+  const disclosureOpen = isDisclosureOpen(disclosureKey, fallback);
+  const open = standalone || disclosureOpen;
+
+  const rows = (
+    <div className={standalone ? transcriptStyles.intentGroupItems : stepStyles.body}>
+      <div className={transcriptStyles.intentGroupRows}>
+        {open &&
+          entries.map((entry, index) => {
+            const memberKey = stableEntryKey(entry);
+            const entryTurn = alignedTurn(turns, index, "intent group");
+            return (
+              <div
+                key={settlement?.reactKeyFor(entry) ?? memberKey}
+                className={stepStyles.step}
+                data-item-id={entry.kind === "item" ? entry.item.id : undefined}
+                {...projectedEntryAnchor(entry, viewAnchorIndex)}
+              >
+                <ProjectedItem
+                  entry={entry}
+                  turn={entryTurn}
+                  live={isItemLive(entry.item)}
+                  displayKey={memberKey}
+                  sessionRef={sessionRef}
+                  renderContext={context}
+                  thread={thread}
+                />
+              </div>
+            );
+          })}
+      </div>
+    </div>
+  );
   return (
     <>
       {showSeenDivider && <SeenDivider />}
@@ -185,39 +231,20 @@ export function ProjectedIntentGroup({
         data-transcript-source-turn-ids={sourceTurnIds.join(",") || undefined}
         {...(open ? undefined : closedIntentGroupAnchorFor(firstEntry, entries, viewAnchorIndex))}
       >
-        <Disclosure
-          variant="rule"
-          id={disclosureKey}
-          defaultOpen={fallback}
-          data-testid="intent-group"
-          summary={`${actionCount} action${actionCount === 1 ? "" : "s"}`}
-        >
-          <div className={transcriptStyles.intentGroupItems}>
-            <div className={transcriptStyles.intentGroupRows}>
-              {open &&
-                entries.map((entry, index) => {
-                  const memberKey = stableEntryKey(entry);
-                  const entryTurn = alignedTurn(turns, index, "intent group");
-                  return (
-                    <div
-                      key={settlement?.reactKeyFor(entry) ?? memberKey}
-                      {...projectedEntryAnchor(entry, viewAnchorIndex)}
-                    >
-                      <ProjectedItem
-                        entry={entry}
-                        turn={entryTurn}
-                        live={isItemLive(entry.item)}
-                        displayKey={memberKey}
-                        sessionRef={sessionRef}
-                        renderContext={context}
-                        thread={thread}
-                      />
-                    </div>
-                  );
-                })}
-            </div>
-          </div>
-        </Disclosure>
+        {standalone ? (
+          rows
+        ) : (
+          <Disclosure
+            variant="quiet"
+            id={disclosureKey}
+            defaultOpen={fallback}
+            data-testid="intent-group"
+            summaryClassName={stepStyles.summary}
+            summary={`${actionCount} step${actionCount === 1 ? "" : "s"}`}
+          >
+            {rows}
+          </Disclosure>
+        )}
         {separatorTurn && <TurnSeparator turn={separatorTurn} />}
       </div>
     </>
@@ -327,7 +354,7 @@ export function ProjectedQuietYieldGroup({
         data-transcript-source-turn-ids={sourceTurnIds.join(",") || undefined}
         {...closedAnchor}
       >
-        <div className={CLASS.runContent}>
+        <div className={CLASS.runContent} data-prose="">
           <Disclosure
             variant="quiet"
             id={disclosureKey}
@@ -426,6 +453,9 @@ export function TranscriptItemRowView({
     <div
       className={row.toolCardPosition ? TOOL_RUN_SEGMENT : CLASS.runContent}
       data-testid="run-content"
+      data-prose={
+        item.type === "agentMessage" || (item.type === "systemMessage" && isQuietYield(item)) ? "" : undefined
+      }
       data-tool-card={row.toolCardPosition}
       {...anchor}
     >
@@ -446,6 +476,7 @@ export function TranscriptToolRunRowView({
       className={row.toolCardPosition ? TOOL_RUN_SEGMENT : CLASS.runContent}
       data-testid="run-content"
       data-tool-card={row.toolCardPosition}
+      data-step-group=""
       // The run's own anchor keeps the summary position; an open run also
       // anchors every mounted member, so a reading point on a call survives a
       // prepend that changes the run's leader.

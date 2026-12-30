@@ -1,5 +1,4 @@
-/* ONE quiet 12px line. No borders, no boxes: every trigger on it is the value
- * itself, so the row reads as a run of facts rather than a toolbar. */
+/* Keep the model and effort pickers together on one quiet line. */
 .row {
   display: flex;
   align-items: center;
@@ -57,25 +56,6 @@
   justify-content: center;
   flex: none;
   padding-right: var(--space-1);
-}
-
-/* Where the triggers keep their compact desktop size, the context ring, model,
- * and effort read as one quiet --field pill: a single control-shaped object
- * describing where the prompt goes, set back from the verbs beside it. Touch
- * layouts leave the ground off - their triggers grow to the tap floor, and a
- * pill that tall would outweigh the Send button it sits next to. Placed after
- * .context so the desktop pill padding overrides .context's base padding. */
-@media (min-width: 900px) and (not (any-pointer: coarse)) {
-  .identity {
-    padding-inline: var(--space-1);
-    border-radius: var(--radius-pill);
-    background: var(--field);
-  }
-
-  .context {
-    padding-left: var(--space-1);
-    padding-right: var(--space-half);
-  }
 }
 
 /* Figures and timings: the sans face with tabular digits, so a changing
@@ -194,5 +174,99 @@
    * alone stacks the card. */
   :global([data-composer-editing]) :global([data-folded="true"]) .identity > [data-effort-control] {
     display: inline-flex;
+  }
+}
+
+.row .identity {
+  --quiet-min-height: 29px;
+  --quiet-font-size: var(--font-size-ui);
+  --quiet-padding-inline: 9px;
+  --quiet-hover: color-mix(in srgb, var(--ink-hi) 11%, transparent);
+  background: color-mix(in srgb, var(--ink-hi) 6%, transparent);
+  border-radius: var(--radius-pill);
+  gap: 0;
+  padding-inline: 0;
+}
+
+@media (hover: none) {
+  .row .identity { --quiet-hover: transparent; }
+}
+
+/* Keep the spoken meter separate from its interactive detail trigger. */
+.identity .context {
+  position: relative;
+  padding: 0;
+}
+.context > [role=meter] {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1;
+  pointer-events: none;
+}
+.context [data-context-trigger] {
+  padding: 0;
+  width: max(28px, var(--tap-min, 0px));
+  border: none;
+  background: transparent;
+  min-height: max(29px,var(--tap-min,0px));
+  min-width: var(--tap-min,0px);
+  cursor: pointer;
+  border-radius: var(--radius-pill);
+}
+.context [data-context-trigger]:hover, .context [data-context-trigger][aria-expanded=true] {
+  background: var(--hover-1);
+}
+.context [data-context-trigger]:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+.usageDetails {
+  display: grid;
+  gap: var(--space-1);
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--font-size-ui);
+  color: var(--ink-mid);
+  font-variant-numeric: tabular-nums;
+}
+.usageDetails strong { color: var(--ink-hi); }
+
+/* At the smallest phone rung the ring stays tappable whenever the two
+   pickers still have their own full touch targets. */
+@container (max-width: 154px) {
+  .identity .context { display: none; }
+}
+
+@container (max-width: 250px) {
+  .row .identity {
+    --quiet-padding-inline: var(--space-1);
+    --quiet-gap: var(--space-half);
+  }
+}
+
+@container (max-width: 188px) {
+  .row .identity {
+    --quiet-padding-inline: 3px;
+    position: relative;
+    isolation: isolate;
+    background: transparent;
+  }
+  .identity::before {
+    content: "";
+    position: absolute;
+    inset: 5px 0;
+    border-radius: var(--radius-pill);
+    background: color-mix(in srgb, var(--ink-hi) 7%, transparent);
+    pointer-events: none;
+    z-index: -1;
+  }
+  .identity > span:not([data-effort-control]):not(.context) { min-width: var(--tap-min, 0px); }
+  .identity > [data-effort-control] {
+    --effort-separator-display: none;
+    --quiet-chevron: none;
+    --quiet-font-size: var(--font-size-caption);
+    --quiet-padding-inline: 0 4px;
+    flex: 0 1 max(44px, 4em);
+    min-width: var(--tap-min, 0px);
   }
 }

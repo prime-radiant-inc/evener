@@ -1,0 +1,19 @@
+.name, .draftName {
+  font-size: var(--font-size-activity);
+  font-weight: var(--font-weight-medium);
+  text-align: start;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: var(--line-height-ui);
+}
+.draftName {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+.metadata {
+  font-size: var(--font-size-caption);
+  color: var(--ink-mid);
+  line-height: var(--line-height-ui);
+}

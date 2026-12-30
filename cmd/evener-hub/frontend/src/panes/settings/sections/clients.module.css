@@ -81,3 +81,27 @@
   color: var(--ink-mid);
   font-size: var(--font-size-ui);
 }
+.privateLink {max-width:100%;min-width:0;white-space:normal;overflow-wrap:anywhere;}
+.privateLink summary {color:var(--accent-ink);font:500 var(--font-size-activity)/1.5 var(--font-sans);cursor:pointer;display:flex;align-items:center;}
+.privateLink[open] summary {margin-bottom:4px;}
+.root {gap:24px;}
+.root :is(.intro,.help,.steps){font-size:var(--font-size-activity);line-height:1.5;}
+.facts dl {display:grid;gap:6px;}
+.steps li+li{margin-top:6px;}
+.root [data-reason="needs-configuration"] {
+  padding:20px 0 0;
+  border-top:1px solid var(--edge);
+}
+.root [data-reason="needs-configuration"] > p:first-child {
+  font: 600 calc(16px * var(--font-scale))/1.4 var(--font-sans);
+  color:var(--ink-hi);
+  letter-spacing:-.018em;
+}
+.root [data-reason="needs-configuration"] [data-slot="hint"] {
+  font:400 var(--font-size-activity)/1.5 var(--font-sans);
+  color:var(--ink-mid);
+  max-width:64ch;
+}
+.privateLink:not([open]) summary span:last-child,
+.privateLink[open] summary span:first-child {display:none}
+.privateLink summary {min-height:max(32px,var(--tap-min,0px));}

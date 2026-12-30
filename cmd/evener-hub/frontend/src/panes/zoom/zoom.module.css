@@ -26,24 +26,26 @@
   flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
+  overflow: clip;
 }
 
 .column {
   display: flex;
   flex: 0 0 auto;
-  width: 400px;
+
   flex-direction: column;
   min-height: 0;
   min-width: 0;
   border-right: 1px solid var(--edge);
 }
 
+.column:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
 .column[data-leaf] {
-  flex: 1 0 auto;
-  min-width: 440px;
-  width: 440px;
+  flex: 1 1 0;
   border-right: 0;
 }
 
@@ -201,7 +203,12 @@
 }
 
 @media (max-width: 899px) {
-  .column[data-leaf] {
+  .column:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+
+.column[data-leaf] {
     min-width: 0;
   }
 
@@ -210,5 +217,212 @@
    * clearance the composer dock owns elsewhere. */
   .column .activityControls {
     padding-bottom: calc(var(--space-2) + var(--dock-clearance));
+  }
+}
+@media(min-width:900px){.column .content{padding-inline:12px}}
+.track .spine{width:var(--agent-fold);border:0;background:var(--surface-0);overflow:hidden}
+.spine:has(~ .column){border-inline-end:1px solid var(--edge)}
+.column ~ .spine{border-inline-start:1px solid var(--edge)}
+.track .spinePop{display:flex;align-items:center;justify-content:flex-start;flex-direction:column;gap:12px;padding:16px 0;color:var(--ink-mid);background:none;font:500 var(--font-size-ui)/1.35 var(--font-sans)}
+.track .spinePop:hover{color:var(--ink-hi);background:var(--hover-1)}
+.track .spineName{writing-mode:vertical-rl;transform:none;overflow:hidden;text-overflow:ellipsis;}
+.track .spinePop::before{content:"";width:6px;height:6px;border-right:1.5px solid currentColor;border-bottom:1.5px solid currentColor;transform:rotate(135deg);margin:4px 0;}
+.column ~ .spine .spinePop::before{transform:rotate(-45deg)}
+
+.siblings {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  border: 1px solid var(--edge);
+  border-radius: 7px;
+  color: var(--ink-mid);
+  font: 500 var(--font-size-caption)/1 var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.switchPicker {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  min-width: 0;
+}
+
+.switchControl {
+  display: flex;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.switchGlyph {
+  position: absolute;
+  pointer-events: none;
+  display: none;
+}
+
+.mobileSiblings {
+  display: flex;
+  align-items: center;
+  flex: none;
+  color: var(--ink-mid);
+  border-top: 1px solid var(--edge);
+  padding-top: 4px;
+  gap: 2px;
+}
+
+.mobileSiblings > button,
+.mobileSiblings .siblings > * {
+  min-width: 44px;
+  height: 44px;
+  font-size: var(--font-size-ui);
+  font-weight: 500;
+}
+
+.mobileSiblings > button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 6px;
+  background: none;
+  color: inherit;
+  border: none;
+  padding: 0;
+  border-radius: 7px;
+}
+
+.mobileSiblings > button:active {
+  background: var(--hover-1);
+}
+
+.mobileSiblings > [data-agent-parent] {
+  flex: 1;
+  min-width: 0;
+  color: var(--ink-hi);
+  justify-content: flex-start;
+  font: 550 var(--font-size-activity)/1.2 var(--font-sans);
+}
+
+.parent {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.mobileSiblings .siblings {
+  border: 0;
+}
+
+.mobileSiblings .siblings button {
+  display: none;
+}
+
+
+
+.mobileSiblings [data-testid="session-chrome-menu"] {
+  width: auto;
+  flex: none;
+}
+
+
+
+.soloActions { display: none; }
+:global([data-agent-header]) .soloActions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+:global([data-agent-header]) .header .heading { flex: 1; }
+:global([data-agent-header]) .column:last-child > .header {
+  padding-inline-end: max(10px, var(--collapsed-overview-inset, 0px));
+}
+:global([data-agent-header]) .column ~ .spine:last-child .spinePop {
+  padding-top: max(16px, var(--collapsed-overview-inset, 0px));
+}
+:global([data-agent-header]) .column:nth-last-child(2) > .header {
+  padding-inline-end: max(10px, calc(var(--collapsed-overview-inset, 0px) - var(--agent-fold) + 6px));
+}
+
+
+
+/* A detached agent has one reading column. The footer path selector keeps
+   every ancestor and descendant reachable without the folded side strips. */
+.body[data-compact-agent] .spine,
+.body[data-detached-agent] .spine {
+  display: none;
+}
+.body[data-detached-agent] .header {
+  padding: 10px 18px;
+  min-height: 56px;
+  flex-wrap: wrap;
+}
+.body[data-detached-agent] .heading {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+}
+.body[data-detached-agent] .title {
+  font-size: calc(17px * var(--font-scale));
+  font-weight: 620;
+  letter-spacing: -.025em;
+}
+.body[data-detached-agent] .content {
+  padding: 6px 20px 0;
+}
+.body[data-detached-agent] .columnComposerBar {
+  padding: 8px 18px;
+}
+.body[data-detached-agent] div:has(> [data-owner-handoff]) {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  column-gap: 8px;
+}
+.body[data-detached-agent] [data-testid=session-chrome-menu] {
+  width: auto;
+  flex: none;
+}
+.body[data-detached-agent] [data-owner-handoff] {
+  flex: 1 1 260px;
+  min-width: 0;
+}
+.body[data-detached-agent] [data-owner-handoff] button {
+  font-size: var(--font-size-activity);
+  min-height: 34px;
+}
+/* The selected column can be phone-width in a full desktop workspace.
+ * Keep its actual name and runtime visible. Let the picker label yield
+ * before the title or the fixed-size panel controls. */
+.column > header.header {
+  min-height: var(--desktop-title-height);
+  padding-block: 6px;
+  container: agent-heading / inline-size;
+}
+
+.column > .header > button {
+  flex: none;
+}
+
+
+
+@container agent-heading (max-width: 390px) {
+  .header .heading {
+    flex: 1;
+  }
+}
+
+/* Preserve the parent name and the full touch target on a small phone. */
+@media (max-width: 360px) {
+  .mobileSiblings .switchControl {
+    width: var(--tap-min, 44px);
+    opacity: 0;
+  }
+
+  .mobileSiblings .switchPicker:focus-within {
+    outline: var(--focus-ring);
+  }
+
+  .mobileSiblings .switchGlyph {
+    display: block;
   }
 }

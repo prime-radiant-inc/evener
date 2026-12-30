@@ -144,6 +144,7 @@ test("popOutPane copies the opener's theme onto the popout document once it load
   registerDockviewApi(api);
   document.documentElement.setAttribute("data-theme", "light");
 
+  prefsStore.getState().setFontSize("xl");
   popOutPane("pane_doc_1");
 
   // dockview calls onDidOpen with the popout window BEFORE it navigates to
@@ -163,6 +164,7 @@ test("popOutPane copies the opener's theme onto the popout document once it load
   for (const cb of loadHandlers) cb();
 
   expect(popoutDoc.documentElement.getAttribute("data-theme")).toBe("light");
+  expect(popoutDoc.body.dataset.fontSize).toBe("xl");
 });
 
 test("flipping the opener's theme after a popout is open re-syncs the popout's data-theme (y2ct)", async () => {
@@ -200,4 +202,27 @@ test("flipping the opener's theme with no dockview host at all is a safe no-op (
 
   expect(() => prefsStore.getState().setTheme("light")).not.toThrow();
   await Promise.resolve(); // let the observer callback run; still nothing to assert on
+});
+
+test("open popouts follow typography, measure and a return to system dark", async () => {
+  const docs = [document.implementation.createHTMLDocument(), document.implementation.createHTMLDocument()];
+  registerDockviewApi(
+    fakeApi({
+      getPopouts: (() => docs.map((doc) => ({ window: { document: doc } }))) as unknown as DockviewApi["getPopouts"],
+    }),
+  );
+  document.documentElement.setAttribute("data-theme", "light");
+  await Promise.resolve();
+  document.documentElement.removeAttribute("data-theme");
+  prefsStore.getState().setFontSize("l");
+  prefsStore.getState().setPhoneDensity("comfortable");
+  prefsStore.getState().setTranscriptMeasure("wide");
+  await vi.waitFor(() => {
+    for (const doc of docs) {
+      expect(doc.documentElement.hasAttribute("data-theme")).toBe(false);
+      expect(doc.body.dataset.fontSize).toBe("l");
+      expect(doc.body.dataset.phoneDensity).toBe("comfortable");
+      expect(doc.body.dataset.transcriptMeasure).toBe("wide");
+    }
+  });
 });

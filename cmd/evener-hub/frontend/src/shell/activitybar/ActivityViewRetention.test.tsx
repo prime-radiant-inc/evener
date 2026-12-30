@@ -16,6 +16,7 @@ import { resetThreadsStoreForTests } from "../../stores/threads";
 import { resetDisclosureStoreForTests } from "../../widgets/disclosure/disclosureStore";
 import { installFocusedScope } from "../statusbar/scopeTestUtils";
 import { resetWorkspaceStoreForTests } from "../workspace";
+import { ActivityViewport } from "./ActivityViewport";
 import { activitySidebarStore, resetActivitySidebarStoreForTests } from "./activitySidebarStore";
 import { ActivitySidebar } from "./activitySidebarTestUtils";
 
@@ -32,12 +33,15 @@ function clientWithHistory() {
   const client = activityClient();
   client.on("evener/thread/activity/read", ({ ref, scope }) => ({
     ...activitySummary(ref, scope),
-    jobs: { known: true, total: 1, active: 0, completed: 1, failed: 0 },
+    jobs: { known: true, total: 2, active: 1, completed: 1, failed: 0 },
   }));
   client.on("evener/thread/jobs/list", ({ ref, scope }) => ({
     context: activityContext(ref),
     scope: scope ?? "session",
-    jobs: [activityJob({ ownerRef: ref, description: `History for ${ref}`, terminal: true, outcome: "success" })],
+    jobs: [
+      activityJob({ ownerRef: ref, jobId: "live-job", transcriptRef: "job:live" }),
+      activityJob({ ownerRef: ref, description: `History for ${ref}`, terminal: true, outcome: "success" }),
+    ],
     page: { complete: true, issues: [] },
   }));
   client.on("evener/thread/watches/list", ({ ref, scope }) => ({
@@ -152,7 +156,7 @@ test("retargeting restores each public session's own category and fold while an 
   act(() => activitySidebarStore.getState().setTab("watches"));
   fireEvent.click(await screen.findByText("Release monitor"));
   act(() => activitySidebarStore.getState().setTab("about"));
-  await screen.findByText("owner");
+  await screen.findByRole("tabpanel", { name: "About" });
   act(() => installFocusedScope(ref));
   await screen.findByRole("button", { name: /History for remote:owner/ });
   expect(activitySidebarStore.getState().tab).toBe("jobs");
@@ -160,7 +164,7 @@ test("retargeting restores each public session's own category and fold while an 
   await screen.findByText("Release monitor");
   expect(screen.queryByTestId("watch-facts")).toBeNull();
   act(() => installFocusedScope(otherRef));
-  await screen.findByText("owner");
+  await screen.findByRole("tabpanel", { name: "About" });
   expect(activitySidebarStore.getState().tab).toBe("about");
   act(() => installFocusedScope(ref));
   await screen.findByText("Release monitor");
@@ -173,7 +177,7 @@ test("an explicitly closed saved sidebar starts no activity read on reload and k
   activitySidebarStore.getState().openWith("jobs");
   mount();
   await screen.findByText("1 completed job");
-  fireEvent.click(screen.getByRole("button", { name: "Hide Overview" }));
+  act(() => activitySidebarStore.getState().close());
   clearLiveState();
 
   const reloaded = clientWithHistory();
@@ -236,7 +240,7 @@ test("expanded inactive history reveals every downloaded row and survives reload
   if (!history) throw new Error("expanded inactive history missing");
   expect(within(history).getAllByRole("button")).toHaveLength(21);
   fireEvent.click(screen.getByRole("tab", { name: "About" }));
-  await screen.findByText("owner");
+  await screen.findByRole("tabpanel", { name: "About" });
   fireEvent.click(screen.getByRole("tab", { name: /Agents/ }));
   await screen.findByRole("button", { name: /Finished check 20/ });
   clearLiveState();
@@ -247,4 +251,27 @@ test("expanded inactive history reveals every downloaded row and survives reload
   await screen.findByRole("button", { name: /Finished check 20/ });
   act(() => installFocusedScope(otherRef));
   await waitFor(() => expect(screen.queryByRole("button", { name: /Finished check 0/ })).toBeNull());
+});
+
+test("an already visible sibling inherits the tree anchor without needing to scroll", () => {
+  const panel = (owner: string) => (
+    <ActivityViewport sessionRef={ref} inspectedRef={owner} tab="agents" className="agents">
+      <button type="button" data-activity-anchor="rounding">
+        Rounding
+      </button>
+    </ActivityViewport>
+  );
+  activitySidebarStore.getState().openFor(ref, "agents");
+  const mounted = render(panel(ref));
+  const row = screen.getByText("Rounding");
+  const viewport = row.parentElement!;
+  Object.defineProperty(viewport, "clientHeight", { value: 480 });
+  viewport.getBoundingClientRect = () => new DOMRect(0, 100, 280, 480);
+  row.getBoundingClientRect = () => new DOMRect(0, 105, 280, 40);
+  act(() => activitySidebarStore.getState().openFor(otherRef, "agents"));
+  mounted.rerender(panel(otherRef));
+  expect(activitySidebarStore.getState().views.get(otherRef)?.categories.agents?.anchor).toEqual({
+    id: "rounding",
+    offset: 5,
+  });
 });

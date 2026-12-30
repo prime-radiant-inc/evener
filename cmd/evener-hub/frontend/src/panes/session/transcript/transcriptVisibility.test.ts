@@ -58,10 +58,10 @@ test("a systemMessage whose text merely mentions a hook exit is NOT classified a
 
 // --- hook exits -------------------------------------------------------------
 
-test("with both hook toggles off, no hook exit item is visible", () => {
+test("with both hook toggles off, only failed exits stay visible", () => {
   expect(isItemVisible(hook(0), prefs())).toBe(false);
-  expect(isItemVisible(hook(1), prefs())).toBe(false);
-  expect(isItemVisible(hook(-1), prefs())).toBe(false);
+  expect(isItemVisible(hook(1), prefs())).toBe(true);
+  expect(isItemVisible(hook(-1), prefs())).toBe(true);
   expect(isItemVisible(hook(undefined), prefs())).toBe(false);
 });
 
@@ -72,11 +72,11 @@ test("hookExitsAll shows every hook exit, whatever the code", () => {
   expect(isItemVisible(hook(-1), on)).toBe(true);
 });
 
-test("hookExitsNormal shows exit 0 only, and hides every nonzero exit", () => {
+test("hookExitsNormal adds successful exits alongside failures", () => {
   const on = prefs({ hookExitsNormal: true });
   expect(isItemVisible(hook(0), on)).toBe(true);
-  expect(isItemVisible(hook(1), on)).toBe(false);
-  expect(isItemVisible(hook(-1), on)).toBe(false);
+  expect(isItemVisible(hook(1), on)).toBe(true);
+  expect(isItemVisible(hook(-1), on)).toBe(true);
 });
 
 test("hookExitsAll subsumes hookExitsNormal: both on behaves exactly like all-on", () => {
@@ -124,10 +124,11 @@ test("visibleItems drops exactly the hidden items and preserves order", () => {
   const items = [
     item({ id: "a", type: "userMessage" }),
     hook(1),
+    hook(0),
     item({ id: "c", eventKind: "skill_activated" }),
     item({ id: "d", eventKind: "system_prompt" }),
   ];
-  expect(visibleItems(items, prefs()).map((i) => i.id)).toEqual(["a", "c"]);
+  expect(visibleItems(items, prefs()).map((i) => i.id)).toEqual(["a", "hook_1", "c"]);
 });
 
 test("visibleItems returns the SAME array reference when nothing is hidden", () => {

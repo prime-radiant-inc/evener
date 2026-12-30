@@ -9,7 +9,7 @@
 
 .card {
   min-width: 0;
-  border-block: 1px solid var(--edge);
+  overflow-wrap: anywhere;
 }
 
 /* --- Header: ID + status chip (Chip widget provides the pill) --- */
@@ -17,7 +17,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
+  padding-block: var(--space-1);
 }
 
 .headId {
@@ -33,7 +33,7 @@
 
 /* --- Meta line: inline ·-separated key:value segments --- */
 .meta {
-  padding: 0 var(--space-3) var(--space-2);
+  padding-bottom: var(--space-1);
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -70,8 +70,7 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
-  padding: var(--space-2) var(--space-3);
-  border-top: 1px solid var(--edge);
+  padding-block: var(--space-1);
 }
 
 .mandateBody {
@@ -81,11 +80,10 @@
 }
 
 /* --- Diagnostics: not-resumable reason, failed-outcome reason ---
-   Same visual treatment as mandate (bordered section, body text) but
+   Same visual treatment as mandate (section spacing, body text) but
    semantically distinct — these are failure diagnostics, not a mandate. */
 .diagnostic {
-  padding: var(--space-2) var(--space-3);
-  border-top: 1px solid var(--edge);
+  padding-block: var(--space-1);
 }
 
 /* --- Available tools --- */
@@ -100,8 +98,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
-  border-top: 1px solid var(--edge);
+  padding-block: var(--space-1);
 }
 
 .footerSpacer {

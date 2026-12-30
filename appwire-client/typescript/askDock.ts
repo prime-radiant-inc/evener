@@ -22,7 +22,12 @@ import { itemTextPresence } from "./transcriptItems";
 
 export interface AskAnswerState {
   resolution: AskResolution | null;
+  freeDraft?: string;
   note: string;
+}
+
+export function askAnswerReady(resolution: AskResolution | null): boolean {
+  return resolution !== null && (resolution.kind !== "free" || resolution.text.trim().length > 0);
 }
 
 export interface AskDockRefState {
@@ -189,7 +194,7 @@ export function nextUnansweredKey(
   const total = batch.questions.length;
   for (let step = 1; step < total; step++) {
     const q = batch.questions[(fromIndex + step) % total];
-    if (q !== undefined && (answers[q.key]?.resolution ?? null) === null) return q.key;
+    if (q !== undefined && !askAnswerReady(answers[q.key]?.resolution ?? null)) return q.key;
   }
   return undefined;
 }
@@ -223,7 +228,9 @@ function withAnswer(
 ): AskDockRefState | undefined {
   if (isSendingQuestion(refState, key)) return undefined;
   const prior = answerFor(refState, key);
-  const answers = { ...refState.answers, [key]: { ...prior, resolution } };
+  const saved =
+    prior.resolution?.kind === "free" && resolution?.kind !== "free" ? { freeDraft: prior.resolution.text } : {};
+  const answers = { ...refState.answers, [key]: { ...prior, ...saved, resolution } };
   // Auto-advance: a one-click resolution landing on the tab the reader is
   // currently on moves the dock to the next unanswered question. Only the
   // null -> answered transition does this (un-selecting, or editing an
@@ -538,6 +545,15 @@ export function createAskDockStore({ send }: AskDockPorts = {}): AskDockStore {
       const refState = store.getState().byRef.get(ref);
       const batch = refState?.batches.find((b) => b.id === batchId);
       if (!refState || !batch || batch.sending) return { outcome: "stale" };
+
+      // Never submit a placeholder. A single unresolved question still supports an explicit skip.
+      if (
+        batch.questions.some((q) => {
+          const { resolution } = answerFor(refState, q.key);
+          return (batch.questions.length > 1 || resolution !== null) && !askAnswerReady(resolution);
+        })
+      )
+        return { outcome: "stale" };
 
       // Composed before the batch is frozen: a throw here (a programming
       // error, never a wire outcome) leaves the batch unfrozen and retryable

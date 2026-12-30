@@ -2,9 +2,7 @@
 // decision 3): trigger chords (⌘/ primary, "?" secondary and
 // pref-conditional), editable-target policy, Escape/⌘/ toggle-close,
 // registry-sourced rows (an applied override shows its own chord), the
-// prefs-persisted character-key toggle, and mobile inertness (AppShell
-// mounts the overlay only off mobile, so no action registers and the chords
-// stay inert - the rail.toggle no-registration pattern).
+// prefs-persisted character-key toggle, and the mobile sheet.
 //
 // The AppShell render/warm-up/store-reset scaffolding below mirrors
 // shell/keybindingsMigration.test.tsx's own (helpers duplicated, not
@@ -13,6 +11,7 @@
 
 import type { KeybindingsOverrides, KeybindingsRule } from "@evener/appwire-client";
 import {
+  ACTION_DISPLAY_ROWS,
   ACTIONS,
   CHARACTER_KEY_TRIGGER_BINDING_ID,
   CHEATSHEET_SCOPE,
@@ -271,7 +270,7 @@ test("an action with no effective binding shows Unbound", async () => {
   act(() => openCheatsheet());
 
   const dialog = await openDialog();
-  const row = rowFor(dialog, "Go to the next session needing you");
+  const row = rowFor(dialog, "Needs you");
   expect(within(row).getByText("Unbound")).toBeTruthy();
   expect(row.querySelectorAll("kbd")).toHaveLength(0);
 });
@@ -349,19 +348,17 @@ test("override removal with the pref ON restores the defaults with exactly one ?
   ).toEqual([ACTIONS.cheatsheetToggle, `${ACTIONS.cheatsheetToggle}#mod-twin`, CHARACTER_KEY_TRIGGER_BINDING_ID]);
 });
 
-test("mobile: nothing mounts, registers, or intercepts on a touch viewport", async () => {
+test("mobile: a hardware keyboard opens help as a sheet with either trigger", async () => {
   installMobileViewport();
   resetMobileViewportForTests();
-  window.history.pushState({}, "", "/");
-  render(<AppShell client={new FakeClient("ready")} />);
-  await findShellLandmark("welcome", { timeout: 10_000 });
+  render(<CheatsheetOverlay mobile />);
 
-  // No overlay mounted, no action registered - the trigger chords are inert.
-  expect(keybindingsRegistry.getState().actions.get(ACTIONS.cheatsheetToggle)).toBeUndefined();
   fireEvent.keyDown(document.body, { key: "/", code: "Slash", ctrlKey: true });
-  fireEvent.keyDown(document.body, { key: "?", code: "Slash", shiftKey: true });
-  // (StackHost's own "Sessions" drawer is a role=dialog too - the assertion
-  // is specifically that the CHEATSHEET never appears.)
-  expect(screen.queryByRole("dialog", { name: "Keyboard shortcuts" })).toBeNull();
+  const help = await screen.findByRole("dialog");
+  expect(help.className).toContain("bottom");
+  expect(within(help).getAllByRole("definition")).toHaveLength(ACTION_DISPLAY_ROWS.length);
+  fireEvent.keyDown(help, { key: "Escape" });
   expect(cheatsheetStore.getState().open).toBe(false);
+  fireEvent.keyDown(document.body, { key: "?", code: "Slash", shiftKey: true });
+  expect(cheatsheetStore.getState().open).toBe(true);
 });

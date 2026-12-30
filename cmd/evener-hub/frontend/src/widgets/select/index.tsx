@@ -1,4 +1,4 @@
-import type { ChangeEvent } from "react";
+import type { ChangeEvent, ReactNode } from "react";
 import { Chevron } from "../chevron";
 import { requireClass } from "../internal/requireClass";
 import styles from "./select.module.css";
@@ -12,10 +12,13 @@ export interface SelectOption {
   disabled?: boolean;
 }
 
-export interface SelectProps {
+export type SelectProps = (
+  | { options: SelectOption[]; children?: never }
+  | { options?: never; children: ReactNode; readout: string }
+) & {
   value: string;
   onChange: (event: ChangeEvent<HTMLSelectElement>) => void;
-  options: SelectOption[];
+
   disabled?: boolean;
   id?: string;
   name?: string;
@@ -30,12 +33,13 @@ export interface SelectProps {
   readout?: string;
   /** Names the native control when there is no visible <label>. */
   ariaLabel?: string;
+  "aria-describedby"?: string;
   /** Test hook for the native control (default) or the quiet trigger (quiet). */
   "data-testid"?: string;
   /** Test hook for the quiet variant's visible readout, which is aria-hidden
    * because the select already speaks the value. */
   valueTestId?: string;
-}
+};
 
 const BASE_CLASS = {
   select: requireClass(styles.select, "select.module.css", "select"),
@@ -53,12 +57,14 @@ export function Select({
   value,
   onChange,
   options,
+  children,
   disabled = false,
   id,
   name,
   variant = "default",
   readout,
   ariaLabel,
+  "aria-describedby": describedBy,
   "data-testid": testId,
   valueTestId,
 }: SelectProps) {
@@ -71,19 +77,21 @@ export function Select({
       onChange={onChange}
       disabled={disabled}
       aria-label={ariaLabel}
+      aria-describedby={describedBy}
       data-testid={variant === "default" ? testId : undefined}
     >
-      {options.map((option) => (
-        <option key={option.value} value={option.value} disabled={option.disabled}>
-          {option.label}
-        </option>
-      ))}
+      {children ??
+        options?.map((option) => (
+          <option key={option.value} value={option.value} disabled={option.disabled}>
+            {option.label}
+          </option>
+        ))}
     </select>
   );
   if (variant === "quiet") {
     // The select still renders every option; the readout is just the label of
     // the one it currently holds, kept in sync by the same controlled value.
-    const currentLabel = readout ?? options.find((option) => option.value === value)?.label ?? "";
+    const currentLabel = readout ?? options?.find((option) => option.value === value)?.label ?? "";
     return (
       <span className={BASE_CLASS.quiet} data-testid={testId} data-disabled={disabled ? "true" : undefined}>
         <span className={BASE_CLASS.quietReadout} data-testid={valueTestId} aria-hidden="true">

@@ -115,10 +115,15 @@ export function chordsOverlap(a: KeySequence, b: KeySequence): boolean {
 }
 
 function pressesOverlap(pressA: Chord, pressB: Chord): boolean {
-  if (!keysShareAnEvent(pressA.key, pressB.key)) return false;
   const allowedA = [...pressA.modifiers, ...pressA.optionalModifiers];
   const allowedB = [...pressB.modifiers, ...pressB.optionalModifiers];
-  return pressA.modifiers.every((m) => allowedB.includes(m)) && pressB.modifiers.every((m) => allowedA.includes(m));
+  if (!pressA.modifiers.every((m) => allowedB.includes(m)) || !pressB.modifiers.every((m) => allowedA.includes(m)))
+    return false;
+  if (keysShareAnEvent(pressA.key, pressB.key)) return true;
+  // Touch capture stores a physical code. With Shift held the same event
+  // can also match a character binding, e.g. Slash and the Help key.
+  if (!allowedA.includes("Shift") || !allowedB.includes("Shift")) return false;
+  return shiftedCodeMatches(pressA.key, pressB.key) || shiftedCodeMatches(pressB.key, pressA.key);
 }
 
 /** Does a regex press key match any event spelling carrying this key value
@@ -202,6 +207,38 @@ const CODE_TO_KEY_CANONICAL: Record<string, string> = {
   NumpadEnter: "enter",
 };
 
+// Shifted US keyboard characters supplement the base-key aliases. Physical
+// codes stay distinct from one another, including the numeric keypad.
+const SHIFTED_CODE_KEYS = new Map([
+  ["Digit1", "!"],
+  ["Digit2", "@"],
+  ["Digit3", "#"],
+  ["Digit4", "$"],
+  ["Digit5", "%"],
+  ["Digit6", "^"],
+  ["Digit7", "&"],
+  ["Digit8", "*"],
+  ["Digit9", "("],
+  ["Digit0", ")"],
+  ["Minus", "_"],
+  ["Equal", "+"],
+  ["BracketLeft", "{"],
+  ["BracketRight", "}"],
+  ["Backslash", "|"],
+  ["Semicolon", ":"],
+  ["Quote", '"'],
+  ["Comma", "<"],
+  ["Period", ">"],
+  ["Slash", "?"],
+  ["Backquote", "~"],
+]);
+
+function shiftedCodeMatches(code: Chord["key"], key: Chord["key"]): boolean {
+  if (typeof code !== "string") return false;
+  const shifted = SHIFTED_CODE_KEYS.get(code);
+  return shifted !== undefined && (typeof key === "string" ? key === shifted : key.test(shifted));
+}
+
 // Lowercase-code lookup views of the canonical table. CODE_NAME_TO_KEY
 // EXCLUDES the numpad: the reserved-chord check (the fold's other consumer)
 // names top-row keys, and numpad-vs-top-row collision handling lives in the
@@ -225,6 +262,13 @@ for (const [code, key] of Object.entries(CODE_TO_KEY_CANONICAL)) {
   const names = KEY_TO_CODE_NAMES[key];
   if (names === undefined) KEY_TO_CODE_NAMES[key] = [code];
   else names.push(code);
+}
+
+// A touch picker has the base key label, not the shifted event.key.
+// Prefer the main keyboard code over a numpad alias for printable symbols.
+export function pickerKeyCode(label: string): string {
+  if (label.length !== 1 || /[a-z]/i.test(label)) return label;
+  return KEY_TO_CODE_NAMES[label]?.find((code) => !code.startsWith("Numpad")) ?? label;
 }
 
 /** The comparison identity of one press's key: regex keys by source, string
@@ -265,7 +309,9 @@ const MODIFIER_DISPLAY: Record<string, string> = {
  * permissiveness, not the key the user presses. */
 export function chordDisplayKeys(chord: Chord): string[] {
   const key = chord.key instanceof RegExp ? chord.key.source : chord.key;
-  return [...chord.modifiers.map((m) => MODIFIER_DISPLAY[m] ?? m), key];
+  const label =
+    Object.hasOwn(CODE_TO_KEY_CANONICAL, key) && !/^(Key|Numpad)/.test(key) ? CODE_TO_KEY_CANONICAL[key] : key;
+  return [...chord.modifiers.map((m) => MODIFIER_DISPLAY[m] ?? m), label ?? key];
 }
 
 /** One modifier's display label (Ctrl / ⌘ / verbatim) - the chordDisplayKeys

@@ -1,22 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { electLeader, isLeader, resetLeaderForTests } from "./leader";
 
-// A minimal Web Locks stand-in. `grant` decides whether the ifAvailable
-// request hands the callback a lock (this tab wins) or null (someone else
-// holds it). Mirrors the real contract: the callback runs, and the lock is
-// held until the promise it returns settles.
-function fakeLocks(grant: boolean): Lock {
-  return {
-    request(_name: string, _opts: unknown, cb: (lock: unknown) => Promise<unknown>): Promise<unknown> {
-      return Promise.resolve(cb(grant ? { name: _name } : null));
-    },
-  } as unknown as Lock;
-}
-
-interface Lock {
-  request(name: string, opts: unknown, cb: (lock: unknown) => Promise<unknown>): Promise<unknown>;
-}
-
 function setLocks(value: unknown): void {
   Object.defineProperty(navigator, "locks", { value, configurable: true });
 }
@@ -31,17 +15,33 @@ afterEach(() => {
 
 describe("electLeader (Web Locks only)", () => {
   test("acquiring the lock makes this tab the leader", async () => {
-    setLocks(fakeLocks(true));
+    setLocks({
+      request(name: string, _options: LockOptions, acquire: LockGrantedCallback<unknown>) {
+        return Promise.resolve(acquire({ name, mode: "exclusive" }));
+      },
+    });
     electLeader();
     await Promise.resolve();
     expect(isLeader()).toBe(true);
   });
 
-  test("a lock already held elsewhere makes this tab a follower", async () => {
-    setLocks(fakeLocks(false));
+  test("a follower waits for the exclusive lock and takes over when the owner closes", async () => {
+    let releaseOwner!: () => void;
+    const occupied = new Promise<void>((resolve) => {
+      releaseOwner = resolve;
+    });
+    setLocks({
+      request(name: string, options: LockOptions, acquire: LockGrantedCallback<unknown>) {
+        if (options.ifAvailable) return Promise.resolve(acquire(null));
+        return occupied.then(() => acquire({ name, mode: options.mode ?? "exclusive" }));
+      },
+    });
     electLeader();
     await Promise.resolve();
     expect(isLeader()).toBe(false);
+    releaseOwner();
+    await Promise.resolve();
+    expect(isLeader()).toBe(true);
   });
 
   test("no Web Locks API at all ⇒ every tab is leader (duplicate beats silent)", () => {

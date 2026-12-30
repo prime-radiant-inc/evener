@@ -162,3 +162,42 @@
   color: var(--ink-mid);
   font-size: var(--font-size-caption);
 }
+
+/* Session control changes */
+.panel [role=option] {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-control);
+  font-weight: var(--font-weight-medium);
+}
+.panel [role=option][aria-selected=true] {
+  color: var(--accent-ink);
+  background: var(--accent-bg);
+}
+.panel .groupRow {
+  padding: var(--space-3) var(--space-3) var(--space-1);
+  font-weight: var(--font-weight-medium);
+  text-transform: none;
+  letter-spacing: normal;
+}
+.panel .check {
+  font-size: var(--font-size-body);
+  color: var(--accent-ink);
+}
+.panel .sheetRowItem { border-bottom: none; }
+
+.diagnostics {
+  color: var(--ink-mid);
+  font-size: var(--font-size-ui);
+  padding-inline: var(--space-3);
+  max-height: 22dvh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.diagnostics summary {
+  cursor: pointer;
+  line-height: max(var(--space-6),var(--tap-min,0px));
+}
+.diagnostics p {
+  margin: 0 0 var(--space-2);
+  font-size: var(--font-size-caption);
+}

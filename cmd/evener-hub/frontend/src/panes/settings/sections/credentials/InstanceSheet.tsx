@@ -1064,7 +1064,17 @@ export function InstanceSheet({
                       settingsOpen
                         ? connectionSettingsFields({
                             idPrefix: ids,
-                            variableRows: varRows(draft, template),
+                            // An explicit endpoint already supplies BASE_URL. Keep a
+                            // separately authored template override editable, including
+                            // while clearing it, and retain every other variable.
+                            variableRows: varRows(draft, template).filter(
+                              ({ key }) =>
+                                key !== "BASE_URL" ||
+                                !instance.baseUrl ||
+                                instance.baseUrlIsDefault ||
+                                instance.vars?.[key] !== undefined ||
+                                Boolean(draft.vars[key]),
+                            ),
                             values: {
                               vars: draft.vars,
                               protocol: draft.protocol,

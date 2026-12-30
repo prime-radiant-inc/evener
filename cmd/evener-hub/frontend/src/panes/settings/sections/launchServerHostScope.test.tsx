@@ -149,7 +149,7 @@ test("a remote save writes that host's layer through the proxy, never this hub's
   const user = userEvent.setup();
   await screen.findByLabelText("Agent");
 
-  await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+  await user.click(screen.getByTestId("save-defaults"));
 
   await waitFor(() =>
     expect(
@@ -215,7 +215,7 @@ test("switching hosts writes the NEW host's values, never the previous host's un
   await user.selectOptions(select, "beta");
   await waitFor(() => expect((screen.getByLabelText("Agent") as HTMLInputElement).value).toBe("beta-agent"));
 
-  await user.click(screen.getByRole("button", { name: "Save launch defaults" }));
+  await user.click(screen.getByTestId("save-defaults"));
 
   await waitFor(() => expect(hostSetLayerCalls(fake)).toHaveLength(1));
   const write = hostSetLayerCalls(fake)[0];

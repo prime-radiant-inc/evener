@@ -479,7 +479,11 @@ export function EntityLink({
       activitySidebarStore.getState().openFor(scopeRef, category, event.currentTarget, sourcePaneId);
     } else {
       const entity = openTarget ?? { ref: `job:${target.id}`, parentRef: jobOwnerRefFor(target.id, effectiveOwner) };
-      openTranscript(entity.ref, routeParentRef(routingRef, contextRef, entity.parentRef));
+      openTranscript(
+        entity.ref,
+        routeParentRef(routingRef, contextRef, entity.parentRef),
+        target.kind === "agent" ? target.id : undefined,
+      );
     }
   };
   return (
@@ -536,7 +540,7 @@ export function EntityRef({ view, id, ownerRef, kind, display, triggerOnly, embe
   const openParentRef = routeParentRef(routingRef, contextRef, target?.parentRef);
   return (
     <span className={CLASS.group}>
-      <HoverCard label={<EntityCard view={resolved} />}>
+      <HoverCard label={<EntityCard view={resolved} />} longPressEnabled={resolved.kind === "delegate" && triggerOnly}>
         {({ describedBy }) => (
           <>
             <span
@@ -551,7 +555,7 @@ export function EntityRef({ view, id, ownerRef, kind, display, triggerOnly, embe
               <OpenButton
                 label={resolved.kind === "job" ? "Open job log" : "Open delegate transcript"}
                 describedBy={describedBy}
-                onClick={() => openTranscript(target.ref, openParentRef)}
+                onClick={() => openTranscript(target.ref, openParentRef, resolved.kind === "delegate" ? id : undefined)}
               />
             ) : null}
           </>

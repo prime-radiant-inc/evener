@@ -159,7 +159,19 @@ export function ModelSwitchTrigger({
       try {
         const loaded = await loader(refresh);
         if (loadGenerationRef.current !== generation) return;
-        setCatalog(loaded);
+        // A one-model installation can list the exact same option twice.
+        // Keep the provider row and its capability metadata in that case.
+        const only = loaded.models[0];
+        const recent = loaded.recent[0];
+        const duplicate =
+          only &&
+          recent &&
+          loaded.models.length === 1 &&
+          loaded.recent.length === 1 &&
+          only.provider === recent.provider &&
+          only.model === recent.model &&
+          !recent.warnings?.length;
+        setCatalog(duplicate ? { ...loaded, recent: [] } : loaded);
       } catch (err) {
         if (loadGenerationRef.current !== generation) return;
         // A reload in place that fails says nothing new: the list on screen
@@ -281,8 +293,10 @@ export function ModelSwitchTrigger({
         variant={isMobile ? "sheet" : "default"}
       />
       {recoveryAvailable && (
-        <div>
-          <Button onClick={retryCatalog}>Retry models</Button>
+        <div className={styles.recovery}>
+          <Button variant="quiet" onClick={retryCatalog}>
+            Retry models
+          </Button>
           {onOpenConnection && (
             <Button variant="quiet" onClick={openConnection}>
               Connection settings

@@ -12,10 +12,9 @@ function dispatchSafariGesture(type: "gesturestart" | "gesturechange"): boolean 
   return event.defaultPrevented;
 }
 
-// A window whose pointer answer the caller picks; the gate reads
-// matchMedia("(any-pointer: coarse)") and nothing else.
-function fakeWindow(coarse: boolean): { matchMedia(query: string): { matches: boolean }; document: Document } {
+function fakeWindow(coarse: boolean, native = true) {
   return {
+    navigator: { userAgent: native ? "Test EvenerNative/1" : "Safari" },
     matchMedia: (query: string) => ({ matches: coarse && query === "(any-pointer: coarse)" }),
     document,
   };
@@ -44,7 +43,14 @@ test("the veto listens non-passively, or preventDefault would be ignored", () =>
   spy.mockRestore();
 });
 
-test("installTouchPinchVeto installs the veto on a touch screen", () => {
+test("a touch browser retains pinch zoom", () => {
+  const remove = installTouchPinchVeto(fakeWindow(true, false));
+  expect(dispatchSafariGesture("gesturestart")).toBe(false);
+  expect(dispatchSafariGesture("gesturechange")).toBe(false);
+  remove();
+});
+
+test("installTouchPinchVeto installs the veto on a native touch screen", () => {
   const remove = installTouchPinchVeto(fakeWindow(true));
   expect(dispatchSafariGesture("gesturestart")).toBe(true);
   remove();

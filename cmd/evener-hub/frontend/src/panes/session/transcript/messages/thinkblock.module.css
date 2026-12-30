@@ -12,11 +12,17 @@
  * thought into a narrow column offset right of its own label - a thought
  * gets the full reading measure like every other row). */
 .block {
+  --thought-icon-ink: var(--step-icon-ink, color-mix(in srgb, var(--ink-mid) 65%, var(--surface-canvas)));
   padding: var(--space-1) 0;
 }
 
 .block:has(> details:not([open])) {
   padding-block: 0;
+}
+
+/* Match the trailing disclosure to the adjacent tool chevrons. */
+.block > details > summary {
+  --ink-low: var(--thought-icon-ink);
 }
 
 /* Live: a quiet eyebrow row above the streaming text - the same stacked
@@ -27,39 +33,18 @@
 }
 
 .label {
-  /* flex, not block: the row now leads with the kind icon (see .icon), and
-   * only a flex row centres the glyph against the label text. Body-sized like
-   * the settled summary (the draft restyle, mockup #4): a caption-sized
-   * eyebrow was quiet through SIZE, and the design law demotes through ink
-   * only - --ink-mid carries the recession (--ink-low is sub-AA for a line a
-   * reader actually reads). */
   display: flex;
   align-items: center;
   margin-bottom: var(--space-1);
-  font-family: var(--font-sans);
-  font-size: var(--font-size-body);
+  font: var(--font-transcript-activity);
+  font-weight: var(--font-weight-regular);
   color: var(--ink-mid);
 }
 
-/* The kind glyph leading the thought row - in the RAIL beside the line, at
- * 50% opacity (Jesse's review call: tool-use and thought icons out of the
- * text, into the gutter; the kind is ambient context, not content). The slot
- * is --speaker-avatar-size wide so the glyph centres on the same column the
- * speaker avatars occupy; the widget strokes currentColor, and both .label
- * and the Disclosure summary set --ink-mid, so no colour is declared here.
- * align-self: center seats the glyph on the text's centre line.
- *
- * The single-line live/compact variant beside the shared rail seat
- * (styles/railseat.module.css): the label row is single-line, so there is no
- * line-1 pinning to do (no height: 1lh, no font-size matching - the bulb is
- * a fixed 14px stroke, not a text glyph in a wrapping row), .label's center
- * alignment seats it (align-self: center, not the seat's flex-start), and its
- * margin-right is the FULL speaker gap because the label flex row has no
- * column gap for the seat's netting arithmetic to subtract. Live and compact
- * rows put the desktop pull on their container (.label / .compactSummary),
- * while full settled thoughts compose the shared rail seat directly in
- * .summaryIcon below. */
+/* Live and compact labels own the gutter pull. The settled disclosure
+ * uses the same icon mask but pulls its own seat into the gutter. */
 .icon {
+  composes: stepMask from "../../../../styles/railseat.module.css";
   flex: none;
   align-self: center;
   display: inline-flex;
@@ -67,21 +52,17 @@
   justify-content: center;
   width: var(--speaker-avatar-size);
   margin-right: var(--speaker-gap);
-  opacity: 0.5;
 }
 
-/* The bulb glyph leading the settled Disclosure summary: composes the shared
- * icon-rail seat, ambient strength, and desktop gutter pull so settled
- * thoughts align on the exact same vertical margin as live thoughts, compact
- * thoughts, tool rows, and prose. Body font-size matches the summary text's
- * 1lh line box. */
 .summaryIcon {
-  composes: seat from "../../../../styles/railseat.module.css";
-  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
-  composes: ambient from "../../../../styles/railseat.module.css";
-  composes: gutterPull from "../../../../styles/railseat.module.css";
+  composes: seat gutterPull stepMask from "../../../../styles/railseat.module.css";
   align-self: center;
-  font-size: var(--font-size-body);
+}
+
+.block :is(.icon, .summaryIcon) {
+  position: relative;
+  isolation: isolate;
+  color: var(--thought-icon-ink);
 }
 
 /* Above the breakpoint the block sits inside runContent's --speaker-gutter
@@ -136,11 +117,14 @@
 }
 
 /* The compact label and its token count keep the same type as a thought settles. */
+.summaryText,
 .compactSummary,
 .compactLiveSummary {
   flex: 0 1 auto;
   min-width: 0;
   font: var(--font-transcript-activity);
+  font-weight: var(--font-weight-regular);
+  color: var(--ink-mid);
 }
 
 .compactLiveSummary {

@@ -1,10 +1,12 @@
+import { deferred } from "@evener/appwire-client/testing/deferred";
 import { activityChangedNotification } from "@evener/appwire-client/testing/notifications";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeAll, beforeEach, expect, test, vi } from "vitest";
 import { useStore } from "zustand";
+import { keybindingsRegistry } from "../../keybindings/appRegistry";
 import { MotionProvider } from "../../motion";
-import { SessionChrome } from "../../panes/session/chrome/SessionChrome";
+import { DesktopOverviewButton } from "../../panes/session/chrome/SessionInspectionActions";
 import Session, { type SessionPaneParams } from "../../panes/session/Session";
 import { replaceEditorText, selectEditorText } from "../../panes/session/testing/editor";
 import { readerWireTurns } from "../../panes/session/transcript/transcriptReaderTestUtils";
@@ -49,7 +51,13 @@ import { MobileOverlayPortalProvider } from "../mobileOverlayPortal";
 import { conversationPaneLifetime } from "../paneLifetime";
 import { installFocusedScope } from "../statusbar/scopeTestUtils";
 import { resetMobileViewportForTests } from "../useIsMobile";
-import { currentSessionRef, type OpenPaneRecord, resetWorkspaceStoreForTests, workspaceStore } from "../workspace";
+import {
+  activeAgentColumn,
+  currentSessionRef,
+  type OpenPaneRecord,
+  resetWorkspaceStoreForTests,
+  workspaceStore,
+} from "../workspace";
 import { ActivitySidebar, OVERVIEW_WIDTH_PROPERTY } from "./ActivitySidebar";
 import styles from "./activitybar.module.css";
 import { ActivityBoundaryObserver } from "./activityPagingTestUtils";
@@ -230,7 +238,7 @@ test("the live watch detail names a named delegate's own watch and its job targe
     act(() => fireEvent.click(summary));
     await screen.findByTestId("watch-facts");
     expect(screen.getByTestId("watch-facts").textContent).toContain("Child checks");
-    expect(screen.getByText(/navigation-observer/)).toBeTruthy();
+    expect(within(screen.getByRole("tabpanel")).getByText(/navigation-observer/)).toBeTruthy();
     expect(entityReads()).toBe(readsBeforeMount);
   } finally {
     act(() => mounted?.unmount());
@@ -259,7 +267,7 @@ test("closed sidebar owns no read and an open tab observes only its own collecti
   await screen.findByText("No jobs at this level.");
   expect(client.calls.filter((c) => c.method === "evener/thread/jobs/list")).toHaveLength(1);
   expect(client.calls.filter((c) => c.method === "thread/read")).toHaveLength(1);
-  fireEvent.click(screen.getByRole("button", { name: "Hide Overview" }));
+  fireEvent.keyDown(window, { key: "Escape" });
   await waitFor(() => expect(sessionActivitySnapshot(client, ref, "session")).toBeNull());
 });
 
@@ -312,12 +320,13 @@ test("a fresh sidebar case starts with inactive delegates folded after a prior r
   const client = activityClient();
   client.on("evener/thread/activity/read", ({ ref, scope }) => ({
     ...activitySummary(ref, scope),
-    delegates: { known: true, active: 0, total: 1, completed: 1, failed: 0 },
+    delegates: { known: true, active: 1, total: 2, completed: 1, failed: 0 },
   }));
   client.on("evener/thread/delegates/list", ({ scope }) => ({
     context: activityContext(),
     scope: scope ?? "session",
     delegates: [
+      activityDelegate(),
       activityDelegate({
         delegateId: "done-fresh",
         childRef: "remote:done-fresh",
@@ -338,7 +347,14 @@ test("a fresh sidebar case starts with inactive delegates folded after a prior r
   expect(fold.closest("details")?.open).toBe(false);
   expect(screen.queryByRole("button", { name: /Fresh completed delegate/ })).toBeNull();
   fireEvent.click(fold);
-  expect(screen.getByRole("button", { name: /Fresh completed delegate/ })).toBeTruthy();
+  const child = screen.getByRole("button", { name: /Fresh completed delegate/ });
+  child.focus();
+  fireEvent.keyDown(child, { key: "Escape" });
+  expect(fold.closest("details")?.open).toBe(false);
+  expect(document.activeElement).toBe(fold.closest("summary"));
+  expect(activitySidebarStore.getState().open).toBe(true);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(activitySidebarStore.getState().open).toBe(false);
 });
 
 test("exact child focus switches demand without sibling leakage or a navigation activity reader", async () => {
@@ -395,31 +411,22 @@ test("the sidebar's focus scope is its flex body, not a wrapper around it", asyn
   expect(root?.getAttribute("tabindex")).toBe("-1");
 });
 
-test("desktop Overview puts its Hide control inside the pane and its Show control outside it", async () => {
-  const client = activityClient();
-  connectionStore.getState().connect(client);
+test("desktop keeps a single Overview toggle in its owning pane", async () => {
+  connectionStore.getState().connect(activityClient());
   installFocusedScope(ref);
   mount();
-
+  render(<DesktopOverviewButton sessionRef={ref} />);
   const show = screen.getByRole("button", { name: "Show Overview" });
   expect(show.closest('[data-testid="activity-sidebar"]')).toBeNull();
-  expect(show.closest("[data-overview-chip]")).toBe(show.parentElement);
+  expect(show.closest("[data-overview-chip]")).toBeNull();
   expect(screen.queryByTestId("activity-sidebar")).toBeNull();
-
-  // A keyboard user activates the Show chip, which unmounts as the pane opens.
-  // Focus must land on the in-pane Hide control instead of falling to the body.
   show.focus();
+  fireEvent.click(show);
+  await screen.findByTestId("activity-sidebar");
+  expect(screen.getByRole("button", { name: "Hide Overview", pressed: true })).toBe(show);
   expect(document.activeElement).toBe(show);
   fireEvent.click(show);
-  const aside = await screen.findByTestId("activity-sidebar");
-  const hide = within(aside).getByRole("button", { name: "Hide Overview" });
-  expect(document.activeElement).toBe(hide);
-  expect(screen.queryByRole("button", { name: "Show Overview" })).toBeNull();
-
-  fireEvent.click(hide);
-  await waitFor(() => expect(screen.queryByTestId("activity-sidebar")).toBeNull());
-  const showAgain = screen.getByRole("button", { name: "Show Overview" });
-  expect(document.activeElement).toBe(showAgain);
+  expect(screen.getByRole("button", { name: "Show Overview", pressed: false })).toBe(show);
 });
 
 test("the phone puts its Hide control inside the pane and offers no edge Show chip", async () => {
@@ -434,28 +441,20 @@ test("the phone puts its Hide control inside the pane and offers no edge Show ch
   expect(within(aside).getByRole("button", { name: "Hide Overview" })).toBeTruthy();
 });
 
-test("desktop Overview places Hide Overview in a dedicated top chrome row above ScopeCrumbs while mobile keeps it trailing in one header", async () => {
+test("Overview keeps its own scope above the tabs and the phone places Hide after it", async () => {
   connectionStore.getState().connect(activityClient());
   installFocusedScope(ref);
   activitySidebarStore.getState().openWith("about");
-
-  const desktop = mount(false);
-  const desktopAside = await screen.findByTestId("activity-sidebar");
-  const desktopHide = within(desktopAside).getByRole("button", { name: "Hide Overview" });
-  const desktopCrumbs = within(desktopAside).getByRole("navigation", { name: "Scope" });
-  expect(Boolean(desktopHide.compareDocumentPosition(desktopCrumbs) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-  // Desktop Hide Overview owns a dedicated single-row header so a multi-line
-  // wrapping breadcrumb below it never shifts the top chrome rule below the
-  // workspace PaneScaffold header divider.
-  expect(desktopHide.parentElement?.contains(desktopCrumbs)).toBe(false);
-  desktop.unmount();
-
-  mount(true);
-  const mobileAside = await screen.findByTestId("activity-sidebar");
-  const mobileHide = within(mobileAside).getByRole("button", { name: "Hide Overview" });
-  const mobileCrumbs = within(mobileAside).getByRole("navigation", { name: "Scope" });
-  expect(Boolean(mobileCrumbs.compareDocumentPosition(mobileHide) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true);
-  expect(mobileHide.parentElement?.contains(mobileCrumbs)).toBe(true);
+  for (const mobile of [false, true]) {
+    const view = mount(mobile);
+    const aside = await screen.findByTestId("activity-sidebar");
+    const hide = within(aside).queryByRole("button", { name: "Hide Overview" });
+    const header = within(aside).getByRole("tablist").previousElementSibling;
+    expect(header?.textContent?.trim()).toBeTruthy();
+    if (mobile) expect(hide?.parentElement).toBe(header);
+    else expect(hide).toBeNull();
+    view.unmount();
+  }
 });
 
 test("Escape dismisses an open preview before Overview, leaving focus on the link", async () => {
@@ -516,6 +515,8 @@ test.each(["wheel", "key"] as const)(
     const external = installTranscriptGeometry((element) =>
       element.closest('[data-testid="conversation-root"]') ? geometry : neighbor,
     );
+    // A pinned inspector leaves the conversation reachable during reflow.
+    vi.stubGlobal("innerWidth", 1800);
     const frames = holdReaderFrames();
     const mounted = render(
       <ClientProvider client={client}>
@@ -593,6 +594,7 @@ test.each(["wheel", "key"] as const)(
         ]);
     } finally {
       mounted.unmount();
+      vi.unstubAllGlobals();
       external.restore();
       frames.restore();
     }
@@ -656,6 +658,28 @@ function sixLevelDelegateFixture() {
   return { refs, root, client, chain };
 }
 
+async function expandCascadePath() {
+  const container = screen.getByTestId("activity-sidebar");
+  const sidebar = within(container);
+  fireEvent.click(sidebar.getByRole("tab", { name: "About" }));
+  const path = await waitFor(() => {
+    const nav = sidebar.getByRole("navigation", { name: "Scope" });
+    expect(nav.querySelector("[data-session-navigation-ref]")).toBeTruthy();
+    return nav;
+  });
+  const overflow = path.querySelector("summary");
+  if (overflow && !overflow.closest("details")?.open) fireEvent.click(overflow);
+  return within(path);
+}
+
+async function expectCascadeIdentity(ref: string) {
+  const sidebar = within(screen.getByTestId("activity-sidebar"));
+  fireEvent.click(sidebar.getByRole("tab", { name: "About" }));
+  const launch = await sidebar.findByText("Launch settings");
+  if (!launch.closest("details")?.open) fireEvent.click(launch);
+  await sidebar.findByText(`wire-${ref}`);
+}
+
 function mountDrillFixture(client: ReturnType<typeof cascadeClient>, root: string) {
   connectionStore.getState().connect(client);
   installFocusedScope(root);
@@ -669,6 +693,7 @@ function mountDrillFixture(client: ReturnType<typeof cascadeClient>, root: strin
 
 test("desktop delegate rows build six nested edges beside the mounted center", async () => {
   const { refs, root, client, chain } = sixLevelDelegateFixture();
+  vi.stubGlobal("innerWidth", 1800);
   mountDrillFixture(client, root);
   const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
   Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, value: 500 });
@@ -711,10 +736,9 @@ test("desktop delegate rows build six nested edges beside the mounted center", a
       })),
     );
     await screen.findByText(`${leaf} real content`);
-    // The mounted origin root never renders: the readable pair is the leaf and
-    // its parent, and the earlier non-origin ancestors collapse to spines.
-    expect(screen.getAllByTestId("cascade-column")).toHaveLength(2);
-    expect(screen.queryAllByTestId("cascade-spine")).toHaveLength(4);
+    // The origin remains mounted beside a single readable agent.
+    expect(screen.getAllByTestId("cascade-column")).toHaveLength(1);
+    expect(screen.queryAllByTestId("cascade-spine")).toHaveLength(5);
     expect(currentSessionRef(workspaceStore.getState())).toBe(leaf);
     expect(
       within(conversation.getByTestId("statusbar")).getByRole("button", {
@@ -729,15 +753,14 @@ test("desktop delegate rows build six nested edges beside the mounted center", a
     ).toBeTruthy();
     expect(workspaceStore.getState().panes).toHaveLength(2);
     expect(workspaceStore.getState().panes.filter((pane) => pane.type === "transcript")).toHaveLength(0);
-    const parent = screen.getAllByTestId("cascade-column")[0];
-    if (!parent) throw new Error("Missing parent column");
-    await screen.findByText("remote:sixth real content");
-    window.getSelection()?.selectAllChildren(within(parent).getByText("remote:sixth real content"));
-    fireEvent.scroll(within(parent).getByTestId("transcript-virtual-list"));
+    expect(screen.getByTestId("cascade-column").dataset.scopeRef).toBe("remote:seventh");
+    window.getSelection()?.selectAllChildren(conversation.getByText("remote:root real content"));
+    fireEvent.scroll(conversation.getByTestId("transcript-virtual-list"));
     expect(currentSessionRef(workspaceStore.getState())).toBe("remote:seventh");
     const footer = within(screen.getByTestId(`inspection-${inspectorId}`)).getByTestId("statusbar");
     expect(within(footer).getByRole("button", { name: "Jobs, 7 of 107 running - open Overview" })).toBeTruthy();
   } finally {
+    vi.unstubAllGlobals();
     if (height) Object.defineProperty(HTMLElement.prototype, "offsetHeight", height);
     else Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
   }
@@ -745,12 +768,13 @@ test("desktop delegate rows build six nested edges beside the mounted center", a
   expect(window.location.pathname).toBe("/s/remote%3Aroot");
 });
 
-test("parent crumbs pop the six-level cascade at the unchanged root URL", async () => {
+test("parent crumbs focus the six-level cascade at the unchanged root URL", async () => {
   const { root, client, chain } = sixLevelDelegateFixture();
   window.localStorage.setItem(
     ACTIVITY_VIEW_STORAGE_KEY,
     JSON.stringify({ "remote:child": { open: true, tab: "agents", categories: {} } }),
   );
+  vi.stubGlobal("innerWidth", 1800);
   mountDrillFixture(client, root);
   const inspectorId = enterAgentCascade(chain);
   const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
@@ -771,27 +795,27 @@ test("parent crumbs pop the six-level cascade at the unchanged root URL", async 
     await conversation.findByText(`${root} real content`);
     const editor = await conversation.findByRole("textbox", { name: "Message" });
     await screen.findByText("remote:seventh real content");
-    expect(screen.getAllByTestId("cascade-column")).toHaveLength(2);
-    expect(screen.queryAllByTestId("cascade-spine")).toHaveLength(4);
-    const parent = screen.getAllByTestId("cascade-column")[0];
-    if (!parent) throw new Error("Missing parent column");
-    await screen.findByText("remote:sixth real content");
+    expect(screen.getAllByTestId("cascade-column")).toHaveLength(1);
+    expect(screen.queryAllByTestId("cascade-spine")).toHaveLength(5);
+    expect(screen.getByTestId("cascade-column").dataset.scopeRef).toBe("remote:seventh");
     const sidebar = within(screen.getByTestId("activity-sidebar"));
-    fireEvent.click(sidebar.getByRole("tab", { name: "About" }));
-    await sidebar.findByText("wire-remote:seventh");
+    await expectCascadeIdentity("remote:seventh");
     expect(sidebar.queryByText("wire-remote:sixth")).toBeNull();
-    window.getSelection()?.selectAllChildren(within(parent).getByText("remote:sixth real content"));
-    fireEvent.scroll(within(parent).getByTestId("transcript-virtual-list"));
+    window.getSelection()?.selectAllChildren(conversation.getByText("remote:root real content"));
+    fireEvent.scroll(conversation.getByTestId("transcript-virtual-list"));
     expect(currentSessionRef(workspaceStore.getState())).toBe("remote:seventh");
     expect(sidebar.getByText("wire-remote:seventh")).toBeTruthy();
-    fireEvent.click(sidebar.getByRole("button", { name: "child work" }));
+    const path = await expandCascadePath();
+    fireEvent.click(path.getByRole("button", { name: "child work" }));
+    fireEvent.click(sidebar.getByRole("tab", { name: /^Agents/ }));
     await sidebar.findByRole("button", { name: /^(?!Collapse ).*Open remote:grandchild/ });
     expect(currentSessionRef(workspaceStore.getState())).toBe("remote:child");
-    fireEvent.click(sidebar.getByRole("tab", { name: "About" }));
-    await sidebar.findByText("wire-remote:child");
-    // The origin root never renders in the pane, so its crumb is not offered
-    // and the cascade cannot pop to it: the drilled branch stays selected.
-    expect(sidebar.queryByRole("button", { name: "root work" })).toBeNull();
+    await expectCascadeIdentity("remote:child");
+    // The parent is now a held column. Its origin link routes to the retained
+    // conversation while the rest of the inspected path remains available.
+    const childPath = await expandCascadePath();
+    expect(childPath.getByRole("button", { name: "root work" }).dataset.sessionNavigationRef).toBe(root);
+    expect(screen.queryAllByTestId("cascade-spine")).toHaveLength(5);
     expect(currentSessionRef(workspaceStore.getState())).toBe("remote:child");
     expect(activitySidebarStore.getState().tab).toBe("about");
     const centerStatus = () => conversation.getByTestId("statusbar");
@@ -811,8 +835,7 @@ test("parent crumbs pop the six-level cascade at the unchanged root URL", async 
     await waitFor(() => expectJobsChip(inspectorStatus(), "remote:grandchild", "3/103"));
     expectJobsChip(centerStatus(), root, "1/101");
     expect(activitySidebarStore.getState().tab).toBe("agents");
-    fireEvent.click(sidebar.getByRole("tab", { name: "About" }));
-    await sidebar.findByText("wire-remote:grandchild");
+    await expectCascadeIdentity("remote:grandchild");
     const inspectorChip = within(
       within(screen.getByTestId(`inspection-${inspectorId}`)).getByTestId("statusbar"),
     ).getByRole("button", {
@@ -826,6 +849,7 @@ test("parent crumbs pop the six-level cascade at the unchanged root URL", async 
     expect(conversation.getByRole("textbox", { name: "Message" })).toBe(editor);
     expect(document.activeElement).toBe(editor);
   } finally {
+    vi.unstubAllGlobals();
     if (height) Object.defineProperty(HTMLElement.prototype, "offsetHeight", height);
     else Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
   }
@@ -867,8 +891,8 @@ test("cascade sidebar parent crumbs preserve the requested source alias at its p
   });
   activitySidebarStore.getState().openWith("agents");
   mount();
-  const sidebar = within(screen.getByTestId("activity-sidebar"));
-  const parent = await sidebar.findByRole("button", { name: "Root" });
+  const path = await expandCascadePath();
+  const parent = await path.findByRole("button", { name: "Root" });
   await act(async () => fireEvent.click(parent));
   const pane = workspaceStore.getState().panes.find((item) => item.id === "source");
   if (!pane) throw new Error("Missing source pane after breadcrumb pop");
@@ -876,15 +900,16 @@ test("cascade sidebar parent crumbs preserve the requested source alias at its p
     id: "source",
     type: "sessionZoom",
     slot: "main",
-    params: { ref: "root-alias", edges: [] },
+    params,
   });
+  expect(activeAgentColumn(pane)).toBe("root-alias");
   expect((pane.params as SessionZoomParams).source).toBe(source);
   expect(workspaceStore.getState().focusedPaneId).toBe("source");
   expect(workspaceStore.getState().panes).toHaveLength(2);
   expect(workspaceStore.getState().panes.find((item) => item.id === "unrelated")).toBe(unrelated);
 });
 
-test("an embedded column's Overview describes that column, then the sidebar follows focus again", async () => {
+test("an embedded column's Overview keeps its owner as focus moves to a companion", async () => {
   const user = userEvent.setup();
   const context = (ref: string) =>
     cascadeContext(ref, ref === "grandchild" ? ["root", "child"] : ref === "child" ? ["root"] : []);
@@ -892,7 +917,7 @@ test("an embedded column's Overview describes that column, then the sidebar foll
   client.on("evener/thread/delegates/list", ({ ref, scope }) => ({
     context: context(ref),
     scope: scope ?? "session",
-    delegates: [activityDelegate({ ownerRef: ref, description: `delegate owned by ${ref}` })],
+    delegates: [activityDelegate({ ownerRef: ref, childRef: "child", description: `delegate owned by ${ref}` })],
     page: { complete: true, issues: [] },
   }));
   connectionStore.getState().connect(client);
@@ -925,14 +950,13 @@ test("an embedded column's Overview describes that column, then the sidebar foll
       <MotionProvider>
         {/* The parent column's real chrome: an embedded conversation names
             its own ref while the focused zoom pane resolves to the leaf. */}
-        <SessionChrome ref="child" paneId="zoom" />
+        <DesktopOverviewButton sessionRef="child" paneId="zoom" />
         <ActivitySidebar />
       </MotionProvider>
     </ClientProvider>,
   );
   try {
-    await user.click(screen.getByRole("button", { name: /session actions/i }));
-    await user.click(screen.getByRole("menuitem", { name: /^Overview/ }));
+    await user.click(screen.getByRole("button", { name: "Show Overview" }));
     const sidebar = within(screen.getByTestId("activity-sidebar"));
     // The open request came from the column's chrome: the cascade stays
     // focused, not the ordinary pane for the same conversation.
@@ -940,60 +964,65 @@ test("an embedded column's Overview describes that column, then the sidebar foll
     // The request named the parent column, so the sidebar describes it:
     // its wire identity, its delegates, and its own ancestry - never the
     // focused leaf's.
-    await sidebar.findByText("wire-child");
+    await expectCascadeIdentity("child");
+    await expandCascadePath();
     expect(sidebar.queryByText("wire-grandchild")).toBeNull();
     expect(sidebar.getByRole("button", { name: "root" })).toBeTruthy();
     fireEvent.click(sidebar.getByRole("tab", { name: /^Agents,/ }));
-    await sidebar.findByRole("button", { name: /delegate owned by child/ });
+    const current = await sidebar.findByRole("button", { name: /delegate owned by root/ });
+    expect(current.getAttribute("aria-current")).toBe("true");
+    expect(
+      screen
+        .getByTestId("activity-sidebar")
+        .querySelector("[data-overview-owner]")
+        ?.getAttribute("data-overview-owner"),
+    ).toBe("child");
     expect(sidebar.queryByRole("button", { name: /delegate owned by grandchild/ })).toBeNull();
-    // The checkmark marks the scope the sidebar shows: the column's own menu
-    // offers Overview as checked.
-    await user.click(screen.getByRole("button", { name: /session actions/i }));
-    expect(screen.getByRole("menuitem", { name: /^Overview.*✓$/ })).toBeTruthy();
-    await user.keyboard("{Escape}");
-    // The held scope releases when the workspace scope moves: the sidebar
-    // goes back to following focus.
-    act(() => workspaceStore.getState().openPane("session", { ref: "remote:other" }));
-    await sidebar.findByRole("button", { name: /delegate owned by remote:other/ });
+    expect(screen.getByRole("button", { name: "Hide Overview", pressed: true })).toBeTruthy();
+    // Moving focus alone does not choose a different owner.
+    act(() => workspaceStore.getState().focusPane("ordinary-child"));
+    expect(activitySidebarStore.getState().ref).toBe("child");
+    expect(sidebar.getByRole("button", { name: /delegate owned by root/ })).toBeTruthy();
   } finally {
     mounted.unmount();
   }
 });
 
-test("compact desktop Overview clamps beside a 280px rail at 1024px, transiently yields a 360px rail without oscillating, and un-yields when widened", async () => {
+test("compact desktop docks both sidebars when they fit and overlays oversized rails", async () => {
   const originalInnerWidth = window.innerWidth;
+  const media = window.matchMedia;
+  window.matchMedia = (query) =>
+    ({
+      media: query,
+      get matches() {
+        const max = /max-width:\s*(\d+)px/.exec(query)?.[1];
+        return max !== undefined && window.innerWidth <= Number(max);
+      },
+    }) as MediaQueryList;
   try {
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
     connectionStore.getState().connect(activityClient());
     installFocusedScope(ref);
     activitySidebarStore.getState().openWith("about");
+    prefsStore.getState().setSidebarWidth(280);
     const mounted = mount(false);
 
     const sidebar = await screen.findByTestId("activity-sidebar");
     const separator = screen.getByTestId("overview-resize-handle");
-    // 1024 - 280 (rail) - 280 (min) = 464 >= 460: both stay open, max = 1024 - 280 - 460 = 284.
+    // Both edges fit with a 460px reading column.
     expect(chromeStore.getState().railYieldedForOverview).toBe(false);
     expect(separator.getAttribute("aria-valuemax")).toBe("284");
     expect(sidebar.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("284px");
-
-    // Widening rail to 360 leaves 1024 - 360 - 280 = 384 < 460: rail yields transiently, Overview takes full 320px.
     act(() => prefsStore.getState().setSidebarWidth(360));
-    expect(chromeStore.getState().railYieldedForOverview).toBe(true);
     expect(prefsStore.getState().sidebarHidden).toBe(false);
     expect(separator.getAttribute("aria-valuemax")).toBe("464");
-    expect(sidebar.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("320px");
-
-    // Widening viewport to 1200 restores room (1200 - 360 - 280 = 560 >= 460): rail un-yields automatically.
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1200 });
     act(() => window.dispatchEvent(new Event("resize")));
-    expect(chromeStore.getState().railYieldedForOverview).toBe(false);
     expect(separator.getAttribute("aria-valuemax")).toBe("380");
     expect(sidebar.style.getPropertyValue(OVERVIEW_WIDTH_PROPERTY)).toBe("320px");
-
-    // Unmounting while yielded clears railYieldedForOverview.
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1024 });
     act(() => window.dispatchEvent(new Event("resize")));
-    expect(chromeStore.getState().railYieldedForOverview).toBe(true);
+    expect(separator.getAttribute("aria-valuemax")).toBe("464");
     mounted.unmount();
     expect(chromeStore.getState().railYieldedForOverview).toBe(false);
 
@@ -1011,6 +1040,7 @@ test("compact desktop Overview clamps beside a 280px rail at 1024px, transiently
     expect(singlePaneSeparator.getAttribute("aria-valuemax")).toBe("464");
     singlePaneMount.unmount();
   } finally {
+    window.matchMedia = media;
     Object.defineProperty(window, "innerWidth", { configurable: true, value: originalInnerWidth });
   }
 });
@@ -1071,14 +1101,17 @@ test("mobile Overview renders edgeGutter inside its dialog FocusScope and omits 
   }
 });
 
-test("the held column's origin crumb routes to the retained origin pane", async () => {
+test.each([
+  ["root", "origin"],
+  ["above", "outer"],
+])("a held column routes the %s crumb to the retained session pane", async (ancestor, expected) => {
   // A separated inspector: the origin conversation lives in its own pane,
   // and popAgentCascade refuses to select the origin inside the cascade
   // (selecting it there would leave an empty track). The origin crumb in a
   // held column's ancestry must route to that pane instead of doing
   // nothing.
-  const context = (ref: string) =>
-    cascadeContext(ref, ref === "grandchild" ? ["root", "child"] : ref === "child" ? ["root"] : []);
+  const chain = ancestor === "root" ? ["root", "child", "grandchild"] : ["above", "root", "child", "grandchild"];
+  const context = (ref: string) => cascadeContext(ref, chain.slice(0, Math.max(0, chain.indexOf(ref))));
   const client = cascadeClient(context);
   client.on("evener/thread/delegates/list", ({ ref, scope }) => ({
     context: context(ref),
@@ -1100,6 +1133,7 @@ test("the held column's origin crumb routes to the retained origin pane", async 
   workspaceStore.setState({
     panes: [
       { id: "origin", type: "session", params: { ref: "root" }, slot: "main" },
+      { id: "outer", type: "session", params: { ref: "above" }, slot: "secondary" },
       { id: "zoom", type: "sessionZoom", params, slot: "secondary" },
     ],
     focusedPaneId: "zoom",
@@ -1113,12 +1147,14 @@ test("the held column's origin crumb routes to the retained origin pane", async 
   activitySidebarStore.getState().openFor("child", "agents");
   mount();
   const sidebar = within(screen.getByTestId("activity-sidebar"));
-  const originCrumb = await sidebar.findByRole("button", { name: "root" });
+  await expandCascadePath();
+  const originCrumb = await sidebar.findByRole("button", { name: ancestor });
   act(() => fireEvent.click(originCrumb));
-  expect(workspaceStore.getState().focusedPaneId).toBe("origin");
+  expect(workspaceStore.getState().focusedPaneId).toBe(expected);
   // The sidebar follows focus onto the origin conversation, and that read
   // settles inside the test rather than after it.
-  await sidebar.findByRole("button", { name: /delegate owned by root/ });
+  fireEvent.click(sidebar.getByRole("tab", { name: /^Agents/ }));
+  await sidebar.findByRole("button", { name: new RegExp(`delegate owned by ${ancestor}`) });
 });
 
 test("activity tabs keep a named keyboard tablist without a visible heading", async () => {
@@ -1146,22 +1182,34 @@ test("activity tabs keep a named keyboard tablist without a visible heading", as
   expect(activitySidebarStore.getState().tab).toBe("agents");
 });
 
-test("activity tabs stack label over fraction inside a single row and About stays a single label", async () => {
-  connectionStore.getState().connect(activityClient());
-  installFocusedScope(ref);
-  activitySidebarStore.getState().openWith("agents");
-  mount();
-  await screen.findByRole("button", { name: /inspect/ });
-  const tabs = screen.getAllByRole("tab");
-  expect(tabs).toHaveLength(6);
-  for (const tab of tabs.slice(1)) {
-    const stack = tab.firstElementChild;
-    expect(stack?.children).toHaveLength(2);
-    expect(tab.textContent).not.toContain("\n");
-  }
-  const aboutStack = screen.getByRole("tab", { name: "About" }).firstElementChild;
-  expect(aboutStack?.children).toHaveLength(1);
-});
+test.each([false, true])(
+  "six labelled tabs expose counts through accessible names without a duplicate summary (mobile %s)",
+  async (mobile) => {
+    const client = activityClient();
+    client.on("evener/thread/activity/read", ({ ref, scope }) => ({
+      ...activitySummary(ref, scope),
+      delegates: { known: true, active: 1, total: 1, failed: 0, completed: 0 },
+    }));
+    connectionStore.getState().connect(client);
+    installFocusedScope(ref);
+    activitySidebarStore.getState().openWith("agents");
+    mount(mobile);
+    await screen.findByRole("button", { name: /inspect/ });
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs.map((tab) => tab.textContent)).toEqual([
+      "About",
+      "Links",
+      mobile ? "Agents1" : "Agents",
+      "Jobs",
+      "Watches",
+      "Tasks",
+    ]);
+    expect(tabs[2]?.getAttribute("aria-label")).toMatch(/\d+ of \d+ active/);
+    expect(tabs[2]?.getAttribute("aria-selected")).toBe("true");
+    expect(screen.getByTestId("activity-sidebar").textContent).not.toContain("1 of 1 active");
+    expect(screen.getByRole("tabpanel").getAttribute("aria-labelledby")).toBe(tabs[2]?.id);
+  },
+);
 
 test("desktop Overview mounts a left-edge resize handle that persists width and clamps to the viewport; mobile omits it", async () => {
   const originalInnerWidth = window.innerWidth;
@@ -1242,6 +1290,40 @@ test("coarse-pointer desktop Overview floors width and double-click reset at OVE
   }
 });
 
+test("a rightward phone swipe dismisses Overview without moving the reader", async () => {
+  connectionStore.getState().connect(activityClient());
+  installFocusedScope(ref);
+  const pane = workspaceStore.getState().focusedPaneId;
+  activitySidebarStore.getState().openWith("agents");
+  mount(true);
+  const sidebar = await screen.findByTestId("activity-sidebar");
+  const swipe = (x: number, y: number) => {
+    fireEvent.touchStart(sidebar, { touches: [{ clientX: 40, clientY: 300 }] });
+    fireEvent.touchEnd(sidebar, { touches: [], changedTouches: [{ clientX: x, clientY: y }] });
+  };
+  swipe(65, 470);
+  expect(activitySidebarStore.getState().open).toBe(true);
+  swipe(236, 327);
+  expect(activitySidebarStore.getState().open).toBe(false);
+  expect(workspaceStore.getState().focusedPaneId).toBe(pane);
+  await waitFor(() => expect(window.history.state?.__evenerOverview).toBeFalsy());
+});
+
+test("native phone Back returns to the same session from Overview", async () => {
+  connectionStore.getState().connect(activityClient());
+  installFocusedScope(ref);
+  const before = window.location.href;
+  const pane = workspaceStore.getState().focusedPaneId;
+  activitySidebarStore.getState().openWith("agents");
+  mount(true);
+  await screen.findByTestId("activity-sidebar");
+  expect(window.history.state?.__evenerOverview).toBeTruthy();
+  window.history.back();
+  await waitFor(() => expect(activitySidebarStore.getState().open).toBe(false));
+  expect(window.location.href).toBe(before);
+  expect(workspaceStore.getState().focusedPaneId).toBe(pane);
+});
+
 test("phone Overview enters its selected category and contains sequential keyboard focus", async () => {
   const user = userEvent.setup();
   connectionStore.getState().connect(activityClient());
@@ -1278,6 +1360,8 @@ test("phone Overview enters its selected category and contains sequential keyboa
     await act(async () => fireEvent.keyDown(within(tablist).getByRole("tab", { name: /^Tasks/ }), { key: "Home" }));
     expect(activitySidebarStore.getState().tab).toBe("about");
     expect(document.activeElement).toBe(about);
+    // user-event omits native summary controls from its sequential order.
+    for (const summary of sidebar.querySelectorAll<HTMLElement>("summary:not([tabindex])")) summary.tabIndex = 0;
     for (let step = 0; step < 20; step += 1) {
       await user.tab();
       expect(sidebar.contains(document.activeElement)).toBe(true);
@@ -1376,7 +1460,7 @@ test("desktop Overview leaves focus with the opener and permits Tab beyond the s
     opener.focus();
     activitySidebarStore.getState().openWith("about", opener);
     mount();
-    await screen.findByText("owner");
+    await screen.findByRole("tabpanel", { name: "About" });
     expect(document.activeElement).toBe(opener);
     screen.getByRole("tab", { name: "About" }).focus();
     let escaped = false;
@@ -1482,27 +1566,27 @@ test("an embedded parent column's Overview rebases its ancestor crumb onto the c
   const mounted = render(
     <ClientProvider client={client}>
       <MotionProvider>
-        <SessionChrome ref="child" paneId="zoom" />
+        <DesktopOverviewButton sessionRef="child" paneId="zoom" />
         <ActivitySidebar />
       </MotionProvider>
     </ClientProvider>,
   );
   try {
-    await user.click(screen.getByRole("button", { name: /session actions/i }));
-    await user.click(screen.getByRole("menuitem", { name: /^Overview/ }));
+    await user.click(screen.getByRole("button", { name: "Show Overview" }));
     const sidebar = within(screen.getByTestId("activity-sidebar"));
     fireEvent.click(sidebar.getByRole("tab", { name: /^Agents,/ }));
     // The held scope is the parent column "child", whose own ancestry is
     // proven against the canonical refs.
-    await sidebar.findByRole("button", { name: /delegate owned by child/ });
+    await sidebar.findByRole("button", { name: /delegate owned by canonical-root/ });
+    await expandCascadePath();
     // Its root crumb must carry the cascade's requested alias, so clicking it
-    // pops the whole cascade onto the alias instead of doing nothing.
+    // focuses that alias without discarding the descendant path.
     const rootCrumb = await sidebar.findByRole("button", { name: "Root" });
     await act(async () => fireEvent.click(rootCrumb));
     const pane = workspaceStore.getState().panes.find((item) => item.id === "zoom");
     if (!pane) throw new Error("Missing zoom pane after breadcrumb pop");
-    expect((pane.params as SessionZoomParams).ref).toBe("root-alias");
-    expect((pane.params as SessionZoomParams).edges).toEqual([]);
+    expect(activeAgentColumn(pane)).toBe("root-alias");
+    expect(pane.params).toEqual(params);
     expect((pane.params as SessionZoomParams).source).toBe(source);
   } finally {
     mounted.unmount();
@@ -1556,18 +1640,17 @@ test("a held parent in a cascade opened from a nested session keeps its ancestor
   const mounted = render(
     <ClientProvider client={client}>
       <MotionProvider>
-        <SessionChrome ref="parent" paneId="zoom" />
+        <DesktopOverviewButton sessionRef="parent" paneId="zoom" />
         <ActivitySidebar />
       </MotionProvider>
     </ClientProvider>,
   );
   try {
-    await user.click(screen.getByRole("button", { name: /session actions/i }));
-    await user.click(screen.getByRole("menuitem", { name: /^Overview/ }));
+    await user.click(screen.getByRole("button", { name: "Show Overview" }));
     const sidebar = within(screen.getByTestId("activity-sidebar"));
     fireEvent.click(sidebar.getByRole("tab", { name: /^Agents,/ }));
-    await sidebar.findByRole("button", { name: /delegate owned by parent/ });
-    const crumbs = within(sidebar.getByRole("navigation", { name: "Scope" }));
+    await sidebar.findByRole("button", { name: /delegate owned by root/ });
+    const crumbs = await expandCascadePath();
     // The held scope is the parent column: its two ancestors above the
     // cascade's own start keep their authoritative refs, the crumb for the
     // cascade's source is rebound to it, and the last crumb is the held parent.
@@ -1577,9 +1660,124 @@ test("a held parent in a cascade opened from a nested session keeps its ancestor
     await act(async () => fireEvent.click(crumbs.getByRole("button", { name: "Source" })));
     const pane = workspaceStore.getState().panes.find((item) => item.id === "zoom");
     if (!pane) throw new Error("Missing zoom pane after breadcrumb pop");
-    expect((pane.params as SessionZoomParams).ref).toBe("source");
-    expect((pane.params as SessionZoomParams).edges).toEqual([]);
+    expect(activeAgentColumn(pane)).toBe("source");
+    expect(pane.params).toEqual(params);
   } finally {
     mounted.unmount();
   }
 });
+
+test("a phone ancestor breadcrumb returns keyboard focus to the same tab on the new owner", async () => {
+  const root = "remote:root";
+  const client = activityClient();
+  client.on("evener/thread/activity/read", ({ ref: current, scope }) => ({
+    ...activitySummary(current, scope),
+    context:
+      current === root
+        ? activityContext(root)
+        : {
+            ...activityContext(current),
+            rootRef: root,
+            parentRef: root,
+            ancestors: [{ ref: root, sessionId: "root", title: "Receipt audit" }],
+          },
+  }));
+  connectionStore.getState().connect(client);
+  installFocusedScope(ref);
+  workspaceStore.setState({
+    panes: [
+      { id: "root", type: "session", params: { ref: root }, slot: "main" },
+      { id: "child", type: "session", params: { ref }, slot: "secondary" },
+    ],
+    focusedPaneId: "child",
+  });
+  const user = userEvent.setup();
+  activitySidebarStore.getState().openWith("links");
+  mount(true);
+  const crumb = await screen.findByRole("button", { name: "Receipt audit" });
+  const selected = () => screen.getByRole("tab", { name: /^Links/, selected: true });
+  await waitFor(() => expect(document.activeElement).toBe(selected()));
+  crumb.focus();
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(activitySidebarStore.getState().ref).toBe(root));
+  await waitFor(() => expect(document.activeElement).toBe(selected()));
+});
+
+test("jump to agents works inside mobile Overview except during text entry or another overlay", async () => {
+  connectionStore.getState().connect(activityClient());
+  installFocusedScope(ref);
+  activitySidebarStore.getState().openWith("about");
+  mount(true);
+  const about = await screen.findByRole("tab", { name: "About" });
+  await waitFor(() => expect(document.activeElement).toBe(about));
+  const event = { key: "A", code: "KeyA", altKey: true, shiftKey: true };
+  const sheet = screen.getByRole("dialog", { name: "Overview" });
+  const input = document.createElement("input");
+  sheet.append(input);
+  expect(fireEvent.keyDown(input, event)).toBe(true);
+  input.remove();
+  for (const role of ["dialog", "menu"]) {
+    const overlay = document.createElement("div");
+    overlay.setAttribute("role", role);
+    sheet.append(overlay);
+    expect(fireEvent.keyDown(about, event)).toBe(true);
+    overlay.remove();
+  }
+  expect(fireEvent.keyDown(about, event)).toBe(false);
+  await waitFor(() => expect(document.activeElement?.closest("[data-agent-tree]")).toBeTruthy());
+});
+
+test.each([false, true])(
+  "jump to agents respects editing, composition and configured shortcuts (mobile %s)",
+  async (mobile) => {
+    connectionStore.getState().connect(activityClient());
+    installFocusedScope(ref);
+    mount(mobile);
+    const event = { key: "A", code: "KeyA", altKey: true, shiftKey: true };
+    const editable = document.createElement("div");
+    editable.setAttribute("contenteditable", "plaintext-only");
+    document.body.append(editable);
+    try {
+      expect(fireEvent.keyDown(editable, event)).toBe(true);
+    } finally {
+      editable.remove();
+    }
+    expect(fireEvent.keyDown(window, { ...event, keyCode: 229 })).toBe(true);
+    const registry = keybindingsRegistry.getState();
+    registry.registerBinding({ id: "custom-jump", actionId: "jump", chord: "Alt+Shift+KeyA" });
+    try {
+      expect(fireEvent.keyDown(window, event)).toBe(true);
+    } finally {
+      registry.unregisterBinding("custom-jump");
+    }
+    fireEvent.keyDown(window, event);
+    await waitFor(() => expect(document.activeElement?.closest("[data-agent-tree]")).toBeTruthy());
+  },
+);
+
+test.each([false, true])(
+  "a slow Agents response does not steal focus after leaving the tab (mobile %s)",
+  async (mobile) => {
+    const gate = deferred<void>();
+    const client = activityClient();
+    client.on("evener/thread/delegates/list", async ({ ref, scope }) => {
+      await gate.promise;
+      return {
+        context: activityContext(ref),
+        scope: scope ?? "session",
+        delegates: [activityDelegate({ ownerRef: ref, rootRef: ref })],
+        page: { complete: true, issues: [] },
+      };
+    });
+    connectionStore.getState().connect(client);
+    installFocusedScope(ref);
+    mount(mobile);
+    fireEvent.keyDown(window, { key: "A", code: "KeyA", altKey: true, shiftKey: true });
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("tab", { selected: true })));
+    const other = screen.getByRole("tab", { name: "About" });
+    other.focus();
+    await act(async () => gate.resolve());
+    await waitFor(() => expect(document.querySelector("[data-agent-tree] button")).toBeTruthy());
+    expect(document.activeElement).toBe(other);
+  },
+);

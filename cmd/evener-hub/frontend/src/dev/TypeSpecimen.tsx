@@ -52,8 +52,8 @@ const RAMP: { label: string; sizeClass: string }[] = [
   { label: "caption 12", sizeClass: CLASS.sizeCaption },
   { label: "ui 13", sizeClass: CLASS.sizeUi },
   { label: "body 15", sizeClass: CLASS.sizeBody },
-  { label: "prose 16", sizeClass: CLASS.sizeProse },
-  { label: "pane-title 20", sizeClass: CLASS.sizePaneTitle },
+  { label: "prose 17 (16 on phones)", sizeClass: CLASS.sizeProse },
+  { label: "pane-title 23 (19 on phones)", sizeClass: CLASS.sizePaneTitle },
   { label: "page-title 26", sizeClass: CLASS.sizePageTitle },
   { label: "display 34", sizeClass: CLASS.sizeDisplay },
 ];
@@ -83,7 +83,7 @@ const MEASURE_PROSE =
   "A session is a conversation with an agent that can read your files, run commands, and delegate work to other agents. The transcript is the record of that conversation: what you asked, what the agent decided, which tools it reached for, and what came back. Most of it is prose, and prose is what a measure is for. A column this wide holds roughly ninety characters to the line, close to the range typographers argued for long before screens, and it still leaves room for a hundred-column code block without a horizontal scrollbar. Read a few lines of each column and pick whichever one tires you less.";
 
 const MEASURES: { name: string; value: string; widthClass: string }[] = [
-  { name: "Reading measure", value: "44rem", widthClass: CLASS.measureReading },
+  { name: "Reading measure", value: "48rem", widthClass: CLASS.measureReading },
   { name: "Wide measure", value: "64rem", widthClass: CLASS.measureWide },
 ];
 

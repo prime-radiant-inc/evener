@@ -3,6 +3,16 @@
   height: 100%;
 }
 
+/* Float above the transcript without shrinking its scrollport. */
+.pillSlot > button {
+  border-radius: var(--radius-pill);
+}
+
+.pillSlot > button > span + span {
+  top: calc(-1 * var(--space-2));
+  right: calc(-1 * var(--space-2));
+}
+
 .top {
   composes: dock from "../../overlayDock.module.css";
   top: var(--space-3);

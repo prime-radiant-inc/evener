@@ -26,9 +26,9 @@
    * (PaneScaffold's own .pane relies on a parent with a real height
    * chain; dockview needs a real width to lay panels out in).
    *
-   * No gap, at any width: the rail's own border-right hairline is the only
-   * divider, so the sidebar sits flush against the workspace like a modern
-   * sidebar instead of floating beside it with a strip of shell between. */
+   * No gap, at any width: the docked sidebars cast soft shadows onto the
+   * workspace. Each sidebar sits flush against the
+   * reading pane without a strip of shell between them. */
   display: flex;
   flex-direction: row;
   padding: 0;
@@ -44,26 +44,36 @@
    * Windows) then shift the whole shell 15px and can linger until the next
    * layout. clip, unlike hidden, makes no scroll container focus could scroll. */
   overflow-x: clip;
-  --collapsed-chip-inset: calc(var(--space-3) * 2 + var(--space-6));
-  --collapsed-rail-leading-extra: var(--space-1);
+  --sidebar-toggle-inset: var(--space-3);
+  --collapsed-chip-inset: calc(var(--sidebar-toggle-inset) * 2 + var(--space-6));
+  --rail-brand-inset: calc(var(--collapsed-chip-inset) + var(--speaker-avatar-size) + var(--space-2));
   --collapsed-rail-inset: 0px;
   --collapsed-overview-inset: 0px;
+  --rail-motion: var(--motion-duration-spatial) var(--motion-easing-standard);
+  --overview-motion: var(--motion-duration-spatial) var(--motion-easing-standard);
 }
 
-.content:has(> [data-rail-chip]) {
-  --collapsed-rail-inset: calc(
-    var(--collapsed-chip-inset) + var(--speaker-avatar-size) + var(--space-2) + var(--collapsed-rail-leading-extra)
-  );
+.overviewToggle {
+  background: var(--paper);
+  composes: chip from "../styles/dockedEdge.module.css";
+  right: 0;
+}
+.overviewToggle:empty { display: none; }
+
+.content:has(> [data-rail-chip][data-collapsed]) {
+  --collapsed-rail-inset: var(--rail-brand-inset);
+  --rail-motion: var(--motion-duration-spatial-exit) var(--motion-easing-exit);
 }
 
-.content:has(> [data-overview-chip]) {
+.content:has(> [data-overview-chip] [aria-pressed="false"]) {
   --collapsed-overview-inset: var(--collapsed-chip-inset);
+  --overview-motion: var(--motion-duration-spatial-exit) var(--motion-easing-exit);
 }
 
 @media (any-pointer: coarse) {
   .content {
-    --collapsed-chip-inset: calc(var(--space-2) * 2 + var(--tap-min));
-    --collapsed-rail-leading-extra: var(--space-2);
+    --sidebar-toggle-inset: var(--space-2);
+    --collapsed-chip-inset: calc(var(--sidebar-toggle-inset) * 2 + var(--tap-min));
   }
 }
 

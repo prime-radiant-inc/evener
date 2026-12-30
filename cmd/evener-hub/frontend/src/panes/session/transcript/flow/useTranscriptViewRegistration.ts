@@ -465,6 +465,47 @@ export function useTranscriptViewRegistration(
     if (el) retainedPlacements.set(el, { logicalRef: currentOptions.logicalRef, captured });
   }, []);
 
+  // A restored tool body can hydrate after the virtualizer's first commit.
+  // Hold the same point in that entry as its measured height settles. Stop
+  // immediately on navigation or reader input, including scrollbar drags.
+  useLayoutEffect(() => {
+    const saved = options.initialViewCapture;
+    const el = options.listRef?.current?.getScrollElement();
+    if (!enabled || !el || !saved?.anchorId || saved.followingBottom || !saved.readingPoint) return;
+    let frame = 0;
+    const revision = readView?.positioningRevision;
+    const events = ["wheel", "touchstart", "pointerdown", "keydown"];
+    const align = () => {
+      if (!captureIsCurrent(saved, readView) || revision !== readView?.positioningRevision) return;
+      const opts = optionsRef.current;
+      if (opts.id !== id) return;
+      // The opening owns placement until it publishes a settled row plan.
+      if (opts.logicalRef !== undefined && isEntryTranscriptLocalOpening(opts.logicalRef)) return;
+      const position = (opts.measureAnchors ?? readAnchorPositions)(el).find((x) => x.id === saved.anchorId);
+      const layout = committedLayoutRef.current;
+      if (!position?.height || !layout?.isCurrent() || layout.virtualizer.scrollElement !== el) return;
+      const target = readingPointOffset(saved, position.height, el.clientHeight, el.clientWidth);
+      const delta = position.offset - target;
+      if (Math.abs(delta) > 1.5) layout.scrollToOffset(Math.max(0, el.scrollTop + delta));
+    };
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(align);
+    };
+    const observer = new ResizeObserver(schedule);
+    observer.observe(el.firstElementChild ?? el);
+    const stop = () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+      clearTimeout(expiry);
+      for (const event of events) el.ownerDocument.removeEventListener(event, stop, true);
+    };
+    const expiry = setTimeout(stop, 3000);
+    for (const event of events) el.ownerDocument.addEventListener(event, stop, true);
+    schedule();
+    return stop;
+  }, [enabled, id, readView, options.initialViewCapture, options.listRef]);
+
   const announce = useCallback((summary: string) => {
     optionsRef.current.announce?.(summary);
   }, []);

@@ -1,6 +1,10 @@
 /* --- rail chrome (Rail.tsx) --------------------------------------------- */
 
 .rail {
+  --tree-guide-width: 0px;
+  --create-size: max(34px, var(--tap-min, 0px));
+  --create-inset: calc(16px + var(--dock-clearance));
+  position: relative;
   display: flex;
   flex-direction: column;
   /* Dragged width (RailResizeHandle), pushed in as an inline --rail-width by
@@ -29,8 +33,7 @@
   min-width: 0;
   height: 100%;
   composes: docked from "../../styles/surface.module.css";
-  border-right: 1px solid var(--edge);
-  box-shadow: var(--shadow-rail);
+  border-right: 1px solid transparent;
 }
 
 /* Below 900px either the drawer or the tablet board frames the Rail.
@@ -49,15 +52,14 @@
 
 /* The sidebar owns its own chrome: a header zone holding the brand row (and
  * the mobile filter field) - a column so none of it steals a full-width top
- * bar's worth of the workspace's vertical space. No rule under it: the header
- * and the tree share the rail's one surface, and the first section's eyebrow
- * does the dividing. */
+ * bar's worth of the workspace's vertical space. The dividing rule aligns with the workspace header. */
 .header {
   flex: none;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3) var(--space-4) var(--space-2);
+  padding: var(--space-3) var(--space-4);
+  border-bottom: none;
   /* Lets the brand row answer the rail's own width (the narrow rule under
    * .mark), not the window's. */
   container: railheader / inline-size;
@@ -109,15 +111,19 @@
   margin-right: auto;
   white-space: nowrap;
   color: var(--ink-hi);
-  font-family: var(--font-prose);
+  font-family: var(--font-sans);
   font-size: var(--font-size-body);
-  font-weight: var(--font-weight-semibold);
+  font-weight: var(--font-weight-bold);
   letter-spacing: var(--tracking-display);
   line-height: var(--line-height-title);
 }
 
-/* Settings, Search and Hide sidebar: one cluster with no gap, so their squares
- * tile and the row keeps its width budget. */
+/* Enlarge the signature only when the actions can still fit beside it. */
+@container railheader (min-width: 230px) {
+  .wordmark { font-size: var(--font-size-pane-title); }
+  .mark { width: var(--space-6); height: var(--space-6); }
+}
+
 .brandActions {
   flex: none;
   display: flex;
@@ -139,6 +145,9 @@
 }
 
 .body {
+  /* Anchor absolute screen-reader labels (counts, separators) inside the
+   * list so offscreen rows cannot extend the document scroll range. */
+  position: relative;
   flex: 1 1 auto;
   /* min-height: 0 is required for a flex child to actually be able to
    * scroll instead of stretching its column parent to fit its content. */
@@ -193,7 +202,7 @@
   background: transparent;
 }
 
-/* The session list's floating New-session action. Mounted as the scroll body's
+/* In parent-scroll mode only: the session list's floating New-session action. Mounted as the scroll body's
  * last child so `position: sticky` pins it to whichever box owns scrolling
  * (the body itself on desktop and the tablet split board, or the drawer's
  * Sheet body in parent-scroll mode). In-flow placement reserves its own row
@@ -217,6 +226,18 @@
   pointer-events: auto;
 }
 
+/* Keep the entire list scrollable under Create. Only the end of the
+ * content needs clearance, including when focus scrolls a row into view. */
+.rail:not(.parentScrollRail) > .newSessionRow {
+  position: absolute;
+  inset-inline-end: 0;
+}
+
+.rail:not(.parentScrollRail) > .body:has(+ .newSessionRow) {
+  padding-bottom: calc(var(--create-size) + var(--create-inset) + var(--space-2));
+  scroll-padding-bottom: calc(var(--create-size) + var(--create-inset));
+}
+
 /* In the tablet split, the scrollport pays the same bottom inset as the
  * composer's action row. A second sticky inset lifts Create above Send. */
 :global([data-board="visible"]) .body {
@@ -227,14 +248,10 @@
   bottom: 0;
 }
 
-/* On wide iPad the status bar sits below Send. Reserve its measured baseline
- * in the scrollport so the last session still clears the pinned Create row. */
-:global(body[data-docked-composer-action]) .body {
-  padding-bottom: calc(var(--docked-composer-action-center) - var(--tap-min) / 2);
-}
-
-:global(body[data-docked-composer-action]) .newSessionRow {
-  bottom: 0;
+/* Align Create to the focused composer's action, including a wrapped footer. */
+:global(body[data-docked-composer-action]) .rail:not(.parentScrollRail) {
+  --create-size: var(--docked-composer-action-size);
+  --create-inset: max(var(--space-2), calc(var(--docked-composer-action-center) - var(--create-size) / 2));
 }
 
 /* Full-width flex wrapper around archived overflow rows so IntersectionObserver
@@ -258,4 +275,312 @@
   flex-direction: column;
   gap: var(--space-3);
   padding: var(--space-3);
+}
+
+.rail .header {
+  padding: 0 14px 12px;
+  gap: 4px;
+}
+.rail .brand {min-height: 52px; padding-left: 4px;}
+.rail .wordmark {font-size: calc(17px * var(--font-scale)); font-weight: 650; letter-spacing: -.035em; text-transform: capitalize;}
+.rail[data-desktop-list] .mark {
+  width: var(--speaker-avatar-size);
+  height: var(--speaker-avatar-size);
+}
+@container railheader (max-width: 220px) {
+  .rail .wordmark { display: none; }
+}
+@media (any-pointer: coarse) {
+  @container railheader (max-width: 256px) {
+    .rail .wordmark { display: none; }
+  }
+}
+.rail .filterRow input {font-size: var(--font-size-ui); min-height: 32px; border-radius: var(--radius-control);}
+.filterBand {
+  display: grid;
+  place-items: center;
+  position: relative;
+  width: 34px;
+  height: 34px;
+  flex: none;
+  color: var(--ink-mid);
+  border-radius: var(--radius-control);
+}
+.filterBand select {
+  position:absolute;
+  inset:0;
+  width:100%;
+  height:100%;
+  cursor:pointer;
+  opacity:0;
+}
+.filterBand:hover {background:var(--hover-1);}
+.filterBand[data-active="true"] {color:var(--accent-ink);background:var(--accent-bg);}
+.filterBand:focus-within {outline:var(--focus-ring);}
+.rail .body {padding-top:2px; scrollbar-width:thin;}
+.rail .body [role="treeitem"][aria-selected="true"] {
+  background:color-mix(in oklab,var(--accent) 11%,var(--paper));
+  box-shadow:none;
+  border-radius: var(--radius-control);
+}
+.rail .body [role="group"]:has(> [role="treeitem"] [data-live-state]) {
+  border-left:0;
+  padding-left:0;
+}
+.rail .filterRow{gap:6px;}
+.rail .filterRow input{min-width:0;padding-inline:10px;background:var(--paper);font-size:var(--font-size-ui);}
+.rail .brandActions{color:var(--ink-mid);}
+.rail .body [role=treeitem]:has([data-live-state]){padding-inline:8px;}
+.rail .body [role=treeitem][aria-selected=true]:has([data-live-state]){
+  background:color-mix(in oklab,var(--accent) 13%,var(--paper));
+  box-shadow:inset 0 0 0 1px color-mix(in oklab,var(--accent) 17%,transparent);
+}
+.rail .body [role=treeitem]:focus-visible {outline:var(--focus-ring);outline-offset:-2px;}
+@media(pointer:coarse){.rail .filterRow input{font-size:var(--font-size-control);}}
+@media(max-width:899px) {
+  .rail .filterBand {width:44px;height:44px;}
+  .rail .filterRow input {min-height:40px;}
+}
+
+.mobileBands {
+  min-width: 0;
+  border: 0;
+  padding: 0;
+  margin-block: 0;
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  margin-inline: -4px;
+}
+
+.rail .resumeAgent button {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 5px;
+  border: none;
+  background: transparent;
+  color: var(--ink-mid);
+  font: 500 var(--font-size-ui)/1.25 var(--font-sans);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+
+
+
+.rail .newSessionRow {padding-inline:16px; bottom:var(--create-inset);}
+.rail .newSessionRow button {
+ width:var(--create-size);height:var(--create-size);border-radius:50%;background:var(--accent);color:var(--on-accent);
+ box-shadow:0 3px 10px var(--shadow-color),0 0 0 3px var(--paper);
+}
+.rail .newSessionRow button svg {width:calc(var(--create-size) / 2);height:calc(var(--create-size) / 2)}
+
+.resumeAgent {
+  display: flex;
+  align-items: center;
+  background: var(--surface-0);
+  border-radius: var(--radius-control);
+  box-shadow: inset 0 0 0 1px var(--edge);
+  color: var(--ink-low);
+}
+
+.rail .resumeAgent button {
+  display: block;
+  flex: 1;
+  min-width: 0;
+  padding-inline: 10px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  color: var(--accent-ink);
+}
+
+.rail .resumeAgent button:active { background: var(--accent-bg); }
+.rail nav.resumeAgent svg { flex: none; }
+.rail .resumeAgent button:focus-visible { outline: var(--focus-ring); }
+
+@container railheader (max-width: 329px) {
+  .rail[data-mobile-list] .mobileBands button { column-gap: 3px; padding-inline: 1px; }
+
+}
+.mobileBands:has(> :nth-child(5)) button:not(:first-child) { flex-direction: column; }
+
+/* Drawer navigation stays fixed while the project and session trees scroll. */
+.rail[data-mobile-list] .header {
+  gap: 6px;
+  padding: 6px 14px 0;
+  background: var(--paper);
+}
+
+.rail[data-mobile-list] .filterRow {
+  gap: 2px;
+  margin-right: -6px;
+}
+
+.rail[data-mobile-list] .filterRow input {
+  min-height: var(--tap-min, 42px);
+  font-size: var(--font-size-control);
+  background: var(--surface-0);
+  border-color: transparent;
+  border-radius: var(--radius-control);
+}
+
+.rail[data-mobile-list] .mobileBands {
+  margin-inline: -8px;
+  gap: 0;
+}
+
+.rail[data-mobile-list] .resumeAgent {
+  order: -1;
+}
+
+.rail[data-mobile-list] .body {
+  background: var(--paper);
+  padding: 2px 6px var(--create-inset);
+}
+
+.rail[data-mobile-list] .body [role=treeitem]:has([data-live-state]) {
+  padding-inline: 6px 2px;
+  border-radius: var(--radius-control);
+}
+
+.rail[data-mobile-list] .body [role=treeitem][aria-selected=true]:has([data-live-state]) {
+  background: var(--accent-bg);
+  box-shadow: none;
+}
+
+.rail[data-mobile-list] .filterRow {margin-right: 0;}
+.rail[data-mobile-list] .filterRow input:focus {border-color: var(--accent);}
+.rail[data-mobile-list] .header {position: sticky; top: 0; z-index: var(--z-raised);}
+
+
+/* Desktop. Keep the search field, sort and count filters in reach as
+   session rows move between status groups. */
+.rail[data-desktop-list="standard"] .header {
+  gap: 5px;
+  padding: 0 12px;
+}
+
+.rail[data-desktop-list] .brand {
+  padding-left: 3px;
+  min-height: calc(var(--space-3) * 2 + var(--space-6));
+}
+
+@media (any-pointer: coarse) {
+  .rail[data-desktop-list] .brand {
+    min-height: calc(var(--space-2) * 2 + var(--tap-min));
+  }
+}
+/* Keep outgoing actions from crossing the stationary logo. */
+:where(aside[aria-hidden="true"]) .rail[data-desktop-list] .brand[data-shell-brand] { visibility: hidden; }
+/* The shell toggle stays at the outer edge while this header slides. */
+.rail[data-desktop-list] .header {
+  padding-inline: var(--space-3);
+}
+.rail[data-desktop-list] .brand[data-shell-brand] {
+  padding-left: calc(var(--rail-brand-inset) - var(--space-3));
+}
+.rail[data-desktop-list] .brand:has([data-rail-toggle]) {
+  padding-left: calc(var(--rail-brand-inset) - var(--speaker-avatar-size) - var(--space-2) - var(--space-3));
+}
+.rail[data-desktop-list] .brand [data-rail-toggle] {
+  position: absolute;
+  left: var(--sidebar-toggle-inset);
+  top: var(--sidebar-toggle-inset);
+}
+.rail[data-desktop-list] .filterRow {
+  gap: 2px;
+  margin-right: -4px;
+}
+
+.rail[data-desktop-list] .filterRow input {
+  font-size: var(--font-size-ui);
+  background: var(--paper);
+  border-radius: var(--radius-control);
+  min-height: 34px;
+  border: 1px solid var(--edge);
+}
+
+.rail[data-desktop-list] .filterRow input:focus {
+  border-color: var(--accent);
+}
+
+.desktopBands {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  min-width: 0;
+  padding: 0;
+  margin: 0 -4px;
+  gap: 1px;
+  border: 0;
+}
+
+@container railheader (max-width: 255px) {
+  .desktopBands button {flex-direction: column;}
+}
+
+.rail[data-desktop-list] .body {
+  padding: 2px 1px 8px;
+  scrollbar-gutter: auto;
+}
+
+.rail[data-desktop-list] .body .section:first-child {
+  padding-top: 3px;
+}
+
+.rail[data-desktop-list] .body [role=treeitem]:has([data-live-state]) {
+  padding-inline: 6px;
+  border-radius: var(--radius-control);
+}
+
+.rail[data-desktop-list] .body [role=treeitem][aria-selected=true]:has([data-live-state]) {
+  background: var(--accent-bg);
+  box-shadow: none;
+}
+
+.rail[data-desktop-list] .newSessionRow {
+  padding-inline: 8px;
+}
+
+.rail :is(.desktopBands,.mobileBands) button:first-child {
+  min-width: 40px;
+}
+.rail .mobileBands button:first-child {
+  min-width: 44px;
+}
+
+/* Selection uses the surface so unread weight remains independent. */
+.rail[data-sidebar-rail] .body [role=treeitem][aria-selected=true]:has([data-live-state]) {
+  background: var(--accent-bg);
+  box-shadow: none;
+}
+
+/* Pause working rings outside the Working group. Only the active row
+   animates until the reader points to or focuses another one. */
+.rail [data-project-key] [data-state="working"],
+.rail [role="treeitem"]:not([aria-selected="true"]) > [data-session-ref]:not(:hover):not([data-row-focused]) [data-state="working"] {
+  animation-play-state: paused;
+}
+
+.sectionTitle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-inline-start: var(--space-2);
+  min-height: var(--space-6);
+}
+.sectionTitle h3 { margin: 0; }
+
+.filterRecovery {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-inline: var(--space-2);
+}
+
+@container railheader (max-width: 330px) {
+  .desktopBands:has(> :nth-child(5)) button:not(:first-child) {
+    flex-direction: column;
+  }
 }

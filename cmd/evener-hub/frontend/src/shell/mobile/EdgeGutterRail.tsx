@@ -57,7 +57,7 @@ export function EdgeGutterRail({
   const openRailDestination = useOpenRailDestination();
   const handleSettings = onSettings ?? (() => openRailDestination("settings"));
   const overviewActive = mode === "overview";
-  const showBadge = !sessionsActive && needsYou > 0;
+  const announceAttention = !sessionsActive && needsYou > 0;
 
   return (
     <div
@@ -98,11 +98,10 @@ export function EdgeGutterRail({
         <IconButton
           ref={sessionsRef}
           data-testid={sessionsTestId}
-          label={showBadge ? `${sessionsLabel} (${needsYou} need attention)` : sessionsLabel}
+          label={announceAttention ? `${sessionsLabel} (${needsYou} need attention)` : sessionsLabel}
           icon={<SidebarIcon />}
           variant={sessionsActive ? "secondary" : "quiet"}
           aria-pressed={sessionsActive}
-          badge={showBadge ? { count: needsYou, tone: "attention" } : undefined}
           onClick={onToggleSessions}
         />
       </div>

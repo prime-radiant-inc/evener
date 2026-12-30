@@ -1,7 +1,33 @@
 .root {
   composes: stack4 from "../../../styles/surface.module.css";
+  gap: 22px;
+
+  @media (max-width: 899px), (any-pointer: coarse) {
+    gap: 15px;
+  }
+}
+
+.heading {
+  margin: 0;
+  font-size: var(--font-size-ui);
+  color: var(--ink-mid);
+  font-weight: 600;
+}
+
+.root + .root {
+  padding-top: var(--space-5);
+  border-top: 1px solid var(--edge);
 }
 
 .intro {
   composes: helpUi from "../../../styles/help.module.css";
+  margin: 0;
+  font-size: var(--font-size-activity);
 }
+
+.availability, .problem {
+  display:block;
+  color:var(--ink-hi);
+  margin-block-start:var(--space-1);
+}
+.problem { color:var(--danger-ink); }

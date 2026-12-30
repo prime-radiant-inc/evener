@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import interLicense from "../../../../LICENSES/inter.txt?raw";
 import { settingsOverviewStore, useSettingsOverviewStore } from "../../../stores/settingsOverview";
 import { CodeBlock, Disclosure, InlineNotice } from "../../../widgets";
 import { requireClass } from "../../../widgets/internal/requireClass";
@@ -124,19 +125,34 @@ export function AboutSection() {
         </div>
       )}
 
+      <h3>Design</h3>
       <p className={CLASS.help} data-testid="design-credit">
-        The visual design language is adapted from Beautiful UI (https://www.beautifului.dev) by Shane Levine, used
-        under the MIT License.
+        Adapted from{" "}
+        <a href="https://www.beautifului.dev" target="_blank" rel="noreferrer">
+          Beautiful UI
+        </a>{" "}
+        by Shane Levine under the MIT License.
       </p>
       <Disclosure id="about-mit-license" summary="MIT License" data-testid="about-mit-license">
         <CodeBlock text={MIT_LICENSE_TEXT} fold={false} />
       </Disclosure>
 
+      <h3>Typefaces</h3>
       <p className={CLASS.help}>
-        Schibsted Grotesk, Source Serif 4 and JetBrains Mono, used under the SIL Open Font License.
+        Inter, Schibsted Grotesk, Source Serif 4 and JetBrains Mono are used under the SIL Open Font License.
       </p>
 
-      <p className={CLASS.help}>Icons from Lucide (https://lucide.dev), used under the ISC License.</p>
+      <Disclosure id="about-inter-license" summary="Inter font license">
+        <CodeBlock text={interLicense} fold={false} />
+      </Disclosure>
+
+      <h3>Icons</h3>
+      <p className={CLASS.help}>
+        <a href="https://lucide.dev" target="_blank" rel="noreferrer">
+          Lucide
+        </a>{" "}
+        icons are used under the ISC License.
+      </p>
       <Disclosure id="about-lucide-license" summary="Lucide icon license" data-testid="about-lucide-license">
         <CodeBlock text={LUCIDE_LICENSE_TEXT} fold={false} />
       </Disclosure>

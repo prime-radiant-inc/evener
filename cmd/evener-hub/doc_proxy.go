@@ -122,6 +122,10 @@ func (s *WebServer) serveRemoteSessionDocumentDownload(w http.ResponseWriter, r 
 		http.Error(w, "remote document malformed", http.StatusBadGateway)
 		return
 	}
+	// Expose an opaque change token without disclosing the owner’s filesystem identity.
+	if r.Method == http.MethodHead {
+		w.Header().Set("X-Doc-Version", imageSha([]byte(meta.Version)))
+	}
 	reader.total, reader.version = meta.TotalSize, meta.Version
 	modified := time.Time{}
 	if meta.ModifiedAt > 0 {

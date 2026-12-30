@@ -1,6 +1,7 @@
 import { friendlyErrorMessage, type SettingsOverviewResponse, WireError } from "@evener/appwire-client";
 import { FakeClient } from "@evener/appwire-client/testing/fakeClient";
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { connectionStore, resetConnectionStoreForTests } from "../../../stores/connection";
 import { resetSettingsOverviewStoreForTests, type SettingsOverviewStoreState } from "../../../stores/settingsOverview";
@@ -35,6 +36,40 @@ describe("AgentsSection", () => {
     const fetchFn = vi.fn().mockResolvedValue(undefined);
     render(<AgentsSection sectionId="agents" useOverview={fixture({ fetch: fetchFn })} />);
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  test("only editor links participate in keyboard navigation and each identifies its agent", async () => {
+    const user = userEvent.setup();
+    const agents = [
+      { name: "reviewer", editPath: "editor://open?path=/reviewer.md" },
+      { name: "doctor" },
+      { name: "explorer", editPath: "editor://open?path=/explorer.md" },
+    ];
+    render(<AgentsSection sectionId="agents" useOverview={fixture({ data: { agents } })} />);
+    const [first, readOnly, last] = screen.getAllByRole("listitem");
+    if (!first || !readOnly || !last) throw new Error("Missing roster entries");
+    expect(within(readOnly).queryByRole("link")).toBeNull();
+    expect(within(readOnly).queryByRole("button")).toBeNull();
+    await user.tab();
+    expect(document.activeElement).toBe(within(first).getByRole("link", { name: /reviewer/ }));
+    await user.tab();
+    expect(document.activeElement).toBe(within(last).getByRole("link", { name: /explorer/ }));
+  });
+
+  test("does not claim an empty roster before the first connection", () => {
+    render(<AgentsSection sectionId="agents" useOverview={fixture({})} />);
+    expect(screen.getByRole("status", { name: "Loading" })).toBeTruthy();
+    expect(screen.queryByTestId("empty-state")).toBeNull();
+  });
+
+  test("allows retry after an overview error", async () => {
+    const refresh = vi.fn().mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    render(<AgentsSection sectionId="agents" useOverview={fixture({ error: "Unavailable", refresh })} />);
+    await user.tab();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Retry" }));
+    await user.keyboard("{Enter}");
+    expect(refresh).toHaveBeenCalledTimes(1);
   });
 
   test("shows a loading indicator while loading", () => {

@@ -15,7 +15,7 @@
  *
  * Notification heads (.statusIcon), settled thoughts (.summaryIcon), and
  * steering dividers (.railIcon) compose the seat, ambient strength, and gutter
- * pull. ToolRow (.rowIcon + .rowIconSlot), ToolRunGroup (.railChevron), and
+ * pull. ToolRow (.rowIcon + .rowIconSlot) and
  * turn failures (.failureIcon) compose the seat and gutter pull at full
  * strength. Loader's rail row composes the gutter pull alone (its slot is a
  * grid of cells, not a glyph box). Live/compact thoughts' .icon is a
@@ -62,4 +62,18 @@
   .gutterPull {
     margin-left: calc(-1 * var(--speaker-gutter));
   }
+}
+
+/* Clear the shared step connector around each glyph. */
+.stepMask::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset-inline-start: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--speaker-avatar-size);
+  height: calc(var(--glyph-height, var(--tool-row-icon-size, 14px)) + var(--space-3));
+  background: var(--step-icon-surface, transparent);
+  pointer-events: none;
 }

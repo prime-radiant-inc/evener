@@ -260,6 +260,10 @@ describe("railLiveBands", () => {
       [row("local:a", { state: "awaiting", ask_pending: true }), row("local:b"), row("local:new", { state: "active" })],
       [],
     );
+    const hovered = holdLiveBands(before, after, "order");
+    expect(refsOf(hovered.needsYou)).toEqual(["local:a"]);
+    expect(refsOf(hovered.working)).toEqual(["local:new"]);
+    expect(refsOf(hovered.idle)).toEqual(["local:b"]);
     const held = holdLiveBands(before, after);
     expect(refsOf(held.needsYou)).toEqual([]);
     expect(refsOf(held.working)).toEqual(["local:a", "local:new"]);

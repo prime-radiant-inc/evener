@@ -16,15 +16,16 @@ const CLASS = {
 
 export interface StatusBarProps {
   sessionRef: string;
+  agentTreeRef?: string;
   paneId: string;
   leading: ReactNode;
 }
 
-export function StatusBar({ sessionRef, paneId, leading }: StatusBarProps) {
+export function StatusBar({ sessionRef, agentTreeRef, paneId, leading }: StatusBarProps) {
   return (
     <div className={CLASS.bar} data-testid="statusbar">
       <div className={CLASS.leading}>{leading}</div>
-      <ActivityChips sessionRef={sessionRef} paneId={paneId} />
+      <ActivityChips sessionRef={sessionRef} agentTreeRef={agentTreeRef} paneId={paneId} />
     </div>
   );
 }

@@ -37,6 +37,7 @@
 // restored anywhere. A reload lands wherever the URL says (see the URL-
 // sync effect below), the same as any other fresh navigation - there is no
 // separate "last mobile screen" memory to restore independently of that.
+import { ACTIONS } from "@evener/appwire-client";
 import {
   type CSSProperties,
   createContext,
@@ -51,8 +52,13 @@ import {
   useRef,
   useState,
 } from "react";
+import { keybindingsRegistry } from "../../keybindings/appRegistry";
 import { m, ReducedMotionPresence, spatialExitTransition, spatialTransition, useReducedMotion } from "../../motion";
-import { openSessionOverview, SessionInspectionActions } from "../../panes/session/chrome/SessionInspectionActions";
+import {
+  MobileOverviewButton,
+  openSessionOverview,
+  SessionInspectionActions,
+} from "../../panes/session/chrome/SessionInspectionActions";
 import { readerScrollInput } from "../../panes/session/transcript/flow/useReaderGestures";
 import { returnFromAgentCascade } from "../../panes/zoom/actions";
 import { isCascadeReturnedOrigin } from "../../panes/zoom/inspectionOrigin";
@@ -72,7 +78,8 @@ import {
   SIDEBAR_WIDTH_MIN_TOUCH,
   usePrefsStore,
 } from "../../stores/prefs";
-import { useTopNotesExpanded } from "../../stores/topNotes";
+import { useSessionActivitySelector } from "../../stores/sessionActivity";
+import { useThreadsStore } from "../../stores/threads";
 import { Chevron, IconButton } from "../../widgets";
 import { ActivitySidebar } from "../activitybar/ActivitySidebar";
 import {
@@ -84,6 +91,7 @@ import { attentionEntryOwnsReader, goBackInAttentionHistory, publishFocusedPaneU
 import { ConversationHandoffBoundary } from "../ConversationHandoffBoundary";
 import { ReaderHeaderPinContext, useChromeStore } from "../chromeStore";
 import { EvenerMark } from "../EvenerMark";
+import { installKeybindings } from "../installKeybindings";
 import {
   hasIPhonePaneNavigation,
   hasIPhoneSessionHeader,
@@ -99,6 +107,7 @@ import { RAIL_WIDTH_PROPERTY, RailResizeHandle } from "../rail/RailResizeHandle"
 import { RailHeaderActionProvider } from "../rail/railHeaderAction";
 import { SearchIcon, SidebarIcon } from "../rail/railIcons";
 import { navigate, paneToURL, refParam, urlToPane } from "../routing";
+import { useRemoteHost } from "../sessionIdentity";
 import { openSessionByRef } from "../sessionPlacement";
 import { isSinglePaneRoute } from "../singlePane";
 import {
@@ -112,6 +121,7 @@ import {
 import {
   conversationOpenParentRef,
   documentPaneState,
+  jobLogOwnerRef,
   type OpenPaneRecord,
   presentedPanes,
   transcriptOpenOrigin,
@@ -121,6 +131,7 @@ import {
 import { type EdgeGutterMode, EdgeGutterRail } from "./EdgeGutterRail";
 import { IPhoneSessionHeader } from "./IPhoneSessionHeader";
 import { IPhoneSessionsToolbar } from "./IPhoneSessionsToolbar";
+import { type LastAgent, LastAgentContext } from "./lastAgent";
 import { MobilePanel } from "./MobilePanel";
 import styles from "./StackHost.module.css";
 import {
@@ -138,22 +149,17 @@ const TRANSITION_CLASSES = {
 };
 
 // Floating-header thresholds (docs/web-ui/design-system.md §12): collapse
-// once a session-family pane's body scrolls past 48px going down; reveal on
+// once a standalone transcript scrolls past 48px going down; reveal on
 // an 8px upward step or at the very top.
 const FLOAT_COLLAPSE_PAST = 48;
 const FLOAT_REVEAL_STEP = 8;
 const FLOAT_REVEAL_AT_TOP = 12;
-type ReadingChrome = { floating: boolean; notes: "resting" | "hidden" | "overlay"; keepTitleDocked: boolean };
-const FULL_CHROME: ReadingChrome = { floating: false, notes: "resting", keepTitleDocked: false };
+type ReadingChrome = { floating: boolean };
+const FULL_CHROME: ReadingChrome = { floating: false };
 
-function readingChromeHeightChange(
-  from: ReadingChrome,
-  to: ReadingChrome,
-  heights: { bar: number; notes: number },
-): number {
+function readingChromeHeightChange(from: ReadingChrome, to: ReadingChrome, heights: { bar: number }): number {
   function height(chrome: ReadingChrome) {
-    if (heights.notes > 0 && chrome.notes !== "resting") return chrome.keepTitleDocked ? heights.bar : 0;
-    return (chrome.floating ? 0 : heights.bar) + heights.notes;
+    return chrome.floating ? 0 : heights.bar;
   }
   return height(to) - height(from);
 }
@@ -461,10 +467,24 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const boardTransition = useMemo(() => spatialTransition(), []);
   const boardExitTransition = useMemo(() => spatialExitTransition(), []);
 
-  function toggleBoard() {
+  const toggleBoard = useCallback(() => {
     restoreToggleFocusRef.current = boardToggleRef.current === document.activeElement;
     setBoardCollapsed((collapsed) => !collapsed);
-  }
+  }, []);
+
+  // Toggle this host's own sessions UI without changing the desktop rail preference.
+  useEffect(() => {
+    if (singlePane) return;
+    installKeybindings();
+    return keybindingsRegistry.getState().registerAction(ACTIONS.railToggle, () => {
+      if (activitySidebarStore.getState().open) {
+        activitySidebarStore.getState().close();
+        if (tabletSplit) setBoardCollapsed(false);
+        else setPanelOpen(true);
+      } else if (tabletSplit) toggleBoard();
+      else setPanelOpen((open) => !open);
+    });
+  }, [singlePane, tabletSplit, toggleBoard]);
 
   useLayoutEffect(() => {
     if (!restoreToggleFocusRef.current) return;
@@ -531,13 +551,10 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const lastScrollHeightRef = useRef(0);
   // Consecutive movement counts toward a deliberate reversal even on 120Hz displays.
   const scrollRunRef = useRef(0);
-  // The conversation can open at either end. Its first reading direction
-  // tucks Notes; a sustained scroll in the other direction brings it back.
-  const notesReadingDirectionRef = useRef(0);
   // Measured before the chrome leaves the flow, used to hold the reading
-  // position when navigation and the notes summary fold or return separately.
+  // position when navigation folds or returns.
   const collapseScrollerRef = useRef<Element | null>(null);
-  const chromeHeightsRef = useRef({ bar: 0, notes: 0 });
+  const chromeHeightsRef = useRef({ bar: 0 });
   const previousChromeRef = useRef(FULL_CHROME);
   const focusedPaneRef = useRef(focusedPane);
   focusedPaneRef.current = focusedPane;
@@ -556,7 +573,13 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   // reports false - see setLastPopstateWasTrustedForTests's own comment).
   useEffect(() => {
     const onPopState = (e: PopStateEvent) => {
-      lastPopstateWasTrusted = e.isTrusted;
+      // Dismissing a sheet also traverses history. If the conversation
+      // already matches that URL there is no pane transition to consume
+      // this flag. Leaving it armed drops the next sibling from Back.
+      const current = focusedPaneRef.current;
+      const sameSession =
+        current?.type === "session" && paneToURL(current.type, current.params) === window.location.pathname;
+      lastPopstateWasTrusted = e.isTrusted && !sameSession;
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
@@ -593,7 +616,6 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       lastScrollTopRef.current = 0;
       lastScrollHeightRef.current = 0;
       scrollRunRef.current = 0;
-      notesReadingDirectionRef.current = 0;
       collapseScrollerRef.current = null;
     }
     if (prev !== focusedPaneId) {
@@ -774,7 +796,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
         if (step > 0 || Math.abs(prevScrollTop - end) > 1 || scrollTop >= end) return;
         readerScrollInput.delete(target);
       }
-      // WebKit can move back toward the tail when folding Notes grows the
+      // WebKit can move back toward the tail when folding navigation grows the
       // viewport. Only the finger can reverse a touch scroll.
       if (typeof input === "number" && input !== direction && scrollTop >= FLOAT_REVEAL_AT_TOP) return;
       // The re-anchored part of an admitted step is not travel: only what the
@@ -783,42 +805,23 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       const travel = readerTravel ? step - heightDelta : step;
       const run = Math.sign(scrollRunRef.current) === direction ? scrollRunRef.current + travel : travel;
       scrollRunRef.current = run;
-      let { floating, notes } = current;
+      let { floating } = current;
       if (scrollTop < FLOAT_REVEAL_AT_TOP) {
         floating = false;
-        notes = "resting";
-        notesReadingDirectionRef.current = 0;
       } else {
-        if (step > 0 && scrollTop > FLOAT_COLLAPSE_PAST && !current.keepTitleDocked) floating = true;
+        // The session name is the reader's orientation when switching rapidly.
+        // Keep the title in flow while answers land and the composer resizes.
+        // Standalone transcript panes can still tuck away their navigation.
+        if (type === "transcript" && step > 0 && scrollTop > FLOAT_COLLAPSE_PAST) floating = true;
         if (run <= -FLOAT_REVEAL_STEP) floating = false;
-        if (
-          Math.abs(run) >= FLOAT_REVEAL_STEP &&
-          (notesReadingDirectionRef.current || scrollTop > FLOAT_COLLAPSE_PAST)
-        ) {
-          notes =
-            !notesReadingDirectionRef.current || direction === notesReadingDirectionRef.current ? "hidden" : "overlay";
-        }
       }
-      if (floating === current.floating && notes === current.notes) return;
+      if (floating === current.floating) return;
       const heights = chromeHeightsRef.current;
-      if (current.notes !== "hidden") {
-        const panel = paneSlotRef.current?.querySelector<HTMLElement>("[data-notes-panel-ref]");
-        if (panel?.contains(document.activeElement) || panel?.dataset.expanded === "true") return;
-        heights.notes = panel?.offsetHeight ?? 0;
-      }
       if (!current.floating && topBarRef.current) heights.bar = topBarRef.current.offsetHeight;
-      // A short history may have room to tuck only Notes. Keep that viewport
-      // for the reading pass, including when the summary returns over it.
-      let keepTitleDocked = current.keepTitleDocked && notes !== "resting";
-      if (current.notes === "resting" && notes === "hidden" && !current.floating && heights.notes > 0) {
-        const headroom = direction < 0 ? scrollTop : target.scrollHeight - target.clientHeight;
-        keepTitleDocked = headroom - heights.notes - heights.bar <= FLOAT_REVEAL_AT_TOP;
-      }
-      const next = { floating: floating && !keepTitleDocked, notes, keepTitleDocked };
+      const next = { floating };
       const delta = readingChromeHeightChange(current, next, heights);
       // A fold must leave the compensated offset clear of the at-top reveal band.
       if (delta < 0 && scrollTop + delta <= FLOAT_REVEAL_AT_TOP) return;
-      if (notes === "hidden" && !notesReadingDirectionRef.current) notesReadingDirectionRef.current = direction;
       readingChromeRef.current = next;
       setReadingChrome(next);
     };
@@ -826,7 +829,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
     return () => body.removeEventListener("scroll", onScroll, { capture: true });
   }, []);
 
-  // Keep the same line under the reader's eye when the title or summary
+  // Keep the same line under the reader's eye when the title
   // leaves or re-enters the flow. Use the pre-layout offset because viewport
   // growth can clamp scrollTop near the bottom. Record the applied offset so
   // the resulting scroll event stays gesture-neutral.
@@ -844,22 +847,6 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
     scroller.scrollTop = adjusted;
     lastScrollTopRef.current = clampedScrollTop(scroller);
   }, [readingChrome]);
-
-  const overlayNotes = readingChrome.notes !== "resting" && chromeHeightsRef.current.notes > 0;
-  const overlayTitle = overlayNotes && !readingChrome.keepTitleDocked;
-  useLayoutEffect(() => {
-    const bar = topBarRef.current;
-    const body = stackBodyRef.current;
-    if (!overlayTitle || topBarCollapsed || !bar || !body) return;
-    const placeNotes = () => body.style.setProperty("--reading-title-height", `${bar.offsetHeight}px`);
-    placeNotes();
-    const resize = new ResizeObserver(placeNotes);
-    resize.observe(bar);
-    return () => {
-      resize.disconnect();
-      body.style.removeProperty("--reading-title-height");
-    };
-  }, [overlayTitle, topBarCollapsed]);
 
   // Classifies each focus change and slides it (docs/web-ui/motion.md, recipe
   // 4). A pop is a focus change a Back tap caused. A push is any other change
@@ -1107,6 +1094,11 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const panelPaneTypes = new Set(["sessionTasks", "sessionDetails"]);
   const isPanelPane = focusedPane !== null && panelPaneTypes.has(focusedPane.type);
   const focusedSessionRef = focusedPane?.type === "session" ? (refParam(focusedPane.params) ?? undefined) : undefined;
+  // Job logs keep their own Back history and title. Only the Overview
+  // controls inherit the owning conversation's scope.
+  const logOwner = jobLogOwnerRef(focusedPane);
+  const inspectionRef = focusedSessionRef ?? logOwner;
+  const sessionHost = useRemoteHost(inspectionRef);
   const origin =
     focusedPane?.type === "doc" && (focusedPane.params as { kind?: string }).kind === "snapshot"
       ? documentPaneState(focusedPane)?.origin
@@ -1114,17 +1106,11 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const retained = origin !== undefined && panes.includes(origin) ? origin : undefined;
   const background = retained !== undefined;
   const slotKey = retained?.id ?? focusedPane?.id;
-  // The focused session's notes card attaches to the solid bar's seam
-  // (topnotespanel.module.css), so expanding it restores a floating bar: the
-  // reveal is chrome, not a scroll gesture, and the capsules would otherwise
-  // sit over the card's header row. The empty string matches no session ref.
   const readerRef = readerSessionRef(focusedPane);
-  const focusedNotesExpanded = useTopNotesExpanded(readerRef ?? "");
-  const headerPinned = focusedNotesExpanded || readerControlsPinned;
+  const headerPinned = readerControlsPinned;
   headerPinnedRef.current = headerPinned;
   useLayoutEffect(() => {
     if (!headerPinned) return;
-    notesReadingDirectionRef.current = 0;
     scrollRunRef.current = 0;
     readingChromeRef.current = FULL_CHROME;
     setReadingChrome(FULL_CHROME);
@@ -1145,6 +1131,46 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       retainedParentAvailable ||
       attentionEntryOwnsPane(focusedPane) ||
       backStackRef.current.some((id) => id !== focusedPane.id && livePaneIds.has(id)));
+  const generation = useNavigationStore((state) => state.clientGenerationID);
+  // Let the first transcript read claim the subscription while it checks the outline cache.
+  const hydrated = useThreadsStore(
+    (state) =>
+      focusedSessionRef !== undefined &&
+      state.threads.has(focusedSessionRef) &&
+      !state.deletedRefs.has(focusedSessionRef),
+  );
+  const { snapshot: inspected } = useSessionActivitySelector(
+    !singlePane && hydrated ? (focusedSessionRef ?? null) : null,
+    "session",
+    (snapshot) => snapshot?.context,
+  );
+  const [lastAgent, setLastAgent] = useState<LastAgent | null>(null);
+  useEffect(() => {
+    if (
+      !focusedSessionRef ||
+      !generation ||
+      !inspected?.parentRef ||
+      !inspected.delegateName ||
+      !inspected.ancestryKnown
+    )
+      return;
+    setLastAgent({
+      ref: focusedSessionRef,
+      label: inspected.delegateName,
+      root: inspected.ancestors[0]?.title ?? "",
+      rootRef: inspected.rootRef,
+      generation,
+    });
+  }, [generation, focusedSessionRef, inspected]);
+  const resumeAgent = lastAgent?.generation === generation && lastAgent?.ref !== focusedSessionRef ? lastAgent : null;
+  const agentNavigation = useMemo(
+    () => ({
+      resume: resumeAgent,
+      selectedRoot: inspected?.ancestryKnown && inspected.parentRef ? inspected.rootRef : undefined,
+    }),
+    [resumeAgent, inspected],
+  );
+  const navigationRail = <LastAgentContext.Provider value={agentNavigation}>{railSlot}</LastAgentContext.Provider>;
   const showBack =
     focusedPane !== null && focusedPane.type !== "welcome" && (focusedSessionRef === undefined || sessionBackAvailable);
   const paneEdge = sessionsEdge && !hostedSession && hasIPhonePaneNavigation() && (showBack || tabletSplit);
@@ -1153,7 +1179,8 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   // An overlay can suspend edge actions, but only a change of layout moves them into the top bar.
   const actionsAtEdge = systemEdge || !!homeEdge;
   const chromeAtEdge = homeEdge !== null || sessionsEdge;
-  const Title = actionsAtEdge ? "h1" : "span";
+  const settingsTitle = focusedPane?.type === "settings";
+  const Title = actionsAtEdge || settingsTitle ? "h1" : "span";
   const showAttention =
     publishHeader ||
     (tabletSplit && !boardVisible) ||
@@ -1172,14 +1199,13 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       aria-expanded={boardVisible}
       variant="quiet"
       icon={<SidebarIcon />}
-      badge={needsYou > 0 ? { count: needsYou, tone: "attention" } : undefined}
       onClick={toggleBoard}
     />
   ) : null;
 
   const goBack = isPanelPane ? handlePanelBack : (paneBack ?? handleBack);
   let workspaceGutterMode: EdgeGutterMode = "welcome";
-  if (focusedSessionRef !== undefined) workspaceGutterMode = "session";
+  if (inspectionRef !== undefined) workspaceGutterMode = "session";
   else if (showBack) workspaceGutterMode = "navigation";
   const closeOverviewFromGutter = () => {
     activitySidebarStore.getState().close();
@@ -1209,7 +1235,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
     closePanel();
     navigate("/new");
   };
-  const drawerLeads = !actionsAtEdge && drawer !== null && !showBack && focusedSessionRef === undefined;
+  const drawerLeads = !actionsAtEdge && drawer !== null && !showBack && inspectionRef === undefined;
   const paletteTrigger = !singlePane ? (
     <IconButton
       label="Search"
@@ -1221,21 +1247,22 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
   const leading = (
     <div className={styles.leading}>
       {!boardVisible && boardToggle}
-      {showBack ? (
+      {showBack && (
         <IconButton label="Back" icon={<Chevron direction="left" size={24} />} variant="quiet" onClick={goBack} />
-      ) : (
-        focusedSessionRef !== undefined && drawer
       )}
+      {inspectionRef !== undefined && drawer}
       {drawerLeads && paletteTrigger}
     </div>
   );
+  const logOverview = logOwner && <MobileOverviewButton sessionRef={logOwner} paneId={focusedPane?.id} />;
   const trailing = (
     <div className={styles.trailing}>
       {focusedSessionRef !== undefined && (
         <SessionInspectionActions sessionRef={focusedSessionRef} paneId={focusedPane?.id} singlePane={singlePane} />
       )}
       {focusedSessionRef === undefined && !drawerLeads && paletteTrigger}
-      {focusedSessionRef === undefined && drawer}
+      {logOverview}
+      {inspectionRef === undefined && drawer}
     </div>
   );
 
@@ -1271,7 +1298,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
                   boardWidth={boardWidth}
                   boardMaxWidth={boardMaxWidth}
                   boardToggle={homeEdge || sessionsEdge ? null : boardToggle}
-                  railSlot={railSlot}
+                  railSlot={navigationRail}
                   transition={boardTransition}
                   exitTransition={boardExitTransition}
                   onBoardInput={markBoardInput}
@@ -1283,8 +1310,6 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
         {/* Keep the same pane slot and scroll listener on both sides of the tablet floor. */}
         <div
           className={styles.paneColumn}
-          data-notes-hidden={readingChrome.notes === "hidden" || undefined}
-          data-reading-overlay={overlayNotes ? (overlayTitle ? "title-and-notes" : "notes") : undefined}
           data-iphone-header={nativeHeader ? (topBarCollapsed ? "floating" : "resting") : undefined}
           data-testid={tabletSplit ? "pane-column" : undefined}
         >
@@ -1295,15 +1320,22 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
             data-system-edge-actions={systemEdge ? "" : undefined}
             data-testid="topbar"
             data-collapsed={topBarCollapsed ? "true" : undefined}
-            data-session={focusedSessionRef === undefined ? undefined : "true"}
+            data-session={inspectionRef === undefined ? undefined : "true"}
             data-drawer-leads={drawerLeads ? "" : undefined}
           >
             {!boardVisible && <EvenerMark className={styles.topBarMark} testId="topbar-mark" />}
             {!actionsAtEdge && leading}
-            <Title className={styles.stackTitle} data-testid="topbar-title">
+            <Title
+              className={styles.stackTitle}
+              data-testid="topbar-title"
+              data-settings-title={settingsTitle || undefined}
+              tabIndex={settingsTitle ? -1 : undefined}
+            >
+              {sessionHost && <span className="sessionHost">{sessionHost}</span>}
               {paneTitle}
             </Title>
-            {!actionsAtEdge && trailing}
+            {/* Native pane navigation supplies Back, Search and Sessions, but no job Overview. */}
+            {actionsAtEdge ? paneEdge && logOverview && <div className={styles.trailing}>{logOverview}</div> : trailing}
           </div>
           {paneEdge && !routeDeferred && !panelOpen && !activityOpen && (
             <IPhoneSessionsToolbar
@@ -1378,8 +1410,8 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
           needsYou={needsYou}
           onToggleSessions={tabletSplit ? toggleBoard : () => setPanelOpen((v) => !v)}
           onToggleOverview={
-            focusedSessionRef !== undefined
-              ? (opener) => openSessionOverview(focusedSessionRef, focusedPane?.id, true, opener)
+            inspectionRef !== undefined
+              ? (opener) => openSessionOverview(inspectionRef, focusedPane?.id, true, opener)
               : undefined
           }
           onSearch={(trigger) => openSearchPaletteFromTrigger(trigger)}
@@ -1417,7 +1449,7 @@ export function StackHost({ railSlot, routeDeferred = false, singlePane = false 
       )}
       {!tabletSplit && (
         <MobilePanel
-          rail={railSlot}
+          rail={navigationRail}
           open={panelOpen}
           onClose={closePanel}
           toolbarEdge={sessionsEdge ? "system" : null}

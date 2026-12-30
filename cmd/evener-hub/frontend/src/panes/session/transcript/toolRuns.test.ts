@@ -1,6 +1,6 @@
 import type { ItemModel, ProjectedEntry } from "@evener/appwire-client";
 import { expect, test } from "vitest";
-import { foldToolRuns, runLabel, type ToolRun } from "./toolRuns";
+import { foldToolRuns, isToolStep, runLabel, type ToolRun } from "./toolRuns";
 
 const tool = (
   id: string,
@@ -134,29 +134,12 @@ test("a run keeps the folded entries in wire order", () => {
   expect((run as ToolRun).id).toBe("run:a");
 });
 
-test("the label names the consequential step", () => {
-  const [run] = foldToolRuns([tool("a", "read_file"), tool("b", "write_file"), tool("c", "read_file")], {
+test.each(["write_file", "grep", "shell"])("the folded label omits %s details", (name) => {
+  const [run] = foldToolRuns([tool("a", "read_file"), tool("b", name), tool("c", "read_file")], {
     turnSettled: true,
     descriptorFor,
   });
-  expect(runLabel(run as ToolRun, descriptorFor)).toBe("3 steps · Wrote foo.py");
-});
-
-test("with no consequential step the label names the last call", () => {
-  const [run] = foldToolRuns([tool("a", "read_file"), tool("b", "read_file"), tool("c", "grep")], {
-    turnSettled: true,
-    descriptorFor,
-  });
-  expect(runLabel(run as ToolRun, descriptorFor)).toBe("3 steps · Read grep");
-});
-
-test("the label hands the working-directory context to the summary, as an expanded row does", () => {
-  const [run] = foldToolRuns([tool("a", "read_file"), tool("b", "shell"), tool("c", "read_file")], {
-    turnSettled: true,
-    descriptorFor,
-  });
-  expect(runLabel(run as never, descriptorFor, { cwd: "/repo" })).toBe("3 steps · Ran ls");
-  expect(runLabel(run as never, descriptorFor)).toBe("3 steps · Ran cd /repo && ls");
+  expect(runLabel(run as ToolRun)).toBe("3 steps");
 });
 
 // The fold rule breaks a run on a failure, and a failure is whatever the
@@ -198,4 +181,11 @@ test("a whitespace-only error is not a failure and folds like any other quiet ca
   );
   expect(out.map((e) => e.kind)).toEqual(["run"]);
   expect((out[0] as ToolRun).entries.map((e) => e.id)).toEqual(["a", "b", "c"]);
+});
+
+test("published HTML stays mounted between tool steps", () => {
+  const app = { ...tool("app", "display_html"), isMessage: true };
+  const entries = [tool("a", "read_file"), app, tool("b", "read_file")];
+  expect(isToolStep(app)).toBe(false);
+  expect(foldToolRuns(entries, { turnSettled: true, descriptorFor })).toEqual(entries);
 });

@@ -31,7 +31,7 @@
 }
 
 .description {
-  composes: truncate from "../../../styles/text.module.css";
+  overflow-wrap: anywhere;
   font-family: var(--font-sans);
   font-size: var(--font-size-ui);
   color: var(--ink-hi);
@@ -81,8 +81,7 @@
  * the same quiet caption as the row's time. */
 .statusWord {
   composes: rowTime from "./activitytime.module.css";
-  /* biome-ignore lint/suspicious/noDuplicateProperties: css-modules composes takes one declaration per composed class, each with its own `from` */
-  composes: truncate from "../../../styles/text.module.css";
+  overflow-wrap: anywhere;
   font-family: var(--font-sans);
   /* The word is untrusted and unbounded: cap it rather than let it squeeze
    * the description and time out of the row. */
@@ -102,7 +101,7 @@
 }
 
 .latestText {
-  composes: truncate from "../../../styles/text.module.css";
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 
@@ -180,10 +179,17 @@
 }
 
 .promptPreview {
-  composes: truncate from "../../../styles/text.module.css";
+  overflow-wrap: anywhere;
   flex: 1;
   min-width: 0;
   color: var(--ink-low);
+}
+
+/* Markdown has a block wrapper. Keep it inline so truncation applies to
+ * the text run, not a clipped full-width child. */
+.promptPreview > :first-child {
+  display: inline;
+  white-space: inherit;
 }
 
 /* Flatten the Markdown widget's block structure into the single preview
@@ -233,7 +239,6 @@
 .notesRail {
   margin: 0 0 0 3px;
   padding: 0 0 0 var(--space-3);
-  border-left: 2px solid var(--edge);
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -266,3 +271,65 @@
 .note[data-latest="true"]::before {
   border-color: var(--alive);
 }
+
+/* Compact disclosure slots belong to the task, including when the row has
+ * neither an elapsed time nor a known lifecycle state. */
+.compact { min-width: 0; }
+.compact .summaryLine {
+  align-items: baseline;
+}
+.compact .description,
+.compact .promptPreview {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-height: 1.45;
+  overflow: hidden;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.compact details[open] > .taskToggle .description {
+  -webkit-line-clamp: unset;
+}
+.compact [data-task-group] {
+  padding: 5px 0 0;
+  margin: 0;
+  border: 0;
+  gap: 3px;
+}
+.compact [data-task-group] h4 {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: var(--font-weight-semibold);
+  font-size: var(--font-size-ui);
+  color: var(--ink-hi);
+}
+.compact [data-task-group][data-status=in_progress] h4 { color: var(--accent-ink); }
+.compact details > :is(.settledToggle, .taskToggle, .promptToggle) {
+  padding-inline: var(--space-1);
+}
+.compact details[open] > .taskToggle:not(:hover) {
+  background: transparent;
+  color: var(--accent-ink);
+}
+.compact .expandedBody {
+  gap: 6px;
+  margin: 4px 4px 10px;
+  overflow-wrap: anywhere;
+}
+.compact .promptBody {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.compact .latest {
+  font-style: normal;
+  line-height: 1.45;
+}
+.compact details[open] > .promptToggle .promptPreview { display: none; }
+.compact details[open] > .promptToggle .promptLabel {
+  color: var(--accent-ink);
+  font-weight: var(--font-weight-medium);
+}
+.compact .promptBody p { margin-block: 0; }
+.compact .promptBody p + p { margin-block-start: 5px; }

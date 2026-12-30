@@ -1107,7 +1107,7 @@ describe("TranscriptBody", () => {
 
     const group = screen.getAllByTestId("intent-group");
     expect(group).toHaveLength(1);
-    expect(group[0]?.textContent).toContain("3 actions");
+    expect(group[0]?.textContent).toContain("3 steps");
     expect(group[0]?.textContent).toContain("One");
     expect(group[0]?.textContent).toContain("Two");
     expect(group[0]?.textContent).toContain("Three");
@@ -1172,7 +1172,7 @@ describe("TranscriptBody", () => {
     expect(group.closest('[data-testid="transcript-row"]')).toBe(row);
     expect(row.getAttribute("data-row-id")).toBe(rowId);
     expect(screen.getByTestId("intent-group")).toBe(group);
-    expect(group.textContent).toContain("3 actions");
+    expect(group.textContent).toContain("3 steps");
     expect(group.hasAttribute("open")).toBe(false);
   });
 
@@ -1399,7 +1399,7 @@ describe("TranscriptBody", () => {
     const groups = screen.getAllByTestId("intent-group");
     expect(groups).toHaveLength(3);
     expect(groups.map((group) => group.textContent)).toEqual(
-      expect.arrayContaining(["1 actionSolo", "1 actionAfter message", "1 actionAfter critical"]),
+      expect.arrayContaining(["1 stepSolo", "1 stepAfter message", "1 stepAfter critical"]),
     );
     expect(screen.getByTestId("warning-item")).toBeTruthy();
   });
@@ -1417,7 +1417,7 @@ describe("TranscriptBody", () => {
     const groups = screen.getAllByTestId("intent-group");
     expect(groups).toHaveLength(2);
     expect(groups[0]?.textContent).toContain("Local intent");
-    expect(groups[1]?.textContent).toContain("2 actions");
+    expect(groups[1]?.textContent).toContain("2 steps");
     expect(groups[1]?.textContent).toContain("Cross A");
     expect(groups[1]?.textContent).toContain("Cross B");
     expect(screen.getByTestId("warning-item")).toBeTruthy();
@@ -1444,7 +1444,12 @@ describe("trailingRow", () => {
     );
 
     const rows = screen.getAllByTestId("transcript-row");
-    expect(rows.map((row) => row.getAttribute("data-row-id"))).toEqual(["user_1", "tool_1", "agent_1", "live-edge"]);
+    expect(rows.map((row) => row.getAttribute("data-row-id"))).toEqual([
+      "user_1",
+      "intent-group:tool_1",
+      "agent_1",
+      "live-edge",
+    ]);
     const last = rows.at(-1);
     expect(last?.getAttribute("data-row-id")).toBe("live-edge");
     const sentinel = screen.getByTestId("trailing-sentinel");
@@ -1494,7 +1499,7 @@ describe("trailingRow", () => {
       ),
     );
     const rows = screen.getAllByTestId("transcript-row");
-    expect(rows.map((row) => row.getAttribute("data-row-id"))).toEqual(["user_1", "tool_1", "agent_1"]);
+    expect(rows.map((row) => row.getAttribute("data-row-id"))).toEqual(["user_1", "intent-group:tool_1", "agent_1"]);
     expect(rows.some((row) => row.getAttribute("data-row-id") === "live-edge")).toBe(false);
   });
 });
@@ -3048,8 +3053,76 @@ describe("item-level tool cards", () => {
     status: "completed",
   });
 
+  test("Tools groups keep different recorded calls with a reused wire ID independent", () => {
+    const turns = ["first", "second"].map((id) => ({
+      id,
+      status: "completed",
+      items: [
+        { ...call("same", id), transcriptKey: id },
+        { id: `reply-${id}`, type: "agentMessage", text: "Done", turnId: id, status: "completed" },
+      ],
+    }));
+    render(
+      <TranscriptBody
+        model={{ ...fixture, turns } as ThreadModel}
+        config={preset("tools")}
+        surface="preview"
+        disclosureScope="tools:keys"
+      />,
+    );
+    const groups = screen.getAllByTestId("intent-group") as HTMLDetailsElement[];
+    expect(groups).toHaveLength(2);
+    fireEvent.click(screen.getAllByText("1 step")[0]!);
+    expect(groups.map((group) => group.open)).toEqual([false, true]);
+  });
+
+  test("Tools keeps a new failure visible outside manually collapsed routine steps", () => {
+    const body = (failed: boolean) => {
+      const items = [call("a", "t"), call("b", "t")];
+      if (failed) items.push({ ...call("c", "t"), status: "failed", error: "read failed" });
+      return (
+        <TranscriptBody
+          model={{ ...fixture, turns: [{ id: "t", status: "inProgress", items }] } as ThreadModel}
+          config={preset("tools")}
+          surface="preview"
+          disclosureScope="tools:failure"
+        />
+      );
+    };
+    const view = render(body(false));
+    fireEvent.click(screen.getByText("2 steps"));
+    view.rerender(body(true));
+    expect((screen.getByTestId("intent-group") as HTMLDetailsElement).open).toBe(false);
+    expect(view.container.querySelector('[data-item-id="c"][data-attention="error"]')).toBeTruthy();
+  });
+
+  test("Tools starts open and preserves a manual collapse as live calls arrive", () => {
+    const body = (ids: string[]) => (
+      <TranscriptBody
+        model={
+          {
+            ...fixture,
+            turns: [{ id: "t", status: "inProgress", items: ids.map((id) => call(id, "t")) }],
+          } as ThreadModel
+        }
+        config={preset("tools")}
+        surface="preview"
+        disclosureScope="tools:live"
+      />
+    );
+    const view = render(body(["a", "b"]));
+    const group = () => screen.getByTestId("intent-group") as HTMLDetailsElement;
+    expect(group().open).toBe(true);
+    fireEvent.click(screen.getByText("2 steps"));
+    view.rerender(body(["a", "b", "c"]));
+    expect(group().open).toBe(false);
+    fireEvent.click(screen.getByText("3 steps"));
+    expect(group().open).toBe(true);
+    expect(group().querySelectorAll("[data-view-anchor-id]").length).toBeGreaterThanOrEqual(3);
+  });
+
   test("item rows carry their call's tool card position on both surfaces", () => {
-    // A live turn never folds, so three calls render as three item rows and
+    // In Activity a live turn never folds, so three calls render as three item rows and
     // take the card's first, middle, and last positions.
     const model = {
       ...fixture,
@@ -3061,7 +3134,7 @@ describe("item-level tool cards", () => {
         },
       ],
     } as ThreadModel;
-    const planned = transcriptRowsForProjection(appwireClient.projectThread(model, preset("tools")))
+    const planned = transcriptRowsForProjection(appwireClient.projectThread(model, preset("activity")))
       .map((row) => (row.kind === "item" ? row.toolCardPosition : undefined))
       .filter((position) => position !== undefined);
     expect(planned).toEqual(["first", "middle", "last"]);
@@ -3070,7 +3143,7 @@ describe("item-level tool cards", () => {
       const view = render(
         <TranscriptBody
           model={model}
-          config={preset("tools")}
+          config={preset("activity")}
           surface={surface}
           disclosureScope={`cards:${surface}`}
         />,
@@ -3084,7 +3157,7 @@ describe("item-level tool cards", () => {
       ...fixture,
       turns: [{ id: "turn_one", status: "completed", items: [call("only", "turn_one")] }],
     } as ThreadModel;
-    render(<TranscriptBody model={single} config={preset("tools")} surface="preview" disclosureScope="cards:one" />);
+    render(<TranscriptBody model={single} config={preset("activity")} surface="preview" disclosureScope="cards:one" />);
     expect(screen.getAllByTestId("run-content").map((node) => node.getAttribute("data-tool-card"))).toEqual(["only"]);
   });
 });
@@ -3180,7 +3253,14 @@ describe("coalesced group disclosure migration on prepend", () => {
   const cases: PrependCase[] = [
     {
       name: "a folded tool run",
-      config: preset("tools"),
+      config: makeTranscriptDisplayConfig({
+        kind: "custom",
+        toolIntent: true,
+        toolCalls: true,
+        reasoning: false,
+        expandByDefault: false,
+        thinkingOpenByDefault: false,
+      }),
       before: toolModel(["call_b", "call_c", "call_d"]),
       after: toolModel(["call_a", "call_b", "call_c", "call_d"]),
       testId: "tool-run",
@@ -3873,6 +3953,39 @@ describe("TranscriptBody viewport bindings", () => {
       turns: [{ id: "turn_viewport", status: "completed", items }],
     } as unknown as ThreadModel;
   }
+
+  test("only fades edges with more transcript beyond them", async () => {
+    const external = installTranscriptGeometry(() => ({
+      width: 480,
+      viewportHeight: 300,
+      rowHeights: Array.from({ length: 30 }, () => 100),
+    }));
+    try {
+      const listRef = createRef<VirtualListHandle>();
+      render(
+        <TranscriptBody
+          model={positionedWindow(1)}
+          config={preset("chat")}
+          surface="live"
+          disclosureScope="live:edges"
+          listRef={listRef}
+        />,
+      );
+      await act(async () => external.notify());
+      const port = listRef.current?.getScrollElement();
+      if (!port) throw new Error("the transcript port did not mount");
+      const host = screen.getByTestId("transcript-virtual-list");
+      for (const position of [0, 0.5, 1]) {
+        port.scrollTop = position * (port.scrollHeight - port.clientHeight);
+        fireEvent.scroll(port);
+        expect(host.hasAttribute("data-more-above")).toBe(position > 0);
+        expect(host.hasAttribute("data-more-below")).toBe(position < 1);
+      }
+    } finally {
+      cleanup();
+      external.restore();
+    }
+  });
 
   test("reports the visible positioned range once and keeps the anchored row across a rolling-window replacement", async () => {
     const external = installTranscriptGeometry(() => ({

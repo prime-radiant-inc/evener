@@ -987,6 +987,7 @@ test("a remote answer's diagnostics are shown on the read-only remote view", asy
   settingsHostStore.setState({ host: "beta" });
   render(<CredentialsHostScope sectionId="credentials" />);
 
+  await setupUser().click(await screen.findByText("Provider warning"));
   expect(await screen.findByText('providers.toml: unexpected key "type"')).toBeTruthy();
 });
 

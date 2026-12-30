@@ -5,3 +5,17 @@
 .help {
   composes: helpUi from "../../../styles/help.module.css";
 }
+
+.builtins h3 {
+  margin: 10px 0 0;
+  font-size: calc(16px * var(--font-scale));
+}
+.builtins code {
+  font-size: var(--font-size-caption);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.builtins dt {
+  font-weight: 600;
+  color: var(--ink-hi);
+}

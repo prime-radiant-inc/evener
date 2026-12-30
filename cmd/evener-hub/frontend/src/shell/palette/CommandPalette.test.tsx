@@ -266,8 +266,9 @@ test.each(["Enter", "click"] as const)(
     setNeedsYouRows(needsYouRows());
     focusSession("ref_source");
     const sourcePaneId = workspaceStore.getState().focusedPaneId;
+    const dismissNavigation = vi.fn();
     renderCommandPalette();
-    openedPalette();
+    act(() => openSearchPalette("", dismissNavigation));
     const historyLength = window.history.length;
     const row = screen.getByRole("option", { name: /Session A/i });
 
@@ -276,6 +277,7 @@ test.each(["Enter", "click"] as const)(
 
     await waitFor(() => expect(window.location.pathname).toBe("/s/local%3Any1"));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(dismissNavigation).toHaveBeenCalledTimes(1);
     expect(window.history.length).toBe(historyLength + 1);
     expect(currentAttentionEntryToken()).not.toBeNull();
     expect(
@@ -384,9 +386,10 @@ test("a newer route wins over a needs-you selection deferred until the real moda
 
 test("an explicitly captured needs-you ref is rejected when its authoritative page turns stale before modal close", async () => {
   setNeedsYouRows(needsYouRows());
+  const dismissNavigation = vi.fn();
   renderCommandPalette();
   await act(async () => {
-    openPalette();
+    openSearchPalette("", dismissNavigation);
     await Promise.resolve();
   });
   const selected = screen.getByRole("option", { name: /Session A/i });
@@ -406,6 +409,7 @@ test("an explicitly captured needs-you ref is rejected when its authoritative pa
 
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(window.location.pathname).toBe("/");
+  expect(dismissNavigation).toHaveBeenCalledTimes(0);
   expect(window.history.length).toBe(historyLength);
 });
 
@@ -746,6 +750,20 @@ test("the empty-query view lists Commands when there are no needs-you sessions",
 
   expect(paletteSection("commands")).not.toBeNull();
   expect(screen.getAllByRole("option").length).toBeGreaterThan(0);
+});
+
+test.each([
+  ["Open settings", "/settings"],
+  ["New session", "/new"],
+])("opening %s from Search dismisses the drawer", async (name, path) => {
+  const user = userEvent.setup();
+  setNeedsYouRows(null);
+  renderCommandPalette();
+  const dismiss = vi.fn();
+  act(() => openSearchPalette("", dismiss));
+  await user.click(screen.getByRole("option", { name: new RegExp(name) }));
+  await waitFor(() => expect(window.location.pathname).toBe(path));
+  expect(dismiss).toHaveBeenCalledTimes(1);
 });
 
 test("Enter on the empty-query Commands list runs the highlighted command", async () => {
@@ -1298,6 +1316,21 @@ test("a quoted search offers the session's matching rows and hands Find the word
   expect(screen.getByTestId("find-request").getAttribute("data-item")).toBe("msg1");
 });
 
+test("a drawer stays open on Search cancellation and dismisses on a Find handoff", async () => {
+  const user = userEvent.setup();
+  const dismiss = vi.fn();
+  scriptSearch({ live: [], past: [] });
+  focusSession("ref_a", { turns: [turn([item("msg1", "the search party met")])] });
+  renderCommandPalette();
+  act(() => openSearchPalette("", dismiss));
+  await user.keyboard("{Escape}");
+  expect(dismiss).not.toHaveBeenCalled();
+  act(() => openSearchPalette("party", dismiss));
+  await waitFor(() => expect(paletteRowsOfKind("insession")).toHaveLength(1));
+  await user.click(screen.getByTestId("palette-open-find"));
+  expect(dismiss).toHaveBeenCalledTimes(1);
+});
+
 test("a quoted search hands the Find in session header action the words without the quotes", async () => {
   const user = userEvent.setup();
   scriptSearch({ live: [], past: [] });
@@ -1422,19 +1455,37 @@ test('typing past a bare "?" leaves the help view and resumes filtering, same as
 // advance it, so the debounce costs a poll rather than real time.
 describe("remote search results", () => {
   beforeEach(() => {
-    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
     vi.stubGlobal("jest", { advanceTimersByTime: vi.advanceTimersByTime });
   });
   afterEach(() => {
     vi.useRealTimers();
   });
 
+  test("host-only search opens a loaded remote session even when Hub search returns nothing", async () => {
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    const ref = "buildbox:invoice";
+    setNeedsYouRows([
+      sessionSummary({ ref, host_id: "buildbox", session_id: "invoice", title: "Invoice currency", state: "awaiting" }),
+    ]);
+    scriptSearch({ live: [], past: [] });
+    renderCommandPalette();
+    openedPalette();
+    await user.type(screen.getByRole("combobox"), "buildbox");
+    await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
+    const row = paletteRowsOfKind("live")[0]!;
+    expect(row.textContent).toContain("Invoice currency");
+    await user.click(row);
+    expect(decodeURIComponent(window.location.pathname)).toBe(`/s/${ref}`);
+  });
+
   test("search mode renders Live and Past sections from AppWire with highlighting", async () => {
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    setNeedsYouRows(
+      needsYouRows().map((row) => ({ ...row, updated_at: new Date(Date.now() - 28 * 60_000).toISOString() })),
+    );
     scriptSearch({
-      live: [
-        { id: "local:a", ref: "local:local:a", title: "frobnitz worker", project: "proj", state: "active", age: "now" },
-      ],
+      live: [{ id: "ny1", ref: "local:ny1", title: "frobnitz worker", project: "proj", state: "active", age: "now" }],
       past: [{ id: "p1", ref: "local:p1", title: "old frobnitz run", project: "old", state: "ended", age: "2h" }],
     });
 
@@ -1447,6 +1498,10 @@ describe("remote search results", () => {
     expect(paletteRowsOfKind("past")).toHaveLength(1);
     const [live] = paletteRowsOfKind("live");
     expect(live?.textContent).toContain("frobnitz worker");
+    expect(live?.textContent).toContain("28m");
+    expect(paletteRowsOfKind("past")[0]?.textContent).toContain("2h");
+    act(() => vi.advanceTimersByTime(60_000));
+    expect(live?.textContent).toContain("29m");
     // The matched substring is wrapped in <mark> (highlighting).
     expect(within(live as HTMLElement).getByText("frobnitz").tagName).toBe("MARK");
   });
@@ -1809,7 +1864,8 @@ describe("remote search results", () => {
     });
 
     renderCommandPalette();
-    openedPalette();
+    const dismiss = vi.fn();
+    act(() => openSearchPalette("", dismiss));
     await user.type(screen.getByRole("combobox"), "live");
 
     await waitFor(() => expect(paletteSection("live")).not.toBeNull());
@@ -1823,6 +1879,7 @@ describe("remote search results", () => {
       target: "_blank",
       rel: NEW_TAB_POLICY,
     });
+    expect(dismiss).not.toHaveBeenCalled();
   });
 
   test("clicking a past search result navigates to the session", async () => {
@@ -1833,7 +1890,8 @@ describe("remote search results", () => {
     });
 
     renderCommandPalette();
-    openedPalette();
+    const dismiss = vi.fn();
+    act(() => openSearchPalette("", dismiss));
     await user.type(screen.getByRole("combobox"), "old");
 
     await waitFor(() => expect(paletteSection("past")).not.toBeNull());
@@ -1841,6 +1899,7 @@ describe("remote search results", () => {
     await user.click(row as HTMLElement);
 
     expect(decodeURIComponent(window.location.pathname)).toBe("/s/local:past1");
+    expect(dismiss).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -2338,13 +2397,15 @@ test("openSearchPalette prioritizes transcript matches ahead of Live rows and ex
   expect(window.location.pathname).toBe("/s/ref_a");
   expect(request.result.current).toMatchObject({ query: "settings", target: "p1", itemId: "i-settings" });
 
-  // 2. Explicit ArrowUp past Live to Open settings still navigates to /settings.
+  // 2. Explicit ArrowDown past older history and Live to Open settings still navigates to /settings.
   act(() => openSearchPalette());
   await user.type(screen.getByRole("combobox"), "settings");
   await waitFor(() => expect(paletteRowsOfKind("live")).toHaveLength(1));
-  await user.keyboard("{ArrowUp}");
+  await user.keyboard("{ArrowDown}");
+  expect(paletteRowsOfKind("searchOlder")[0]?.getAttribute("aria-selected")).toBe("true");
+  await user.keyboard("{ArrowDown}");
   expect(paletteRowsOfKind("live")[0]?.getAttribute("aria-selected")).toBe("true");
-  await user.keyboard("{ArrowUp}");
+  await user.keyboard("{ArrowDown}");
   expect(paletteRowsOfKind("command")[0]?.getAttribute("aria-selected")).toBe("true");
   await user.keyboard("{Enter}");
   await waitFor(() => expect(window.location.pathname).toBe("/settings"));

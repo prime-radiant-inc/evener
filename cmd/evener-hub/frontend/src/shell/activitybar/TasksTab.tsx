@@ -15,6 +15,7 @@ import styles from "./activitybar.module.css";
 import { activityPlaceholderLines } from "./activityPlaceholders";
 import { activitySidebarStore, useActivitySidebarStore } from "./activitySidebarStore";
 import type { ActivityTabBodyProps } from "./activityTabs";
+import layout from "./workLists.module.css";
 
 const CLASS = {
   stack: requireClass(styles.stack, "activitybar.module.css", "stack"),
@@ -57,7 +58,7 @@ export function TasksTab({ scope }: ActivityTabBodyProps) {
     return <Skeleton lines={activityPlaceholderLines(scope.counts.tasksTotal)} />;
   }
   return (
-    <div className={`${CLASS.stack} ${CLASS.taskList}`}>
+    <div className={`${CLASS.stack} ${CLASS.taskList} ${layout.tasks}`}>
       <TasksPanelBody sessionRef={ref} model={model} showSummary={false} />
     </div>
   );

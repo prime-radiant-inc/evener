@@ -8,6 +8,7 @@ import {
   selectSectionRemaining,
 } from "../stores/navigation/selectors";
 import { navigationStore } from "../stores/navigation/store";
+import { prefsStore } from "../stores/prefs";
 import { threadsStore } from "../stores/threads";
 import { openAttentionSession } from "./attentionHistory";
 import { chromeStore } from "./chromeStore";
@@ -16,12 +17,13 @@ import { paletteStore } from "./palette/paletteController";
 import { existingConversationPaneLifetime } from "./paneLifetime";
 import { needsYouRefs, nextNeedsYouRef } from "./rail/needsYouCycle";
 import { observeRouteHistory, refParam } from "./routing";
+import { compareSessionsByOrder } from "./sessionOrder";
 import { workspaceStore } from "./workspace";
 
 export type NeedsYouChoice = {
   summary: NavigationSessionSummary;
   selectable: boolean;
-  refreshState: "refreshing" | "failed" | null;
+  refreshState: "refreshing" | "failed" | "removed" | null;
 };
 export type NeedsYouSnapshot = {
   choices: readonly NeedsYouChoice[];
@@ -38,8 +40,9 @@ export type NeedsYouController = {
   /** True once dispose released this controller's resources. */
   readonly disposed: boolean;
   subscribe(listener: () => void): () => void;
-  next(): Promise<void>;
-  select(ref: string): void;
+  holdNext(ref: string): () => void;
+  next(pressedRef?: string, onOpened?: () => void): Promise<void>;
+  select(ref: string, onOpened?: () => void): void;
   loadMore(): Promise<void>;
   cancel(): void;
   dispose(): void;
@@ -119,12 +122,33 @@ function needsYouCanDemand(state: ReturnType<typeof navigationStore.getState>): 
   return retryingPopulatedPage || selectSectionCanDemand("needs_you", state);
 }
 
-// The next needs-you session after the focused one. While more of the queue is
+function queueSessionRef() {
+  const state = workspaceStore.getState();
+  const current = state.panes.find((p) => p.id === state.focusedPaneId);
+  if (current?.type === "session") return focusedSessionRef();
+  const main = state.mainPane();
+  return main?.type === "session" ? refParam(main.params) : focusedSessionRef();
+}
+
+// Only order the loaded queue. Keep server pages intact so pagination,
+// refresh and the per-row validity checks still use their original offsets.
+function orderedNeedsYouRows(state: ReturnType<typeof navigationStore.getState>) {
+  const rows = selectNeedsYouRows(state);
+  const order = prefsStore.getState().liveSessionOrder;
+  return [...new Map(rows.map((row) => [row.ref, row])).values()].sort((a, b) =>
+    compareSessionsByOrder(a, b, order, "ref"),
+  );
+}
+
+// The next needs-you session after the primary one. While more of the queue is
 // unloaded, the last loaded row has no known successor: wrapping to the first
 // row would skip rows not yet read, so the answer is null until they load.
-function resolveNextRef(state: ReturnType<typeof navigationStore.getState>): string | null {
-  const refs = [...new Set(needsYouRefs(selectNeedsYouRows(state)))];
-  const focused = focusedSessionRef();
+function resolveNextRef(
+  state: ReturnType<typeof navigationStore.getState>,
+  rows = orderedNeedsYouRows(state),
+): string | null {
+  const refs = needsYouRefs(rows);
+  const focused = queueSessionRef();
   if (selectSectionRemaining("needs_you", state) > 0 && focused === refs.at(-1)) return null;
   return nextNeedsYouRef(refs, focused);
 }
@@ -140,8 +164,7 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
   const listeners = new Set<() => void>();
   const read = (): NeedsYouSnapshot => {
     const state = navigationStore.getState();
-    const rows = selectNeedsYouRows(state);
-    const uniqueRows = [...new Map(rows.map((row) => [row.ref, row])).values()];
+    const uniqueRows = orderedNeedsYouRows(state);
     const choices = uniqueRows.map((summary): NeedsYouChoice => {
       const pageKey = rowPageKey(summary.ref, state);
       const page = pageKey ? state.resources.get(pageKey) : undefined;
@@ -154,7 +177,7 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
         refreshState,
       };
     });
-    const nextRef = resolveNextRef(state);
+    const nextRef = resolveNextRef(state, uniqueRows);
     const pages = needsYouPages(state);
     const loading = pages.some((page) => page.loading);
     const canLoadMore = needsYouCanDemand(state);
@@ -204,6 +227,7 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
     actionSerial += 1;
   };
   let unsubscribeNavigation = () => {};
+  let unsubscribeOrder = () => {};
   let unsubscribeWorkspace = () => {};
   let unsubscribePalette = () => {};
   let unsubscribeRoute = () => {};
@@ -319,6 +343,11 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
       if (state.clientGenerationID !== previous.clientGenerationID) cancel();
       emit();
     });
+    unsubscribeOrder = prefsStore.subscribe((state, previous) => {
+      if (state.liveSessionOrder === previous.liveSessionOrder) return;
+      cancel();
+      emit();
+    });
     unsubscribeWorkspace = workspaceStore.subscribe(() => {
       const next = sourceIdentity();
       if (next !== source) {
@@ -344,7 +373,7 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
   };
   if (!options.observeOnSubscribe) start();
 
-  const demand = async (serial: number): Promise<void> => {
+  const demand = async (serial: number): Promise<string | undefined> => {
     const state = navigationStore.getState();
     // Navigation reads only exist once the store has a client. An activation
     // before the first connection (an eager Mod+J, a restored shortcut) has
@@ -371,10 +400,15 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
     } catch {
       // loadSection records the failure on the resource itself. Nothing here
       // may reject: activations are void-ed by their callers.
+      return;
     }
     if (disposed || serial !== actionSerial) return;
+    return keyID({ kind: "section", section: "needs_you", offset, limit });
   };
-  const runNext = async (): Promise<void> => {
+  // Hover, focus and an open menu reserve the visible destination for
+  // keyboard cycling too. A different reader cannot inherit the reservation.
+  let held: { ref: string; reader: string | null } | null = null;
+  const runNext = async (pressedRef?: string, onOpened?: () => void): Promise<void> => {
     if (disposed || snapshot.blocked) return;
     cancel();
     const serial = actionSerial;
@@ -382,7 +416,15 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
     const routeAtStart = routeSerial;
     let state = navigationStore.getState();
     const rows = selectNeedsYouRows(state);
-    let nextRef = resolveNextRef(state);
+    // A physical press belongs to the target under the finger at press
+    // time. Never reinterpret its release as a click on a replacement.
+    if (pressedRef && !rows.some((row) => row.ref === pressedRef)) return;
+    const preferred = pressedRef ?? (held?.reader === queueSessionRef() ? held.ref : null);
+    const destination = (current: typeof state) =>
+      preferred && selectNeedsYouRows(current).some((row) => row.ref === preferred)
+        ? preferred
+        : resolveNextRef(current);
+    let nextRef = destination(state);
     if (
       !nextRef ||
       !rows.some((row) => {
@@ -393,20 +435,27 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
       })
     ) {
       if (state.mode === "unknown" || state.mode === "error" || needsYouCanDemand(state)) {
-        await demand(serial);
+        const loadedKey = await demand(serial);
         state = navigationStore.getState();
         if (disposed || serial !== actionSerial) return;
         if (sourceIdentity() !== sourceAtStart || routeSerial !== routeAtStart || snapshot.blocked) return;
-        nextRef = resolveNextRef(state);
-        if (!nextRef && selectSectionRemaining("needs_you", state) > 0) return;
+        nextRef = pressedRef ?? destination(state);
+        // Recent activity can put the entire new page before the reader.
+        // Advance within that page without changing the picker order.
+        if (!nextRef && loadedKey && !preferred) {
+          const previous = new Set(rows.map((row) => row.ref));
+          nextRef =
+            orderedNeedsYouRows(state).find((row) => !previous.has(row.ref) && rowPageKey(row.ref, state) === loadedKey)
+              ?.ref ?? null;
+        }
       }
     }
     if (!nextRef || sourceIdentity() !== sourceAtStart || routeSerial !== routeAtStart || snapshot.blocked) return;
     const pageKey = rowPageKey(nextRef, state);
     const page = pageKey ? state.resources.get(pageKey) : undefined;
     if (!page || page.error || page.stale || !selectNeedsYouRows(state).some((row) => row.ref === nextRef)) return;
-    cancel();
     openAttentionSession(nextRef);
+    onOpened?.();
   };
   const loadMore = async () => {
     // The action's own availability decides: a complete queue must not spend a
@@ -426,8 +475,15 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
+    holdNext(ref) {
+      const reservation = { ref, reader: queueSessionRef() };
+      held = reservation;
+      return () => {
+        if (held === reservation) held = null;
+      };
+    },
     next: runNext,
-    select(ref) {
+    select(ref, onOpened) {
       if (disposed || snapshot.blocked) return;
       cancel();
       const serial = actionSerial;
@@ -443,6 +499,7 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
         ref !== focusedSessionRef()
       ) {
         openAttentionSession(ref);
+        onOpened?.();
       }
     },
     loadMore,
@@ -452,6 +509,7 @@ export function createNeedsYouController(options: NeedsYouControllerOptions = {}
       disposed = true;
       cancel();
       unsubscribeNavigation();
+      unsubscribeOrder();
       unsubscribeWorkspace();
       unsubscribePalette();
       unsubscribeRoute();

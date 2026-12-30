@@ -118,6 +118,9 @@ test("keeps add/remove markers as an explicit meaning channel", () => {
   const { container } = render(<DiffBlock unified={"-old\n+new"} />);
   const markers = lineElements(container).map((line) => line.querySelector(`.${styles.marker}`)?.textContent);
   expect(markers).toEqual(["-", "+"]);
+  const labels = lineElements(container).map((line) => line.querySelector('[role="img"]')?.getAttribute("aria-label"));
+  expect(labels.every(Boolean)).toBe(true);
+  expect(new Set(labels).size).toBe(2);
 });
 
 // The classic unified-diff ambiguity: once inside a hunk (past the first
@@ -236,4 +239,14 @@ test("a line far wider than any real viewport still carries its full text conten
   const { container } = render(<DiffBlock unified={longLine} />);
   const lines = lineElements(container);
   expect(contentTextOf(lines[0]!)).toBe("x".repeat(500));
+});
+
+test("a named edit hides only its repeated header pair and copies the entire patch", async () => {
+  const user = userEvent.setup();
+  const writeText = vi.spyOn(navigator.clipboard, "writeText");
+  const unified = "--- x.md\n+++ x.md\n--- text\n+++ text";
+  const { container } = render(<DiffBlock unified={unified} namedPath="x.md" />);
+  expect(lineElements(container).map((line) => line.textContent)).toEqual(["--- text", "+++ text"]);
+  await user.click(screen.getByRole("button", { name: "Copy diff" }));
+  expect(writeText).toHaveBeenCalledWith(unified);
 });

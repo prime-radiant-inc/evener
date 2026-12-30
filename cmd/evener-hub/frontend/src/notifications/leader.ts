@@ -1,11 +1,7 @@
-// Single-tab leader election, Web Locks ONLY (floor §3.7, hazard #2 — there
-// is deliberately NO BroadcastChannel: cross-tab state sync is a landed
-// non-goal, prefs.ts:57-62). The first tab to acquire the named lock holds
-// it for its whole lifetime (its callback returns a promise that never
-// resolves), so every later tab's ifAvailable request is handed null and
-// self-identifies as a follower. An environment with no Web Locks API — or a
-// request that throws or rejects — falls back to treating EVERY tab as
-// leader: a duplicate alert is a smaller problem than a silent one.
+// Each tab queues one exclusive Web Lock request. The browser grants the
+// next request when the previous owner closes or reloads, so an existing
+// follower takes over without polling. Without Web Locks, prefer possible
+// duplicate alerts to silence.
 const LOCK_NAME = "evener-hub-os-leader";
 
 let leader = false;
@@ -25,7 +21,7 @@ export function electLeader(): void {
   }
   try {
     locks
-      .request(LOCK_NAME, { ifAvailable: true }, (lock) => {
+      .request(LOCK_NAME, { mode: "exclusive" }, (lock) => {
         if (lock) {
           leader = true;
           // Hold the lock for this tab's lifetime: never resolves.

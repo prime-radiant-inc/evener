@@ -59,12 +59,8 @@
 // must never be able to render a 4px-wide or workspace-eating rail, which
 // no drag could then recover from.
 //
-// No cross-tab `storage` event sync: deliberately omitted, matching the
-// legacy exactly - none of assets/{theme,settings-appearance,settings-
-// transcript,settings-display,settings-notifications}.js attach a
-// `window.addEventListener("storage", ...)` listener either, so a change
-// in one tab has never live-updated another already-open tab's state in
-// this app. Not a gap this task introduces.
+// Keyboard switches and notification preferences follow storage changes from
+// other tabs. Layout, navigation and other preferences stay tab-local.
 
 import {
   encodeLocalConfig,
@@ -77,7 +73,7 @@ import {
 import { useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import { createStore } from "zustand/vanilla";
-import { hasFineHoverPointer, type WebLayout } from "../shell/useIsMobile";
+import { FINE_HOVER_POINTER_QUERY, hasFineHoverPointer, useMediaQuery, type WebLayout } from "../shell/useIsMobile";
 
 export type ThemePref = "system" | "light" | "dark";
 export type PhoneDensityPref = "compact" | "comfortable";
@@ -103,8 +99,15 @@ export type SessionListStylePref = "auto" | "flat" | "compact";
 // recent activity.
 export type ProjectSessionOrderPref = "createdAt" | "lastActivity";
 
-export function defaultSessionListStyle(layout: WebLayout): Exclude<SessionListStylePref, "auto"> {
-  return layout === "desktop" || hasFineHoverPointer() ? "compact" : "flat";
+export function defaultSessionListStyle(
+  layout: WebLayout,
+  finePointer = hasFineHoverPointer(),
+): Exclude<SessionListStylePref, "auto"> {
+  return layout === "desktop" || finePointer ? "compact" : "flat";
+}
+
+export function useDefaultSessionListStyle(layout: WebLayout) {
+  return defaultSessionListStyle(layout, useMediaQuery(FINE_HOVER_POINTER_QUERY));
 }
 
 export interface PrefsStoreState {
@@ -309,7 +312,7 @@ function writeBool(name: string, value: boolean): void {
 // truncate with an ellipsis, so extra width has diminishing returns).
 export const SIDEBAR_WIDTH_MIN = 200;
 export const SIDEBAR_WIDTH_MAX = 560;
-export const SIDEBAR_WIDTH_DEFAULT = 280;
+export const SIDEBAR_WIDTH_DEFAULT = typeof window !== "undefined" && window.innerWidth >= 1060 ? 318 : 280;
 
 // SIDEBAR_WIDTH_MIN_TOUCH is that same measurement on a coarse pointer, where
 // each icon button takes the 44px tap floor instead of its 32px square and the
@@ -431,6 +434,8 @@ const NOTIFICATION_KEY_NAMES: Record<NotificationKey, string> = {
   os: "notificationsOs",
   sound: "notificationsSound",
 };
+
+const NOTIFICATION_KEYS = Object.keys(NOTIFICATION_KEY_NAMES) as NotificationKey[];
 
 // code-wins (wave-7 pre-adjudication): the floor doc's own §6 flags a
 // copy/code discrepancy (page copy claimed title/favicon default on; both
@@ -755,6 +760,36 @@ function hydrate(): void {
   prefsStore.setState(loadInitialState());
 }
 
+// Re-read the latest value instead of replaying stale events. Only update the
+// affected field, without writing it back or resetting other tabs' UI state.
+function syncBrowserPreferences(event: StorageEvent): void {
+  const { key } = event;
+  if (key !== null && !key.startsWith(KEY_PREFIX)) return;
+  try {
+    if (event.storageArea && event.storageArea !== window.localStorage) return;
+  } catch {
+    return;
+  }
+  if (key === null || key === `${KEY_PREFIX}enterToSend`) {
+    prefsStore.setState({ enterToSend: readBool("enterToSend", false) });
+  }
+  if (key === null || key === `${KEY_PREFIX}characterKeyTriggers`) {
+    prefsStore.setState({ characterKeyTriggers: readBool("characterKeyTriggers", true) });
+  }
+  if (key === null || key === `${KEY_PREFIX}notificationsLoudScope`) {
+    prefsStore.setState({ notificationsLoudScope: readEnum("notificationsLoudScope", LOUD_SCOPE_VALUES, "asks") });
+  }
+  if (key === null) {
+    prefsStore.setState({ notifications: loadNotifications() });
+  } else {
+    const channel = NOTIFICATION_KEYS.find((name) => key === `${KEY_PREFIX}${NOTIFICATION_KEY_NAMES[name]}`);
+    if (channel) {
+      const value = loadNotifications()[channel];
+      prefsStore.setState((s) => ({ notifications: { ...s.notifications, [channel]: value } }));
+    }
+  }
+}
+
 // initPrefs is this store's production entry point - the wave-7 review's
 // "prefs hydration reachability" finding: this module's own createStore
 // initializer below already runs loadInitialState() once, synchronously,
@@ -795,6 +830,7 @@ function hydrate(): void {
 // what already happened at module-eval time - calling it again when
 // nothing has changed is a harmless no-op re-application.
 export function initPrefs(): void {
+  if (typeof window !== "undefined") window.addEventListener("storage", syncBrowserPreferences);
   hydrate();
 }
 

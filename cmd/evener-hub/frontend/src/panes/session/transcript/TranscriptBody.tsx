@@ -16,9 +16,11 @@ import {
 import type { ReactNode, RefObject } from "react";
 import { createContext, useContext, useInsertionEffect, useLayoutEffect, useMemo, useReducer, useRef } from "react";
 import { useStore } from "zustand";
+import { activitySidebarStore } from "../../../shell/activitybar/activitySidebarStore";
 import { workspaceStore } from "../../../shell/workspace";
 import type { BodyHydrator } from "../../../stores/bodyHydrator";
 import { outlineBounds, prefetchOlderOutlineAtMidpoint } from "../../../stores/outlineTranscriptSync";
+import { usePrefsStore } from "../../../stores/prefs";
 import { transcriptDisplayStore } from "../../../stores/transcriptDisplay";
 import {
   createTranscriptRenderContext,
@@ -450,8 +452,9 @@ export function TranscriptBody({
   );
   const preparedRowsMatch = preparedView !== undefined && preparedView.seenDividerTurnId === showSeenDividerTurnId;
   const rows = useMemo(
-    () => (preparedRowsMatch ? preparedView.rows : transcriptRowsForProjection(projection, showSeenDividerTurnId)),
-    [preparedView, preparedRowsMatch, projection, showSeenDividerTurnId],
+    () =>
+      preparedRowsMatch ? preparedView.rows : transcriptRowsForProjection(projection, showSeenDividerTurnId, config),
+    [preparedView, preparedRowsMatch, projection, showSeenDividerTurnId, config],
   );
   // Source item ids from the projector plus the stable keys of the
   // disclosures the rendered rows actually own, so the Full-view baseline
@@ -512,17 +515,31 @@ export function TranscriptBody({
   // append-following and measurement treat it like any other row.
   const isTrailingRowIndex = (index: number) => trailingRow !== undefined && index === rows.length;
 
+  // Typography changes invalidate measured heights without resetting the reading position.
+  const appearanceKey = usePrefsStore((s) => [s.fontSize, s.phoneDensity, s.transcriptMeasure].join(":"));
   const heightContext = useMemo(
     () => ({
       sessionKey: sessionRef ?? model.ref,
-      configFingerprint: configFingerprint(config),
+      configFingerprint: JSON.stringify([configFingerprint(config), appearanceKey]),
     }),
-    [sessionRef, model.ref, config],
+    [sessionRef, model.ref, config, appearanceKey],
   );
   const disclosureScopeId = useMemo(
     () => disclosureScopeForSession(itemRenderContext, sessionRef),
     [itemRenderContext, sessionRef],
   );
+  // Only the transcript fades. Keep the composer, controls and first/last
+  // lines at full contrast when there is nothing beyond an edge.
+  const syncEdges = () => {
+    const host = focusFallbackRef.current;
+    const port = host?.firstElementChild;
+    if (!host || !port) return;
+    const top = port.scrollTop;
+    const remaining = port.scrollHeight - port.clientHeight - top;
+    const scrollable = port.scrollHeight > port.clientHeight + 1;
+    host.toggleAttribute("data-more-above", scrollable && top > 1);
+    host.toggleAttribute("data-more-below", scrollable && remaining > 1);
+  };
   // A page boundary or the positions in a folded row can change without a
   // resize. Only those changes need a new measurement between list layouts.
   const reportViewport = (layoutChanged: boolean) => {
@@ -645,6 +662,7 @@ export function TranscriptBody({
     if (expanded.length > 0) hydrator.requestItems(expanded, "overscan");
   };
   useLayoutEffect(() => {
+    syncEdges();
     reportViewport(false);
     requestViewportHydration();
   });
@@ -867,6 +885,7 @@ export function TranscriptBody({
   const onLayout = (layout: CommittedVirtualListLayout) => {
     recordMeasuredHeights(layout);
     viewRegistration.restoreAfterLayout(layout);
+    syncEdges();
     reportViewport(true);
     requestViewportHydration();
     if (onMeasurementsChange && !viewRegistration.isPlacementPending() && layout.isCurrent())
@@ -915,6 +934,13 @@ export function TranscriptBody({
       className={styles.transcriptList}
       data-testid="transcript-virtual-list"
       data-reading-scroll-host=""
+      onScrollCapture={(event) => {
+        if (event.target === event.currentTarget.firstElementChild) syncEdges();
+      }}
+      onPointerDownCapture={(event) => {
+        const sidebar = activitySidebarStore.getState();
+        if (event.button === 0 && !sidebar.open) sidebar.selectOwner(sessionRef ?? model.ref);
+      }}
       aria-label="Transcript"
       tabIndex={-1}
     >

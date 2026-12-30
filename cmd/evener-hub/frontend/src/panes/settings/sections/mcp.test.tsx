@@ -23,11 +23,6 @@ const SHARED_HEADING = requireClass(
   "surface.module.css",
   "settingsSectionHeading",
 );
-const PANE_TITLE_SIZE = requireClass(
-  surfaceStyles.settingsSectionHeadingPaneTitle,
-  "surface.module.css",
-  "settingsSectionHeadingPaneTitle",
-);
 const BODY_SIZE = requireClass(
   surfaceStyles.settingsSectionHeadingBody,
   "surface.module.css",
@@ -97,16 +92,13 @@ test("shows the discovered-servers empty state", async () => {
   await launchLayerLoaded();
 });
 
-test("headings compose the shared settings heading recipe at pane-title and body sizes", async () => {
+test("body headings use the shared recipe and leave the page title to Settings", async () => {
   const fake = connectMcpClient();
   fake.on("evener/launch/getLayer", () => ({ mcpConfigs: [], mcps: [] }));
   render(<McpSection />);
   await screen.findByTestId("mcp-discovered-empty");
   await launchLayerLoaded();
-  const paneHeading = screen.getByRole("heading", { level: 2 });
-  expect(paneHeading.classList.contains(SHARED_HEADING)).toBe(true);
-  expect(paneHeading.classList.contains(PANE_TITLE_SIZE)).toBe(true);
-  const discoveredHeading = within(discoveredBlock() as HTMLElement).getByRole("heading", { level: 3 });
+  const discoveredHeading = within(discoveredBlock() as HTMLElement).getByRole("heading", { level: 2 });
   expect(discoveredHeading.classList.contains(SHARED_HEADING)).toBe(true);
   expect(discoveredHeading.classList.contains(BODY_SIZE)).toBe(true);
 });

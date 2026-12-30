@@ -364,6 +364,29 @@ test("Space or Enter at the arrival focus resolves nothing", async () => {
   expect((screen.getByRole("button", { name: /allow/i }) as HTMLButtonElement).disabled).toBe(false);
 });
 
+test("an overscanned approval waits for visibility before focusing the card", async ({ onTestFinished }) => {
+  let notify: (visible: boolean) => void = () => {};
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+        notify = (visible) => callback([{ isIntersecting: visible }]);
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  onTestFinished(() => {
+    vi.unstubAllGlobals();
+  });
+  await mountRail([requested()]);
+  const card = await screen.findByRole("group");
+  notify(false);
+  expect(document.activeElement).not.toBe(card);
+  notify(true);
+  expect(document.activeElement).toBe(card);
+});
+
 test("Tab then Enter from the arrival focus approves", async () => {
   const user = userEvent.setup();
   const { fake } = await mountRail([requested()], { resolve: () => ({}) });

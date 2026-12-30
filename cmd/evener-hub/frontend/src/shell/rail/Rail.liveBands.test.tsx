@@ -309,7 +309,14 @@ test("every Live row keeps its status second line, naming its attention or work 
   for (const ref of refsIn(document)) {
     expect(why(ref)?.textContent).toBeTruthy();
   }
-  // Needs you: which kind of attention, in the hue of the row's own dot.
+  for (const ref of ["local:asking", "local:approving", "local:working"]) {
+    expect(within(rowFor(ref)).queryByTestId("rail-row-signal")).toBeNull();
+  }
+  expect(
+    within(whyFor("local:failed").closest('[data-testid="rail-row-status"]') as HTMLElement).getByTestId(
+      "rail-row-signal",
+    ),
+  ).toBeTruthy();
   expect(why("local:failed")?.dataset.hue).toBe("danger");
   expect(why("local:asking")?.dataset.hue).toBe("attention");
   expect(why("local:approving")?.dataset.hue).toBe("attention");
@@ -400,7 +407,7 @@ function questionSessions(): NavigationSessionSummary[] {
   ];
 }
 
-test("a pending question's row says its usable words on the phone and its word above the phone's width", async () => {
+test("a pending question's row shows the question text on phone and desktop", async () => {
   const restoreViewport = installMobileViewport();
   const phone = await mountRail({ live: questionSessions() });
   try {
@@ -416,13 +423,11 @@ test("a pending question's row says its usable words on the phone and its word a
     restoreViewport();
     resetMobileViewportForTests();
   }
-  // The desktop rail is unchanged: the carried question never reaches it, so
-  // all three rows read the same word.
   await mountRail({ live: questionSessions() });
-  expect(whyText("local:asked")).toBe(whyText("local:unnamed"));
-  expect(whyText("local:blank")).toBe(whyText("local:asked"));
-  expect(whyText("local:asked")).not.toBe(ASKED);
-  expect(whyFor("local:asked").dataset.hue).toBe("attention");
+  expect(whyText("local:asked")).toBe(ASKED);
+  expect(whyText("local:blank")).toBe(whyText("local:unnamed"));
+  expect(whyFor("local:blank").dataset.hue).toBe("attention");
+  expect(whyFor("local:asked").dataset.hue).toBeUndefined();
 });
 
 test.each([
@@ -471,15 +476,20 @@ test.each([
       expect(row.getAllByTestId("rail-row-time")).toHaveLength(1);
       expect(target.queryByTestId("rail-row-time") !== null).toBe(threeLine);
       expect(target.queryByText(project) !== null).toBe(threeLine && entry === asked);
-      expect(target.queryByText(ASKED) !== null).toBe((flat || layout !== "desktop") && entry === asked);
+      expect(target.queryByText(ASKED) !== null).toBe(entry === asked);
       if (threeLine) {
         const status = target.getByTestId("rail-row-status");
         const inStatus = within(status);
         // Every three-line session row keeps a status word rather than a blank line.
         expect(inStatus.getByTestId("rail-row-why-text").dataset.whyKind).toBe(entry === asked ? "reason" : "state");
         if (entry === asked) {
+          // Hosts stay beside the age. Compact Live rows move their
+          // project beside the intent without repeating either label.
+          const host = target.getByTestId("rail-row-why-host");
+          expect(host.textContent).toBe(remote.label);
           expect(inStatus.queryByTestId("rail-row-why-host")).toBeNull();
-          expect(target.getByTestId("rail-row-why-host").textContent).toBe(remote.label);
+          expect(target.getAllByText(project)).toHaveLength(1);
+          expect(inStatus.queryByText(project) !== null).toBe(!flat);
         }
       }
     }
@@ -809,11 +819,12 @@ test("parent status recovers through navigation updates without losing failed-ch
     if (!found) throw new Error("Parent work has not rendered");
     return found;
   };
-  const status = async (label: string | null) => {
+  const status = async (state: "question" | "idle") => {
     await waitFor(() => {
       const rendered = within(row());
-      if (label === null) expect(rendered.queryByTestId("rail-row-signal")).toBeNull();
-      else expect(rendered.getByRole("img", { name: label })).toBeTruthy();
+      expect(row().dataset.liveState).toBe(state);
+      expect(rendered.queryByTestId("rail-row-signal")).toBeNull();
+      if (state === "question") expect(rendered.getByTestId("rail-row-why-text").dataset.hue).toBe("attention");
       expect(rendered.queryByRole("img", { name: "Failed" })).toBeNull();
     });
   };
@@ -863,22 +874,22 @@ test("parent status recovers through navigation updates without losing failed-ch
   await settled();
   await waitingRest("subagents");
   await update({ state: "awaiting", ask_pending: true });
-  await status("Needs you");
+  await status("question");
   await update({ state: "idle", ask_pending: false });
   await waitingRest("subagents");
   await update({ subagents: { running: 0, failed: 1, done: 1 } });
-  await status(null);
+  await status("idle");
 
   // An explicit refresh and a reconnect preserve the settled quiet status.
   await update({});
-  await status(null);
+  await status("idle");
   await act(async () => {
     client.emitStateChange("reconnecting");
     revision++;
     client.emitReady({ ...initialize, navigation: { ...capability(), sequence: revision - 1 } });
   });
   await settled();
-  await status(null);
+  await status("idle");
 
   const panel = hoverForTooltip(within(row()).getByTestId("rail-row-title"));
   expect(within(panel).getByTestId("session-progress-subagents").textContent?.match(/\d+/g)).toEqual(["2"]);

@@ -1,16 +1,20 @@
-import type { SessionActivityContext, SessionDelegate } from "@evener/appwire-client";
+import type { SessionActivityContext } from "@evener/appwire-client";
+import { activitySidebarStore } from "../../shell/activitybar/activitySidebarStore";
 import { conversationPaneLifetime, type PaneLifetime } from "../../shell/paneLifetime";
 import { refParam } from "../../shell/routing";
 import {
+  activeAgentColumn,
   cancelPaneFocus,
   type OpenPaneRecord,
   presentedPanes,
   requestPaneFocus,
+  selectAgentColumn,
   workspaceStore,
 } from "../../shell/workspace";
 import { connectionStore } from "../../stores/connection";
 import { sessionActivitySnapshot } from "../../stores/sessionActivity";
 import { retainedTranscriptReadView } from "../session/transcript/transcriptReadView";
+import { focusAgentColumn } from "./agentName";
 import {
   associatedCascade,
   cascadeOrigin,
@@ -25,6 +29,7 @@ import {
   deriveCascadePath,
   drillZoomIntent,
   popZoomIntent,
+  renderedScopes,
   type SessionZoomParams,
   zoomIntentOf,
 } from "./intent";
@@ -103,16 +108,20 @@ function updateIntent(pane: OpenPaneRecord, params: SessionZoomParams, userTrans
   const refs = new Set(pathFor(params).scopes.map((scope) => scope.requestedRef));
   pruneViews(conversationPaneLifetime(pane), refs);
   if (userTransition) userTransitions.add(params);
-  return workspaceStore.getState().retypePane(pane, "sessionZoom", params);
+  const committed = workspaceStore.getState().retypePane(pane, "sessionZoom", params);
+  if (committed && userTransition) activitySidebarStore.getState().selectOwner(params.ref);
+  return committed;
 }
 
 /** `Array.isArray` does not narrow a `readonly` array out of a union in the
  * false branch, so the chain test is a declared predicate. */
-function isDelegateChain(value: SessionDelegate | readonly SessionDelegate[]): value is readonly SessionDelegate[] {
+function isDelegateChain(
+  value: DelegateEdgeIntent | readonly DelegateEdgeIntent[],
+): value is readonly DelegateEdgeIntent[] {
   return Array.isArray(value);
 }
 
-function edgesForChain(chain: readonly SessionDelegate[], firstOwnerRef?: string): DelegateEdgeIntent[] {
+function edgesForChain(chain: readonly DelegateEdgeIntent[], firstOwnerRef?: string): DelegateEdgeIntent[] {
   return chain.map((step, index) => ({
     ownerRef: index === 0 && firstOwnerRef !== undefined ? firstOwnerRef : step.ownerRef,
     childRef: step.childRef,
@@ -122,7 +131,7 @@ function edgesForChain(chain: readonly SessionDelegate[], firstOwnerRef?: string
 
 function deepestRenderedScope(
   scopes: readonly CascadeScope[],
-  chain: readonly SessionDelegate[],
+  chain: readonly DelegateEdgeIntent[],
 ): { index: number; owner: CascadeScope } | undefined {
   for (let index = chain.length - 1; index >= 0; index -= 1) {
     const step = chain[index];
@@ -138,7 +147,7 @@ function deepestRenderedScope(
  * the recorded edge names the same ref the path draws. */
 function drillChain(
   intent: SessionZoomParams,
-  chain: readonly SessionDelegate[],
+  chain: readonly DelegateEdgeIntent[],
   start: number,
   firstOwnerRef: string,
 ): SessionZoomParams {
@@ -149,16 +158,59 @@ function drillChain(
   return next;
 }
 
+// Tool rows carry a delegate identity even when the Agents tree isn't
+// mounted. Resolve their immediate owner against the visible drill path,
+// never against a similarly named session or unrelated inspector.
+export function enterAgentLink(ref: string, parentRef: string, delegateId?: string): boolean {
+  const state = workspaceStore.getState();
+  const visible = presentedPanes(state.panes);
+  const panes = [...visible].sort(
+    (a, b) => Number(b.id === state.focusedPaneId) - Number(a.id === state.focusedPaneId),
+  );
+  for (const pane of panes) {
+    const intent = intentFor(pane);
+    if (!intent) continue;
+    const scopes = renderedScopes(pathFor(intent).scopes, cascadeOriginRef(pane));
+    const existing = scopes.find((scope) => requestedOwner(scope.requestedRef, ref));
+    if (existing) {
+      focusAgentColumn(pane.id, existing.requestedRef);
+      return true;
+    }
+  }
+  const owner = panes.find((pane) => {
+    const intent = intentFor(pane);
+    if (intent) return pathFor(intent).scopes.some((scope) => requestedOwner(scope.requestedRef, parentRef));
+    const session = pane.type === "session" ? refParam(pane.params) : null;
+    return session && requestedOwner(session, parentRef);
+  });
+  if (!owner || !ref.trim() || parentRef === ref) return false;
+  const client = connectionStore.getState().client;
+  const root = contextFor(parentRef)?.rootRef;
+  let id = delegateId?.trim();
+  if (!id && client) {
+    for (const scope of new Set([parentRef, root])) {
+      if (!scope) continue;
+      id = sessionActivitySnapshot(client, scope, "subtree")?.delegates?.rows.find(
+        (row) => row.childRef === ref && requestedOwner(parentRef, row.ownerRef),
+      )?.delegateId;
+      if (id) break;
+    }
+  }
+  if (!id) return false;
+  enterAgentCascade({ ownerRef: parentRef, childRef: ref, delegateId: id }, owner.id, parentRef);
+  return true;
+}
+
 /** Enter a delegate's cascade, or a nested delegate's whole parent-to-child
  * chain: a caller that knows the nesting passes every hop, so a depth-2 child
  * opens the full path (root -> parent -> child) with its origin pane still
  * recorded. */
 export function enterAgentCascade(
-  targetOrChain: SessionDelegate | readonly SessionDelegate[],
+  targetOrChain: DelegateEdgeIntent | readonly DelegateEdgeIntent[],
   sourcePaneId?: string,
   scopeRef?: string,
 ): string {
-  const chain: readonly SessionDelegate[] = isDelegateChain(targetOrChain) ? targetOrChain : [targetOrChain];
+  const chain: readonly DelegateEdgeIntent[] = isDelegateChain(targetOrChain) ? targetOrChain : [targetOrChain];
   const first = chain[0];
   const target = chain[chain.length - 1];
   if (first === undefined || target === undefined) {
@@ -173,6 +225,15 @@ export function enterAgentCascade(
       // from the parent straight to the child, while one anchored at the root
       // rebuilds every hop from it.
       const scopes = pathFor(intent).scopes;
+      // Reading an existing ancestor isn't a branch change. Keep the
+      // descendant path, retained transcripts and scroll positions intact.
+      const hit = renderedScopes(scopes, cascadeOriginRef(source)).find((scope) =>
+        requestedOwner(scope.requestedRef, target.childRef),
+      );
+      if (hit) {
+        focusAgentColumn(source.id, hit.requestedRef);
+        return source.id;
+      }
       const deepest = deepestRenderedScope(scopes, chain);
       if (deepest) {
         updateIntent(source, drillChain(intent, chain, deepest.index, deepest.owner.requestedRef), true);
@@ -193,6 +254,13 @@ export function enterAgentCascade(
         if (existing) {
           const existingIntent = intentFor(existing);
           if (!existingIntent) throw new Error("Associated cascade has invalid intent");
+          const hit = renderedScopes(pathFor(existingIntent).scopes, cascadeOriginRef(existing)).find((scope) =>
+            requestedOwner(scope.requestedRef, target.childRef),
+          );
+          if (hit) {
+            focusAgentColumn(existing.id, hit.requestedRef);
+            return existing.id;
+          }
           let next: SessionZoomParams;
           if (matchesDirectOwner) {
             next = existingIntent;
@@ -218,6 +286,7 @@ export function enterAgentCascade(
         const inspector = workspaceStore.getState().panes.find((pane) => pane.id === id);
         if (!inspector) throw new Error("Opened cascade was not committed");
         recordCascadeOrigin(inspector, source);
+        activitySidebarStore.getState().selectOwner(target.childRef);
         return id;
       }
     }
@@ -229,7 +298,9 @@ export function enterAgentCascade(
     inspection: { origin: null },
   };
   userTransitions.add(params);
-  return workspace.openPane("sessionZoom", params, { slot: "secondary" });
+  const opened = workspace.openPane("sessionZoom", params, { slot: "secondary" });
+  activitySidebarStore.getState().selectOwner(target.childRef);
+  return opened;
 }
 
 export function popAgentCascade(paneId: string, ref: string): void {
@@ -364,7 +435,10 @@ export function resumeCascadeScope(lifetime: PaneLifetime, ref: string, resumedR
     ? after.scopes[after.scopes.length - 1]?.requestedRef === resumedRef
     : after.scopes[index]?.requestedRef === resumedRef;
   if (!followed) return false;
-  updateIntent(current, next);
+  const selected = activeAgentColumn(current);
+  if (!updateIntent(current, next)) return false;
+  if (selected && selected !== params.ref)
+    selectAgentColumn(current.id, selected === ref ? resumedRef : selected, false);
   if (sourceResumed) lifetime.adoptResumedSource(resumedRef);
   return true;
 }

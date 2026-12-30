@@ -18,13 +18,59 @@
 
 /* A recommendation is ordinary selection guidance, not an attention signal. */
 .optionRecommended {
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-size: var(--font-size-caption);
-  color: var(--accent-ink);
+  color: var(--ink-mid);
 }
 
 .optionDetail {
-  composes: helpCaption from "../../styles/help.module.css";
+  composes: helpUi from "../../styles/help.module.css";
   display: block;
   margin-top: var(--space-half);
   line-height: var(--line-height-ui);
+}
+
+/* In a roomy live question the option and its explanation share a line
+ * whenever they fit. History rows keep the existing stacked layout. */
+@container ask-options (min-width: 580px) {
+  .optionCopy:has(.optionDetail) {
+    display: grid;
+    grid-template-columns: minmax(8rem, 25%) 1fr auto;
+    align-items: baseline;
+    gap: var(--space-3);
+  }
+
+  .optionCopy:has(.optionDetail) .optionLead {
+    display: contents;
+  }
+
+  .optionRecommended {
+    order: 1;
+    justify-self: end;
+  }
+
+  .optionDetail {
+    margin: 0;
+  }
+}
+
+@media (min-width: 900px) {
+  @container ask-options (min-width: 580px) {
+    .optionCopy:has(.optionDetail) {
+      grid-template-columns: minmax(9rem, 25%) minmax(0, 1fr) auto;
+      column-gap: var(--space-3);
+    }
+  }
+}
+
+[data-ask-question] .optionLead {gap: 2px 7px}
+[data-ask-question] .optionRecommended {
+  color:var(--accent-ink);
+  font-weight:500;
+}
+[data-ask-question] .optionDetail {
+  font-size:var(--font-size-activity);
+  line-height:1.45;
+  text-wrap:pretty;
 }

@@ -3,10 +3,17 @@
 }
 
 .identity {
+  composes: paneTitle from "../../../styles/text.module.css";
   margin: 0;
-  font-size: var(--font-size-ui);
 }
 
 .help {
   composes: helpUi from "../../../styles/help.module.css";
 }
+.root {gap:8px;}
+
+.root h3 {margin-top:12px;}
+.root .help {font-size:var(--font-size-activity);line-height:1.55;margin:0;color:var(--ink-mid);}
+.root a {color:var(--accent-ink);text-underline-offset:3px;}
+.root details summary {font-size:var(--font-size-activity);min-height:max(36px,var(--tap-min,0px));color:var(--ink-hi);}
+.root h3:not(:first-of-type) {padding-top:18px;border-top:1px solid var(--edge);}

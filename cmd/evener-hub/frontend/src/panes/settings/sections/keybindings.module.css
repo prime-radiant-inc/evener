@@ -103,6 +103,69 @@
 .captureHint {
   composes: helpCaption from "../../../styles/help.module.css";
   line-height: var(--line-height-body);
-  white-space: nowrap;
+  white-space: normal;
 }
 
+
+/* Wrap between keys, never inside a keycap. The capture hint takes its
+ * own line if the combination and hint do not fit together. */
+.row kbd {
+  flex: none;
+  white-space: nowrap;
+  min-height: calc(1em + 4px);
+}
+.captureWrap {
+  flex: 1 1 23rem;
+  align-items: stretch;
+  max-width: 100%;
+  gap: var(--space-2);
+}
+.capture,
+.chord,
+.controls,
+.chord > span,
+.capture > span {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+.capture {
+  justify-content: space-between;
+  min-height: var(--tap-min, 34px);
+  padding: var(--space-2);
+}
+.controls {
+  justify-content: flex-end;
+}
+.captureActions,
+.touchKeys > fieldset {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+}
+.touchKeys {
+  display: grid;
+  gap: var(--space-2);
+}
+.touchKeys button {
+  flex: 1;
+}
+.touchKeys button[aria-pressed=true] {
+  color: var(--accent-ink);
+  background: var(--accent-bg);
+  box-shadow: inset 0 0 0 1px currentColor;
+}
+
+.captureWrap,
+.touchKeys > fieldset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+.controls > button:has(.chord) {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--tap-min, 32px);
+  padding-block: var(--space-1);
+}

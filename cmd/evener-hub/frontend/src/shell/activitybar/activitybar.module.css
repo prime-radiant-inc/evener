@@ -6,7 +6,7 @@
   width: var(--overview-width, 320px);
   min-width: 0;
   flex: none;
-  border-left: 1px solid var(--edge);
+  border-left: 1px solid transparent;
   composes: docked from "../../styles/surface.module.css";
   box-shadow: var(--shadow-overview);
   display: flex;
@@ -24,25 +24,6 @@
   flex: 1 1 auto;
   border-left: none;
   box-shadow: none;
-}
-
-/* Closed desktop Overview: the Show chip docks at the top-right edge, mirroring
- * the rail's Show chip so both sidebars collapse to the same gesture. */
-.chipBar {
-  composes: chip from "../../styles/dockedEdge.module.css";
-  right: 0;
-}
-
-/* Lift the leaving pane out of the content row on its first exit frame. The
- * compound selector keeps the frame absolute even though .sidebar's own
- * position: relative (the resize handle's anchor) has equal specificity. */
-.sidebarExiting {
-  composes: frameExiting from "../../styles/dockedEdge.module.css";
-  right: 0;
-}
-
-.sidebar.sidebarExiting {
-  position: absolute;
 }
 
 /* Full-viewport portaled modal host for mobile Overview with an edge gutter:
@@ -171,7 +152,7 @@
 }
 
 :global([data-iphone-glass]) .sidebarMobile .body {
-  background: var(--surface-canvas);
+  background: var(--paper);
 }
 
 .stack {
@@ -207,12 +188,27 @@
 .watchSummary {
   padding: 0;
 }
+details[open] > .watchSummary:not(:hover) {
+  background: transparent;
+  color: var(--accent-ink);
+}
+.watchSummary [data-watch-row] {
+  padding: 7px var(--space-1);
+  align-items: start;
+}
+.watchSummary [data-watch-name] {
+  display: block;
+  font-weight: var(--font-weight-medium);
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 
 /* The job row's label wraps up to two lines: the intent is the row's
  * identity, and a clamp keeps a long one from stretching the tab. The
  * ListRow label slot's own truncate rule is one-line, so the clamp restates
  * the whitespace and overflow rules for the box. */
 .rowIntent {
+  font-weight: var(--font-weight-regular);
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -251,4 +247,189 @@
 .pending {
   color: var(--ink-mid);
   font-size: var(--font-size-caption);
+}
+
+.sidebar .head {align-items:center;min-height:57px;justify-content:space-between}
+.sidebar .scope {font-size:var(--font-size-body);font-weight:600;min-width:0;flex:1}
+.sidebar .body {padding:12px 18px 24px}
+.body section:is([aria-label="Activity"],[aria-label="Timing"],[aria-label="Session"],[aria-label="Workspace"],[aria-label="Usage"])::before {
+ content:attr(aria-label);font-weight:600;color:var(--ink-hi);font-size:var(--font-size-activity);letter-spacing:-.015em;
+}
+.body section[aria-label="Usage"]::before{content:"Context window"}
+.body section[aria-label="Timing"]::before{content:"Time"}
+.body section[aria-label] {padding-block:16px;gap:10px}
+.body section[aria-label]:first-child {padding-top:4px}
+.body section dl dt,.body section dl dd {font-size:var(--font-size-ui);line-height:1.45}
+.body section dl dd {text-wrap:pretty;text-align:left;}
+.body section dl > div {align-items:baseline;}
+.sidebar .head{background:inherit}
+
+.body section[aria-label="Timing"]::before {content:none}
+.body section[aria-label="Timing"] {border-top:0;padding-top:0}
+.body section[aria-label="Session"] {padding-bottom:9px}
+.body section dl > div {grid-template-columns:86px minmax(0,1fr)}
+
+.sidebar[data-overview-overlay] {
+  position: absolute;
+  inset: 0 0 0 auto;
+  z-index: calc(var(--z-sticky-bar) + 2);
+  box-shadow: var(--shadow-overlay);
+}
+
+button[data-overview-dismiss] {
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border-radius: 0;
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--z-sticky-bar) + 1);
+  background: transparent;
+  border: 0;
+}
+
+button[data-overview-dismiss]:hover:not(:disabled):not([aria-disabled="true"]) {
+  background: transparent;
+}
+
+.sidebarMobile .tabs button:has(.activeAgents) {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 0 3px;
+}
+@container overview (width >= 320px) {
+  .sidebarMobile .tabs:has(.activeAgents) { grid-template-columns: 1fr .9fr 1.42fr .83fr 1.33fr .93fr; }
+}
+.activeAgents {
+  color: var(--accent);
+  font: 600 var(--font-size-caption)/1.15 var(--font-sans);
+}
+
+/* Keep one motion cue in a busy tree. Other running rows retain a small,
+   quiet status mark, while error and attention indicators are unchanged. */
+[data-agent-tree] button:not([aria-current]) [data-state="fresh"] {
+  animation: none;
+  border: 0;
+  width: 6px;
+  height: 6px;
+  background: var(--alive);
+  opacity: .76;
+}
+
+[data-agent-tree] button[aria-current] {
+  background: var(--accent-bg);
+}
+
+[data-agent-tree] button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+[data-agent-tree] [data-agent-depth] {
+  scroll-margin-block: var(--space-2);
+}
+
+/* Tree rows preserve two readable lines and independent touch targets even
+   four generations deep on a compact phone. */
+@media (max-width: 899px) {
+  .sidebarMobile [data-agent-tree],
+  .sidebarMobile [data-agent-tree] .childBranch {
+    gap: 2px;
+  }
+
+  .sidebarMobile [data-agent-tree] .childBranch {
+    margin-left: 12px;
+    padding-left: 3px;
+  }
+
+  .sidebarMobile [data-agent-tree] div[data-agent-depth] {
+    padding: 0;
+    gap: 2px;
+  }
+
+  .sidebarMobile [data-agent-tree] button[data-agent-depth],
+  .sidebarMobile [data-agent-tree] [data-agent-depth] > button {
+    min-height: var(--tap-min, 44px);
+    padding: 4px 8px;
+    gap: 1px 6px;
+    font-size: var(--font-size-activity);
+    line-height: calc(1.43 * var(--density-scale, 1));
+    border-radius: 8px;
+    scroll-margin-block: 8px;
+  }
+
+  .sidebarMobile [data-agent-tree] [data-activity-meta] {
+    font-size: var(--font-size-ui);
+    line-height: calc(1.38 * var(--density-scale, 1));
+    color: var(--ink-mid);
+  }
+
+  .sidebarMobile [data-agent-tree] button[aria-expanded] {
+    width: 44px;
+    height: 44px;
+  }
+
+  .sidebarMobile [data-agent-tree] button[aria-current] {
+    color: var(--accent);
+    box-shadow: none;
+    background: var(--accent-bg);
+  }
+
+}
+
+.focusBody { container: overview / inline-size; }
+.sidebar:not(.sidebarMobile) .head {
+  padding: 0 10px;
+  min-height: var(--desktop-title-height);
+  border-bottom: none;
+}
+.tabs {
+  flex: none;
+  display: grid;
+  grid-template-columns: 1fr .9fr 1.11fr .83fr 1.33fr .93fr;
+  overflow-x: auto;
+  padding-inline: 5px;
+  border-bottom: none;
+}
+.tabs button svg { display: none; }
+@container overview (width < 276px) {
+  .tabs { grid-template-columns: repeat(6, 1fr); }
+  .tabs button svg { display: block; }
+  .tabs button span { display: none; }
+}
+.taskProgress {
+  flex: none;
+  margin: var(--space-3) 18px 0;
+  width: auto;
+  height: 5px;
+  min-width: 0;
+  border: 0;
+  border-radius: 4px;
+  overflow: hidden;
+  background: var(--edge);
+  accent-color: var(--accent);
+}
+.taskProgress::-webkit-progress-bar {background: var(--edge)}
+.taskProgress::-webkit-progress-value {background: var(--accent)}
+
+.sidebar[data-overview-overlay] .head {
+  padding-right: var(--sidebar-toggle-inset);
+}
+:global([data-overview-chip]):not(:empty) ~ .sidebar:not([data-overview-overlay]) .head {
+  padding-right: var(--collapsed-chip-inset);
+}
+
+.rowEnd {
+  max-width: 100%;
+  display:inline-flex;
+  align-items:center;
+  white-space:nowrap;
+  gap:var(--space-1);
+  color: var(--ink-low);
+}
+.failure {
+  color: var(--danger-ink);
+  vertical-align: -0.12em;
+  margin-inline-end:var(--space-1);
 }
