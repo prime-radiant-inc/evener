@@ -30,7 +30,7 @@ import { SessionInspectionActions } from "./chrome/SessionInspectionActions";
 import { RepoLocation } from "./composer/RepoLocation";
 import { forceStopAndRefresh } from "./forceStop";
 import styles from "./session.module.css";
-import { resolveThreadName } from "./threadTitle";
+import { navigationSummaryFor, resolveThreadName } from "./threadTitle";
 import { openTranscript } from "./transcript/openTranscript";
 import { retainedTranscriptReadView } from "./transcript/transcriptReadView";
 
@@ -105,6 +105,7 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
   // that does not fail with the code — so it never outlives the repair.
   const repairingRef = useThreadsStore((state) => state.repairingRefs.has(ref));
   const resolvedTitle = useNavigationStore((state) => resolveThreadName(ref, name, state));
+  const projectName = useNavigationStore((state) => navigationSummaryFor(ref, state)?.project?.trim());
 
   // Same fallback chain, and same shared resolver, as DockHost's dockview
   // tab title — the live thread name wins once hydrated, else the rail's
@@ -194,7 +195,7 @@ export default function Session({ params, paneId, focused: paneFocused }: PanePr
     paneId,
     focused: paneFocused,
     scaffoldMarker: `session:${ref}`,
-    projectName: footerCwd?.split("/").filter(Boolean).at(-1),
+    projectName: deletedRef ? undefined : projectName,
     title,
     edgeFooter: isMobile ? undefined : (
       <StatusBar

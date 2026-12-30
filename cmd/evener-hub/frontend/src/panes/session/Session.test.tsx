@@ -1305,14 +1305,15 @@ test.each(["primary", "secondary", "cascade leaf", "focus-only departure"] as co
 test("desktop session panes own separate location and activity footers", async ({ onTestFinished }) => {
   vi.mocked(StatusBarModule.StatusBar).mockRestore();
   onTestFinished(stubSessionSlots);
+  setNavigationTitle("local:one", "Build the CLI", true, { project: "evener" });
   const user = userEvent.setup();
   const fake = connectReadyFakeClient();
   fake.on("thread/read", ({ ref }) => {
     if (ref === undefined) throw new Error("thread/read requires a ref");
-    return readResponse(ref, { cwd: `/work/${ref}` });
+    return readResponse(ref, { cwd: ref === "local:one" ? "/srv/evener/cmd" : `/work/${ref}` });
   });
   fake.on("evener/git/head", ({ cwd }) => ({
-    head: cwd.endsWith("local:one") ? "branch-one" : "branch-two",
+    head: cwd === "/srv/evener/cmd" ? "branch-one" : "branch-two",
     originUrl: "git@github.com:owner/repo.git",
   }));
   fake.on("evener/thread/activity/read", ({ ref, scope }) => ({
@@ -1348,8 +1349,9 @@ test("desktop session panes own separate location and activity footers", async (
   await waitFor(() => expect(threadsStore.getState().threads.has("local:two")).toBe(true));
   const first = within(bars[0]!);
   const second = within(bars[1]!);
-  expect(first.getByTestId("composer-repo-path").textContent).toBe("/work/local:one");
+  expect(first.getByTestId("composer-repo-path").textContent).toBe("/srv/evener/cmd");
   expect(second.getByTestId("composer-repo-path").textContent).toBe("/work/local:two");
+  expect(within(screen.getByRole("heading", { level: 2, name: "Build the CLI" })).getByText("evener")).toBeTruthy();
   expect(screen.getAllByTestId("composer-repo-location")).toHaveLength(2);
   expect((await first.findByTestId("composer-repo-ref")).textContent).toBe("owner/repo#branch-one");
   expect((await second.findByTestId("composer-repo-ref")).textContent).toBe("owner/repo#branch-two");
