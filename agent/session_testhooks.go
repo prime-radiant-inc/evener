@@ -11,6 +11,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/clock"
 	"primeradiant.com/evener/agent/internal/contextmgr"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
@@ -357,7 +358,7 @@ type testConfig struct {
 
 	// responsesContinuationHistoryCurrentFunc exposes an otherwise unreachable
 	// model-call decision to deterministic tests.
-	responsesContinuationHistoryCurrentFunc func(responsesContinuationHistoryReservation, []schema.Turn) bool
+	responsesContinuationHistoryCurrentFunc func(model.ContinuationReservation, []schema.Turn) bool
 
 	// childClientFactory, when non-nil, supplies the llm.Client a spawned child
 	// (subagent/delegate) session uses instead of reusing the parent's. The fuzz

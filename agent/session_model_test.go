@@ -2641,28 +2641,6 @@ func TestExpandHistoryKeepsCompactionTurnsInOrder(t *testing.T) {
 	}
 }
 
-// A continuation delta keeps only the leading system and developer messages of
-// the full request, then every message the delta turns expand to.
-func TestResponsesContinuationDeltaMessagesKeepLeadingInstructionsAndEveryDeltaTurn(t *testing.T) {
-	t.Parallel()
-	base := []llm.Message{llm.System("system"), llm.Developer("developer"), llm.User("old")}
-	turns := []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.User("input")),
-		schema.NewTurn(schema.TurnSteering, llm.User("steer")),
-		schema.NewTurn(schema.TurnToolResults, llm.Message{Content: []llm.ContentPart{
-			{Kind: llm.ContentText, Text: "ignored"},
-			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "call", Name: "read_file", Content: "output"}},
-		}}),
-	}
-	got := responsesContinuationDeltaMessages(base, turns)
-	if len(got) != 5 || got[0].Role != llm.RoleSystem || got[1].Role != llm.RoleDeveloper || got[2].Text() != "input" || got[3].Text() != "steer" || got[4].Role != llm.RoleTool {
-		t.Fatalf("delta messages = %#v, want system, developer, input, steer, tool result", got)
-	}
-	if kinds := responsesContinuationTurnKinds(turns); !slices.Equal(kinds, []string{string(schema.TurnUserInput), string(schema.TurnSteering), string(schema.TurnToolResults)}) {
-		t.Fatalf("turn kinds = %v, want one per delta turn in order", kinds)
-	}
-}
-
 // kata ts0x: when the agent loop terminates a turn because of a provider
 // failure (HTTP error from an adapter), the EventError it emits must carry a
 // structured Cause field. Downstream consumers (toil, hub, debug-run) today

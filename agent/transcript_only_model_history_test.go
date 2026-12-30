@@ -9,7 +9,6 @@ import (
 
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/schema/schematest"
-	"primeradiant.com/evener/llm"
 )
 
 // In-memory history never holds transcript-only entries (resume and every
@@ -48,23 +47,5 @@ func TestExpandHistoryPassesOverTranscriptOnlyEntries(t *testing.T) {
 		gotJSON, _ := json.Marshal(got)
 		wantJSON, _ := json.Marshal(want)
 		t.Fatalf("wire messages differ:\n got %s\nwant %s", gotJSON, wantJSON)
-	}
-}
-
-func TestResponsesContinuationDeltaPassesOverTranscriptOnlyEntries(t *testing.T) {
-	anchor := schema.NewTurn(schema.TurnAssistant, llm.Message{Role: llm.RoleAssistant, Content: []llm.ContentPart{
-		{Kind: llm.ContentToolCall, ToolCall: &llm.ToolCallData{ID: "c1", Name: "read_file", Arguments: json.RawMessage(`{}`)}},
-	}})
-	delta := []schema.Turn{
-		schema.NewTurn(schema.TurnToolResults, llm.Message{Role: llm.RoleTool, Content: []llm.ContentPart{
-			{Kind: llm.ContentToolResult, ToolResult: &llm.ToolResultData{ToolCallID: "c1", Name: "read_file", Content: "ok"}},
-		}}),
-		schema.NewTurn(schema.TurnUserInput, llm.User("next")),
-	}
-	if reason := responsesContinuationDeltaIneligibleReason(anchor, delta); reason != "" {
-		t.Fatalf("the plain delta is ineligible (%s); the fixture no longer tests anything", reason)
-	}
-	if reason := responsesContinuationDeltaIneligibleReason(anchor, schematest.InterleaveTranscriptOnly(delta)); reason != "" {
-		t.Fatalf("transcript-only entries made the delta ineligible: %s", reason)
 	}
 }

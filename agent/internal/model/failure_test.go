@@ -1,4 +1,4 @@
-package agent
+package model
 
 import (
 	"testing"
@@ -17,21 +17,22 @@ func TestClassifyModelErrorDecidesCancelRetryAndContextWarning(t *testing.T) {
 		name           string
 		isCancellation bool
 		kind           llm.ErrorKind
-		wantAction     modelErrorAction
+		wantAction     ErrorAction
 		wantWarn       bool // only read for a terminal decision
 	}{
-		{"cancellation beats a content-filter retry", true, llm.KindContentFilter, modelErrorCancel, false},
-		{"context length ends the round with a warning", false, llm.KindContextLength, modelErrorTerminal, true},
-		{"rate limit ends the round without a warning", false, llm.KindRateLimit, modelErrorTerminal, false},
+		{"cancellation beats a content-filter retry", true, llm.KindContentFilter, ErrorCancel, false},
+		{"content filter retries after compaction", false, llm.KindContentFilter, ErrorContentFilterRetry, false},
+		{"context length ends the round with a warning", false, llm.KindContextLength, ErrorTerminal, true},
+		{"rate limit ends the round without a warning", false, llm.KindRateLimit, ErrorTerminal, false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			got := classifyModelError(tt.isCancellation, tt.kind, false, true)
+			got := ClassifyError(tt.isCancellation, tt.kind, false, true)
 			if got.Action != tt.wantAction {
 				t.Fatalf("Action = %v, want %v", got.Action, tt.wantAction)
 			}
-			if tt.wantAction == modelErrorTerminal && got.EmitContextLenWarn != tt.wantWarn {
+			if tt.wantAction == ErrorTerminal && got.EmitContextLenWarn != tt.wantWarn {
 				t.Fatalf("EmitContextLenWarn = %v, want %v", got.EmitContextLenWarn, tt.wantWarn)
 			}
 		})

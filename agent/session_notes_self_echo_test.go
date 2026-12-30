@@ -11,6 +11,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/model"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/appwire"
@@ -63,7 +64,7 @@ func newResponsesAnchorTurn(suffix string, call llm.ToolCallData) schema.Turn {
 	turn.ResponseEndpoint = "responses"
 	turn.ResponseStorageScopeFingerprint = "scope_" + suffix
 	turn.ResponseRequestFingerprint = "req_fp_" + suffix
-	turn.ResponseContextMarker = responseContextMarkerV2
+	turn.ResponseContextMarker = "cont-ctx-v2"
 	return turn
 }
 
@@ -210,7 +211,7 @@ func TestAgentNotesAndURLToolsKeepTranscriptRowWhileSuppressingModelSelfEcho(t *
 		}
 	}
 	if notesTurnsInHistory != 3 {
-		t.Fatalf("TurnNotesContext count in s.history = %d, want 3; kinds=%v", notesTurnsInHistory, responsesContinuationTurnKinds(histCopy))
+		t.Fatalf("TurnNotesContext count in s.history = %d, want 3; kinds=%v", notesTurnsInHistory, model.ContinuationTurnKinds(histCopy))
 	}
 
 	sessionID := s.ID()
@@ -290,7 +291,7 @@ func TestAgentNotesSelfEchoSuppressedInResponsesDeltaWithPriorHumanNote(t *testi
 	hist := append([]schema.Turn(nil), s.history...)
 	s.mu.Unlock()
 
-	candidate, decision := selectResponsesContinuationAnchorCandidate(s.cfg, hist)
+	candidate, decision := model.SelectContinuationAnchor(s.cfg.SystemPromptAsUser, hist)
 	if decision.HistoryMode != llm.HistoryModeResponsesDelta {
 		t.Fatalf("Continuation decision = %+v, want HistoryModeResponsesDelta", decision)
 	}
@@ -299,7 +300,7 @@ func TestAgentNotesSelfEchoSuppressedInResponsesDeltaWithPriorHumanNote(t *testi
 			t.Fatalf("Responses delta retained self-echo TurnNotesContext in candidate.Delta: %+v", candidate.Delta)
 		}
 	}
-	deltaMsgs := responsesContinuationDeltaMessages([]llm.Message{llm.System("sys")}, candidate.Delta)
+	deltaMsgs := model.ContinuationDeltaMessages([]llm.Message{llm.System("sys")}, candidate.Delta)
 	if !hasToolResultNamed(deltaMsgs, "notes_agent_set") {
 		t.Fatalf("Responses delta messages lost notes_agent_set tool result: %+v", deltaMsgs)
 	}
@@ -398,11 +399,11 @@ func TestConcurrentHumanNoteOrURLRemovalDuringAgentNotesRoundReachesModel(t *tes
 			t.Fatalf("second projection = %q, want %s retained and %s removed", userMsgs[1], u1.ID, u2.ID)
 		}
 
-		candidate, decision := selectResponsesContinuationAnchorCandidate(s.cfg, hist)
+		candidate, decision := model.SelectContinuationAnchor(s.cfg.SystemPromptAsUser, hist)
 		if decision.HistoryMode != llm.HistoryModeResponsesDelta {
 			t.Fatalf("Continuation decision = %+v, want HistoryModeResponsesDelta", decision)
 		}
-		deltaMsgs := responsesContinuationDeltaMessages([]llm.Message{llm.System("sys")}, candidate.Delta)
+		deltaMsgs := model.ContinuationDeltaMessages([]llm.Message{llm.System("sys")}, candidate.Delta)
 		deltaUserMsgs := userRoleTextMessages(deltaMsgs)
 		if len(deltaUserMsgs) != 1 || !strings.Contains(deltaUserMsgs[0], u1.ID) || strings.Contains(deltaUserMsgs[0], u2.ID) {
 			t.Fatalf("delta user messages = %+v, want human URL removal projection carrying %s without %s", deltaUserMsgs, u1.ID, u2.ID)
@@ -447,11 +448,11 @@ func TestConcurrentHumanNoteOrURLRemovalDuringAgentNotesRoundReachesModel(t *tes
 		s.mu.Lock()
 		hist := append([]schema.Turn(nil), s.history...)
 		s.mu.Unlock()
-		candidate, decision := selectResponsesContinuationAnchorCandidate(s.cfg, hist)
+		candidate, decision := model.SelectContinuationAnchor(s.cfg.SystemPromptAsUser, hist)
 		if decision.HistoryMode != llm.HistoryModeResponsesDelta {
 			t.Fatalf("Continuation decision = %+v, want HistoryModeResponsesDelta", decision)
 		}
-		deltaMsgs := responsesContinuationDeltaMessages([]llm.Message{llm.System("sys")}, candidate.Delta)
+		deltaMsgs := model.ContinuationDeltaMessages([]llm.Message{llm.System("sys")}, candidate.Delta)
 		deltaUserMsgs := userRoleTextMessages(deltaMsgs)
 		if len(deltaUserMsgs) != 1 || !strings.Contains(deltaUserMsgs[0], "opaque-agent-706b") || strings.Contains(deltaUserMsgs[0], sole.ID) {
 			t.Fatalf("delta user messages = %+v, want projection reflecting sole URL removal", deltaUserMsgs)

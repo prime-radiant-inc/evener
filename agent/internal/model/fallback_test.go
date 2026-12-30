@@ -7,6 +7,60 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
+func TestPrimaryGroupSequence(t *testing.T) {
+	t.Parallel()
+	denied := llm.ErrorFromHTTPStatus("openai", 403, "denied", nil, nil)
+	busy := llm.ErrorFromHTTPStatus("openai", 503, "busy", nil, nil)
+	chain := []string{"second"}
+	missing := llm.ErrorFromHTTPStatus("openai", 404, "previous_response resp_anchor not found", nil, nil)
+	delta := continuationRecoveryRequest()
+	noImage := func() bool { return false }
+	rejected := GroupResult{Err: missing, ToolImageRejected: noImage}
+	denial := GroupResult{Err: denied, ToolImageRejected: noImage}
+	for _, tc := range []struct {
+		name      string
+		result    GroupResult
+		history   bool
+		fallbacks []string
+		want      GroupAction
+	}{
+		{"recover before fallback", GroupResult{Err: missing}, true, chain, RetryFullHistory},
+		{"recover without fallbacks", GroupResult{Err: missing}, true, nil, RetryFullHistory},
+		{"no empty retry", rejected, false, chain, TryFallback},
+		{"context before recovery", GroupResult{Err: missing, ProviderContextLength: true}, true, chain, FinishSequence},
+		{"primary image recovery", GroupResult{Err: denied, ToolImageRejected: func() bool { return true }}, true, chain, FinishSequence},
+		{"retry failed permanently", denial, false, chain, TryFallback},
+		{"retry failed transiently", GroupResult{Err: busy, ToolImageRejected: noImage}, false, chain, FinishSequence},
+		{"no fallback", denial, false, nil, FinishSequence},
+		{"answered", GroupResult{}, true, chain, FinishSequence},
+	} {
+		if got := tc.result.AfterPrimary(&delta, tc.history, tc.fallbacks, llm.DefaultRetryPolicy()); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestFallbackGroupSequence(t *testing.T) {
+	t.Parallel()
+	busy := llm.ErrorFromHTTPStatus("openai", 503, "busy", nil, nil)
+	noImage := func() bool { return false }
+	for _, tc := range []struct {
+		name   string
+		result GroupResult
+		want   GroupAction
+	}{
+		{"answered", GroupResult{}, UseFallback},
+		{"compact on the fallback", GroupResult{Err: busy, ProviderContextLength: true}, UseFallback},
+		{"recover images on the fallback", GroupResult{Err: busy, ToolImageRejected: func() bool { return true }}, UseFallback},
+		{"halt on unhealthy", GroupResult{Err: &llm.ProviderUnhealthyError{LastErr: busy}, ToolImageRejected: noImage}, FinishSequence},
+		{"keep walking after transient failure", GroupResult{Err: busy, ToolImageRejected: noImage}, TryFallback},
+	} {
+		if got := tc.result.AfterFallback(); got != tc.want {
+			t.Errorf("%s: got %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // TestModelFallbackEligible_ResponsesEmptyStream pins that a Responses
 // endpoint answering 200 OK with no events routes the round to the configured
 // model fallbacks. The model does not speak the protocol, so no amount of

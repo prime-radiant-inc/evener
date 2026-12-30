@@ -266,10 +266,8 @@ func TestFallbackChain_NoResetWhenNoGroupProducedOutput(t *testing.T) {
 	}
 }
 
-// continuationRecoveryRequest is a Responses-continuation delta request shaped
-// so that shouldRetryResponsesContinuationAsFullHistory's own preconditions
-// (delta mode, an anchor) all hold — leaving the terminal error as the only
-// thing that decides whether the recovery re-call fires.
+// continuationRecoveryRequest supplies an anchored delta, leaving only the
+// terminal error to decide whether the full-history retry fires.
 func continuationRecoveryRequest() llm.Request {
 	return llm.Request{
 		Provider:           "openai",
@@ -322,51 +320,6 @@ func TestContinuationRecovery_SkippedOnProviderUnhealthyVerdict(t *testing.T) {
 	}
 	if len(reqs) != modelRetryFailFastAfter {
 		t.Fatalf("stream attempts = %d, want %d (the primary group alone)", len(reqs), modelRetryFailFastAfter)
-	}
-}
-
-// TestShouldRetryResponsesContinuationAsFullHistory_UnhealthyVerdict pins the
-// unwrap leak at the predicate's own errors.As site: ProviderUnhealthyError
-// unwraps to its last attempt error, so an anchor-missing attempt error stays
-// visible through the verdict. The verdict is a decision about the provider's
-// transport, not about the anchor, and must not be read as one.
-func TestShouldRetryResponsesContinuationAsFullHistory_UnhealthyVerdict(t *testing.T) {
-	t.Parallel()
-	anchorMissing := llm.ErrorFromHTTPStatus("openai", 404, "previous_response resp_anchor not found", nil, nil)
-	req := continuationRecoveryRequest()
-
-	if !shouldRetryResponsesContinuationAsFullHistory(req, anchorMissing) {
-		t.Fatalf("bare anchor-missing error must still trigger continuation recovery")
-	}
-	verdict := &llm.ProviderUnhealthyError{Shape: "stall", Attempts: 4, Elapsed: 2 * time.Minute, LastErr: anchorMissing}
-	if shouldRetryResponsesContinuationAsFullHistory(req, verdict) {
-		t.Fatalf("unhealthy verdict wrapping %v must not trigger continuation recovery", anchorMissing)
-	}
-}
-
-// A request that is not a delta from an anchor has no continuation to recover,
-// and an error that is not a provider error names no missing anchor, so none of
-// them earns the full-history retry.
-func TestContinuationRecovery_SkippedWhenThePreconditionsDoNotHold(t *testing.T) {
-	t.Parallel()
-	anchorMissing := llm.ErrorFromHTTPStatus("openai", 404, "previous_response resp_anchor not found", nil, nil)
-	notADelta := continuationRecoveryRequest()
-	notADelta.HistoryMode = llm.HistoryModeFullHistory
-	noAnchor := continuationRecoveryRequest()
-	noAnchor.PreviousResponseID = "  "
-	for _, tc := range []struct {
-		name string
-		req  llm.Request
-		err  error
-	}{
-		{"full-history request", notADelta, anchorMissing},
-		{"delta without an anchor", noAnchor, anchorMissing},
-		{"non-provider error", continuationRecoveryRequest(), errors.New("plain")},
-		{"nil error", continuationRecoveryRequest(), nil},
-	} {
-		if shouldRetryResponsesContinuationAsFullHistory(tc.req, tc.err) {
-			t.Errorf("%s: continuation recovery fired", tc.name)
-		}
 	}
 }
 

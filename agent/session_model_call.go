@@ -904,14 +904,14 @@ func (s *Session) planResponsesContinuation(ctx context.Context, profile *provid
 	// must not become one — dispatch full-history with no continuation
 	// metadata, so the response turn records no anchor fingerprint and no later
 	// request continues from it.
-	if !responsesContinuationPlanningAllowed(s.cfg.OpenAIResponsesContinuation, heldDropped) {
+	if !model.ContinuationPlanningAllowed(s.cfg.OpenAIResponsesContinuation, heldDropped) {
 		if req.HistoryMode == "" {
 			req.HistoryMode = llm.HistoryModeFullHistory
 		}
 		return req, nil, nil
 	}
 	registry := s.responsesContinuationSupportRegistry()
-	if !responsesContinuationRegistryHasEnabledSupport(registry) {
+	if !model.ContinuationRegistryHasEnabledSupport(registry) {
 		if req.HistoryMode == "" {
 			req.HistoryMode = llm.HistoryModeFullHistory
 		}
@@ -931,37 +931,36 @@ func (s *Session) planResponsesContinuation(ctx context.Context, profile *provid
 		req.HistoryMode = llm.HistoryModeFullHistory
 		return route.WithInputEstimate(req), nil, nil
 	}
-	support, decision := responsesContinuationPlanDecision(registry, req, plan)
-	if decision.HistoryMode != llm.HistoryModeResponsesDelta {
-		req.HistoryMode = llm.HistoryModeFullHistory
-		return route.WithInputEstimate(req), nil, nil
-	}
-	if responsesContinuationStorageOverrideNeeded(plan, support) {
-		storedReq, _ := llm.ApplyResponsesContinuationStoreOverride(req, llm.ResponsesStoragePolicyPublicOpenAIStore)
-		storedPlan, err := s.client.PlanResponsesContinuation(ctx, storedReq)
+	decision, storedReq := model.ContinuationPlanDecision(registry, req, plan)
+	if storedReq != nil {
+		storedPlan, err := s.client.PlanResponsesContinuation(ctx, *storedReq)
 		if err == nil && storedPlan.ContinuationStorageAllowed {
-			req = storedReq
+			req = *storedReq
 			plan = storedPlan
 		}
 	}
-	if !plan.ContinuationStorageAllowed {
+	if decision.HistoryMode != llm.HistoryModeResponsesDelta || !plan.ContinuationStorageAllowed {
 		req.HistoryMode = llm.HistoryModeFullHistory
 		return route.WithInputEstimate(req), nil, nil
 	}
 	// Sample the boundary identity before the provider call, so a response that
 	// lands after a fold publishes a new boundary records the boundary it was
 	// actually planned against.
-	boundary := responsesContinuationBoundaryIdentity(historyTurns)
+	boundary := model.ContinuationBoundaryIdentity(historyTurns)
 	if s.responsesContinuationDisabledForPlan(req, plan, stream) {
-		return route.WithInputEstimate(responsesContinuationFullHistoryRequestForPlan(req, plan, boundary)), nil, nil
+		return route.WithInputEstimate(model.ContinuationFullHistoryRequest(req, plan, boundary)), nil, nil
 	}
 
-	if !responsesContinuationHistoryStillCurrent(historyTurns, s.cfg.testOnly.responsesContinuationHistoryCurrentFunc) {
+	current := s.cfg.testOnly.responsesContinuationHistoryCurrentFunc
+	if current == nil {
+		current = model.ContinuationReservation.StillCurrent
+	}
+	if !current(model.ReserveContinuationHistory(historyTurns), historyTurns) {
 		req.HistoryMode = llm.HistoryModeFullHistory
 		return route.WithInputEstimate(req), nil, nil
 	}
 
-	req, fullHistory, deltaTurns := responsesContinuationRequestForPlan(s.configSnapshot(), req, plan, historyTurns, boundary)
+	req, fullHistory, deltaTurns := model.ContinuationRequest(s.configSnapshot().SystemPromptAsUser, req, plan, historyTurns, boundary)
 	if req.HistoryMode == llm.HistoryModeResponsesDelta {
 		req.Messages = s.projectToolResultMediaFor(profile, req.Messages)
 		return route.WithInputEstimate(req), fullHistory, deltaTurns
@@ -1060,21 +1059,6 @@ func (s *Session) attachFullHistoryInputEstimate(req llm.Request, profile *provi
 		req.FullHistoryInputTokensEstimate = estimate
 	}
 	return req
-}
-
-func responsesContinuationDeltaMessages(base []llm.Message, deltaTurns []schema.Turn) []llm.Message {
-	messages := make([]llm.Message, 0, len(base)+len(deltaTurns))
-	for _, msg := range base {
-		if msg.Role != llm.RoleSystem && msg.Role != llm.RoleDeveloper {
-			break
-		}
-		messages = append(messages, msg)
-	}
-	// Responses-continuation delta path (openai target): the Responses builder
-	// keeps its own reasoning guard, and selectResponsesContinuationAnchorCandidate
-	// already filtered self-echo TurnNotesContext turns against the full history.
-	messages = append(messages, replay.Expand(deltaTurns, replay.Scope{NotesSelfEchoFiltered: true})...)
-	return messages
 }
 
 func dropsToolResultMediaForResolved(res registry.Resolved, mediaType string, dropImages bool) bool {
@@ -1254,14 +1238,6 @@ func withoutUserImageParts(m llm.Message) llm.Message {
 	return m
 }
 
-func responsesContinuationTurnKinds(turns []schema.Turn) []string {
-	kinds := make([]string, 0, len(turns))
-	for _, turn := range turns {
-		kinds = append(kinds, string(turn.Kind))
-	}
-	return kinds
-}
-
 func (s *Session) responsesContinuationSupportRegistry() map[llm.ResponsesEndpointFamily]llm.ResponsesContinuationSupport {
 	if s.cfg.testOnly.responsesContinuationSupportRegistry != nil {
 		return s.cfg.testOnly.responsesContinuationSupportRegistry
@@ -1270,20 +1246,20 @@ func (s *Session) responsesContinuationSupportRegistry() map[llm.ResponsesEndpoi
 }
 
 func (s *Session) responsesContinuationDisabledForPlan(req llm.Request, plan llm.ResponsesContinuationPlan, stream bool) bool {
-	key := responsesContinuationDisabledKeyForPlan(req, plan, stream)
+	key := model.ContinuationKeyForPlan(req, plan, stream)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.responsesContinuation.rejected(key)
+	return s.responsesContinuation.Rejected(key)
 }
 
 func (s *Session) disableResponsesContinuationForRequest(req llm.Request, stream bool) {
-	key, ok := responsesContinuationDisabledKeyForRequest(req, stream)
+	key, ok := model.ContinuationKeyForRequest(req, stream)
 	if !ok {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.responsesContinuation.reject(key)
+	s.responsesContinuation.Reject(key)
 }
 
 // handleModelError reacts to a failed model call. It returns retry=true when the
@@ -1334,7 +1310,7 @@ func (s *Session) handleModelError(ctx context.Context, err error, req llm.Reque
 			return true, nil
 		}
 	}
-	dec := classifyModelError(
+	dec := model.ClassifyError(
 		isTurnCancellation(ctx, err),
 		llm.Kind(err),
 		*contentFilterRetried,
@@ -1342,14 +1318,14 @@ func (s *Session) handleModelError(ctx context.Context, err error, req llm.Reque
 	)
 
 	switch dec.Action {
-	case modelErrorCancel:
+	case model.ErrorCancel:
 		// The interrupt ends the turn, but the partial this round already
 		// streamed is real work; preserve it with interrupt wording that makes
 		// no provider-failure claim. Reaching here means the round produced no
 		// answer of its own, so the draft cannot duplicate a delivered response.
 		s.settleInterruptedRound()
 		return false, err
-	case modelErrorContentFilterRetry:
+	case model.ErrorContentFilterRetry:
 		// Content filter recovery: compaction often removes the offending content,
 		// allowing the next request to succeed. Try once.
 		*contentFilterRetried = true
@@ -1761,43 +1737,6 @@ func toolResultDocumentCallIDs(req llm.Request) []string {
 		}
 	}
 	return ids
-}
-
-// modelErrorAction names the branch handleModelError takes on a failed model call.
-type modelErrorAction int
-
-const (
-	// modelErrorCancel: the failure is a turn cancellation; propagate it verbatim.
-	modelErrorCancel modelErrorAction = iota
-	// modelErrorContentFilterRetry: recover from a content filter by compacting
-	// away the offending content and retrying the round once.
-	modelErrorContentFilterRetry
-	// modelErrorTerminal: emit the terminal error and end the round.
-	modelErrorTerminal
-)
-
-// modelErrorDecision is the outcome of classifyModelError.
-type modelErrorDecision struct {
-	Action             modelErrorAction
-	EmitContextLenWarn bool
-}
-
-// classifyModelError is the pure decision core lifted out of handleModelError. It
-// classifies a failed model call into cancel / content-filter-retry / terminal and,
-// for the terminal case, whether to warn about context overflow. haveContextMgr
-// gates content-filter recovery (which needs the context manager to compact). All
-// side effects stay in the caller.
-func classifyModelError(isCancellation bool, kind llm.ErrorKind, contentFilterAlreadyRetried bool, haveContextMgr bool) modelErrorDecision {
-	if isCancellation {
-		return modelErrorDecision{Action: modelErrorCancel}
-	}
-	if kind == llm.KindContentFilter && !contentFilterAlreadyRetried && haveContextMgr {
-		return modelErrorDecision{Action: modelErrorContentFilterRetry}
-	}
-	return modelErrorDecision{
-		Action:             modelErrorTerminal,
-		EmitContextLenWarn: kind == llm.KindContextLength,
-	}
 }
 
 // recordResponseUsage accumulates the response usage into the context manager and
@@ -2295,21 +2234,21 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 	// request's model — the context window, compaction pressure, the usage
 	// warning — must describe that same model.
 	usedProfile := profile
-	modelResp, err := call(primaryRoute, &req)
-	// Context disagreement belongs to the outer lifecycle, which owns the one
-	// force-compaction/rebuild retry. Do not let the permanent-error fallback
-	// chain route around a request that should be retried against the same model
-	// after compaction.
-	if err != nil && isProviderContextLengthError(err) {
-		group.SettleResult(callCtx, err)
-		return withPreviews(modelResp), req, attempt, usedProfile, err
+	afterPrimary := func(err error, hasFullHistory bool) model.GroupAction {
+		result := model.GroupResult{
+			Err:                   err,
+			ProviderContextLength: err != nil && isProviderContextLengthError(err),
+			ToolImageRejected: func() bool {
+				return (isUnsupportedImageRejection(err) || isImageCountLimitRejection(err)) && hasToolResultImage(req)
+			},
+		}
+		return result.AfterPrimary(&req, hasFullHistory, fallbacks, policy)
 	}
-	// len(fullHistory) > 0 keeps the retry's precondition next to the retry:
-	// the rebuilt request sends fullHistory, so a delta paired with an empty
-	// one would dispatch a message-less round instead of declining.
-	if err != nil && len(fullHistory) > 0 && shouldRetryResponsesContinuationAsFullHistory(req, err) {
+	modelResp, err := call(primaryRoute, &req)
+	next := afterPrimary(err, len(fullHistory) > 0)
+	if next == model.RetryFullHistory {
 		s.disableResponsesContinuationForRequest(req, true)
-		retryReq := responsesContinuationFullHistoryFallbackRequest(primaryRoute, req, fullHistory)
+		retryReq := model.ContinuationFullHistoryFallback(primaryRoute, req, fullHistory)
 		var budget llm.TokenBudget
 		retryReq, budget, budgetErr := primaryRoute.Admit(retryReq)
 		if budgetErr == nil {
@@ -2327,34 +2266,9 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 			attempt.RequestModel = retryReq.Model
 			attempt.HistoryMode = llm.HistoryModeFullHistoryFallback
 		}
+		next = afterPrimary(err, false)
 	}
-	if err != nil && isProviderContextLengthError(err) {
-		group.SettleResult(callCtx, err)
-		return withPreviews(modelResp), req, attempt, usedProfile, err
-	}
-	// Fallback chain: when the primary model returns a Permanent-class
-	// provider error (403/404/422/..., including an endpoint that cannot
-	// serve the model at all), try each configured fallback in literal order. Stops at the first
-	// success; if all fallbacks also fail, the LAST attempt's error is
-	// returned to the caller. Retryable errors (429/5xx) burn the
-	// existing retry budget on the same model and DO NOT trigger the
-	// fallback chain — they are handled by the retry loop inside
-	// callModel. Kata cxw8.
-	//
-	// The one exception, and it is not a softening of that rule: a server-set
-	// Retry-After longer than the backoff cap, which the retry loop refuses to
-	// wait out and returns immediately with zero retries spent (kata r128).
-	// Nothing burned a budget there, so "handled by the retry loop" is false for
-	// that error alone. See modelFallbackEligible.
-	// Let native-image rejection recover on the primary before walking
-	// model_fallbacks: latching and retrying the primary stripped avoids falling
-	// back on every subsequent round while preserving fallback order for other
-	// failures.
-	if err != nil && (isUnsupportedImageRejection(err) || isImageCountLimitRejection(err)) && hasToolResultImage(req) {
-		group.SettleResult(callCtx, err)
-		return withPreviews(modelResp), req, attempt, usedProfile, err
-	}
-	if err != nil && len(fallbacks) > 0 && model.FallbackEligible(err, policy) {
+	if next == model.TryFallback {
 		// requestedEffort is the snapshot taken under lock in prepareModelRequestWithError,
 		// before it was clamped to the primary model. Using the snapshot (rather
 		// than re-reading live session config) keeps a concurrent runtime effort
@@ -2444,33 +2358,28 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 					usedProfile = fbProfile
 				}
 			}
-			if err != nil && (isProviderContextLengthError(err) || (isImageCountLimitRejection(err) && hasToolResultImage(fbReq))) {
-				req = fbReq
-				usedProfile = fbProfile
-				group.SettleResult(callCtx, err)
-				return withPreviews(modelResp), req, attempt, usedProfile, err
+			result := model.GroupResult{
+				Err:                   err,
+				ProviderContextLength: err != nil && isProviderContextLengthError(err),
+				ToolImageRejected: func() bool {
+					return isImageCountLimitRejection(err) && hasToolResultImage(fbReq)
+				},
 			}
-			if err == nil {
-				// Reflect the model that actually answered in the
-				// request used for downstream logging (transcript,
-				// EventAssistantTextStart fallback path, etc).
+			switch result.AfterFallback() {
+			case model.TryFallback:
+				continue
+			case model.UseFallback:
 				req = fbReq
 				usedProfile = fbProfile
-				if s.contextMgr != nil {
-					s.contextMgr.SetProfile(fbProfile)
+				if err == nil {
+					if s.contextMgr != nil {
+						s.contextMgr.SetProfile(fbProfile)
+					}
+					attempt.RequestModel = fbReq.Model
+					attempt.HistoryMode = llm.HistoryModeFullHistory
 				}
-				attempt.RequestModel = fbReq.Model
-				attempt.HistoryMode = llm.HistoryModeFullHistory
-				break
 			}
-			// An unhealthy verdict indicts the provider's endpoint and
-			// transport, which every same-provider fallback entry shares, so no
-			// remaining entry can route around it. Stopping here also preserves
-			// the verdict as the round's terminal error instead of letting a
-			// later entry's failure win.
-			if _, ok := errors.AsType[*llm.ProviderUnhealthyError](err); ok {
-				break
-			}
+			break
 		}
 	}
 	if err != nil {
@@ -2540,7 +2449,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 // the route which list it puts on the wire, and for an override that is the list
 // it is handed.
 func (s *Session) responsesContinuationFallbackRequest(profile *provider.Profile, req llm.Request, fullHistory []llm.Message, requestedEffort string) (llm.Request, model.Route, bool) {
-	fbReq, ok := responsesContinuationModelFallbackRequest(profile.Resolved(), req, fullHistory)
+	fbReq, ok := model.ContinuationModelFallback(profile.Resolved(), req, fullHistory)
 	if !ok {
 		return llm.Request{}, model.Route{}, false
 	}
