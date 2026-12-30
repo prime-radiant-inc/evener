@@ -161,6 +161,15 @@ func TestLoadUserDoc_ReadsTheGivenPathNotTheEnvironment(t *testing.T) {
 	}
 }
 
+func requireUserDoc(t *testing.T, path string) ProjectDoc {
+	t.Helper()
+	doc, ok := LoadUserDoc(path)
+	if !ok || doc.Path == "" {
+		t.Fatalf("missing personal document for %q", path)
+	}
+	return doc
+}
+
 func TestLoadInstructionDocs_PersonalDocComesFirst(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
@@ -191,20 +200,24 @@ func TestLoadInstructionDocs_PersonalDocComesFirst(t *testing.T) {
 	t.Run("same file in both scopes and repeated provider names", func(t *testing.T) {
 		path := filepath.Join(root, UserDocFile)
 		writeTestFile(t, filepath.Join(root, "extra"), "other")
-		want := []ProjectDoc{{Path: path, Content: "ROOT\n"}, docs[1], {Path: "extra", Content: "other"}, docs[1]}
+		want := []ProjectDoc{{Path: requireUserDoc(t, path).Path, Content: "ROOT\n"}, docs[1], {Path: "extra", Content: "other"}, docs[1]}
 		got, truncated := LoadInstructionDocs(env, path, UserDocFile, " ", " extra ", UserDocFile)
 		if truncated || !slices.Equal(got, want) {
 			t.Fatalf("repeated inputs: docs = %+v, truncated = %t", got, truncated)
 		}
 		body := strings.Repeat("x", 32_769)
 		writeTestFile(t, path, body)
-		if raw, ok := LoadUserDoc(path); !ok || raw.Content != body {
+		if raw := requireUserDoc(t, path); raw.Content != body {
 			t.Fatal("the standalone loader must read the entire file")
 		}
+		personal, personalCut := LoadInstructionDocs(nil, path)
 		project, projectCut := LoadProjectDocs(env, UserDocFile)
 		both, bothCut := LoadInstructionDocs(env, path, UserDocFile)
-		if !projectCut || !bothCut || len(both) != 2 || !slices.Equal(project, both[1:]) || both[0].Content == both[1].Content {
-			t.Fatal("both public loaders must signal overflow and keep scope-specific markers")
+		if !personalCut || !projectCut || !bothCut || len(both) != 2 || !slices.Equal(personal, both[:1]) || !slices.Equal(project, both[1:]) {
+			t.Fatal("combined overflow must preserve each independently truncated document")
+		}
+		if both[0].Content == both[1].Content {
+			t.Fatal("identical input must have distinct markers in the two scopes")
 		}
 	})
 }

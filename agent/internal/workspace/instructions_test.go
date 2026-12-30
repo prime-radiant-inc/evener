@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -11,7 +12,7 @@ import (
 
 func requireTruncatedDoc(t *testing.T, content, prefix string) {
 	t.Helper()
-	marker, ok := strings.CutPrefix(content, prefix+"\n")
+	marker, ok := strings.CutPrefix(content, strings.TrimSuffix(prefix, "\n")+"\n")
 	if !ok || strings.TrimSpace(marker) == "" || strings.Count(marker, "\n") != 1 || !strings.HasSuffix(marker, "\n") {
 		t.Fatalf("expected %d original bytes followed by a marker line; got %d bytes", len(prefix), len(content))
 	}
@@ -82,11 +83,12 @@ func TestLoadInstructionDocs_OversizedPersonalDocIsTruncatedAlone(t *testing.T) 
 	touchFile(t, filepath.Join(configRoot, "AGENTS.md"), huge)
 	env := execenv.NewLocalExecutionEnvironment(root)
 	docs, overflow := LoadInstructionDocs(env, filepath.Join(configRoot, "AGENTS.md"), "AGENTS.md")
-	if overflow == nil {
-		t.Fatal("expected the personal doc to be truncated")
-	}
 	if len(docs) != 2 {
 		t.Fatalf("docs: got %d want 2; the repo doc survives an oversized personal doc", len(docs))
+	}
+	want := instructionDocEntry{path: docs[0].Path, size: len(huge), kept: 32_768}
+	if overflow == nil || overflow.personal != want || len(overflow.project) != 0 {
+		t.Fatalf("personal-only overflow = %+v, want only %+v", overflow, want)
 	}
 	requireTruncatedDoc(t, docs[0].Content, huge[:32_768])
 	if docs[1].Content != "ROOT\n" {
@@ -231,7 +233,8 @@ func TestLoadProjectDocs_RecordsTruncatedAndOmittedEntries(t *testing.T) {
 	// Empty trailing files lose no instructions and must not be reported as omitted.
 	touchFile(t, filepath.Join(deep, "EXTRA.md"), "")
 
-	docs, overflow := LoadProjectDocs(execenv.NewLocalExecutionEnvironment(deep), "AGENTS.md", "EXTRA.md")
+	env := execenv.NewLocalExecutionEnvironment(deep)
+	docs, overflow := LoadProjectDocs(env, "AGENTS.md", "EXTRA.md")
 	if got, want := len(docs), 2; got != want {
 		t.Fatalf("loaded docs = %d, want %d (omitted trailing file must not be added to prompt)", got, want)
 	}
@@ -240,18 +243,28 @@ func TestLoadProjectDocs_RecordsTruncatedAndOmittedEntries(t *testing.T) {
 		{path: filepath.Join("mid", "AGENTS.md"), size: 18_000, kept: projectDocByteBudget - 20_000},
 		{path: filepath.Join("mid", "deep", "AGENTS.md"), size: 4_000, kept: 0},
 	}
-	if overflow == nil {
-		t.Fatal("missing overflow records")
+	if overflow == nil || overflow.personal != (instructionDocEntry{}) || !slices.Equal(overflow.project, wantEntries) {
+		t.Fatalf("project-only overflow = %+v, want only %+v", overflow, wantEntries)
 	}
-	entries := overflow.project
-	if len(entries) != len(wantEntries) {
-		t.Fatalf("entries = %+v, want %+v", entries, wantEntries)
+	requireTruncatedDoc(t, docs[1].Content, strings.Repeat("b", 12_768))
+
+	personal := filepath.Join(t.TempDir(), "personal.md")
+	prefix := strings.Repeat("p", 32_767) + "\n"
+	body := prefix + "tail"
+	touchFile(t, personal, body)
+	raw, ok := LoadUserDoc(personal)
+	if !ok {
+		t.Fatal("missing personal fixture")
 	}
-	for i, want := range wantEntries {
-		if entries[i] != want {
-			t.Fatalf("entries[%d] = %+v, want %+v", i, entries[i], want)
-		}
+	wantPersonal := instructionDocEntry{path: raw.Path, size: len(body), kept: len(prefix)}
+	both, combined := LoadInstructionDocs(env, personal, "AGENTS.md", "EXTRA.md")
+	if combined == nil || combined.personal != wantPersonal || !slices.Equal(combined.project, wantEntries) {
+		t.Fatalf("combined overflow = %+v, want personal %+v and project %+v", combined, wantPersonal, wantEntries)
 	}
+	if len(both) != 3 || both[0].Path != raw.Path || !slices.Equal(both[1:], docs) {
+		t.Fatalf("personal input changed the project documents or omissions: %d docs", len(both))
+	}
+	requireTruncatedDoc(t, both[0].Content, prefix)
 }
 
 func TestFormatByteCount(t *testing.T) {

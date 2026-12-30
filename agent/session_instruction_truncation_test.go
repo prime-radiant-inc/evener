@@ -31,7 +31,7 @@ func TestOversizedInstructionsEmitAWarningAfterSessionStart(t *testing.T) {
 		{
 			name:          "personal",
 			agentsDocPath: personalDoc,
-			wantPath:      personalDoc,
+			wantPath:      requireUserDoc(t, personalDoc).Path,
 		},
 		{
 			name:          "project",
@@ -139,7 +139,7 @@ func TestInstructionTruncationWarning_MultiFileOverflowAndOmission(t *testing.T)
 		warning := requireInstructionTruncationWarning(t, sess)
 		assertInstructionWarningMetadata(t, warning)
 		assertContainsAll(t, warning.Message,
-			personalDoc,
+			requireUserDoc(t, personalDoc).Path,
 			"AGENTS.md",
 			"34,768 B",
 			"35,768 B",
