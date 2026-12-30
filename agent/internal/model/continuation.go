@@ -12,16 +12,16 @@ import (
 
 // ContinuationState owns one session's rejected Responses
 // continuation routes. The session keeps its mu lock around the disabled map.
-type ContinuationState map[continuationKey]bool
+type ContinuationState map[ContinuationKey]bool
 
-func (c *ContinuationState) Reject(key continuationKey) {
+func (c *ContinuationState) Reject(key ContinuationKey) {
 	if *c == nil {
 		*c = make(ContinuationState)
 	}
 	(*c)[key] = true
 }
 
-func (c ContinuationState) Rejected(key continuationKey) bool {
+func (c ContinuationState) Rejected(key ContinuationKey) bool {
 	return c[key]
 }
 
@@ -63,7 +63,7 @@ func responsesContinuationCandidateMatchesPlan(candidate ContinuationAnchor, pla
 		candidate.Turn.ResponseContextMarker == responseContextMarkerV2
 }
 
-type continuationKey struct {
+type ContinuationKey struct {
 	Provider                string
 	Model                   string
 	EndpointFamily          string
@@ -72,15 +72,15 @@ type continuationKey struct {
 	Stream                  bool
 }
 
-func ContinuationKeyForPlan(req llm.Request, plan llm.ResponsesContinuationPlan, stream bool) continuationKey {
+func ContinuationKeyForPlan(req llm.Request, plan llm.ResponsesContinuationPlan, stream bool) ContinuationKey {
 	return continuationKeyForMetadata(req, responsesContinuationMetadata(plan, ""), stream)
 }
 
-func continuationKeyForMetadata(req llm.Request, meta *llm.ContinuationMetadata, stream bool) continuationKey {
+func continuationKeyForMetadata(req llm.Request, meta *llm.ContinuationMetadata, stream bool) ContinuationKey {
 	if meta == nil {
-		return continuationKey{}
+		return ContinuationKey{}
 	}
-	return continuationKey{
+	return ContinuationKey{
 		Provider:                strings.TrimSpace(req.Provider),
 		Model:                   strings.TrimSpace(req.Model),
 		EndpointFamily:          strings.TrimSpace(meta.EndpointFamily),
@@ -90,11 +90,11 @@ func continuationKeyForMetadata(req llm.Request, meta *llm.ContinuationMetadata,
 	}
 }
 
-func ContinuationKeyForRequest(req llm.Request, stream bool) (continuationKey, bool) {
+func ContinuationKeyForRequest(req llm.Request, stream bool) (ContinuationKey, bool) {
 	key := continuationKeyForMetadata(req, req.Continuation, stream)
 	if key.Provider == "" || key.Model == "" || key.EndpointFamily == "" ||
 		key.StorageScopeFingerprint == "" || key.StoragePolicyLabel == "" {
-		return continuationKey{}, false
+		return ContinuationKey{}, false
 	}
 	return key, true
 }
