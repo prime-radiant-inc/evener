@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
@@ -122,7 +123,7 @@ func decodeScheduleToolRequest(args map[string]any) (appwire.ScheduleRequest, er
 	if err != nil {
 		return appwire.ScheduleRequest{}, appwire.InvalidParams(err.Error())
 	}
-	decoded, err := decodeManagerArguments[scheduleToolArgs](raw)
+	decoded, err := hubtool.DecodeArguments[scheduleToolArgs](raw)
 	if err != nil {
 		return appwire.ScheduleRequest{}, err
 	}

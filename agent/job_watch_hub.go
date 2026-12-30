@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/appwire"
@@ -806,7 +807,7 @@ func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]
 		return nil, err
 	}
 	var request appwire.SessionWatchRequest
-	decoded, err := decodeManagerArguments[appwire.SessionWatchRequest](encoded)
+	decoded, err := hubtool.DecodeArguments[appwire.SessionWatchRequest](encoded)
 	if err != nil {
 		return nil, err
 	}

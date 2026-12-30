@@ -1,4 +1,4 @@
-package agent
+package hubtool
 
 import (
 	"bytes"
@@ -37,10 +37,10 @@ var managerControlActions = []managerActionSchema{
 	{"seen", appwire.SessionSeenSetParams{}},
 }
 
-// managerParametersSchema derives only argument shape from existing typed wire
+// ParametersSchema derives only argument shape from existing typed wire
 // parameters. Dispatch below still uses explicit concrete types, never reflection
 // or a method name from a tool argument.
-func managerParametersSchema(t reflect.Type) map[string]any {
+func ParametersSchema(t reflect.Type) map[string]any {
 	for t.Kind() == reflect.Pointer {
 		t = t.Elem()
 	}
@@ -52,9 +52,9 @@ func managerParametersSchema(t reflect.Type) map[string]any {
 	case reflect.String:
 		return map[string]any{"type": "string"}
 	case reflect.Slice:
-		return map[string]any{"type": "array", "items": managerParametersSchema(t.Elem())}
+		return map[string]any{"type": "array", "items": ParametersSchema(t.Elem())}
 	case reflect.Map:
-		return map[string]any{"type": "object", "additionalProperties": managerParametersSchema(t.Elem())}
+		return map[string]any{"type": "object", "additionalProperties": ParametersSchema(t.Elem())}
 	case reflect.Struct:
 		props := map[string]any{}
 		required := []string{}
@@ -69,7 +69,7 @@ func managerParametersSchema(t reflect.Type) map[string]any {
 				// model has no way to know.
 				continue
 			}
-			property := managerParametersSchema(f.Type)
+			property := ParametersSchema(f.Type)
 			if key == "kind" && t == reflect.TypeFor[appwire.ArchiveParams]() {
 				property["const"] = "session"
 			}
@@ -92,7 +92,7 @@ func managerControlSchema() map[string]any {
 	branches := make([]any, 0, len(managerControlActions))
 	for _, a := range managerControlActions {
 		actions = append(actions, a.name)
-		branches = append(branches, map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "const": a.name}, "arguments": managerParametersSchema(reflect.TypeOf(a.params))}, "required": []string{"action", "arguments"}})
+		branches = append(branches, map[string]any{"type": "object", "properties": map[string]any{"action": map[string]any{"type": "string", "const": a.name}, "arguments": ParametersSchema(reflect.TypeOf(a.params))}, "required": []string{"action", "arguments"}})
 	}
 	return map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{
 		"action":    map[string]any{"type": "string", "enum": actions},
@@ -100,7 +100,8 @@ func managerControlSchema() map[string]any {
 	}, "required": []string{"action", "arguments"}, "oneOf": branches}
 }
 
-func decodeManagerArguments[T any](raw []byte) (*T, error) {
+// DecodeArguments rejects fields outside the selected wire parameter type.
+func DecodeArguments[T any](raw []byte) (*T, error) {
 	var p T
 	d := json.NewDecoder(bytes.NewReader(raw))
 	d.DisallowUnknownFields()
@@ -108,6 +109,20 @@ func decodeManagerArguments[T any](raw []byte) (*T, error) {
 		return nil, appwire.InvalidParams(err.Error())
 	}
 	return &p, nil
+}
+
+// DecodeControl builds a typed request without supplying actor metadata.
+func DecodeControl(args map[string]any) (appwire.SessionControlRequest, error) {
+	for key := range args {
+		if key != "action" && key != "arguments" && key != "intent" {
+			return appwire.SessionControlRequest{}, appwire.InvalidParams("unsupported session_control argument")
+		}
+	}
+	raw, err := json.Marshal(args["arguments"])
+	if err != nil {
+		return appwire.SessionControlRequest{}, err
+	}
+	return decodeManagerControl(args["action"], raw)
 }
 
 func decodeManagerControl(action any, raw []byte) (appwire.SessionControlRequest, error) {
@@ -143,45 +158,45 @@ func decodeManagerControl(action any, raw []byte) (appwire.SessionControlRequest
 	var err error
 	switch name {
 	case "approval":
-		r.Approval, err = decodeManagerArguments[appwire.SandboxEscalationResolveParams](raw)
+		r.Approval, err = DecodeArguments[appwire.SandboxEscalationResolveParams](raw)
 	case "resume":
-		r.Resume, err = decodeManagerArguments[appwire.ThreadResumeParams](raw)
+		r.Resume, err = DecodeArguments[appwire.ThreadResumeParams](raw)
 	case "fork":
-		r.Fork, err = decodeManagerArguments[appwire.ThreadForkParams](raw)
+		r.Fork, err = DecodeArguments[appwire.ThreadForkParams](raw)
 	case "clear":
-		r.Clear, err = decodeManagerArguments[appwire.ThreadClearParams](raw)
+		r.Clear, err = DecodeArguments[appwire.ThreadClearParams](raw)
 	case "model":
-		r.Model, err = decodeManagerArguments[appwire.ThreadModelSetParams](raw)
+		r.Model, err = DecodeArguments[appwire.ThreadModelSetParams](raw)
 	case "vision_model":
-		r.VisionModel, err = decodeManagerArguments[appwire.ThreadVisionModelSetParams](raw)
+		r.VisionModel, err = DecodeArguments[appwire.ThreadVisionModelSetParams](raw)
 	case "reasoning_effort":
-		r.ReasoningEffort, err = decodeManagerArguments[appwire.ThreadReasoningEffortSetParams](raw)
+		r.ReasoningEffort, err = DecodeArguments[appwire.ThreadReasoningEffortSetParams](raw)
 	case "compact":
-		r.Compact, err = decodeManagerArguments[appwire.ThreadCompactStartParams](raw)
+		r.Compact, err = DecodeArguments[appwire.ThreadCompactStartParams](raw)
 	case "drain_queue":
-		r.DrainQueue, err = decodeManagerArguments[appwire.TurnDrainAsSteerParams](raw)
+		r.DrainQueue, err = DecodeArguments[appwire.TurnDrainAsSteerParams](raw)
 	case "promote_queued":
-		r.PromoteQueued, err = decodeManagerArguments[appwire.TurnPromoteQueuedAsSteerParams](raw)
+		r.PromoteQueued, err = DecodeArguments[appwire.TurnPromoteQueuedAsSteerParams](raw)
 	case "cancel_queued":
-		r.CancelQueued, err = decodeManagerArguments[appwire.TurnCancelQueuedParams](raw)
+		r.CancelQueued, err = DecodeArguments[appwire.TurnCancelQueuedParams](raw)
 	case "rename":
-		r.Rename, err = decodeManagerArguments[appwire.ThreadNameSetParams](raw)
+		r.Rename, err = DecodeArguments[appwire.ThreadNameSetParams](raw)
 	case "goal":
-		r.Goal, err = decodeManagerArguments[appwire.GoalSetParams](raw)
+		r.Goal, err = DecodeArguments[appwire.GoalSetParams](raw)
 	case "human_notes":
-		r.HumanNotes, err = decodeManagerArguments[appwire.NotesHumanSetParams](raw)
+		r.HumanNotes, err = DecodeArguments[appwire.NotesHumanSetParams](raw)
 	case "remove_url":
-		r.RemoveURL, err = decodeManagerArguments[appwire.UrlsRemoveParams](raw)
+		r.RemoveURL, err = DecodeArguments[appwire.UrlsRemoveParams](raw)
 	case "archive":
-		r.Archive, err = decodeManagerArguments[appwire.ArchiveParams](raw)
+		r.Archive, err = DecodeArguments[appwire.ArchiveParams](raw)
 	case "delete":
-		r.Delete, err = decodeManagerArguments[appwire.SessionDeleteParams](raw)
+		r.Delete, err = DecodeArguments[appwire.SessionDeleteParams](raw)
 	case "pin":
-		r.Pin, err = decodeManagerArguments[appwire.SessionPinAssignParams](raw)
+		r.Pin, err = DecodeArguments[appwire.SessionPinAssignParams](raw)
 	case "unpin":
-		r.Unpin, err = decodeManagerArguments[appwire.SessionPinUnpinParams](raw)
+		r.Unpin, err = DecodeArguments[appwire.SessionPinUnpinParams](raw)
 	case "seen":
-		r.Seen, err = decodeManagerArguments[appwire.SessionSeenSetParams](raw)
+		r.Seen, err = DecodeArguments[appwire.SessionSeenSetParams](raw)
 	default:
 		return r, appwire.InvalidParams("unknown session control action")
 	}

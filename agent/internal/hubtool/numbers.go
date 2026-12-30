@@ -1,4 +1,4 @@
-package agent
+package hubtool
 
 import (
 	"bytes"
@@ -10,7 +10,7 @@ import (
 
 // Selected numeric tokens must satisfy the wire integer decoder before schema
 // validation. Ordinary fields and repairable strings retain their existing path.
-func managerQuestionPrevalidator(previous func(map[string]any) error) func(map[string]any) error {
+func QuestionPrevalidator(previous func(map[string]any) error) func(map[string]any) error {
 	return func(args map[string]any) error {
 		if previous != nil {
 			if err := previous(args); err != nil {
@@ -40,7 +40,7 @@ func managerQuestionPrevalidator(previous func(map[string]any) error) func(map[s
 
 // Only the fence revision and pending-page bounds bypass float64. All ordinary
 // arguments retain the default decoder's values, types and JSON error handling.
-func unmarshalManagerQuestionArguments(raw []byte, args *map[string]any) error {
+func UnmarshalQuestionArguments(raw []byte, args *map[string]any) error {
 	var fields, hubFields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
 		return json.Unmarshal(raw, args)

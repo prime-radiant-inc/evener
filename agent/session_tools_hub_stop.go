@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/hubtool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/appwire"
 )
@@ -21,7 +22,7 @@ func managerStopSchema(base map[string]any) map[string]any {
 	branches := make([]any, 0, len(modes))
 	for _, mode := range modes {
 		names = append(names, mode.name)
-		branches = append(branches, map[string]any{"type": "object", "properties": map[string]any{"mode": map[string]any{"type": "string", "const": mode.name}, "arguments": managerParametersSchema(reflect.TypeOf(mode.params))}, "required": []string{"mode", "arguments"}})
+		branches = append(branches, map[string]any{"type": "object", "properties": map[string]any{"mode": map[string]any{"type": "string", "const": mode.name}, "arguments": hubtool.ParametersSchema(reflect.TypeOf(mode.params))}, "required": []string{"mode", "arguments"}})
 	}
 	props["hub"] = map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"mode": map[string]any{"type": "string", "enum": names}, "arguments": map[string]any{"type": "object"}}, "required": []string{"mode", "arguments"}, "oneOf": branches}
 	base["anyOf"] = []any{map[string]any{"type": "object", "required": []string{"job_id"}, "not": map[string]any{"type": "object", "required": []string{"hub"}}}, map[string]any{"type": "object", "required": []string{"hub"}, "not": map[string]any{"type": "object", "required": []string{"job_id"}}}}
@@ -43,7 +44,7 @@ func (s *Session) composeHubStopTool() {
 	params := tool.CloneSchemaMap(registered.Definition.Parameters)
 	registered.Definition.Parameters = managerStopSchema(params)
 	// Requiring every property would require both job_id and hub, an invalid call.
-	registered.Definition = withStrictOff(registered.Definition)
+	registered.Definition = hubtool.WithStrictOff(registered.Definition)
 	registered.Definition.Description += " With Manager enabled, hub={mode,arguments} selects interrupt, delegate (dlg_ ID, one run only, children survive), owned_delegate (dlg_ ID, recursive owned subtree), job (job_ ID, only that shell job plus immediate children when includeChildren is true), shutdown, or force-stop on a source-qualified session."
 	registered.Schema = nil
 	registered.Execute = nil
@@ -70,7 +71,7 @@ func (s *Session) invokeHubStop(ctx context.Context, args map[string]any) (any, 
 		Mode      string          `json:"mode"`
 		Arguments json.RawMessage `json:"arguments"`
 	}
-	hub, err := decodeManagerArguments[stopArguments](raw)
+	hub, err := hubtool.DecodeArguments[stopArguments](raw)
 	if err != nil {
 		return nil, err
 	}
@@ -85,17 +86,17 @@ func (s *Session) invokeHubStop(ctx context.Context, args map[string]any) (any, 
 	request.Mode = hub.Mode
 	switch hub.Mode {
 	case "interrupt":
-		request.Interrupt, err = decodeManagerArguments[appwire.TurnInterruptParams](hub.Arguments)
+		request.Interrupt, err = hubtool.DecodeArguments[appwire.TurnInterruptParams](hub.Arguments)
 	case "delegate":
-		request.Delegate, err = decodeManagerArguments[appwire.DelegateStopParams](hub.Arguments)
+		request.Delegate, err = hubtool.DecodeArguments[appwire.DelegateStopParams](hub.Arguments)
 	case "owned_delegate":
-		request.OwnedDelegate, err = decodeManagerArguments[appwire.SessionOwnedDelegateStopParams](hub.Arguments)
+		request.OwnedDelegate, err = hubtool.DecodeArguments[appwire.SessionOwnedDelegateStopParams](hub.Arguments)
 	case "job":
-		request.Job, err = decodeManagerArguments[appwire.SessionJobStopParams](hub.Arguments)
+		request.Job, err = hubtool.DecodeArguments[appwire.SessionJobStopParams](hub.Arguments)
 	case "shutdown":
-		request.Shutdown, err = decodeManagerArguments[appwire.ThreadShutdownParams](hub.Arguments)
+		request.Shutdown, err = hubtool.DecodeArguments[appwire.ThreadShutdownParams](hub.Arguments)
 	case "force_stop":
-		request.ForceStop, err = decodeManagerArguments[appwire.ThreadForceStopParams](hub.Arguments)
+		request.ForceStop, err = hubtool.DecodeArguments[appwire.ThreadForceStopParams](hub.Arguments)
 	default:
 		return nil, appwire.InvalidParams("unknown Manager stop mode")
 	}

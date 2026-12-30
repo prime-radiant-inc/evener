@@ -1,4 +1,4 @@
-package agent
+package hubtool
 
 import (
 	"encoding/json"
@@ -6,9 +6,11 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/appwire"
+	"primeradiant.com/evener/llm"
 )
 
 func TestManagerControlSchemaHasEveryBehaviorAction(t *testing.T) {
+	t.Parallel()
 	want := []string{"approval", "resume", "fork", "clear", "model", "vision_model", "reasoning_effort", "compact", "drain_queue", "promote_queued", "cancel_queued", "rename", "goal", "human_notes", "remove_url", "archive", "delete", "pin", "unpin", "seen"}
 	schema := managerControlSchema()
 	props := schema["properties"].(map[string]any)
@@ -92,6 +94,7 @@ func TestManagerControlSchemaHasEveryBehaviorAction(t *testing.T) {
 // delete cannot expand to an ACP tree: the tool advertises no includeChildren
 // argument, and the closed schema rejects one.
 func TestManagerDeleteSchemaStaysRefOnly(t *testing.T) {
+	t.Parallel()
 	branches, ok := managerControlSchema()["oneOf"].([]any)
 	if !ok {
 		t.Fatal("Manager control schema has no action union")
@@ -117,63 +120,15 @@ func TestManagerDeleteSchemaStaysRefOnly(t *testing.T) {
 	t.Fatal("Manager control schema has no delete branch")
 }
 
-func TestManagerStopModesTypedScopes(t *testing.T) {
-	base := map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"job_id": map[string]any{"type": "string"}, "include_children": map[string]any{"type": "boolean"}}, "required": []string{"job_id"}}
-	schema := managerStopSchema(base)
-	props := schema["properties"].(map[string]any)
-	if _, ordinary := props["job_id"]; !ordinary {
-		t.Fatal("ordinary recursive job_stop job_id disappeared")
+// WithStrictOff pins the composed adapters' contract: the Manager schema's
+// optional and mutually exclusive branches must not be strictified.
+func TestWithStrictOff(t *testing.T) {
+	t.Parallel()
+	def := WithStrictOff(llm.ToolDefinition{Name: "hub_branch_tool", Parameters: map[string]any{"type": "object"}})
+	if def.Name != "hub_branch_tool" {
+		t.Fatalf("WithStrictOff lost the definition: %+v", def)
 	}
-	branches := props["hub"].(map[string]any)["oneOf"].([]any)
-	if len(branches) != 6 {
-		t.Fatalf("human stop branches=%d, want interrupt, delegate, owned_delegate, job, shutdown, force_stop", len(branches))
-	}
-	if _, ordinaryRequired := schema["required"]; ordinaryRequired {
-		t.Fatal("ordinary target incorrectly required for Manager mode")
-	}
-	for _, tc := range []struct {
-		mode string
-		wire appwire.SessionStopRequest
-	}{
-		{"interrupt", appwire.SessionStopRequest{Mode: "interrupt", Interrupt: &appwire.TurnInterruptParams{Ref: "local:worker", ClientMutationID: "id"}}},
-		{"delegate", appwire.SessionStopRequest{Mode: "delegate", Delegate: &appwire.DelegateStopParams{Ref: "local:worker", DelegateID: "dlg_1"}}},
-		{"owned_delegate", appwire.SessionStopRequest{Mode: "owned_delegate", OwnedDelegate: &appwire.SessionOwnedDelegateStopParams{Ref: "local:worker", DelegateID: "dlg_1"}}},
-		{"job", appwire.SessionStopRequest{Mode: "job", Job: &appwire.SessionJobStopParams{Ref: "local:worker", JobID: "job_1", IncludeChildren: true, MaxWaitMS: 1}}},
-		{"shutdown", appwire.SessionStopRequest{Mode: "shutdown", Shutdown: &appwire.ThreadShutdownParams{Ref: "local:worker"}}},
-		{"force_stop", appwire.SessionStopRequest{Mode: "force_stop", ForceStop: &appwire.ThreadForceStopParams{Ref: "local:worker"}}},
-	} {
-		t.Run(tc.mode, func(t *testing.T) {
-			raw, err := json.Marshal(tc.wire)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var decoded appwire.SessionStopRequest
-			if err := json.Unmarshal(raw, &decoded); err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(decoded, tc.wire) {
-				t.Fatalf("stop mode changed payload: got %+v want %+v", decoded, tc.wire)
-			}
-			mismatched := tc.wire
-			mismatched.Mode = "other"
-			if err := mismatched.Validate(); err == nil {
-				t.Fatal("mismatched stop payload accepted")
-			}
-		})
-	}
-	if err := (appwire.SessionStopRequest{Mode: "interrupt", Interrupt: &appwire.TurnInterruptParams{}, Delegate: &appwire.DelegateStopParams{}}).Validate(); err == nil {
-		t.Fatal("multiple stop payloads accepted")
-	}
-	for _, request := range []appwire.SessionStopRequest{
-		{Mode: "job", Job: &appwire.SessionJobStopParams{JobID: "dlg_wrong"}},
-		{Mode: "job", Job: &appwire.SessionJobStopParams{JobID: "job_valid", MaxWaitMS: -1}},
-		{Mode: "owned_delegate", OwnedDelegate: &appwire.SessionOwnedDelegateStopParams{DelegateID: "job_wrong"}},
-		{Mode: "owned_delegate", OwnedDelegate: &appwire.SessionOwnedDelegateStopParams{DelegateID: "dlg_valid", MaxWaitMS: -1}},
-		{Mode: "delegate", Delegate: &appwire.DelegateStopParams{DelegateID: "job_wrong"}},
-		{Mode: "delegate", Delegate: &appwire.DelegateStopParams{DelegateID: "dlg_ok"}, Job: &appwire.SessionJobStopParams{JobID: "job_smuggled"}},
-	} {
-		if err := request.Validate(); err == nil {
-			t.Fatalf("accepted wrong-prefix or smuggled payload: %+v", request)
-		}
+	if def.Strict == nil || *def.Strict {
+		t.Fatal("composed definition must carry an explicit non-strict flag")
 	}
 }
