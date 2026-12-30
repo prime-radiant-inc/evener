@@ -1052,6 +1052,43 @@ test("codec decodes a catalog whose project rows carry owning sources", () => {
   }
 });
 
+// A project summary carries the normalized repository its project recorded,
+// and one whose project recorded none omits the key rather than sending an
+// empty value: the two must read differently to a client. The repository is an
+// identity, so an empty, non-string or over-long value rejects the page.
+test("a project record decodes its repository and one without it keeps the field absent", () => {
+  const projects: ResourceKey = { kind: "catalog", catalog: "projects", offset: 0, limit: 100 };
+  const projectEntity = entityKey(projects, "3");
+  const decodeCatalogRow = (projectRows: Array<Record<string, unknown>>) => {
+    const catalog: NavigationSnapshot = {
+      metadata: { generation_id: "g", revision: 1, offset: 0, limit: 100, remaining: 0 },
+      entities: projectRows.map((value) => ({ key: projectEntity, kind: "project", value })),
+      containers: [
+        {
+          key: navigationRootContainerKey(projects, "projects"),
+          owner: { kind: "resource_root", slot: "projects" },
+          children: [projectEntity],
+        },
+      ],
+    };
+    const decoded = decodeNavigationResponse(projects, undefined, snapshotResponse(projects, catalog));
+    if (decoded.status !== "snapshot") throw new Error(`catalog did not decode: ${decoded.status}`);
+    return decoded.snapshot.entities[0]?.value as Record<string, unknown>;
+  };
+
+  const fixtureRepository = valueRecords.project.repository;
+  expect(fixtureRepository).toBeTruthy();
+  expect(decodeCatalogRow([valueRecords.project]).repository).toBe(fixtureRepository);
+
+  const withoutRepository = { ...valueRecords.project };
+  delete withoutRepository.repository;
+  expect(Object.hasOwn(decodeCatalogRow([withoutRepository]), "repository")).toBe(false);
+
+  for (const repository of ["", 7, "x".repeat(1025)]) {
+    expect(() => decodeCatalogRow([{ ...valueRecords.project, repository }])).toThrow();
+  }
+});
+
 // The manifest's `sources` and a project summary's `sources` share a key name
 // but nothing else: the manifest carries connected-source records for the
 // source rail, a project carries the owner names its mutation is keyed by. Each

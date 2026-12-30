@@ -280,6 +280,7 @@ const PROJECT_KEYS = valueRecordKeys<NavigationProjectSummary>(
     name: "required",
     session_count: "required",
     working_dir: "optional",
+    repository: "optional",
     rollup_state: "optional",
     rollup_live: "optional",
     rollup_attn: "optional",
@@ -512,6 +513,9 @@ function projectValue(value: unknown): value is Record<string, unknown> {
     boundedString(value.name, 512) &&
     count(value.session_count) &&
     optional(value.working_dir, (item) => typeof item === "string" && utf8Length(item) <= 4096) &&
+    // The project's normalized git origin, an identity the hub carries whole
+    // or omits, so an empty or over-long value is not one it could have sent.
+    optional(value.repository, identity) &&
     optional(value.rollup_state, (item) => boundedString(item, 512)) &&
     optional(value.rollup_live, count) &&
     optional(value.rollup_attn, count) &&

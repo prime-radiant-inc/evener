@@ -1020,6 +1020,11 @@ public struct NavigationProjectSummary: Codable, Hashable, Sendable {
     public var key: String
     public var name: String
     public var workingDir: String
+    /// Repository is the normalized git origin remote the project's sessions
+    /// recorded, absent when none did. Each host decides its own directory's
+    /// repository, so a row merged across hosts carries one only when every
+    /// member agrees.
+    public var repository: String
     public var rollupState: String
     public var rollupLive: Int
     public var rollupAttn: Int
@@ -1040,9 +1045,11 @@ public struct NavigationProjectSummary: Codable, Hashable, Sendable {
     /// owner — a delete, or a per-source favorite/archive decision — can refuse
     /// or address each owner instead of guessing which host a mutation means.
     public var sources: [String]
-    /// Members lists the per-source projects folded into this row when it was
-    /// coalesced by git repository across hosts. Absent on an ordinary project,
-    /// whose Key, Sources and WorkingDir address every owner directly.
+    /// Members lists the per-source projects a row whose Key is not a directory's
+    /// own address presents itself under: a project coalesced by git repository
+    /// across hosts, or one kept apart from another host's sessions in the same
+    /// directory by a different repository. Absent on an ordinary project, whose
+    /// Key, Sources and WorkingDir address every owner directly.
     public var members: [NavigationProjectMember]
     public var sessionCount: Int
 
@@ -1050,6 +1057,7 @@ public struct NavigationProjectSummary: Codable, Hashable, Sendable {
         key: String = "",
         name: String = "",
         workingDir: String = "",
+        repository: String = "",
         rollupState: String = "",
         rollupLive: Int = 0,
         rollupAttn: Int = 0,
@@ -1067,6 +1075,7 @@ public struct NavigationProjectSummary: Codable, Hashable, Sendable {
         self.key = key
         self.name = name
         self.workingDir = workingDir
+        self.repository = repository
         self.rollupState = rollupState
         self.rollupLive = rollupLive
         self.rollupAttn = rollupAttn
@@ -1086,6 +1095,7 @@ public struct NavigationProjectSummary: Codable, Hashable, Sendable {
         case key
         case name
         case workingDir = "working_dir"
+        case repository
         case rollupState = "rollup_state"
         case rollupLive = "rollup_live"
         case rollupAttn = "rollup_attn"
@@ -1110,6 +1120,7 @@ public struct NavigationProjectSummary: Codable, Hashable, Sendable {
         self.key = try container.decodeIfPresent(String.self, forKey: .key) ?? ""
         self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
         self.workingDir = try container.decodeIfPresent(String.self, forKey: .workingDir) ?? ""
+        self.repository = try container.decodeIfPresent(String.self, forKey: .repository) ?? ""
         self.rollupState = try container.decodeIfPresent(String.self, forKey: .rollupState) ?? ""
         self.rollupLive = try container.decodeIfPresent(Int.self, forKey: .rollupLive) ?? 0
         self.rollupAttn = try container.decodeIfPresent(Int.self, forKey: .rollupAttn) ?? 0
@@ -1131,6 +1142,9 @@ public struct NavigationProjectSummary: Codable, Hashable, Sendable {
         try container.encode(self.name, forKey: .name)
         if !self.workingDir.isEmpty {
             try container.encode(self.workingDir, forKey: .workingDir)
+        }
+        if !self.repository.isEmpty {
+            try container.encode(self.repository, forKey: .repository)
         }
         if !self.rollupState.isEmpty {
             try container.encode(self.rollupState, forKey: .rollupState)
