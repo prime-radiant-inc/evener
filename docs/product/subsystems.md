@@ -643,8 +643,9 @@ the source of the human note. [Session projection](../../agent/session_notes_pro
 serializes a render with edits and appends it to history when it changes.
 
 S12 uses the same [role grant](../../agent/subagents.go) to list delegate
-tools and start a child. Its [drain policy](../../agent/session_jobtree_drain.go)
-can stop waiting for a stalled run without skipping its successor.
+tools and start a child. The [live drain](../../agent/session_jobtree_drain.go)
+uses [child grace windows](../../agent/internal/supervision/children/drain.go)
+to stop waiting for a stalled run without skipping its successor.
 
 S12 refuses wait-shaped actions at the tool boundary: a repeat `job_status` on
 an unchanged running target and a sleep-only `shell` command return a

@@ -760,7 +760,7 @@ notices, pending watch sends, delegate attention, and active children
 throughout the live tree. A forwarded record alone cannot keep an
 ancestor waiting. Skip stopped or abandoned branches.
 
-[`delegateDrainPolicy`](../../agent/session_jobtree_drain.go) waits two
+[`children.Drain`](../../agent/internal/supervision/children/drain.go) waits two
 grace windows before giving up on a stalled delegate run. The first starts
 at the recorded Stop request. Without a Stop, it starts when the parent
 drains after a final answer, and productive work restarts it. A quiet yield
