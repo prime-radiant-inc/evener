@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"slices"
 	"strings"
-	"time"
 
 	"primeradiant.com/evener/agent/diagnostic"
 	"primeradiant.com/evener/agent/events"
@@ -17,83 +16,12 @@ import (
 	"primeradiant.com/evener/agent/internal/conversation"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/model"
-	"primeradiant.com/evener/agent/internal/transcriptsearch"
+	"primeradiant.com/evener/agent/internal/supervision/watch"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/llm"
 )
-
-type delegateAttentionWriterOpener func(string, string) (*transcript.Writer, []transcript.Entry, error)
-
-func delegateTranscriptPathFromRef(stateDir, ref string) (string, string, error) {
-	projectID, sessionID, err := transcriptsearch.DecodeRef(ref)
-	if err != nil {
-		return "", "", err
-	}
-	if projectID != "" {
-		return "", "", fmt.Errorf("delegate transcript ref %q leaves controller state directory", ref)
-	}
-	return transcriptPath(stateDir, sessionID), sessionID, nil
-}
-
-func appendColdDelegateNotificationDurablyWithOpen(path, expectedSessionID, attentionID, content string, now time.Time, open delegateAttentionWriterOpener) (appended bool, err error) {
-	return appendColdDelegateAttentionMessageDurablyWithOpen(path, expectedSessionID, attentionID, llm.User(content), now, open)
-}
-
-func appendColdDelegateAttentionMessageDurablyWithOpen(path, expectedSessionID, attentionID string, message llm.Message, now time.Time, open delegateAttentionWriterOpener) (appended bool, err error) {
-	if expectedSessionID == "" || attentionID == "" {
-		return false, errors.New("cold delegate attention identity is incomplete")
-	}
-	if message.Role != llm.RoleUser || len(message.Content) == 0 {
-		return false, errors.New("cold delegate attention message is invalid")
-	}
-	if open == nil {
-		return false, errors.New("cold delegate attention writer opener is nil")
-	}
-	writer, entries, err := open(path, expectedSessionID)
-	if err != nil {
-		return false, err
-	}
-	defer func() { err = errors.Join(err, writer.Close()) }()
-	fold, err := attentionfold.FromEntries(entries)
-	if err != nil {
-		return false, err
-	}
-	if _, exists := fold.Content[attentionID]; exists {
-		// The notice already in the transcript wins over the regenerated
-		// body: an upgraded release can reword the notice replay rebuilds
-		// under this same stable attention ID, and restore must fill the gap
-		// a lost delivery event left rather than refuse to boot. Genuine
-		// same-transcript corruption — two turns under one ID — still fails
-		// in attentionfold.FromEntries above.
-		if err := writer.EstablishDurability(); err != nil {
-			return false, err
-		}
-		return false, nil
-	}
-	turn := schema.NewTurn(schema.TurnSteering, message)
-	turn.Timestamp = now.UTC()
-	turn.AttentionID = attentionID
-	turn.StableTurnID = newQueueEntryID()
-	// The synced door is the durability owner's door: it records AND syncs,
-	// or errors. A read-back would find a retained (recorded but unsynced)
-	// line and wrongly call it durable, so this side of delegate attention asks
-	// the writer rather than the file. A cold writer has no session, so the
-	// entry is a delivery turn of its own.
-	if _, err := writer.Record(turn, transcript.RecordOptions{Door: transcript.DoorSynced, Place: transcript.PlaceDelivery}); err != nil {
-		return false, fmt.Errorf("attention %q was not durably appended: %w", attentionID, err)
-	}
-	verified, err := attentionfold.Read(path, expectedSessionID)
-	if err != nil {
-		return false, err
-	}
-	persisted, exists := verified.Content[attentionID]
-	if !exists || !reflect.DeepEqual(persisted, message) {
-		return false, fmt.Errorf("attention %q was not durably appended", attentionID)
-	}
-	return true, nil
-}
 
 func delegateAttentionResolutionTurn(attentionID string, disposition attentionfold.Resolution) schema.Turn {
 	return delegateAttentionResolutionTurnForGeneration(attentionID, disposition, 0)
@@ -145,18 +73,6 @@ func validateDiscardUnlessResolvedShape(disposition attentionfold.Resolution, id
 // for different content is corruption.
 func (s *Session) appendDelegateNotificationDurably(attentionID, content string) (appended bool, err error) {
 	return s.appendDelegateAttentionMessageDurably(attentionID, llm.User(content))
-}
-
-// delegateAttentionTurn is the steering turn an attention message appends
-// as: a subagent's report or quiet watchdog, or a stable shell job's
-// completion. It carries its attention identity and a fresh stable turn id,
-// and no steering kind.
-func delegateAttentionTurn(attentionID string, message llm.Message, now time.Time) schema.Turn {
-	turn := schema.NewTurn(schema.TurnSteering, message)
-	turn.Timestamp = now.UTC()
-	turn.AttentionID = attentionID
-	turn.StableTurnID = newQueueEntryID()
-	return turn
 }
 
 // appendDelegateAttentionMessageDurably is the message-preserving core of
@@ -236,7 +152,7 @@ func (s *Session) appendDelegateAttentionMessageDurably(attentionID string, mess
 		}
 		return false, nil
 	}
-	turn := delegateAttentionTurn(attentionID, message, s.sclock().Now())
+	turn := delivery.AttentionTurn(attentionID, message, s.sclock().Now())
 	// The synced door records AND syncs, or errors; a retained (recorded but
 	// unsynced) line the read-back would find is not durable. Attention
 	// arrives from delivery goroutines at any time, so it joins the running
@@ -2026,16 +1942,12 @@ func (s *Session) dropUnleasedWatchAttentionTurns(ctx context.Context, turns []s
 	return kept, droppedAt
 }
 
-// watchSendAttentionPrefix marks the durable attention rows the send rail
-// writes for the receiver of a watch frame.
-const watchSendAttentionPrefix = "watch:"
-
 // isWatchNoticeAttentionID reports whether id names a durable watch notice
 // row. Two producers write one: the send rail, which delivers a frame to its
-// receiver under watchSendAttentionPrefix, and an unleased turn that may not
+// receiver under watch.SendAttentionPrefix, and an unleased turn that may not
 // carry a notice, which parks it under deferredWatchAttentionPrefix. Withholding
 // a live notice from a projection must answer for both producers, so the
 // prefixes are decided in one place.
 func isWatchNoticeAttentionID(id string) bool {
-	return strings.HasPrefix(id, watchSendAttentionPrefix) || strings.HasPrefix(id, deferredWatchAttentionPrefix)
+	return strings.HasPrefix(id, watch.SendAttentionPrefix) || strings.HasPrefix(id, deferredWatchAttentionPrefix)
 }

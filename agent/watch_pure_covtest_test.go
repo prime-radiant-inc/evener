@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -407,33 +406,3 @@ func TestCovChildFatalRunGated(t *testing.T) {
 }
 
 // ---- session_attention.go pure functions ----
-
-// TestCovDelegateTranscriptPathFromRef covers delegateTranscriptPathFromRef.
-func TestCovDelegateTranscriptPathFromRef(t *testing.T) {
-	t.Parallel()
-	// Valid ref with empty projectID.
-	stateDir := t.TempDir()
-	path, sessionID, err := delegateTranscriptPathFromRef(stateDir, "local:SESS123")
-	if err != nil {
-		t.Fatalf("valid ref: %v", err)
-	}
-	if sessionID != "SESS123" {
-		t.Fatalf("sessionID = %q", sessionID)
-	}
-	wantPath := filepath.Join(stateDir, "sessions", "SESS123.transcript.jsonl")
-	if path != wantPath {
-		t.Fatalf("path = %q, want %q", path, wantPath)
-	}
-
-	// Invalid ref.
-	_, _, err = delegateTranscriptPathFromRef(stateDir, "not-a-ref")
-	if err == nil {
-		t.Fatal("invalid ref should error")
-	}
-
-	// Ref with non-empty projectID → error.
-	_, _, err = delegateTranscriptPathFromRef(stateDir, encodeRef("project1", "SESS123"))
-	if err == nil {
-		t.Fatal("non-empty projectID should error")
-	}
-}

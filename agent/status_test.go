@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/attentionfold"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
@@ -122,7 +123,7 @@ func TestDelegateAttention_RestoreAndColdRead(t *testing.T) {
 			attentionID := fmt.Sprintf("watch:restore-cold-read:%02d", i)
 
 			if tt.pending || tt.owed {
-				if appended, err := appendColdDelegateNotificationDurablyWithOpen(
+				if appended, err := delivery.AppendColdNotification(
 					childPath, targetChildID, attentionID, "restore and cold-read attention",
 					time.Unix(1_700_000_500, 0).UTC(), transcript.OpenWriterForSession,
 				); err != nil || !appended {

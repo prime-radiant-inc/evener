@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/activityquery"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/locktrace"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/transcript"
@@ -43,7 +44,7 @@ type delegateTreeControllerConfig struct {
 	maxRetainedTerminal int
 	now                 func() time.Time
 	newDelegateID       func() string
-	attentionOpen       delegateAttentionWriterOpener
+	attentionOpen       delivery.AttentionWriterOpener
 }
 
 // delegateHoldSample is one reading of a delegate's drain hold, compared to
@@ -165,7 +166,7 @@ type delegateTreeController struct {
 	// reaches the store. Tests inject a chosen append error; nil in
 	// production.
 	appendFault   func([]delegatestore.Event) error
-	attentionOpen delegateAttentionWriterOpener
+	attentionOpen delivery.AttentionWriterOpener
 }
 
 type delegateActor struct {

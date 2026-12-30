@@ -79,7 +79,7 @@ func repairStableShellAttentionForBootstrap(c *delegateTreeController) error {
 	return nil
 }
 
-func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget, stateDir string, now func() time.Time, open delegateAttentionWriterOpener) (err error) {
+func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget, stateDir string, now func() time.Time, open delivery.AttentionWriterOpener) (err error) {
 	store, err := jobstore.Open(target.storePath)
 	if err != nil {
 		return err
@@ -92,7 +92,7 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 		return err
 	}
 	jobIDs := slices.Sorted(maps.Keys(owed))
-	path, sessionID, err := delegateTranscriptPathFromRef(stateDir, target.descriptor.TranscriptRef)
+	path, sessionID, err := delivery.DelegateTranscriptPathFromRef(stateDir, target.descriptor.TranscriptRef)
 	if err != nil {
 		return err
 	}
@@ -109,7 +109,7 @@ func repairStableShellAttentionTarget(target stableShellAttentionBootstrapTarget
 		}
 		attentionID := stableShellAttentionID(record.JobID, record.TerminalGen)
 		content := stableShellAttentionContent(target.storePath, target.descriptor, record)
-		if _, err := appendColdDelegateNotificationDurablyWithOpen(path, sessionID, attentionID, content, now(), open); err != nil {
+		if _, err := delivery.AppendColdNotification(path, sessionID, attentionID, content, now(), open); err != nil {
 			return err
 		}
 		if err := store.Append(jobstore.Event{
@@ -197,7 +197,7 @@ func collectDelegateReconcileEvidence(stateDir string, requirements delegateReco
 			evidence.shells[delegateID] = shells
 		}
 		if ref := requirements.attentionTranscripts[delegateID]; ref != "" {
-			path, expectedSessionID, err := delegateTranscriptPathFromRef(stateDir, ref)
+			path, expectedSessionID, err := delivery.DelegateTranscriptPathFromRef(stateDir, ref)
 			if err != nil {
 				return delegateReconcileEvidence{}, err
 			}

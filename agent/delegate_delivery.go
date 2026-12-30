@@ -156,11 +156,11 @@ type coldDelegateDeliveryReceiver struct {
 	stateDir      string
 	transcriptRef string
 	now           func() time.Time
-	open          delegateAttentionWriterOpener
+	open          delivery.AttentionWriterOpener
 }
 
 func (receiver coldDelegateDeliveryReceiver) appendDelegateNotificationDurably(attentionID, content string) (bool, error) {
-	path, sessionID, err := delegateTranscriptPathFromRef(receiver.stateDir, receiver.transcriptRef)
+	path, sessionID, err := delivery.DelegateTranscriptPathFromRef(receiver.stateDir, receiver.transcriptRef)
 	if err != nil {
 		return false, err
 	}
@@ -172,7 +172,7 @@ func (receiver coldDelegateDeliveryReceiver) appendDelegateNotificationDurably(a
 	if open == nil {
 		open = transcript.OpenWriterForSession
 	}
-	return appendColdDelegateNotificationDurablyWithOpen(path, sessionID, attentionID, content, now, open)
+	return delivery.AppendColdNotification(path, sessionID, attentionID, content, now, open)
 }
 
 type committedCallerDeliveryReceiver struct{}
@@ -728,7 +728,7 @@ func (c *delegateTreeController) deliveryTranscriptIdentity(ownerDelegateID stri
 	if transcriptRef == "" {
 		return "", "", errDelegateDeliveryReceiverUnavailable
 	}
-	return delegateTranscriptPathFromRef(stateDir, transcriptRef)
+	return delivery.DelegateTranscriptPathFromRef(stateDir, transcriptRef)
 }
 
 func deliverDelegatePacket(plan delegateDeliveryPlan, receiver delegateDeliveryReceiver) (delegateMutationPlans, error) {

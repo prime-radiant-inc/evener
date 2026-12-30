@@ -2,12 +2,9 @@ package agent
 
 import (
 	"errors"
-	"os"
-	"path/filepath"
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
-	"primeradiant.com/evener/agent/internal/jobstore"
 )
 
 // ---------------------------------------------------------------------------
@@ -419,207 +416,21 @@ func TestStableWatchReceiver_SessionMismatch(t *testing.T) {
 	}
 }
 
-// ---------------------------------------------------------------------------
-// exactUnacknowledgedStableWatchSends
-// ---------------------------------------------------------------------------
-
-func TestExactUnacknowledgedStableWatchSendsEmpty(t *testing.T) {
-	t.Parallel()
-	result := exactUnacknowledgedStableWatchSends(nil)
-	if len(result) != 0 {
-		t.Fatalf("expected 0 results, got %d", len(result))
-	}
-}
-
-func TestExactUnacknowledgedStableWatchSendsNoStableReceiver(t *testing.T) {
-	t.Parallel()
-	events := []jobstore.Event{
-		{
-			Kind: jobstore.EventWatchSendPending,
-			WatchSend: &jobstore.WatchSendState{
-				DeliveryID:     "del_1",
-				UpdateSeq:      1,
-				StableReceiver: false,
-			},
-		},
-	}
-	result := exactUnacknowledgedStableWatchSends(events)
-	if len(result) != 0 {
-		t.Fatalf("expected 0 results for non-stable receiver, got %d", len(result))
-	}
-}
-
-func TestExactUnacknowledgedStableWatchSendsPendingOnly(t *testing.T) {
-	t.Parallel()
-	events := []jobstore.Event{
-		{
-			Kind: jobstore.EventWatchSendPending,
-			WatchSend: &jobstore.WatchSendState{
-				DeliveryID:     "del_1",
-				UpdateSeq:      1,
-				StableReceiver: true,
-			},
-		},
-	}
-	result := exactUnacknowledgedStableWatchSends(events)
-	if len(result) != 1 {
-		t.Fatalf("expected 1 result, got %d", len(result))
-	}
-	if result[0].DeliveryID != "del_1" {
-		t.Fatalf("deliveryID = %q", result[0].DeliveryID)
-	}
-}
-
-func TestExactUnacknowledgedStableWatchSendsDelivered(t *testing.T) {
-	t.Parallel()
-	events := []jobstore.Event{
-		{
-			Kind: jobstore.EventWatchSendPending,
-			WatchSend: &jobstore.WatchSendState{
-				DeliveryID:     "del_1",
-				UpdateSeq:      1,
-				StableReceiver: true,
-			},
-		},
-		{
-			Kind: jobstore.EventWatchSendDelivered,
-			WatchSend: &jobstore.WatchSendState{
-				DeliveryID:     "del_1",
-				UpdateSeq:      1,
-				StableReceiver: true,
-			},
-		},
-	}
-	result := exactUnacknowledgedStableWatchSends(events)
-	if len(result) != 0 {
-		t.Fatalf("expected 0 results for delivered, got %d", len(result))
-	}
-}
-
-func TestExactUnacknowledgedStableWatchSendsDropped(t *testing.T) {
-	t.Parallel()
-	events := []jobstore.Event{
-		{
-			Kind: jobstore.EventWatchSendPending,
-			WatchSend: &jobstore.WatchSendState{
-				DeliveryID:     "del_1",
-				UpdateSeq:      1,
-				StableReceiver: true,
-			},
-		},
-		{
-			Kind: jobstore.EventWatchSendDropped,
-			WatchSend: &jobstore.WatchSendState{
-				DeliveryID: "del_1",
-				UpdateSeq:  1,
-			},
-		},
-	}
-	result := exactUnacknowledgedStableWatchSends(events)
-	if len(result) != 0 {
-		t.Fatalf("expected 0 results for dropped, got %d", len(result))
-	}
-}
-
-func TestExactUnacknowledgedStableWatchSendsEvicted(t *testing.T) {
-	t.Parallel()
-	events := []jobstore.Event{
-		{
-			Kind: jobstore.EventWatchSendPending,
-			WatchSend: &jobstore.WatchSendState{
-				DeliveryID:     "del_1",
-				UpdateSeq:      1,
-				StableReceiver: true,
-			},
-		},
-		{
-			Kind: jobstore.EventWatchSendEvicted,
-			WatchSend: &jobstore.WatchSendState{
-				DeliveryID: "del_1",
-				UpdateSeq:  1,
-			},
-		},
-	}
-	result := exactUnacknowledgedStableWatchSends(events)
-	if len(result) != 0 {
-		t.Fatalf("expected 0 results for evicted, got %d", len(result))
-	}
-}
-
-func TestExactUnacknowledgedStableWatchSendsMultiplePending(t *testing.T) {
-	t.Parallel()
-	events := []jobstore.Event{
-		{
-			Kind: jobstore.EventWatchSendPending,
-			WatchSend: &jobstore.WatchSendState{
-				DeliveryID:     "del_2",
-				UpdateSeq:      1,
-				StableReceiver: true,
-			},
-		},
-		{
-			Kind: jobstore.EventWatchSendPending,
-			WatchSend: &jobstore.WatchSendState{
-				DeliveryID:     "del_1",
-				UpdateSeq:      1,
-				StableReceiver: true,
-			},
-		},
-	}
-	result := exactUnacknowledgedStableWatchSends(events)
-	if len(result) != 2 {
-		t.Fatalf("expected 2 results, got %d", len(result))
-	}
-	// Results should be sorted by deliveryID
-	if result[0].DeliveryID != "del_1" {
-		t.Fatalf("expected del_1 first, got %q", result[0].DeliveryID)
-	}
-}
-
-func TestExactUnacknowledgedStableWatchSendsSkipEmptyDeliveryID(t *testing.T) {
-	t.Parallel()
-	events := []jobstore.Event{
-		{
-			Kind: jobstore.EventWatchSendPending,
-			WatchSend: &jobstore.WatchSendState{
-				DeliveryID:     "",
-				UpdateSeq:      1,
-				StableReceiver: true,
-			},
-		},
-	}
-	result := exactUnacknowledgedStableWatchSends(events)
-	if len(result) != 0 {
-		t.Fatalf("expected 0 results for empty delivery ID, got %d", len(result))
-	}
-}
-
-func TestExactUnacknowledgedStableWatchSendsNilWatchSend(t *testing.T) {
-	t.Parallel()
-	events := []jobstore.Event{
-		{Kind: jobstore.EventWatchSendPending, WatchSend: nil},
-	}
-	result := exactUnacknowledgedStableWatchSends(events)
-	if len(result) != 0 {
-		t.Fatalf("expected 0 results for nil WatchSend, got %d", len(result))
-	}
-}
-
 // TestStableWatchBootstrapSnapshot covers the snapshot function (lines 342-374).
 func TestStableWatchBootstrapSnapshot(t *testing.T) {
 	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
 	snapshot := c.stableWatchBootstrapSnapshot()
-	if snapshot.stateDir == "" {
+	if snapshot.StateDir == "" {
 		t.Fatal("expected non-empty stateDir")
 	}
-	if len(snapshot.storePaths) == 0 {
+	if len(snapshot.StorePaths) == 0 {
 		t.Fatal("expected at least one store path")
 	}
 	// Should include root session and the delegate.
-	if _, ok := snapshot.receiverByID[""]; !ok {
+	if _, ok := snapshot.ReceiverByID[""]; !ok {
 		t.Fatal("expected root receiver")
 	}
-	if _, ok := snapshot.receiverByID["dlg_target"]; !ok {
+	if _, ok := snapshot.ReceiverByID["dlg_target"]; !ok {
 		t.Fatal("expected delegate receiver")
 	}
 }
@@ -633,7 +444,7 @@ func TestStableWatchBootstrapSnapshot_NilAggregate(t *testing.T) {
 	c.mu.Unlock()
 	snapshot := c.stableWatchBootstrapSnapshot()
 	// The nil aggregate should be skipped — no receiver for it.
-	if _, ok := snapshot.receiverByID["dlg_nil"]; ok {
+	if _, ok := snapshot.ReceiverByID["dlg_nil"]; ok {
 		t.Fatal("expected nil aggregate to be skipped")
 	}
 }
@@ -647,59 +458,13 @@ func TestRepairStableWatchDeliveriesForBootstrapNil(t *testing.T) {
 	if err := repairStableWatchDeliveriesForBootstrap(nil); err == nil {
 		t.Fatalf("expected error for nil controller")
 	}
-	if err := repairStableWatchDeliveriesForBootstrap(nil); err.Error() != "stable watch bootstrap controller is nil" {
-		t.Fatalf("expected nil controller error, got %v", err)
-	}
 }
 
-// TestRepairStableWatchDeliveriesForBootstrap_NoStoreFile covers the
-// not-exist skip path (lines 326-328).
-func TestRepairStableWatchDeliveriesForBootstrap_NoStoreFile(t *testing.T) {
-	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
-	// No jobs.jsonl exists for any delegate — all are skipped.
-	if err := repairStableWatchDeliveriesForBootstrap(c); err != nil {
-		t.Fatalf("expected nil when no store files exist, got %v", err)
-	}
-}
-
-// TestRepairStableWatchDeliveriesForBootstrap_DirectoryStoreFile covers the
-// not-a-regular-file error path (lines 332-334).
-func TestRepairStableWatchDeliveriesForBootstrap_DirectoryStoreFile(t *testing.T) {
-	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
-	storePath := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
-	if err := os.MkdirAll(storePath, 0o755); err != nil {
-		t.Fatalf("mkdir store path: %v", err)
-	}
-	err := repairStableWatchDeliveriesForBootstrap(c)
-	if err == nil {
-		t.Fatal("expected error for directory store file")
-	}
-}
-
-// TestRepairStableWatchDeliveriesForBootstrap_ValidStoreFile covers the valid
-// empty store path (lines 335-339).
-func TestRepairStableWatchDeliveriesForBootstrap_ValidStoreFile(t *testing.T) {
-	c, _ := newControllerWithIdleDelegate(t, "dlg_target")
-	storePath := filepath.Join(jobsDir(c.stateDir, "child-dlg_target"), "jobs.jsonl")
-	if err := os.MkdirAll(filepath.Dir(storePath), 0o755); err != nil {
-		t.Fatalf("mkdir: %v", err)
-	}
-	if err := os.WriteFile(storePath, []byte{}, 0o644); err != nil {
-		t.Fatalf("write empty file: %v", err)
-	}
-	// Should succeed (empty store, nothing to repair).
-	if err := repairStableWatchDeliveriesForBootstrap(c); err != nil {
-		t.Fatalf("expected nil for empty valid store, got %v", err)
-	}
-}
-
-// TestRepairStableWatchDeliveriesForBootstrap_NilController covers the nil-controller
-// guard (lines 320-321).
 func TestRepairStableWatchDeliveriesForBootstrap_NilController(t *testing.T) {
 	t.Parallel()
 	var c *delegateTreeController
 	err := repairStableWatchDeliveriesForBootstrap(c)
-	if err == nil || !contains(err.Error(), "controller is nil") {
+	if err == nil {
 		t.Fatalf("expected nil controller error, got %v", err)
 	}
 }

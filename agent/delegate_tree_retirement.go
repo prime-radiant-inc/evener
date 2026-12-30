@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/retirement"
 	"primeradiant.com/evener/agent/schema"
 )
@@ -76,7 +77,7 @@ func (c *delegateTreeController) retirementEvidence() ([]RetirementBlocker, []*S
 			blockers = append(blockers, RetirementBlocker{Category: "delegate", SessionID: c.rootSessionID, DelegateID: id})
 			continue
 		}
-		path, sessionID, refErr := delegateTranscriptPathFromRef(c.stateDir, d.TranscriptRef)
+		path, sessionID, refErr := delivery.DelegateTranscriptPathFromRef(c.stateDir, d.TranscriptRef)
 		if refErr != nil || sessionID != d.ChildSessionID {
 			blockers = append(blockers, RetirementBlocker{Category: "delegate", SessionID: c.rootSessionID, DelegateID: id})
 			continue
