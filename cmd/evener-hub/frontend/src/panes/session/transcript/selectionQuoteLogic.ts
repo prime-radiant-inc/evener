@@ -43,15 +43,7 @@ export function messageContentRanges(range: Range, container: HTMLElement): Mess
   const containedMessage = messageContentElement(range.commonAncestorContainer, container);
   if (containedMessage) return [{ range, messageRoot: containedMessage }];
   const doc = ownerDocumentOf(container);
-  const allMessageWrappers = Array.from(container.querySelectorAll<HTMLElement>('[data-view-anchor-message="true"]'));
-  const messageWrappers = allMessageWrappers.filter((wrapper) => {
-    let ancestor = wrapper.parentElement;
-    while (ancestor && ancestor !== container) {
-      if (ancestor.getAttribute("data-view-anchor-message") === "true") return false;
-      ancestor = ancestor.parentElement;
-    }
-    return true;
-  });
+  const messageWrappers = Array.from(container.querySelectorAll<HTMLElement>('[data-view-anchor-message="true"]'));
   const ranges: MessageContentRange[] = [];
   for (const wrapper of messageWrappers) {
     const wrapperRange = doc.createRange();

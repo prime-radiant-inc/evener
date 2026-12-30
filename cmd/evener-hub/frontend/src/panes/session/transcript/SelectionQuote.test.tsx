@@ -1,7 +1,9 @@
+import { ACTIONS } from "@evener/appwire-client";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { createPortal } from "react-dom";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { keybindingsRegistry } from "../../../keybindings/appRegistry";
 import { appendPopout } from "../../../widgets/internal/popoutTestUtils";
 import { SpeakerHeader } from "./messages/SpeakerHeader";
 import { SelectionQuote } from "./SelectionQuote";
@@ -766,6 +768,82 @@ test("captures selections from the pane's popout document", () => {
     openerText.remove();
     frame.remove();
     vi.useRealTimers();
+  }
+});
+
+test("Mod+' only accepts an event from the document that owns the capture", () => {
+  const { frame, doc, win } = appendPopout();
+  const openerOnInvoke = vi.fn();
+  const popoutOnInvoke = vi.fn();
+  let popoutView: ReturnType<typeof render> | undefined;
+  try {
+    const openerRef = createRef<HTMLDivElement>();
+    render(
+      <div ref={openerRef} data-testid="transcript-container">
+        <div data-view-anchor-message="true" data-testid="opener-message">
+          opener prose
+        </div>
+        <SelectionQuote
+          containerRef={openerRef}
+          actions={[{ label: "Quote", keyboardShortcut: true, onInvoke: openerOnInvoke }]}
+        />
+      </div>,
+    );
+    const openerText = screen.getByTestId("opener-message").firstChild as Text;
+    installFakeSelection({ anchorNode: openerText });
+    act(() => openerRef.current?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })));
+    const popoutRef = createRef<HTMLDivElement>();
+    popoutView = render(
+      createPortal(
+        <div ref={popoutRef} data-testid="popout-transcript">
+          <div data-view-anchor-message="true" data-testid="popout-message">
+            popout prose
+          </div>
+          <SelectionQuote
+            containerRef={popoutRef}
+            ownerDocument={doc}
+            actions={[{ label: "Quote", keyboardShortcut: true, onInvoke: popoutOnInvoke }]}
+          />
+        </div>,
+        doc.body,
+      ),
+    );
+    const popoutText = doc.querySelector('[data-testid="popout-message"]')?.firstChild;
+    if (!popoutText) throw new Error("fixture has no popout message text");
+    const popoutRange = withRect(doc.createRange());
+    popoutRange.setStart(popoutText, 0);
+    popoutRange.setEnd(popoutText, 12);
+    vi.spyOn(win, "getSelection").mockReturnValue(fakeSelection([popoutRange], "popout prose"));
+    act(() => popoutRef.current?.dispatchEvent(new win.Event("pointerup", { bubbles: true })));
+
+    let captured: KeyboardEvent | null = null;
+    const capture = (event: KeyboardEvent) => {
+      captured = event;
+    };
+    doc.addEventListener("keydown", capture);
+    act(() => {
+      doc.dispatchEvent(new win.KeyboardEvent("keydown", { key: "'", metaKey: true }));
+    });
+    doc.removeEventListener("keydown", capture);
+    if (!captured) throw new Error("fixture captured no keydown event");
+    const keyEvent = captured;
+
+    let accepted = false;
+    const runners = keybindingsRegistry.getState().actions.get(ACTIONS.selectionQuote) ?? [];
+    act(() => {
+      for (const run of runners) {
+        if (run(keyEvent) !== false) {
+          accepted = true;
+          break;
+        }
+      }
+    });
+    expect(accepted).toBe(true);
+    expect(openerOnInvoke).not.toHaveBeenCalled();
+    expect(popoutOnInvoke).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ text: "popout prose" }));
+  } finally {
+    popoutView?.unmount();
+    frame.remove();
   }
 });
 

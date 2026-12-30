@@ -78,6 +78,17 @@ const ESTIMATED_BAR_SIZE = { width: 260, height: 32 };
 
 interface CapturedSelection extends SelectionFormats {
   rect: DOMRect;
+  ownerDocument: Document;
+}
+
+function keyEventDocument(event: KeyboardEvent): Document | null {
+  const target = event.target;
+  if (target !== null && typeof target === "object" && "nodeType" in target) {
+    const node = target as Node;
+    if (node.nodeType === 9) return node as Document;
+    return node.ownerDocument;
+  }
+  return event.view?.document ?? null;
 }
 
 export function SelectionQuote({ containerRef, ownerDocument, actions }: SelectionQuoteProps) {
@@ -137,10 +148,11 @@ export function SelectionQuote({ containerRef, ownerDocument, actions }: Selecti
     // holding the selection acted). The disposer removes only this
     // instance's registration, so unmounting one pane never deadens ⌘' for
     // the rest.
-    return keybindingsRegistry.getState().registerAction(ACTIONS.selectionQuote, () => {
+    return keybindingsRegistry.getState().registerAction(ACTIONS.selectionQuote, (event) => {
       const current = selectionRef.current;
       const shortcut = actionsRef.current.find((action) => action.keyboardShortcut);
       if (!current || !shortcut) return false;
+      if (keyEventDocument(event) !== current.ownerDocument) return false;
       shortcut.onInvoke(current);
       setSelection(null);
       return true;
@@ -199,6 +211,7 @@ export function SelectionQuote({ containerRef, ownerDocument, actions }: Selecti
     setSelection({
       ...selectionFormatsForMessageRanges([firstFragment, ...remainingFragments], selectedText),
       rect: anchorRange.getBoundingClientRect(),
+      ownerDocument: doc,
     });
   }, [containerRef, ownerDocument]);
 

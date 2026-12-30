@@ -880,6 +880,88 @@ test("builds cross-message plain text with block and br line breaks", () => {
   }
 });
 
+test("preserves adjacent numbered list boundaries across message fragments", () => {
+  const firstMessage = document.createElement("div");
+  firstMessage.setAttribute("data-view-anchor-message", "true");
+  firstMessage.innerHTML = '<ol start="3"><li>three</li><li>four</li></ol>';
+  const secondMessage = document.createElement("div");
+  secondMessage.setAttribute("data-view-anchor-message", "true");
+  secondMessage.innerHTML = '<ol start="7"><li>seven</li></ol>';
+  document.body.append(firstMessage, secondMessage);
+  try {
+    const formats = selectionFormatsForMessageRanges([
+      {
+        range: selectRange(firstMessage, 0, firstMessage, firstMessage.childNodes.length),
+        messageRoot: firstMessage,
+      },
+      {
+        range: selectRange(secondMessage, 0, secondMessage, secondMessage.childNodes.length),
+        messageRoot: secondMessage,
+      },
+    ]);
+    expect(formats.markdown).toBe("3. three\n4. four\n\n7) seven");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    const lists = container.querySelectorAll("ol");
+    expect(lists).toHaveLength(2);
+    expect(lists[1]?.getAttribute("start")).toBe("7");
+  } finally {
+    firstMessage.remove();
+    secondMessage.remove();
+  }
+});
+
+test("breaks plain text before a nested list after inline text", () => {
+  const firstMessage = document.createElement("div");
+  firstMessage.setAttribute("data-view-anchor-message", "true");
+  firstMessage.innerHTML = "<ul><li>Intro<ul><li>Details</li></ul></li></ul>";
+  const secondMessage = document.createElement("div");
+  secondMessage.setAttribute("data-view-anchor-message", "true");
+  secondMessage.innerHTML = "<p>Next</p>";
+  document.body.append(firstMessage, secondMessage);
+  try {
+    const formats = selectionFormatsForMessageRanges([
+      {
+        range: selectRange(firstMessage, 0, firstMessage, firstMessage.childNodes.length),
+        messageRoot: firstMessage,
+      },
+      {
+        range: selectRange(secondMessage, 0, secondMessage, secondMessage.childNodes.length),
+        messageRoot: secondMessage,
+      },
+    ]);
+    expect(formats.text).toBe("Intro\nDetails\nNext");
+  } finally {
+    firstMessage.remove();
+    secondMessage.remove();
+  }
+});
+
+test("adds block boundaries around cross-message inline HTML fragments", () => {
+  const firstMessage = document.createElement("div");
+  firstMessage.setAttribute("data-view-anchor-message", "true");
+  firstMessage.innerHTML = "<span>10:00</span>";
+  const secondMessage = document.createElement("div");
+  secondMessage.setAttribute("data-view-anchor-message", "true");
+  secondMessage.innerHTML = "<span>Agent</span>";
+  document.body.append(firstMessage, secondMessage);
+  try {
+    const formats = selectionFormatsForMessageRanges([
+      {
+        range: selectRange(firstMessage, 0, firstMessage, firstMessage.childNodes.length),
+        messageRoot: firstMessage,
+      },
+      {
+        range: selectRange(secondMessage, 0, secondMessage, secondMessage.childNodes.length),
+        messageRoot: secondMessage,
+      },
+    ]);
+    expect(formats.html).toBe("<div>10:00</div>\n<div>Agent</div>");
+  } finally {
+    firstMessage.remove();
+    secondMessage.remove();
+  }
+});
+
 test("escapes literal pipe-table syntax in prose", () => {
   withFixture("<p>| Name | Status |<br>| --- | --- |</p>", (root, messageRoot) => {
     const formats = selectionFormatsForRanges([selectRange(root, 0, root, root.childNodes.length)], messageRoot);

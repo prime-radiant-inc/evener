@@ -401,27 +401,11 @@ function tableCells(row: Element): Element[] {
 }
 
 function tableRows(table: Element): Element[] {
-  const rows: Element[] = [];
-  for (const child of Array.from(table.children)) {
-    const tag = tagOf(child);
-    if (tag === "TR") {
-      rows.push(child);
-    } else if (tag === "THEAD" || tag === "TBODY" || tag === "TFOOT") {
-      for (const row of Array.from(child.children)) {
-        if (tagOf(row) === "TR") rows.push(row);
-      }
-    }
-  }
-  return rows;
+  return Array.from(table.querySelectorAll("thead tr, tbody tr"));
 }
 
 function tableHeaderRow(table: Element): Element | null {
-  const rows = tableRows(table);
-  return (
-    rows.find((row) => row.parentElement && tagOf(row.parentElement) === "THEAD") ??
-    rows.find((row) => tableCells(row).some((cell) => tagOf(cell) === "TH")) ??
-    null
-  );
+  return table.querySelector("thead tr");
 }
 
 function emptyTableCellLike(cell: Element): Element {
@@ -684,31 +668,7 @@ function tableAlignValue(cell: Element): AlignType {
 }
 
 function cellPhrasing(cell: Element): PhrasingContent[] {
-  const phrasing: PhrasingContent[] = [];
-  let inlineRun: Node[] = [];
-  const appendGroup = (children: PhrasingContent[]) => {
-    if (children.length === 0) return;
-    if (phrasing.length > 0) {
-      const last = phrasing[phrasing.length - 1];
-      if (last?.type === "text" && !last.value.endsWith(" ")) phrasing.push({ type: "text", value: " " });
-    }
-    phrasing.push(...children);
-  };
-  const flushInline = () => {
-    if (inlineRun.length === 0) return;
-    appendGroup(trimPhrasingEdges(inlineNodesFromNodes(inlineRun)));
-    inlineRun = [];
-  };
-  for (const child of Array.from(cell.childNodes)) {
-    if (isElement(child) && !shouldSkip(child) && isFlowBlockNode(child)) {
-      flushInline();
-      appendGroup(trimPhrasingEdges(inlineNodesFromNodes(Array.from(child.childNodes))));
-    } else {
-      inlineRun.push(child);
-    }
-  }
-  flushInline();
-  return trimPhrasingEdges(phrasing);
+  return trimPhrasingEdges(inlineNodesFromNodes(Array.from(cell.childNodes)));
 }
 
 function tableRowNode(cells: Element[], width: number): TableRow {
@@ -725,46 +685,29 @@ function emptyTableRow(width: number): TableRow {
 }
 
 function tableNodesFromElement(table: Element): RootContent[] {
-  const rows = Array.from(table.querySelectorAll("tr")).filter((row) => !shouldSkip(row));
-  if (rows.length === 0) return [];
   const header = tableHeaderRow(table);
-  if (!header) {
-    const rowCells = rows.map(tableCells);
-    const width = rowCells.reduce((max, cells) => Math.max(max, cells.length), 0);
-    const needsTable = rows.length > 1 || rowCells.some((cells) => cells.length > 1);
-    if (!needsTable) {
-      const cell = rowCells[0]?.[0];
-      if (!cell) return [];
-      const children = cellPhrasing(cell);
-      return children.length > 0 ? [{ type: "paragraph", children }] : [];
-    }
-    if (width === 0) return [];
-    const align: AlignType[] = [];
-    for (let column = 0; column < width; column += 1) {
-      const cell = rowCells
-        .map((cells) => cells[column])
-        .find((candidate): candidate is Element => candidate !== undefined);
-      align.push(cell ? tableAlignValue(cell) : null);
-    }
-    const tableNode: Table = {
-      type: "table",
-      align,
-      children: [emptyTableRow(width), ...rowCells.map((cells) => tableRowNode(cells, width))],
-    };
-    return [tableNode];
+  const bodyRows = Array.from(table.querySelectorAll("tbody tr")).filter((row) => !shouldSkip(row));
+  const headerCells = header ? tableCells(header) : [];
+  if (header && headerCells.length === 0) return [];
+  const rowCells = bodyRows.map(tableCells);
+  if (!header && (!bodyRows.length || (bodyRows.length === 1 && rowCells.every((cells) => cells.length <= 1)))) {
+    const cell = rowCells[0]?.[0];
+    if (!cell) return [];
+    const children = cellPhrasing(cell);
+    return children.length > 0 ? [{ type: "paragraph", children }] : [];
   }
-  const headerCells = tableCells(header);
-  if (headerCells.length === 0) return [];
-  const bodyRows = rows.filter((row) => row !== header);
-  const width = Math.max(headerCells.length, ...bodyRows.map((row) => tableCells(row).length));
+  const width = Math.max(headerCells.length, ...rowCells.map((cells) => cells.length));
+  if (width === 0) return [];
   const align: AlignType[] = Array.from({ length: width }, (_, index) => {
-    const cell = headerCells[index];
+    const headerCell = headerCells[index];
+    const cell = headerCell ?? rowCells.map((cells) => cells[index]).find((candidate) => candidate !== undefined);
     return cell ? tableAlignValue(cell) : null;
   });
+  const headerRow = headerCells.length > 0 ? tableRowNode(headerCells, width) : emptyTableRow(width);
   const tableNode: Table = {
     type: "table",
     align,
-    children: [tableRowNode(headerCells, width), ...bodyRows.map((row) => tableRowNode(tableCells(row), width))],
+    children: [headerRow, ...rowCells.map((cells) => tableRowNode(cells, width))],
   };
   return [tableNode];
 }
@@ -840,19 +783,25 @@ function flowNodesFromElement(element: Element): RootContent[] {
   }
 }
 
-function markdownFromContainer(container: Element): string {
-  const blocks = flowNodesFromContainer(container);
-  if (blocks.length === 0) return "";
-  const root: Root = { type: "root", children: blocks };
-  return markdownProcessor.stringify(root);
-}
-
 function tidyMarkdown(value: string): string {
   return trimCollapsible(value);
 }
 
 function isPlainTextBlock(node: Node | null): boolean {
   return node !== null && isElement(node) && PLAIN_TEXT_BLOCK_TAGS.has(tagOf(node));
+}
+
+function plainTextChildren(element: Element): string {
+  let value = "";
+  for (const child of Array.from(element.childNodes)) {
+    const part = plainTextFromNode(child);
+    if (part === "") continue;
+    if (isPlainTextBlock(child) && value !== "" && !value.endsWith("\n")) {
+      value = `${value.replace(/[ \t]+$/, "")}\n`;
+    }
+    value += part;
+  }
+  return value;
 }
 
 function plainTextFromNode(node: Node): string {
@@ -874,7 +823,7 @@ function plainTextFromNode(node: Node): string {
   const tag = tagOf(node);
   if (tag === "BR" || tag === "HR") return "\n";
   if (tag === "PRE") return `${visibleText(node)}\n`;
-  const content = Array.from(node.childNodes).map(plainTextFromNode).join("");
+  const content = plainTextChildren(node);
   if (PLAIN_TEXT_BLOCK_TAGS.has(tag)) {
     const trimmed = content.replace(/^\n+|\n+$/g, "");
     return trimmed === "" ? "" : `${trimmed}\n`;
@@ -886,9 +835,14 @@ function tidyPlainText(value: string): string {
   return value.replace(/^\n+|\n+$/g, "");
 }
 
-function selectionFormatsForRange(range: Range, messageRoot: Element, selectedText?: string): SelectionFormats {
+interface SerializedRange {
+  text: string;
+  html: string;
+  blocks: RootContent[];
+}
+
+function serializeRange(range: Range, messageRoot: Element, selectedText?: string): SerializedRange {
   const fallbackText = selectedText ?? range.toString();
-  const fallback: SelectionFormats = { text: fallbackText, html: escapeHtml(fallbackText), markdown: fallbackText };
   try {
     const doc = ownerDocumentOf(range.startContainer);
     const container = doc.createElement("div");
@@ -897,11 +851,28 @@ function selectionFormatsForRange(range: Range, messageRoot: Element, selectedTe
     pruneControlOnlyListItems(container);
     const text = selectedText ?? tidyPlainText(Array.from(container.childNodes).map(plainTextFromNode).join(""));
     const html = htmlFromNode(container) || escapeHtml(text);
-    const markdown = tidyMarkdown(markdownFromContainer(container)) || text;
-    return { text, html, markdown };
+    const blocks = flowNodesFromContainer(container);
+    return { text, html, blocks };
   } catch {
-    return fallback;
+    return { text: fallbackText, html: escapeHtml(fallbackText), blocks: [] };
   }
+}
+
+function stringifyMarkdownBlocks(blocks: RootContent[]): string {
+  if (blocks.length === 0) return "";
+  const root: Root = { type: "root", children: blocks };
+  return tidyMarkdown(markdownProcessor.stringify(root));
+}
+
+const HTML_BLOCK_EDGE_TAG = "(?:p|h[1-6]|blockquote|ul|ol|li|table|thead|tbody|tfoot|tr|th|td|pre|hr|div)";
+const HTML_BLOCK_OPEN = new RegExp(`^<${HTML_BLOCK_EDGE_TAG}\\b`, "i");
+const HTML_BLOCK_CLOSE = new RegExp(`</${HTML_BLOCK_EDGE_TAG}>$`, "i");
+
+function htmlHasBlockEdges(html: string): boolean {
+  const trimmed = html.trim();
+  if (trimmed === "") return true;
+  if (/^<hr\b[^>]*>$/i.test(trimmed)) return true;
+  return HTML_BLOCK_OPEN.test(trimmed) && HTML_BLOCK_CLOSE.test(trimmed);
 }
 
 export type MessageSelectionRanges = readonly [MessageContentRange, ...MessageContentRange[]];
@@ -919,20 +890,18 @@ export function selectionFormatsForMessageRanges(
     ...MessageContentRange[],
   ];
   const [first, ...rest] = ordered;
-  if (rest.length === 0) return selectionFormatsForRange(first.range, first.messageRoot, selectedText);
-  const parts = ordered.map((fragment) => selectionFormatsForRange(fragment.range, fragment.messageRoot));
+  if (rest.length === 0) {
+    const part = serializeRange(first.range, first.messageRoot, selectedText);
+    return { text: part.text, html: part.html, markdown: stringifyMarkdownBlocks(part.blocks) || part.text };
+  }
+  const parts = ordered.map((fragment) => serializeRange(fragment.range, fragment.messageRoot));
   const text = selectedText ?? parts.map((part) => part.text).join("\n");
-  const html =
-    parts
-      .map((part) => part.html)
-      .filter((part) => part !== "")
-      .join("\n") || escapeHtml(text);
-  const markdown =
-    tidyMarkdown(
-      parts
-        .map((part) => part.markdown)
-        .filter((part) => part !== "")
-        .join("\n\n"),
-    ) || text;
+  const htmlParts = parts.map((part) => part.html).filter((part) => part !== "");
+  let html = escapeHtml(text);
+  if (htmlParts.length === 1) html = htmlParts[0] as string;
+  else if (htmlParts.length > 1) {
+    html = htmlParts.map((part) => (htmlHasBlockEdges(part) ? part : `<div>${part}</div>`)).join("\n");
+  }
+  const markdown = stringifyMarkdownBlocks(parts.flatMap((part) => part.blocks)) || text;
   return { text, html, markdown };
 }
