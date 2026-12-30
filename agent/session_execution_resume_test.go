@@ -898,7 +898,7 @@ func TestResumeKeepsInputAcceptedAfterTheAnswer(t *testing.T) {
 				image = crashImageAt(t, s, tc.cut)
 			}
 			// A call behind the answer holds its round open.
-			s.registerTool("crash_point", "", map[string]any{"type": "object"}, func(context.Context, any) (any, error) {
+			s.registerTool("crash_point", "Hold the round open after the answer.", map[string]any{"type": "object"}, func(context.Context, any) (any, error) {
 				tc.accept(t, s, cancel, ended)
 				if tc.cut == nil {
 					copyCrashImage(t, s.stateDir, image)

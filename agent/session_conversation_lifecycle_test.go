@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"reflect"
@@ -151,12 +152,16 @@ func requireConversationSummary(t *testing.T, s *Session) {
 }
 
 func TestConversationProvenance_FoldDuringDispatchedRequest(t *testing.T) {
-	t.Parallel()
 	for _, fold := range []string{"summary", "summary-tail", "checkpoint"} {
 		for _, incorporate := range []bool{false, true} {
 			for _, retry := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/incorporated=%t/retry=%t", fold, incorporate, retry), func(t *testing.T) {
-					t.Parallel()
+					var summaryLog *bytes.Buffer
+					if fold == "checkpoint" {
+						summaryLog = captureSummaryLog(t)
+					} else {
+						t.Parallel()
+					}
 					s := newConversationLifecycleSession(t)
 					if fold == "summary-tail" {
 						s.contextMgr.PreserveRecentTurns = 6
@@ -205,6 +210,9 @@ func TestConversationProvenance_FoldDuringDispatchedRequest(t *testing.T) {
 							}
 							compacting = false
 							if fold == "checkpoint" {
+								if got := len(summaryFailureLogRecords(t, summaryLog.Bytes())); got != 1 {
+									t.Fatalf("summary failure records = %d, want 1", got)
+								}
 								found := false
 								for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 									found = found || (entry.Turn.Kind == schema.TurnCheckpoint && entry.Turn.ConversationCoverageRef != "")

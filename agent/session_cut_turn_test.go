@@ -272,7 +272,7 @@ func recordedCall(id string) func(schema.Turn) bool {
 // under id.
 func (r *diskRun) effectTool(run func(context.Context) (any, error)) (runs map[string]int, call func(id string) llm.ToolCallData) {
 	runs = map[string]int{}
-	r.registerTool("effect", "", map[string]any{"type": "object"}, func(ctx context.Context, args any) (any, error) {
+	r.registerTool("effect", "Count executions by call ID.", map[string]any{"type": "object"}, func(ctx context.Context, args any) (any, error) {
 		id, _ := args.(map[string]any)["id"].(string)
 		runs[id]++
 		return run(ctx)

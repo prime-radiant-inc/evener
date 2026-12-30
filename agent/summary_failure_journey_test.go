@@ -22,13 +22,20 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// Replacing the process logger keeps these tests serial. Removing the log at
-// publication must fail even though the warning still reaches the event stream.
-func TestSummaryFailureJourney(t *testing.T) {
+// Callers must run serially because the logger is process-wide.
+func captureSummaryLog(t *testing.T) *bytes.Buffer {
+	t.Helper()
 	var output bytes.Buffer
 	previous := slog.Default()
 	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
 	t.Cleanup(func() { slog.SetDefault(previous) })
+	return &output
+}
+
+// Removing the log at publication must fail even though the warning still
+// reaches the event stream.
+func TestSummaryFailureJourney(t *testing.T) {
+	output := captureSummaryLog(t)
 
 	stateDir := t.TempDir()
 	hookPath := filepath.Join(stateDir, "hook-input.json")
@@ -152,10 +159,7 @@ func TestSummaryFailureJourney(t *testing.T) {
 // model-recovery fold's identical repeat stays suppressed. Replacing the
 // process logger keeps this test serial like the others in this file.
 func TestSummaryFailureJourneyRejectedReplyExhaustionKeepsHistory(t *testing.T) {
-	var output bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	output := captureSummaryLog(t)
 
 	stateDir := t.TempDir()
 	var summaryCalls atomic.Int32
@@ -319,10 +323,7 @@ func TestSummaryFailureChildWithUnreadEvents(t *testing.T) {
 }
 
 func TestSummaryFailurePublicationFilters(t *testing.T) {
-	var output bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&output, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	output := captureSummaryLog(t)
 	sess := newSession(t)
 	failure := &diagnostic.SummaryFailure{Terminal: diagnostic.SummaryAttempt{Kind: "unknown"}}
 	for _, warning := range []events.WarningData{
