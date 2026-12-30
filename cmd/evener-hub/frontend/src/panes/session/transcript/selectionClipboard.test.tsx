@@ -505,6 +505,29 @@ test("returns no clipboard payload for a selection wholly inside skipped chrome"
   );
 });
 
+test("preserves verbatim spaces inside inline code plain text", () => {
+  withFixture("<p>Run <code>printf 'a  b'</code></p>", (root, messageRoot) => {
+    const code = root.querySelector("code")?.firstChild;
+    if (!code) throw new Error("fixture has no inline code text");
+    const formats = selectionFormatsForRanges(
+      [selectRange(code, 0, code, (code.textContent ?? "").length)],
+      messageRoot,
+    );
+    expect(formats.text).toBe("printf 'a  b'");
+  });
+});
+
+test("preserves literal U+E000 alongside block breaks", () => {
+  withFixture("<p>Before \uE000</p><p>After</p>", (root, messageRoot) => {
+    const formats = selectionFormatsForRanges([selectRange(root, 0, root, root.childNodes.length)], messageRoot);
+    expect(formats.text).toBe("Before \uE000\nAfter");
+  });
+  withFixture("<table><tbody><tr><td>A \uE000</td><td>B</td></tr></tbody></table>", (root, messageRoot) => {
+    const formats = selectionFormatsForRanges([selectRange(root, 0, root, root.childNodes.length)], messageRoot);
+    expect(formats.text).toBe("A \uE000\tB");
+  });
+});
+
 test("joins plain-text table cells with tabs and keeps rows on separate lines", () => {
   withFixture(
     "<table><thead><tr><th>Name</th><th>Status</th></tr></thead>" +

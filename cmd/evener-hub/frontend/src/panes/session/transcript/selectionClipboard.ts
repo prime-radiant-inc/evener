@@ -79,7 +79,9 @@ const BLOCK_TAGS = new Set([
   "UL",
 ]);
 
-const PLAIN_TEXT_BLOCK_BREAK = "\uE000";
+const PLAIN_TEXT_BLOCK_BREAK = Symbol("plainTextBlockBreak");
+type PlainTextPiece = string | typeof PLAIN_TEXT_BLOCK_BREAK;
+type PlainTextPieces = PlainTextPiece[];
 
 const PLAIN_TEXT_BLOCK_TAGS = new Set([
   ...BLOCK_TAGS,
@@ -775,58 +777,63 @@ function isPlainTextBlock(node: Node | null): boolean {
   return node !== null && isElement(node) && PLAIN_TEXT_BLOCK_TAGS.has(tagOf(node));
 }
 
-function plainTextFromNode(node: Node): string {
+function plainTextPiecesFromNode(node: Node): PlainTextPieces {
   if (node.nodeType === 3) {
     const value = node.nodeValue ?? "";
     if (
       trimCollapsible(value) === "" &&
       (isPlainTextBlock(node.previousSibling) || isPlainTextBlock(node.nextSibling))
     ) {
-      return "";
+      return [];
     }
-    return normalizeInlineText(value);
+    const normalized = normalizeInlineText(value);
+    return normalized === "" ? [] : [normalized];
   }
-  if (!isElement(node) || shouldSkip(node)) return "";
+  if (!isElement(node) || shouldSkip(node)) return [];
   if (node.hasAttribute("data-mermaid-diagram")) {
     const pre = node.querySelector("pre");
-    return pre ? plainTextFromNode(pre) : "";
+    return pre ? plainTextPiecesFromNode(pre) : [];
   }
   const tag = tagOf(node);
-  if (tag === "BR") return "\n";
-  if (tag === "HR") return PLAIN_TEXT_BLOCK_BREAK;
-  if (tag === "PRE") {
-    return `${PLAIN_TEXT_BLOCK_BREAK}${visibleText(node)}${PLAIN_TEXT_BLOCK_BREAK}`;
-  }
+  if (tag === "BR") return ["\n"];
+  if (tag === "HR") return [PLAIN_TEXT_BLOCK_BREAK];
+  if (tag === "PRE") return [PLAIN_TEXT_BLOCK_BREAK, visibleText(node), PLAIN_TEXT_BLOCK_BREAK];
+  if (tag === "CODE") return [visibleText(node)];
   if (tag === "TABLE") {
     const rows = tableRows(node).filter((row) => !shouldSkip(row));
-    if (rows.length === 0) return "";
-    const lines = rows.map((row) =>
-      tableCells(row)
-        .map((cell) => finalizePlainText(plainTextFromNode(cell)))
-        .join("\t"),
-    );
-    return `${PLAIN_TEXT_BLOCK_BREAK}${lines.join(PLAIN_TEXT_BLOCK_BREAK)}${PLAIN_TEXT_BLOCK_BREAK}`;
+    if (rows.length === 0) return [];
+    const pieces: PlainTextPieces = [PLAIN_TEXT_BLOCK_BREAK];
+    rows.forEach((row, rowIndex) => {
+      if (rowIndex > 0) pieces.push(PLAIN_TEXT_BLOCK_BREAK);
+      tableCells(row).forEach((cell, cellIndex) => {
+        if (cellIndex > 0) pieces.push("\t");
+        pieces.push(finalizePlainText(plainTextPiecesFromNode(cell)));
+      });
+    });
+    pieces.push(PLAIN_TEXT_BLOCK_BREAK);
+    return pieces;
   }
-  const content = Array.from(node.childNodes).map(plainTextFromNode).join("");
+  const content = Array.from(node.childNodes).flatMap(plainTextPiecesFromNode);
   if (PLAIN_TEXT_BLOCK_TAGS.has(tag)) {
-    return content === "" ? "" : `${PLAIN_TEXT_BLOCK_BREAK}${content}${PLAIN_TEXT_BLOCK_BREAK}`;
+    return content.length === 0 ? [] : [PLAIN_TEXT_BLOCK_BREAK, ...content, PLAIN_TEXT_BLOCK_BREAK];
   }
   return content;
 }
 
-function finalizePlainText(value: string): string {
+function finalizePlainText(pieces: PlainTextPieces): string {
   let result = "";
   let pendingBreak = false;
-  for (const character of value) {
-    if (character === PLAIN_TEXT_BLOCK_BREAK) {
+  for (const piece of pieces) {
+    if (piece === PLAIN_TEXT_BLOCK_BREAK) {
       if (result !== "") pendingBreak = true;
       continue;
     }
+    if (piece === "") continue;
     if (pendingBreak) {
       result += "\n";
       pendingBreak = false;
     }
-    result += character;
+    result += piece;
   }
   return result;
 }
@@ -844,7 +851,7 @@ function serializeRange(range: Range, messageRoot: Element): SerializedRange {
     const container = doc.createElement("div");
     container.appendChild(cloneRangeContents(range, messageRoot));
     clipNestedListWrappers(container);
-    const text = finalizePlainText(Array.from(container.childNodes).map(plainTextFromNode).join(""));
+    const text = finalizePlainText(Array.from(container.childNodes).flatMap(plainTextPiecesFromNode));
     const html = htmlFromNode(container) || escapeHtml(text);
     const blocks = flowNodesFromContainer(container);
     return { text, html, blocks };
