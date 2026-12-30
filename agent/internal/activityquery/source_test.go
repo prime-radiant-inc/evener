@@ -41,3 +41,32 @@ func TestSessionActivityTailAccessPreservesProbePairing(t *testing.T) {
 		t.Fatalf("restored tail=%+v bytes=%d", source, index.RawBytes)
 	}
 }
+
+func TestSessionActivitySourceRewriteRetiresJobsAndKeepsProbeCost(t *testing.T) {
+	t.Parallel()
+	path := filepath.Join(t.TempDir(), "journal")
+	if err := os.WriteFile(path, []byte("old\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var index Index
+	index.Reset()
+	job := index.JobSource("root", 1)
+	if _, err := index.CheckSource(path, &job.Source, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := index.captureTail(path, &job.Source, 4); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("new\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := index.CheckSource(path, &job.Source, nil)
+	wire, ok := errors.AsType[appwire.WireError](err)
+	if !ok || wire.Data.(appwire.ErrorData).EvenerErrorInfo != appwire.ErrorSessionActivityCursorStale {
+		t.Fatalf("checking rewritten source: %v", err)
+	}
+	reopened := index.JobSource("root", 2)
+	if index.RawBytes != 8 || reopened.Admission != 2 {
+		t.Fatalf("after rewrite: bytes=%d admission=%d", index.RawBytes, reopened.Admission)
+	}
+}

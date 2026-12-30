@@ -90,24 +90,15 @@ func randomID() string {
 	return base64.RawURLEncoding.EncodeToString(value[:])
 }
 func (index *Index) Reset() {
-	index.Epoch = randomID()
+	*index = Index{
+		RawBytes:        index.RawBytes,
+		Epoch:           randomID(),
+		Delegates:       make(delegatestore.State),
+		DelegateOffsets: make(map[string]int64),
+		Jobs:            make(map[string]*JobIndex),
+		walks:           make(map[string]*Walk),
+	}
 	_, _ = rand.Read(index.secret[:])
-	index.DelegateSource = Source{}
-	index.DelegateCursor = delegatestore.PageCursor{}
-	index.DelegatePending = nil
-	index.delegatePendingEnds = nil
-	index.delegatePendingComplete = false
-	index.delegatePendingPosition = 0
-	index.delegateSequence = 0
-	index.DelegateKeys = nil
-	index.Delegates = make(delegatestore.State)
-	index.DelegateOffsets = make(map[string]int64)
-	index.DelegateComplete = false
-	index.Jobs = make(map[string]*JobIndex)
-	index.SummaryOwner = ""
-	index.walks = make(map[string]*Walk)
-	index.walkOrder = nil
-	index.Progress = 0
 }
 func (index *Index) Token(params appwire.SessionActivityListParams, resource appwire.SessionActivityResource, sessionID string, maxTokenBytes int) (Token, *Walk, error) {
 	token := Token{Epoch: index.Epoch, SessionID: sessionID, Resource: resource, Scope: params.Scope}

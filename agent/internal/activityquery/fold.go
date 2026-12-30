@@ -29,6 +29,53 @@ func (index *Index) JobSource(owner string, admission uint64) *JobIndex {
 	return source
 }
 
+// SummarySources returns all physical sources that can hold receiver watches
+// and the admission cutoff for each new descendant eligible for a warm fold.
+// The caller holds the controller lock while reading live admissions.
+func (index *Index) SummarySources(rootID string, state delegatestore.State, admissionOf func(string) uint64) (map[string]bool, map[string]uint64) {
+	type membership struct {
+		parent    string
+		admission uint64
+	}
+	owners := map[string]bool{rootID: true}
+	members := make(map[string]membership, len(state))
+	for id, row := range state {
+		if row != nil {
+			owner := row.Descriptor.ChildSessionID
+			owners[owner] = true
+			members[owner] = membership{parent: DelegateOwner(state, row), admission: admissionOf(id)}
+		}
+	}
+	established := func(owner string) *JobIndex {
+		if source := index.Jobs[owner]; source != nil && source.Established {
+			return source
+		}
+		return nil
+	}
+	// Only a source opened before the branch was admitted can establish
+	// that the whole descendant journal is new. Keep climbing past sources
+	// opened later, bounding the walk even for cyclic persisted ancestry.
+	found := make(map[string]uint64)
+	for owner := range members {
+		if established(owner) != nil {
+			continue
+		}
+		current := owner
+		for range members {
+			member, ok := members[current]
+			if !ok {
+				break
+			}
+			if source := established(member.parent); source != nil && member.admission > source.Admission {
+				found[owner] = source.Admission
+				break
+			}
+			current = member.parent
+		}
+	}
+	return owners, found
+}
+
 // A fresh scan has already reserved its events. A resumed fold charges only
 // the pending events it visits in this request.
 func (index *JobIndex) Fold(ctx context.Context, owner string, version uint64, budget *int, reserved bool, watchHistoryCap int) (bool, error) {

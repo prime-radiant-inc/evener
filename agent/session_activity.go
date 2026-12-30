@@ -477,17 +477,10 @@ func (read *sessionActivityRead) summary(ctx context.Context) (appwire.SessionAc
 	if controller != nil {
 		controller.mu.Unlock()
 	}
-	// Receiver watches can be held by any physical descendant source.
-	sourceOwners := map[string]bool{read.rootID: true}
 	if controller != nil {
 		controller.mu.Lock()
 	}
-	for _, row := range read.state() {
-		if row != nil {
-			sourceOwners[row.Descriptor.ChildSessionID] = true
-		}
-	}
-	newSources := read.newSources()
+	sourceOwners, newSources := read.index.SummarySources(read.rootID, read.state(), read.admissionOf)
 	if controller != nil {
 		controller.mu.Unlock()
 	}

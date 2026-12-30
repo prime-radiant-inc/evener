@@ -178,51 +178,6 @@ func (read *sessionActivityRead) admissionOf(delegateID string) uint64 {
 	return uint64(max(0, read.index.DelegateOffsets[delegateID]))
 }
 
-// newSources names the unestablished descendants whose whole journal is newer
-// than an established source above them, with the admission that source was
-// opened at. A source opened after its own branch was admitted proves nothing
-// about that branch, so the climb goes on to the sources above it. A branch below an unestablished older descendant is not new: its
-// ancestor's journal still has no complete authority. The caller holds the
-// controller's lock when there is one.
-func (read *sessionActivityRead) newSources() map[string]uint64 {
-	type membership struct {
-		parent    string
-		admission uint64
-	}
-	state := read.state()
-	members := make(map[string]membership, len(state))
-	for id, row := range state {
-		if row != nil {
-			members[row.Descriptor.ChildSessionID] = membership{parent: activityquery.DelegateOwner(state, row), admission: read.admissionOf(id)}
-		}
-	}
-	established := func(owner string) *activityquery.JobIndex {
-		if source := read.index.Jobs[owner]; source != nil && source.Established {
-			return source
-		}
-		return nil
-	}
-	found := make(map[string]uint64)
-	for owner := range members {
-		if established(owner) != nil {
-			continue
-		}
-		current := owner
-		for range members {
-			member, ok := members[current]
-			if !ok {
-				break
-			}
-			if source := established(member.parent); source != nil && member.admission > source.Admission {
-				found[owner] = source.Admission
-				break
-			}
-			current = member.parent
-		}
-	}
-	return found
-}
-
 // Summary demand catches up only sources whose complete authority was already
 // established, and the new descendants of such a source, whose journals hold
 // nothing older than that authority. Source replacement retires that
