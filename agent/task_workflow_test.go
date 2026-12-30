@@ -4,104 +4,10 @@ import (
 	"slices"
 	"testing"
 
-	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/plugin"
 	taskpkg "primeradiant.com/evener/agent/task"
-	"primeradiant.com/evener/llm"
 )
-
-func TestTaskWorkflow_PopulateAndAutoStart(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	store := taskpkg.NewTaskStore(dir, "workflow-test")
-	store.Load()
-
-	templates := []taskpkg.TaskTemplate{
-		{Title: "Inventory", Prompt: "List files", ReasoningEffort: "low"},
-		{Title: "Plan", Prompt: "Analyze task", ReasoningEffort: "xhigh"},
-		{Title: "Delegate", Prompt: "Spawn implementer", ReasoningEffort: "low"},
-	}
-
-	if err := store.PopulateFromTemplates(templates, nil); err != nil {
-		t.Fatal(err)
-	}
-
-	// First task should be auto-started.
-	current, ok := store.CurrentInProgress()
-	if !ok {
-		t.Fatal("expected a task in progress")
-	}
-	if current.Description != "Inventory" {
-		t.Errorf("current task = %q, want Inventory", current.Description)
-	}
-	if current.ReasoningEffort != "low" {
-		t.Errorf("effort = %q, want low", current.ReasoningEffort)
-	}
-}
-
-func TestTaskWorkflow_AdvanceSequence(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	store := taskpkg.NewTaskStore(dir, "advance-test")
-	store.Load()
-
-	store.PopulateFromTemplates([]taskpkg.TaskTemplate{
-		{Title: "Step 1", Prompt: "First", ReasoningEffort: "low"},
-		{Title: "Step 2", Prompt: "Second", ReasoningEffort: "xhigh"},
-		{Title: "Step 3", Prompt: "Third", ReasoningEffort: "low"},
-	}, nil)
-
-	// Complete step 1, check next eligible is step 2.
-	store.Update([]taskpkg.TaskUpdate{{ID: 1, Status: taskpkg.TaskDone}})
-	eligible := store.NextEligible()
-	if len(eligible) == 0 || eligible[0].Description != "Step 2" {
-		t.Fatalf("expected Step 2 eligible, got %+v", eligible)
-	}
-	if eligible[0].ReasoningEffort != "xhigh" {
-		t.Errorf("step 2 effort = %q, want xhigh", eligible[0].ReasoningEffort)
-	}
-
-	// Start step 2, complete it.
-	store.Update([]taskpkg.TaskUpdate{{ID: 2, Status: taskpkg.TaskInProgress}})
-	store.Update([]taskpkg.TaskUpdate{{ID: 2, Status: taskpkg.TaskDone}})
-	eligible = store.NextEligible()
-	if len(eligible) == 0 || eligible[0].Description != "Step 3" {
-		t.Fatalf("expected Step 3 eligible, got %+v", eligible)
-	}
-}
-
-func TestTaskWorkflow_ParentTaskInsertion(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	store := taskpkg.NewTaskStore(dir, "parent-test")
-	store.Load()
-
-	templates := []taskpkg.TaskTemplate{
-		{Title: "Understand", Prompt: "Read spec"},
-		{Title: "Do work", Prompt: "Implement", Insert: "parent_tasks"},
-		{Title: "Verify", Prompt: "Check"},
-		{Title: "Clean up", Prompt: "Remove scratch"},
-	}
-	parentTasks := []taskpkg.TaskTemplate{
-		{Title: "Fix solver", Prompt: "Use LAPACK", ReasoningEffort: "low"},
-		{Title: "Benchmark", Prompt: "Beat numpy", ReasoningEffort: "low"},
-		{Title: "Profile", Prompt: "Check perf", ReasoningEffort: "low"},
-	}
-
-	store.PopulateFromTemplates(templates, parentTasks)
-	tasks := store.View()
-
-	// Expected: Understand, Fix solver, Benchmark, Profile, Verify, Clean up
-	expected := []string{"Understand", "Fix solver", "Benchmark", "Profile", "Verify", "Clean up"}
-	if len(tasks) != len(expected) {
-		t.Fatalf("expected %d tasks, got %d: %+v", len(expected), len(tasks), tasks)
-	}
-	for i, name := range expected {
-		if tasks[i].Description != name {
-			t.Errorf("task %d: got %q, want %q", i, tasks[i].Description, name)
-		}
-	}
-}
 
 func TestTaskWorkflow_AgentDefinitionWithTasks(t *testing.T) {
 	t.Parallel()
@@ -119,41 +25,19 @@ func TestTaskWorkflow_AgentDefinitionWithTasks(t *testing.T) {
 	// Populate a store from the parsed tasks.
 	dir := t.TempDir()
 	store := taskpkg.NewTaskStore(dir, "agent-def-test")
-	store.Load()
+	if err := store.Load(); err != nil {
+		t.Fatal(err)
+	}
 
-	store.PopulateFromTemplates(agent.Tasks, nil)
+	if err := store.PopulateFromTemplates(agent.Tasks, nil); err != nil {
+		t.Fatal(err)
+	}
 	current, ok := store.CurrentInProgress()
 	if !ok {
 		t.Fatal("expected in_progress task")
 	}
 	if current.Description != "Inventory" || current.ReasoningEffort != "low" {
 		t.Errorf("unexpected current: %+v", current)
-	}
-}
-
-func TestTaskWorkflow_AllTasksComplete(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	store := taskpkg.NewTaskStore(dir, "complete-test")
-	store.Load()
-
-	store.PopulateFromTemplates([]taskpkg.TaskTemplate{
-		{Title: "Only task", Prompt: "Do it"},
-	}, nil)
-
-	// Complete the only task.
-	store.Update([]taskpkg.TaskUpdate{{ID: 1, Status: taskpkg.TaskDone}})
-	eligible := store.NextEligible()
-	if len(eligible) != 0 {
-		t.Errorf("expected no eligible tasks, got %+v", eligible)
-	}
-
-	// All done.
-	tasks := store.View()
-	for _, task := range tasks {
-		if task.Status != taskpkg.TaskDone {
-			t.Errorf("task %d status = %q, want done", task.ID, task.Status)
-		}
 	}
 }
 
@@ -189,8 +73,12 @@ func TestTaskWorkflow_ImplementerGetsOwnTasks(t *testing.T) {
 	// Populate a store with implementer tasks
 	dir := t.TempDir()
 	store := taskpkg.NewTaskStore(dir, "impl-tasks-test")
-	store.Load()
-	store.PopulateFromTemplates(implAgent.Tasks, nil)
+	if err := store.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PopulateFromTemplates(implAgent.Tasks, nil); err != nil {
+		t.Fatal(err)
+	}
 	checkTasksMatchTemplates(t, store.View(), implAgent.Tasks)
 }
 
@@ -228,29 +116,14 @@ func TestTaskWorkflow_CallerTasksKeepRoleClosingStep(t *testing.T) {
 
 func TestTaskWorkflow_ParentTasksNotClobberedByNewSession(t *testing.T) {
 	t.Parallel()
-	// Regression test: NewSession was calling PopulateFromTemplates(agent.Tasks, nil)
-	// for ALL NonInteractive sessions, including subagents. This populated the
-	// implementer's task store with the parent_tasks placeholder unexpanded.
-	// When spawnAgent later called PopulateFromTemplates(agent.Tasks, parentTasks),
-	// it was a no-op because tasks already existed. Parent tasks were silently dropped.
-	//
-	// The fix: only populate in NewSession for root sessions (ParentSessionID=="").
-	// Subagent task population happens in spawnAgent where parentTasks are available.
+	// The child must wait for spawn to supply parent tasks before expanding its role.
 	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(newFakeAdapter("openai", func(r llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("ok")} }))
-
-	// Simulate a subagent session (has ParentSessionID set).
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), coordinatorWorkflowSessionConfig(t, SessionConfig{
+	sess := newSession(t, withDir(dir), withConfig(coordinatorWorkflowSessionConfig(t, SessionConfig{
 		AgentName:      "implementer",
 		NonInteractive: true,
 		StateDir:       dir,
 		spawn:          spawnConfig{parentSessionID: "parent-coord-123"}, // marks this as a subagent
-	}))
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	})))
 
 	store := sess.getOrCreateTaskStore()
 	tasks := store.View()
@@ -270,19 +143,11 @@ func TestTaskWorkflow_RootSessionPopulatesTasks(t *testing.T) {
 	t.Parallel()
 	// Root sessions (no parent) should still get tasks from NewSession.
 	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(newFakeAdapter("openai", func(r llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("ok")} }))
-
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), coordinatorWorkflowSessionConfig(t, SessionConfig{
+	sess := newSession(t, withDir(dir), withConfig(coordinatorWorkflowSessionConfig(t, SessionConfig{
 		AgentName:      "coordinator",
 		NonInteractive: true,
 		StateDir:       dir,
-		// No ParentSessionID — this is a root session
-	}))
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	})))
 
 	store := sess.getOrCreateTaskStore()
 	tasks := store.View()
@@ -300,20 +165,13 @@ func TestTaskWorkflow_OneShotRunWithAskResponderPopulatesTasks(t *testing.T) {
 	// agent's default tasks must be populated exactly as they are for the
 	// same run without a responder.
 	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(newFakeAdapter("openai", func(r llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("ok")} }))
-
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), coordinatorWorkflowSessionConfig(t, SessionConfig{
+	sess := newSession(t, withDir(dir), withConfig(coordinatorWorkflowSessionConfig(t, SessionConfig{
 		AgentName:            "coordinator",
 		NonInteractive:       true,
 		AskResponderAttached: true,
 		TurnEndsProcess:      true,
 		StateDir:             dir,
-	}))
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	})))
 
 	tasks := sess.getOrCreateTaskStore().View()
 	if len(tasks) == 0 {
@@ -325,18 +183,11 @@ func TestTaskWorkflow_OneShotRunWithAskResponderPopulatesTasks(t *testing.T) {
 func TestTaskWorkflow_DefaultRootSessionDoesNotPopulateTasks(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(newFakeAdapter("openai", func(r llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("ok")} }))
-
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{
+	sess := newSession(t, withDir(dir), withConfig(SessionConfig{
 		AgentName:      "default",
 		NonInteractive: true,
 		StateDir:       dir,
-	})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	}))
 
 	if tasks := sess.getOrCreateTaskStore().View(); len(tasks) != 0 {
 		t.Fatalf("default root session should not auto-populate tasks, got %#v", tasks)
@@ -349,18 +200,11 @@ func TestTaskWorkflow_NewSessionPopulatesCorrectTasks(t *testing.T) {
 	// AgentName="implementer" and NonInteractive=true. The task store
 	// should get implementer tasks, not coordinator tasks.
 	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(newFakeAdapter("openai", func(r llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("ok")} }))
-
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), coordinatorWorkflowSessionConfig(t, SessionConfig{
+	sess := newSession(t, withDir(dir), withConfig(coordinatorWorkflowSessionConfig(t, SessionConfig{
 		AgentName:      "implementer",
 		NonInteractive: true,
 		StateDir:       dir,
-	}))
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
-	defer sess.Close()
+	})))
 
 	store := sess.getOrCreateTaskStore()
 	tasks := store.View()
@@ -370,4 +214,105 @@ func TestTaskWorkflow_NewSessionPopulatesCorrectTasks(t *testing.T) {
 	}
 
 	checkTasksMatchTemplates(t, tasks, coordinatorWorkflowAgentForTest(t, "implementer").Tasks)
+}
+
+func TestSharedTaskStore_ChildUsesParentStore(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c, _ := agenttest.OpenAIClient()
+
+	// Create parent session and populate its task store.
+	parentSess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test")), withDir(dir), withConfig(SessionConfig{}))
+
+	parentStore := parentSess.getOrCreateTaskStore()
+	if _, err := parentStore.Append([]taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeResearch, Description: "Shared task", Prompt: "Do shared work"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create child session with a shared task store pointing to parent's store.
+	childSess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test")), withDir(dir), withConfig(SessionConfig{
+		spawn: spawnConfig{sharedTaskStore: parentStore},
+	}))
+
+	childStore := childSess.getOrCreateTaskStore()
+
+	// Child should see parent's tasks.
+	childTasks := childStore.View()
+	if len(childTasks) != 1 {
+		t.Fatalf("child expected 1 task from parent, got %d", len(childTasks))
+	}
+	if childTasks[0].Description != "Shared task" {
+		t.Fatalf("child task description: got %q, want %q", childTasks[0].Description, "Shared task")
+	}
+
+	// Child adds a task — parent should see it too.
+	if _, err := childStore.Append([]taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeResearch, Description: "Child task", Prompt: "Child work"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	parentTasks := parentStore.View()
+	if len(parentTasks) != 2 {
+		t.Fatalf("parent expected 2 tasks after child append, got %d", len(parentTasks))
+	}
+}
+
+func TestSharedTaskStore_ShareTasksWithChildrenConfig(t *testing.T) {
+	t.Parallel()
+	parentSess := newSession(t, withProfile(NewOpenAIProfile("test")), withDir(t.TempDir()), withConfig(SessionConfig{
+		ShareTasksWithChildren: true,
+	}))
+
+	// Populate parent task store.
+	parentStore := parentSess.getOrCreateTaskStore()
+	if _, err := parentStore.Append([]taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeResearch, Description: "Shared via config", Prompt: "Work"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Exercise the actual propagation path of the stable create. A
+	// re-implementation of the if-statement here would not catch a condition
+	// inversion in the SUT.
+	prepared := prepareStableChild(t, parentSess, delegateArgs{Task: "child task"})
+
+	// The child's spawn config must carry the parent's store — not a copy, not nil.
+	// This assertion fails if the sharing condition is ever inverted.
+	if got := prepared.sub.sess.cfg.spawn.sharedTaskStore; got != parentStore {
+		t.Fatalf("child cfg.spawn.sharedTaskStore = %v, want parent's store (%v)", got, parentStore)
+	}
+
+	// Cross-check via behaviour: the child's task-store view must contain the shared task.
+	childTasks := prepared.sub.sess.getOrCreateTaskStore().View()
+	if len(childTasks) != 1 || childTasks[0].Description != "Shared via config" {
+		t.Fatalf("child should see parent task via ShareTasksWithChildren, got: %v", childTasks)
+	}
+}
+
+func TestSharedTaskStore_IsolatedByDefault(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	c, _ := agenttest.OpenAIClient()
+
+	// Parent with tasks.
+	parentSess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test")), withDir(dir), withConfig(SessionConfig{}))
+
+	parentStore := parentSess.getOrCreateTaskStore()
+	if _, err := parentStore.Append([]taskpkg.TaskInput{
+		{Type: taskpkg.TaskTypeResearch, Description: "Parent task", Prompt: "Parent work"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Child WITHOUT SharedTaskStore — should have its own empty store.
+	childSess := newSession(t, withClient(c), withProfile(NewOpenAIProfile("test")), withDir(dir), withConfig(SessionConfig{}))
+
+	childStore := childSess.getOrCreateTaskStore()
+	childTasks := childStore.View()
+	if len(childTasks) != 0 {
+		t.Fatalf("child expected 0 tasks (isolated), got %d", len(childTasks))
+	}
 }

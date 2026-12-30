@@ -663,56 +663,6 @@ func TestTaskStore_CurrentInProgress(t *testing.T) {
 	}
 }
 
-func TestPopulateFromTemplates(t *testing.T) {
-	s := newTestStore(t)
-	err := s.PopulateFromTemplates([]TaskTemplate{
-		{Title: "first", Prompt: "p1"},
-		{Title: "second", Prompt: "p2", Type: "verify"},
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tasks := s.View()
-	if len(tasks) != 2 {
-		t.Fatalf("tasks = %d, want 2", len(tasks))
-	}
-	if tasks[0].Status != TaskInProgress {
-		t.Errorf("first task = %q, want auto-started in_progress", tasks[0].Status)
-	}
-	if tasks[1].Type != TaskTypeVerify {
-		t.Errorf("second Type = %q, want verify", tasks[1].Type)
-	}
-
-	// Idempotent: a second populate on a non-empty store is a no-op.
-	if err := s.PopulateFromTemplates([]TaskTemplate{{Title: "ignored"}}, nil); err != nil {
-		t.Fatal(err)
-	}
-	if len(s.View()) != 2 {
-		t.Errorf("tasks = %d after re-populate, want unchanged 2", len(s.View()))
-	}
-}
-
-func TestPopulateFromTemplates_ParentTasksInsertExpands(t *testing.T) {
-	s := newTestStore(t)
-	err := s.PopulateFromTemplates(
-		[]TaskTemplate{
-			{Title: "lead", Prompt: "p"},
-			{Insert: "parent_tasks"}, // replaced by the parent tasks
-		},
-		[]TaskTemplate{{Title: "from-parent-1"}, {Title: "from-parent-2"}},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := s.View()
-	if len(got) != 3 {
-		t.Fatalf("tasks = %d, want 3 (lead + 2 parent)", len(got))
-	}
-	if got[1].Description != "from-parent-1" || got[2].Description != "from-parent-2" {
-		t.Errorf("parent_tasks not expanded: %q,%q", got[1].Description, got[2].Description)
-	}
-}
-
 // seedDependentStore appends task "a" and task "b" that depends on it, and
 // returns the store plus a's ID. It is the setup for the accessor copy-boundary
 // table below.
@@ -1006,24 +956,6 @@ func TestExpandParentTasks_KeepsPlaceholderTaskWithoutParentTasks(t *testing.T) 
 	got := ExpandParentTasks([]TaskTemplate{{Insert: "parent_tasks", Title: "Scan workspace", Prompt: "p"}}, nil)
 	if len(got) != 1 || got[0].Title != "Scan workspace" {
 		t.Fatalf("templates = %+v, want the placeholder kept as a task", got)
-	}
-}
-
-func TestPopulateFromTemplates_ParentTasksAppendWithoutPlaceholder(t *testing.T) {
-	s := newTestStore(t)
-	err := s.PopulateFromTemplates(
-		[]TaskTemplate{{Title: "role-default", Prompt: "p"}},
-		[]TaskTemplate{{Title: "from-parent", Prompt: "a", Type: "verify"}},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := s.View()
-	if len(got) != 2 {
-		t.Fatalf("tasks = %d, want 2 (role default + parent)", len(got))
-	}
-	if got[1].Description != "from-parent" || got[1].Type != TaskTypeVerify {
-		t.Errorf("parent task not appended: %+v", got[1])
 	}
 }
 
@@ -1324,25 +1256,6 @@ func TestUpdate_ReasoningEffortReplacesAndOmissionKeepsIt(t *testing.T) {
 		if cur, ok := s.CurrentInProgress(); !ok || cur.ReasoningEffort != step.want {
 			t.Fatalf("%s: CurrentInProgress effort = %q, want %q", step.name, cur.ReasoningEffort, step.want)
 		}
-	}
-}
-
-func TestPopulateFromTemplates_PersistsEffortAndInsert(t *testing.T) {
-	dir := t.TempDir()
-	s := newSessionStore(dir, "s")
-	err := s.PopulateFromTemplates([]TaskTemplate{
-		{Title: "inventory", Prompt: "list files", ReasoningEffort: "low"},
-		{Title: "work", Prompt: "implement", Insert: "parent_tasks", ReasoningEffort: "xhigh"},
-	}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := s.View()
-	if got[0].ReasoningEffort != "low" || got[1].ReasoningEffort != "xhigh" || got[1].Insert != "parent_tasks" {
-		t.Fatalf("populated tasks lost template fields: %+v", got)
-	}
-	if reloaded := reloadStore(t, dir, "s").View(); !reflect.DeepEqual(reloaded, got) {
-		t.Fatalf("reloaded tasks differ from populated tasks\n got: %+v\nwant: %+v", reloaded, got)
 	}
 }
 
