@@ -1,4 +1,4 @@
-package agent
+package toolexec
 
 import (
 	"encoding/json"
@@ -28,7 +28,7 @@ func TestPrepareToolCall_DelegateEmptyIsolationIsAbsent(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			call := llm.ToolCallData{ID: "d-" + tc.name, Name: "delegate", Arguments: json.RawMessage(tc.args)}
-			res := prepareToolCall(call, dt, []string{"delegate"}, "delegate", "communicate", "")
+			res := PrepareToolCall(call, dt, []string{"delegate"}, "delegate", "communicate", "")
 			if res.PrevalErr != "" {
 				t.Fatalf("isolation %s rejected: %s", tc.name, res.PrevalErr)
 			}
@@ -57,7 +57,7 @@ func TestPrepareToolCall_DelegateUnknownIsolationStillRejected(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	call := llm.ToolCallData{ID: "d", Name: "delegate", Arguments: json.RawMessage(`{"prompt":"p","isolation":"none"}`)}
-	res := prepareToolCall(call, reg.Get("delegate"), []string{"delegate"}, "delegate", "communicate", "")
+	res := PrepareToolCall(call, reg.Get("delegate"), []string{"delegate"}, "delegate", "communicate", "")
 	if res.PrevalErr == "" {
 		t.Fatalf("isolation \"none\" accepted")
 	}
@@ -73,7 +73,7 @@ func TestPrepareToolCall_TaskListNestedEmptyEnumIsAbsent(t *testing.T) {
 	}
 	call := llm.ToolCallData{ID: "tl", Name: "task_list", Arguments: json.RawMessage(
 		`{"add":[{"type":"implement","description":"d","prompt":"p","reasoning_effort":""}]}`)}
-	res := prepareToolCall(call, reg.Get("task_list"), []string{"task_list"}, "task_list", "communicate", "")
+	res := PrepareToolCall(call, reg.Get("task_list"), []string{"task_list"}, "task_list", "communicate", "")
 	if res.PrevalErr != "" {
 		t.Fatalf("nested empty reasoning_effort rejected: %s", res.PrevalErr)
 	}
@@ -102,7 +102,7 @@ func TestPrepareToolCall_ArtifactEmptyFormatStillRejected(t *testing.T) {
 	}
 	call := llm.ToolCallData{ID: "rt", Name: "read_transcript", Arguments: json.RawMessage(
 		`{"transcript_ref":"artifact:abc","format":""}`)}
-	res := prepareToolCall(call, reg.Get("read_transcript"), []string{"read_transcript"}, "read_transcript", "communicate", "")
+	res := PrepareToolCall(call, reg.Get("read_transcript"), []string{"read_transcript"}, "read_transcript", "communicate", "")
 	if res.PrevalErr == "" {
 		t.Fatalf("artifact ref with format \"\" accepted; args = %s", res.Call.Arguments)
 	}

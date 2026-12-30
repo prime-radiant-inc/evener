@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/identifier"
 	"primeradiant.com/evener/llm"
@@ -43,7 +44,7 @@ func TestReadTranscriptNeutralMaterializedRetainedOptions(t *testing.T) {
 			"output_match":   "",
 			"context_lines":  float64(0),
 		}
-		normalized, _ := normalizeRetainedReadArgs(materializedArgs)
+		normalized, _ := toolexec.NormalizeRetainedReadArgs(materializedArgs)
 		materialized, err := execReadTranscript(context.Background(), deps, normalized)
 		if err != nil {
 			t.Fatalf("materialized defaults: %v", err)
@@ -66,7 +67,7 @@ func TestReadTranscriptNeutralMaterializedRetainedOptions(t *testing.T) {
 			"output_match":   "",
 			"context_lines":  float64(0),
 		}
-		normalized, _ := normalizeRetainedReadArgs(materializedArgs)
+		normalized, _ := toolexec.NormalizeRetainedReadArgs(materializedArgs)
 		materialized, err := execReadTranscript(context.Background(), deps, normalized)
 		if err != nil {
 			t.Fatalf("materialized defaults: %v", err)
@@ -661,7 +662,7 @@ func TestNormalizeRetainedReadArgsNeutralValues(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			normalized, _ := normalizeRetainedReadArgs(mapWithTranscriptRef(tc.args, tc.ref))
+			normalized, _ := toolexec.NormalizeRetainedReadArgs(mapWithTranscriptRef(tc.args, tc.ref))
 			want := make(map[string]bool, len(tc.wantPresent))
 			for _, name := range tc.wantPresent {
 				want[name] = true
@@ -680,7 +681,7 @@ func TestNormalizeRetainedReadArgsPreservesExplicitZeroOffset(t *testing.T) {
 	t.Parallel()
 	for _, ref := range []string{"job:abc", "artifact:abc"} {
 		t.Run(ref, func(t *testing.T) {
-			normalized, _ := normalizeRetainedReadArgs(map[string]any{"transcript_ref": ref, "offset_bytes": float64(0)})
+			normalized, _ := toolexec.NormalizeRetainedReadArgs(map[string]any{"transcript_ref": ref, "offset_bytes": float64(0)})
 			if _, present := normalized["offset_bytes"]; !present {
 				t.Fatal("normalization removed explicit offset_bytes=0")
 			}
@@ -721,7 +722,7 @@ func TestRetainedReadIncompatibleArgsDiagnostics(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			incompatible := retainedReadIncompatibleFields(tc.kind, tc.args)
+			incompatible := toolexec.RetainedReadIncompatibleFields(tc.kind, tc.args)
 			if len(incompatible) == 0 {
 				t.Fatal("incompatible fields = none, want diagnostic error")
 			}
@@ -773,7 +774,7 @@ func TestRetainedReadDiagnosticBoundsLongReceivedRange(t *testing.T) {
 func TestArtifactExplicitFormatsRemainRejected(t *testing.T) {
 	t.Parallel()
 	for _, format := range []any{nil, "", "markdown", "outline"} {
-		if incompatible := retainedReadIncompatibleFields("artifact", map[string]any{"format": format}); len(incompatible) == 0 {
+		if incompatible := toolexec.RetainedReadIncompatibleFields("artifact", map[string]any{"format": format}); len(incompatible) == 0 {
 			t.Fatalf("format %#v was accepted for artifact ref", format)
 		}
 	}

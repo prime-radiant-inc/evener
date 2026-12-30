@@ -1,4 +1,4 @@
-package agent
+package toolexec
 
 import (
 	"encoding/json"
@@ -7,8 +7,6 @@ import (
 	"testing"
 
 	"github.com/santhosh-tekuri/jsonschema/v5"
-
-	"primeradiant.com/evener/agent/internal/tool/repair"
 )
 
 // issue621SwappedOneOfSchema is the delegate sandbox/sandbox_net oneOf pairing
@@ -206,11 +204,11 @@ func TestExplainSchemaError_OneOfAttributionIsArmOrderIndependent(t *testing.T) 
 	} {
 		t.Run(name, func(t *testing.T) {
 			params, args, verr := issue621Validate(t, schemaJSON, issue621DelegateArgs())
-			loc := offendingKeywordLocation(verr)
+			loc := deepestValidationError(verr).KeywordLocation
 			if !strings.HasPrefix(loc, "/oneOf") {
-				t.Fatalf("offendingKeywordLocation = %q, want a location under the root oneOf", loc)
+				t.Fatalf("deepest keyword location = %q, want a location under the root oneOf", loc)
 			}
-			msg := repair.ExplainSchemaError("delegate", params, args, offendingField(verr), loc)
+			msg, _ := ExplainSchemaError("delegate", params, args, verr)
 			if strings.Contains(msg, "is not one of the allowed values") {
 				t.Fatalf("branch-level enum failure rendered as a top-level allowed-values violation (issue #621): %q", msg)
 			}
@@ -238,11 +236,11 @@ func TestExplainSchemaError_OneOfAttributionIsArmOrderIndependent(t *testing.T) 
 func TestExplainSchemaError_RefWrappedOneOf(t *testing.T) {
 	t.Parallel()
 	params, args, verr := issue621Validate(t, issue621RefWrappedOneOfSchema, map[string]any{"a": "x"})
-	loc := offendingKeywordLocation(verr)
+	loc := deepestValidationError(verr).KeywordLocation
 	if !strings.HasPrefix(loc, "/$ref/oneOf") {
-		t.Fatalf("offendingKeywordLocation = %q, want the ref-wrapped oneOf location", loc)
+		t.Fatalf("deepest keyword location = %q, want the ref-wrapped oneOf location", loc)
 	}
-	msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), loc)
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 	if !strings.Contains(msg, "arguments did not match the schema") {
 		t.Fatalf("$ref-wrapped oneOf failure must explain the generic mismatch: %q", msg)
 	}
@@ -261,11 +259,11 @@ func TestExplainSchemaError_RefWrappedOneOf(t *testing.T) {
 func TestExplainSchemaError_ArmInternalTypeNamesTheProperty(t *testing.T) {
 	t.Parallel()
 	params, args, verr := issue621Validate(t, issue621ArmInternalTypeSchema, map[string]any{"x": "abc"})
-	loc := offendingKeywordLocation(verr)
+	loc := deepestValidationError(verr).KeywordLocation
 	if !strings.HasPrefix(loc, "/oneOf") {
-		t.Fatalf("offendingKeywordLocation = %q, want a location under the root oneOf", loc)
+		t.Fatalf("deepest keyword location = %q, want a location under the root oneOf", loc)
 	}
-	msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), loc)
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 	if strings.Contains(msg, "Branch 0 requires") {
 		t.Fatalf("arm-internal type constraint rendered as a branch requirement: %q", msg)
 	}
@@ -286,11 +284,11 @@ func TestExplainSchemaError_ArmInternalTypeNamesTheProperty(t *testing.T) {
 func TestExplainSchemaError_RefWrappedNot(t *testing.T) {
 	t.Parallel()
 	params, args, verr := issue621Validate(t, issue621RefWrappedNotSchema, map[string]any{"a": "x"})
-	loc := offendingKeywordLocation(verr)
+	loc := deepestValidationError(verr).KeywordLocation
 	if !strings.HasPrefix(loc, "/$ref/not") {
-		t.Fatalf("offendingKeywordLocation = %q, want the ref-wrapped not location", loc)
+		t.Fatalf("deepest keyword location = %q, want the ref-wrapped not location", loc)
 	}
-	msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), loc)
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 	if !strings.Contains(msg, "arguments did not match the schema") {
 		t.Fatalf("$ref-wrapped not failure must explain the generic mismatch: %q", msg)
 	}
@@ -306,14 +304,14 @@ func TestExplainSchemaError_RefWrappedNot(t *testing.T) {
 func TestExplainSchemaError_RefWrappedPresentEnum(t *testing.T) {
 	t.Parallel()
 	params, args, verr := issue621Validate(t, issue621RefWrappedPresentEnumSchema, map[string]any{"x": "off"})
-	loc := offendingKeywordLocation(verr)
+	loc := deepestValidationError(verr).KeywordLocation
 	if !strings.HasPrefix(loc, "/$ref/oneOf") {
-		t.Fatalf("offendingKeywordLocation = %q, want a ref-wrapped oneOf location", loc)
+		t.Fatalf("deepest keyword location = %q, want a ref-wrapped oneOf location", loc)
 	}
-	if got := offendingField(verr); got != "x" {
-		t.Fatalf("offendingField = %q, want %q", got, "x")
+	if _, got := ExplainSchemaError("probe_tool", params, args, verr); got != "x" {
+		t.Fatalf("offending path = %q, want %q", got, "x")
 	}
-	msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), loc)
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 	if strings.Contains(msg, "is not one of the allowed values") {
 		t.Fatalf("$ref-wrapped arm enum rendered a top-level allowed-values list containing the rejected value: %q", msg)
 	}
@@ -330,11 +328,11 @@ func TestExplainSchemaError_RefWrappedPresentEnum(t *testing.T) {
 func TestExplainSchemaError_NestedArmEnumStaysGeneric(t *testing.T) {
 	t.Parallel()
 	params, args, verr := issue621Validate(t, issue621NestedArmEnumSchema, map[string]any{"opts": map[string]any{"status": "b"}})
-	loc := offendingKeywordLocation(verr)
+	loc := deepestValidationError(verr).KeywordLocation
 	if !strings.HasPrefix(loc, "/oneOf") {
-		t.Fatalf("offendingKeywordLocation = %q, want a location under the root oneOf", loc)
+		t.Fatalf("deepest keyword location = %q, want a location under the root oneOf", loc)
 	}
-	msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), loc)
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 	if strings.Contains(msg, "is not one of the allowed values") {
 		t.Fatalf("nested arm enum printed the top-level allowed-values list containing the rejected value: %q", msg)
 	}
@@ -352,11 +350,11 @@ func TestExplainSchemaError_NestedArmEnumStaysGeneric(t *testing.T) {
 func TestExplainSchemaError_RootNotMultipleNames(t *testing.T) {
 	t.Parallel()
 	params, args, verr := issue621Validate(t, issue621RootNotTwoNamesSchema, map[string]any{"a": "x", "b": "y"})
-	loc := offendingKeywordLocation(verr)
+	loc := deepestValidationError(verr).KeywordLocation
 	if loc != "/not" {
-		t.Fatalf("offendingKeywordLocation = %q, want %q", loc, "/not")
+		t.Fatalf("deepest keyword location = %q, want %q", loc, "/not")
 	}
-	msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), loc)
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 	if !strings.Contains(msg, `do not send all of "a", "b" together`) {
 		t.Fatalf("multi-name root not must state the conjunction: %q", msg)
 	}
@@ -368,11 +366,11 @@ func TestExplainSchemaError_RootNotMultipleNames(t *testing.T) {
 func TestExplainSchemaError_MixedRootNot(t *testing.T) {
 	t.Parallel()
 	params, args, verr := issue621Validate(t, issue621MixedRootNotSchema, map[string]any{"mode": "off"})
-	loc := offendingKeywordLocation(verr)
+	loc := deepestValidationError(verr).KeywordLocation
 	if loc != "/not" {
-		t.Fatalf("offendingKeywordLocation = %q, want %q", loc, "/not")
+		t.Fatalf("deepest keyword location = %q, want %q", loc, "/not")
 	}
-	msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), loc)
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 	if strings.Contains(msg, "do not send") {
 		t.Fatalf("mixed root not rendered an unconditional prohibition: %q", msg)
 	}
@@ -387,11 +385,11 @@ func TestExplainSchemaError_MixedRootNot(t *testing.T) {
 func TestExplainSchemaError_ArmNotWithEnum(t *testing.T) {
 	t.Parallel()
 	params, args, verr := issue621Validate(t, issue621ArmNotWithEnumSchema, map[string]any{"x": "b"})
-	loc := offendingKeywordLocation(verr)
+	loc := deepestValidationError(verr).KeywordLocation
 	if !strings.HasPrefix(loc, "/oneOf/0/properties/x/enum") {
-		t.Fatalf("offendingKeywordLocation = %q, want the arm's x enum", loc)
+		t.Fatalf("deepest keyword location = %q, want the arm's x enum", loc)
 	}
-	msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), loc)
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 	if !strings.Contains(msg, `"x" must be one of "a"`) {
 		t.Fatalf("arm `not` hid the failing enum: %q", msg)
 	}
@@ -406,11 +404,11 @@ func TestExplainSchemaError_ArmNotWithEnum(t *testing.T) {
 func TestExplainSchemaError_ArmNotWithOmittedRequired(t *testing.T) {
 	t.Parallel()
 	params, args, verr := issue621Validate(t, issue621ArmNotWithEnumSchema, map[string]any{})
-	loc := offendingKeywordLocation(verr)
+	loc := deepestValidationError(verr).KeywordLocation
 	if loc != "/oneOf/0/required" {
-		t.Fatalf("offendingKeywordLocation = %q, want the arm's required list", loc)
+		t.Fatalf("deepest keyword location = %q, want the arm's required list", loc)
 	}
-	msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), loc)
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 	if !strings.Contains(msg, `send all of "x"`) {
 		t.Fatalf("arm `not` hid the missing required property: %q", msg)
 	}
@@ -428,11 +426,11 @@ func TestExplainSchemaError_RootNotExampleThatViolatesIt(t *testing.T) {
 		"not": {"required": ["a"]}
 	}`
 	params, args, verr := issue621Validate(t, schemaJSON, map[string]any{"a": "x"})
-	loc := offendingKeywordLocation(verr)
+	loc := deepestValidationError(verr).KeywordLocation
 	if loc != "/not" {
-		t.Fatalf("offendingKeywordLocation = %q, want %q", loc, "/not")
+		t.Fatalf("deepest keyword location = %q, want %q", loc, "/not")
 	}
-	msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), loc)
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 	if !strings.Contains(msg, `do not send "a"`) {
 		t.Fatalf("root not must state its prohibition: %q", msg)
 	}
@@ -459,14 +457,14 @@ func TestExplainSchemaError_StricterNestedLimit(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			params, args, verr := issue621Validate(t, tc.schemaJSON, map[string]any{"x": "abcd"})
-			loc := offendingKeywordLocation(verr)
+			loc := deepestValidationError(verr).KeywordLocation
 			if loc != tc.wantLoc {
-				t.Fatalf("offendingKeywordLocation = %q, want %q", loc, tc.wantLoc)
+				t.Fatalf("deepest keyword location = %q, want %q", loc, tc.wantLoc)
 			}
-			if got := offendingField(verr); got != "x" {
-				t.Fatalf("offendingField = %q, want %q (the test must exercise a present property)", got, "x")
+			if _, got := ExplainSchemaError("probe_tool", params, args, verr); got != "x" {
+				t.Fatalf("offending path = %q, want %q (the test must exercise a present property)", got, "x")
 			}
-			msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), loc)
+			msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 			if strings.Contains(msg, "maxLength") {
 				t.Fatalf("nested stricter limit (%s) was read against the top-level property: %q", loc, msg)
 			}
@@ -486,11 +484,11 @@ func TestExplainSchemaError_StricterNestedLimit(t *testing.T) {
 func TestExplainSchemaError_RootNotWithSiblingOneOf(t *testing.T) {
 	t.Parallel()
 	params, args, verr := issue621Validate(t, issue621NotWithSiblingOneOfSchema, map[string]any{"a": "x"})
-	loc := offendingKeywordLocation(verr)
+	loc := deepestValidationError(verr).KeywordLocation
 	if loc != "/not" {
-		t.Fatalf("offendingKeywordLocation = %q, want %q", loc, "/not")
+		t.Fatalf("deepest keyword location = %q, want %q", loc, "/not")
 	}
-	msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), loc)
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 	if !strings.Contains(msg, `do not send "a"`) {
 		t.Fatalf("root not must state its prohibition: %q", msg)
 	}
@@ -516,11 +514,11 @@ const issue621RefRequiredSchema = `{
 func TestExplainSchemaError_RefWrappedNonCombinator(t *testing.T) {
 	t.Parallel()
 	params, args, verr := issue621Validate(t, issue621RefRequiredSchema, map[string]any{"a": "x"})
-	loc := offendingKeywordLocation(verr)
+	loc := deepestValidationError(verr).KeywordLocation
 	if loc != "/$ref/required" {
-		t.Fatalf("offendingKeywordLocation = %q, want %q", loc, "/$ref/required")
+		t.Fatalf("deepest keyword location = %q, want %q", loc, "/$ref/required")
 	}
-	msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), loc)
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 	if !strings.Contains(msg, "arguments did not match the schema") {
 		t.Fatalf("$ref failure must fall back to the generic mismatch: %q", msg)
 	}
@@ -548,10 +546,10 @@ const issue621RefTypedPropertySchema = `{
 func TestExplainSchemaError_RefTypedProperty(t *testing.T) {
 	t.Parallel()
 	params, args, verr := issue621Validate(t, issue621RefTypedPropertySchema, map[string]any{"mode": "off"})
-	if loc := offendingKeywordLocation(verr); !strings.Contains(loc, "$ref") {
-		t.Fatalf("offendingKeywordLocation = %q, want a location through the $ref", loc)
+	if loc := deepestValidationError(verr).KeywordLocation; !strings.Contains(loc, "$ref") {
+		t.Fatalf("deepest keyword location = %q, want a location through the $ref", loc)
 	}
-	msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), offendingKeywordLocation(verr))
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 	if !strings.Contains(msg, "mode") {
 		t.Fatalf("message must name the offending property: %q", msg)
 	}
@@ -569,10 +567,10 @@ func TestExplainSchemaError_BareRefLocation(t *testing.T) {
 		"$defs": {"rule": false}
 	}`
 	params, args, verr := issue621Validate(t, schemaJSON, map[string]any{"a": "x"})
-	if loc := offendingKeywordLocation(verr); loc != "/$ref" {
-		t.Fatalf("offendingKeywordLocation = %q, want %q", loc, "/$ref")
+	if loc := deepestValidationError(verr).KeywordLocation; loc != "/$ref" {
+		t.Fatalf("deepest keyword location = %q, want %q", loc, "/$ref")
 	}
-	msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), offendingKeywordLocation(verr))
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 	if !strings.Contains(msg, "arguments did not match the schema") {
 		t.Fatalf("bare /$ref failure must fall back to the generic mismatch: %q", msg)
 	}
@@ -596,8 +594,8 @@ const issue621DynamicRefSchema = `{
 func TestExplainSchemaError_DynamicRef(t *testing.T) {
 	t.Parallel()
 	params, args, verr := issue621Validate(t, issue621DynamicRefSchema, map[string]any{"task": "abc"})
-	loc := offendingKeywordLocation(verr)
-	msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), loc)
+	loc := deepestValidationError(verr).KeywordLocation
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 	if strings.Contains(msg, "minLength") {
 		t.Fatalf("$dynamicRef failure stated a top-level constraint (%s): %q", loc, msg)
 	}
@@ -725,7 +723,7 @@ func TestExplainSchemaError_EmittedExampleSatisfiesSchema(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			params, args, verr := issue621Validate(t, tc.schemaJSON, tc.args)
-			msg := repair.ExplainSchemaError("probe_tool", params, args, offendingField(verr), offendingKeywordLocation(verr))
+			msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
 			example, ok := exampleFromMessage(t, msg)
 			if ok != tc.wantExample {
 				t.Fatalf("example emitted = %t, want %t (message: %q)", ok, tc.wantExample, msg)
@@ -745,5 +743,84 @@ func TestExplainSchemaError_EmittedExampleSatisfiesSchema(t *testing.T) {
 				t.Fatalf("emitted example %v does not satisfy the schema: %v (message: %q)", example, err, msg)
 			}
 		})
+	}
+}
+
+// validateJSON compiles schemaJSON, validates argsJSON against it, and returns
+// the validation error (failing the test if there is none).
+func validateJSON(t *testing.T, schemaJSON, argsJSON string) (map[string]any, map[string]any, error) {
+	t.Helper()
+	compiler := jsonschema.NewCompiler()
+	if err := compiler.AddResource("probe.json", strings.NewReader(schemaJSON)); err != nil {
+		t.Fatalf("add resource: %v", err)
+	}
+	compiled, err := compiler.Compile("probe.json")
+	if err != nil {
+		t.Fatalf("compile schema: %v", err)
+	}
+	var params, args map[string]any
+	if err := json.Unmarshal([]byte(schemaJSON), &params); err != nil {
+		t.Fatalf("unmarshal schema: %v", err)
+	}
+	if err := json.Unmarshal([]byte(argsJSON), &args); err != nil {
+		t.Fatalf("unmarshal args: %v", err)
+	}
+	verr := compiled.Validate(args)
+	if _, ok := errors.AsType[*jsonschema.ValidationError](verr); !ok {
+		t.Fatalf("expected a validation error, got %v", verr)
+	}
+	return params, args, verr
+}
+
+// Issue #623 end-to-end through the real cause tree: when a oneOf fails
+// because the arguments match MORE THAN ONE arm (oneOf means exactly-one), the
+// validator's deepest cause is the bare /oneOf node with no per-arm children,
+// so the deepest cause's keyword location is "/oneOf" — the discriminator
+// ExplainSchemaError uses to render the over-match recovery instead of branch
+// requirements the arguments already satisfy, and to omit an example that
+// would match zero branches. This test pins that discriminator against the
+// validator, not just against a hardcoded location.
+func TestOffendingKeywordLocation_MultipleMatchOneOfRendersOverMatch(t *testing.T) {
+	t.Parallel()
+	const schemaJSON = `{"type":"object","properties":{"a":{"type":"string"}},` +
+		`"oneOf":[{"required":["a"]},{"required":["a"]}]}`
+	params, args, verr := validateJSON(t, schemaJSON, `{"a":"x"}`)
+	if loc := deepestValidationError(verr).KeywordLocation; loc != "/oneOf" {
+		t.Fatalf("multiple-match deepest location = %q, want %q (the bare-combinator signal #623 relies on)", loc, "/oneOf")
+	}
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
+	if strings.Contains(msg, "Branch 0 requires") || strings.Contains(msg, "Branch 1 requires") {
+		t.Fatalf("rendered branch requirements the args already satisfy (issue #623): %q", msg)
+	}
+	if !strings.Contains(msg, "matched more than one branch") || !strings.Contains(msg, "satisfy exactly one") {
+		t.Fatalf("message must name the over-match and its recovery: %q", msg)
+	}
+	if strings.Contains(msg, "Example:") {
+		t.Fatalf("over-match message must not append an example matching zero branches: %q", msg)
+	}
+}
+
+// A nested oneOf failure is not an over-match of the outer oneOf: the deepest
+// cause is the inner combinator ("/oneOf/0/oneOf"), so the message must keep
+// the outer branch enumeration rather than falsely claiming multiple outer
+// branches matched (roborev finding 1), pinned against the real validator.
+func TestOffendingKeywordLocation_NestedOneOfNoMatchNotOverMatch(t *testing.T) {
+	t.Parallel()
+	const schemaJSON = `{"type":"object","oneOf":[` +
+		`{"oneOf":[{"required":["a"]},{"required":["a"]}]},` +
+		`{"required":["b"]}]}`
+	params, args, verr := validateJSON(t, schemaJSON, `{"a":"x"}`)
+	if loc := deepestValidationError(verr).KeywordLocation; loc != "/oneOf/0/oneOf" {
+		t.Fatalf("nested deepest location = %q, want %q", loc, "/oneOf/0/oneOf")
+	}
+	msg, _ := ExplainSchemaError("probe_tool", params, args, verr)
+	if strings.Contains(msg, "matched more than one branch") {
+		t.Fatalf("nested oneOf failure falsely claimed an outer over-match (roborev finding 1): %q", msg)
+	}
+	if !strings.Contains(msg, `send all of "b"`) {
+		t.Fatalf("outer no-match must still describe its describable branch requirement: %q", msg)
+	}
+	if strings.Contains(msg, "Example:") {
+		t.Fatalf("nested oneOf no-match must not append an example matching zero branches (roborev follow-up): %q", msg)
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/schema"
@@ -519,7 +520,7 @@ func (s *Session) execNestedTool(cellCtx, outerTurnCtx context.Context, outerCal
 		Type:      "function",
 		Arguments: rawArgs,
 	}
-	prep := prepareResult{
+	prep := toolexec.PrepareResult{
 		Call: call,
 	}
 

@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/appwire"
 )
 
@@ -1035,23 +1036,23 @@ func hubWatchOrdinaryArgs(args map[string]any) (watchArgs, error) {
 				return watchArgs{}, inapplicableHubWatchArgumentError(key)
 			}
 		case "source":
-			if !emptyStringArgument(value) {
+			if !toolexec.EmptyStringArgument(value) {
 				return watchArgs{}, errors.New("invalid_request: a hub watch names its target in the hub object's ref, not in source")
 			}
 		case "watch_id":
-			if !emptyStringArgument(value) {
+			if !toolexec.EmptyStringArgument(value) {
 				return watchArgs{}, errors.New("invalid_request: a hub watch create mints its own watch_id; list, inspect and clear take watch_id without the hub argument")
 			}
 		case "target":
-			if !emptyStringArgument(value) {
+			if !toolexec.EmptyStringArgument(value) {
 				return watchArgs{}, errors.New("invalid_request: a hub watch names its target in the hub object's ref, not in target")
 			}
 		case "send":
 			if value != nil {
-				return watchArgs{}, errJobWatchSendNotPublic
+				return watchArgs{}, toolexec.ErrJobWatchSendNotPublic
 			}
 		case "receiver_session_id", "receiver_delegate_id":
-			if !emptyStringArgument(value) {
+			if !toolexec.EmptyStringArgument(value) {
 				return watchArgs{}, fmt.Errorf("invalid_request: %s is derived from the watcher session and cannot be set on a hub watch", key)
 			}
 		default:
@@ -1082,17 +1083,6 @@ func inapplicableHubWatchArgumentError(key string) error {
 	}
 	return fmt.Errorf("invalid_request: %s cannot apply to a hub watch", key)
 }
-
-// emptyStringArgument reports a value that reads as omitted: null or the empty
-// string.
-func emptyStringArgument(value any) bool {
-	if value == nil {
-		return true
-	}
-	s, ok := value.(string)
-	return ok && s == ""
-}
-
 func (s *Session) configureHubWatchRuntime(ctx context.Context, args map[string]any) (any, error) {
 	ordinary, err := hubWatchOrdinaryArgs(args)
 	if err != nil {

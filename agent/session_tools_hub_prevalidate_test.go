@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/modelavailability"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -154,7 +155,7 @@ func TestManagerQuestionPrevalidationComposition(t *testing.T) {
 					args["expected_ask_revision"] = "1"
 					call.Arguments = []byte(numberHookJSON(t, args))
 				}
-				prepared := prepareToolCall(call, registered, []string{name}, name, "communicate", "")
+				prepared := toolexec.PrepareToolCall(call, registered, []string{name}, name, "communicate", "")
 				if prepared.PrevalErr != "" || calls[name] != 1 {
 					t.Fatalf("preparation failed or repeated previous callback: %+v calls=%d", prepared, calls[name])
 				}
@@ -197,7 +198,7 @@ func TestManagerQuestionPrevalidationOrdinaryRepair(t *testing.T) {
 		t.Fatal("ordinary model_list opted into Manager numeric handling")
 	}
 	call := llm.ToolCallData{ID: "ordinary-healed-model-bound", Name: "model_list", Arguments: []byte(`{"max_count":"1"}`)}
-	prepared := prepareToolCall(call, registered, []string{call.Name}, call.Name, "communicate", "")
+	prepared := toolexec.PrepareToolCall(call, registered, []string{call.Name}, call.Name, "communicate", "")
 	if prepared.PrevalErr != "" || len(prepared.Changes) == 0 {
 		t.Fatalf("ordinary numeric string was not healed: %+v", prepared)
 	}

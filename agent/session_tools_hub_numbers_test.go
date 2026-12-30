@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/modelavailability"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -29,7 +30,7 @@ func TestManagerAskRevisionSurvivesJSONRepair(t *testing.T) {
 				t.Fatal(err)
 			}
 			call := llm.ToolCallData{ID: "repaired-revision", Name: "job_status", Arguments: raw[:len(raw)-1]}
-			prepared := prepareToolCall(call, root.reg.Get(call.Name), []string{call.Name}, call.Name, "communicate", "")
+			prepared := toolexec.PrepareToolCall(call, root.reg.Get(call.Name), []string{call.Name}, call.Name, "communicate", "")
 			if prepared.PrevalErr != "" || len(prepared.Changes) == 0 {
 				t.Fatalf("JSON repair did not produce a validated call: %+v", prepared)
 			}
@@ -67,7 +68,7 @@ func TestOrdinaryModelListKeepsFloatDependentBounds(t *testing.T) {
 					call := llm.ToolCallData{ID: "ordinary-model-bound", Name: "model_list", Arguments: []byte(`{"max_count":1}`)}
 					execute := root.reg.ExecuteCall
 					if prepare {
-						prepared := prepareToolCall(call, root.reg.Get(call.Name), []string{call.Name}, call.Name, "communicate", "")
+						prepared := toolexec.PrepareToolCall(call, root.reg.Get(call.Name), []string{call.Name}, call.Name, "communicate", "")
 						if prepared.PrevalErr != "" {
 							if manager {
 								return
@@ -164,7 +165,7 @@ func TestManagerAskRevisionPreparationRefusesUnrepresentableValues(t *testing.T)
 					t.Fatal(err)
 				}
 				call := llm.ToolCallData{ID: "invalid-prepared-revision", Name: name, Arguments: raw}
-				prepared := prepareToolCall(call, root.reg.Get(name), []string{name}, name, "communicate", "")
+				prepared := toolexec.PrepareToolCall(call, root.reg.Get(name), []string{name}, name, "communicate", "")
 				if prepared.PrevalErr == "" {
 					result := root.reg.ExecutePreparedCall(t.Context(), root.currentEnv(), prepared.Call)
 					if !result.IsError {

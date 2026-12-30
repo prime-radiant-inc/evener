@@ -13,6 +13,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/llm"
 )
 
@@ -726,32 +727,6 @@ func watchIntArg(args map[string]any, key string) (int, bool, error) {
 	}
 }
 
-// job_watch derives its receiver from the watcher session, so an explicit
-// receiver argument is refused instead of silently ignored. Prevalidation
-// surfaces the same refusals before generic repair can drop the keys.
-var (
-	errJobWatchSendNotPublic   = errors.New("invalid_request: job_watch delivers to the watcher automatically; send is not a public argument")
-	errJobWatchDerivesReceiver = errors.New("invalid_request: job_watch derives its receiver from the watcher session")
-)
-
-// refuseJobWatchReceiverArgs surfaces the handler's receiver refusals before
-// generic repair can drop the keys: healing an aliased source must not turn
-// a call that names its own receiver into a watch that silently delivers to
-// the caller instead of the intended observer. Neutral values (null send,
-// blank receiver_*) are treated as omitted, matching the hub handler's
-// reading of the same fields.
-func refuseJobWatchReceiverArgs(args map[string]any) error {
-	if v, ok := args["send"]; ok && v != nil {
-		return errJobWatchSendNotPublic
-	}
-	for _, key := range []string{"receiver_session_id", "receiver_delegate_id"} {
-		if v, ok := args[key]; ok && !emptyStringArgument(v) {
-			return errJobWatchDerivesReceiver
-		}
-	}
-	return nil
-}
-
 func watchArgsFromToolArgs(args map[string]any) (watchArgs, error) {
 	operation := strings.TrimSpace(tool.StringArg(args, "operation"))
 	if operation == "" {
@@ -763,7 +738,7 @@ func watchArgsFromToolArgs(args map[string]any) (watchArgs, error) {
 	if _, ok := args["job_id"]; ok {
 		return watchArgs{}, errors.New("invalid_request: job_watch uses source, not target or job_id")
 	}
-	if err := refuseJobWatchReceiverArgs(args); err != nil {
+	if err := toolexec.RefuseJobWatchReceiverArgs(args); err != nil {
 		return watchArgs{}, err
 	}
 	// A present non-string source is rejected rather than coerced: empty is not a

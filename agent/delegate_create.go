@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/backoff"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/sandbox"
@@ -56,7 +57,7 @@ func (s *Session) createDelegate(ctx context.Context, args delegateArgs) delegat
 func (s *Session) requestedDelegateSandbox(args delegateArgs, toolNameCeiling []string) (*sandbox.SandboxPolicy, error) {
 	explicitSandbox := strings.TrimSpace(args.Sandbox) != "" || args.SandboxNet != nil
 	if explicitSandbox && args.SandboxNet != nil && strings.TrimSpace(args.Sandbox) == "" && !delegateSandboxBackendAvailable(s.sandboxHostFactsForEnv(s.currentEnv())) {
-		return nil, newDelegateSandboxRequestError(
+		return nil, toolexec.NewDelegateSandboxRequestError(
 			errors.New("invalid_request: sandbox cannot be enforced on this host because no sandbox backend is available; omit the sandbox parameter"),
 			"sandbox",
 		)
@@ -697,7 +698,7 @@ func delegateSandboxFallbackHint(s *Session, args delegateArgs, err error) error
 	if _, ok := errors.AsType[*sandbox.RefusalError](err); !ok {
 		return err
 	}
-	return newDelegateSandboxRequestError(
+	return toolexec.NewDelegateSandboxRequestError(
 		fmt.Errorf(`%w; change sandbox to "off" and omit sandbox_net`, err),
 		"sandbox", "sandbox_net",
 	)

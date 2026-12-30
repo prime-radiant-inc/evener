@@ -9,6 +9,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/schema"
 )
 
@@ -69,7 +70,7 @@ func registerDelegateTool(reg *tool.Registry, s *Session) error {
 func delegateSandboxPrevalidator(reg *tool.Registry) func(args map[string]any) error {
 	return func(args map[string]any) error {
 		if t := reg.Get("delegate"); t != nil {
-			return rejectUnavailableDelegateSandboxControls("delegate", t.Definition.Parameters, args)
+			return toolexec.RejectUnavailableDelegateSandboxControls("delegate", t.Definition.Parameters, args)
 		}
 		return nil
 	}

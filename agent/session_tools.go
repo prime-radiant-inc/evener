@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -291,7 +292,7 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 		visibleNames = toolcatalog.ProviderVisibleNames(s.reg.Names(), nameMap)
 	}
 	requestedVisible := toolcatalog.ProviderName(call.Name, nameMap)
-	// Snapshot the model's original argument bytes before prepareToolCall may
+	// Snapshot the model's original argument bytes before toolexec.PrepareToolCall may
 	// replace them with the repaired form. The live tool-call events carry
 	// these bytes so they agree with the reload path, which uses
 	// SentArguments() (RawArguments when the original was invalid JSON, else
@@ -307,14 +308,14 @@ func (s *Session) execToolWithAdmitted(ctx context.Context, call llm.ToolCallDat
 			argsJSON = string(canonical)
 		}
 	}
-	prep := prepareToolCall(call, s.shellToolForDiagnostics(regTool), visibleNames, requestedVisible, s.resultToolName(), finishReason)
+	prep := toolexec.PrepareToolCall(call, s.shellToolForDiagnostics(regTool), visibleNames, requestedVisible, s.resultToolName(), finishReason)
 	call = prep.Call
 	prevalidated := true
 	if len(prep.Changes) > 0 {
 		repaired := events.ToolCallRepairedData{
 			ToolName: call.Name,
 			CallID:   call.ID,
-			Changes:  changeStrings(prep.Changes),
+			Changes:  toolexec.ChangeStrings(prep.Changes),
 		}
 		s.recordNotice(schema.NoticeInfo{Kind: schema.NoticeToolRepair, ToolRepair: &schema.ToolRepairNotice{ToolName: repaired.ToolName, CallID: repaired.CallID, Changes: repaired.Changes}})
 		s.emit(repaired)
@@ -561,12 +562,12 @@ func errorResult(call llm.ToolCallData, msg string) tool.ExecResult {
 // ends the call without dispatch (a hook denial, a failed context delivery or
 // an unusable updatedInput). changed reports that a hook replaced call's
 // arguments, so the prepared call's validation no longer applies.
-func (s *Session) runPreToolHooks(ctx context.Context, call *llm.ToolCallData, prep prepareResult) (early *tool.ExecResult, changed bool) {
+func (s *Session) runPreToolHooks(ctx context.Context, call *llm.ToolCallData, prep toolexec.PrepareResult) (early *tool.ExecResult, changed bool) {
 	early, updated := s.runPreToolHooksWithUpdated(ctx, call, prep)
 	return early, len(updated) > 0
 }
 
-func (s *Session) runPreToolHooksWithUpdated(ctx context.Context, call *llm.ToolCallData, prep prepareResult) (early *tool.ExecResult, updated map[string]any) {
+func (s *Session) runPreToolHooksWithUpdated(ctx context.Context, call *llm.ToolCallData, prep toolexec.PrepareResult) (early *tool.ExecResult, updated map[string]any) {
 	// A runner with none registered skips building the input and dispatching a
 	// hook that cannot run; the zero result is what an unmatched dispatch
 	// returns anyway.

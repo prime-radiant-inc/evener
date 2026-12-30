@@ -1,4 +1,4 @@
-package agent
+package toolexec
 
 import (
 	"encoding/json"
@@ -26,7 +26,7 @@ func TestPrepareToolCall_MissingOuterBrace(t *testing.T) {
 		{"empty object", `{}`, "", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			res := prepareToolCall(llm.ToolCallData{ID: "c1", Name: "communicate", Arguments: json.RawMessage(tc.args)}, reg.Get("communicate"), []string{"communicate"}, "communicate", "communicate", tc.finish)
+			res := PrepareToolCall(llm.ToolCallData{ID: "c1", Name: "communicate", Arguments: json.RawMessage(tc.args)}, reg.Get("communicate"), []string{"communicate"}, "communicate", "communicate", tc.finish)
 			if !tc.repaired {
 				if (res.PrevalErr != "") != tc.rejected || len(res.Changes) != 0 || string(res.Call.Arguments) != tc.args {
 					t.Fatalf("expected unchanged call (rejected=%t): %+v", tc.rejected, res)

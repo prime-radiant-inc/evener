@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"testing"
 
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -83,7 +84,7 @@ func checkManagerQuestionCall(t *testing.T, root *Session, client *managerQuesti
 	check()
 	if valid {
 		before = len(client.requests)
-		prepared := prepareToolCall(llm.ToolCallData{ID: "question-prepared-contract", Name: name, Arguments: raw}, registered, []string{name}, name, "communicate", "")
+		prepared := toolexec.PrepareToolCall(llm.ToolCallData{ID: "question-prepared-contract", Name: name, Arguments: raw}, registered, []string{name}, name, "communicate", "")
 		if prepared.PrevalErr != "" {
 			t.Errorf("preparation refused a valid call: %s", prepared.PrevalErr)
 		} else {

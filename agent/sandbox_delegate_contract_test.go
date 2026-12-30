@@ -13,6 +13,7 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v5"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/llm"
 )
@@ -264,12 +265,12 @@ func requireDelegateSandboxRequestError(t *testing.T, err error, invalidParamete
 	if err == nil {
 		t.Fatal("sandbox request was accepted")
 	}
-	var requestErr *delegateSandboxRequestError
+	var requestErr *toolexec.DelegateSandboxRequestError
 	if !errors.As(err, &requestErr) {
-		t.Fatalf("error type = %T, want *delegateSandboxRequestError", err)
+		t.Fatalf("error type = %T, want *toolexec.DelegateSandboxRequestError", err)
 	}
-	if requestErr.Class != delegateSandboxErrorClassInvalidRequest {
-		t.Errorf("error class = %q, want %q", requestErr.Class, delegateSandboxErrorClassInvalidRequest)
+	if requestErr.Class != toolexec.DelegateSandboxErrorClassInvalidRequest {
+		t.Errorf("error class = %q, want %q", requestErr.Class, toolexec.DelegateSandboxErrorClassInvalidRequest)
 	}
 	if !reflect.DeepEqual(requestErr.InvalidParameters, invalidParameters) {
 		t.Errorf("invalid parameters = %#v, want %#v", requestErr.InvalidParameters, invalidParameters)

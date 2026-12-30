@@ -1,4 +1,4 @@
-package agent
+package toolexec
 
 import (
 	"encoding/json"
@@ -22,7 +22,7 @@ func TestPrepareToolCall_ReadFileNullOptionalsAreAbsent(t *testing.T) {
 	rf := reg.Get("read_file")
 	call := llm.ToolCallData{ID: "rf", Name: "read_file", Arguments: json.RawMessage(
 		`{"file_path":"a.txt","offset":null,"limit":null,"vision_prompt":null}`)}
-	res := prepareToolCall(call, rf, []string{"read_file"}, "read_file", "communicate", "")
+	res := PrepareToolCall(call, rf, []string{"read_file"}, "read_file", "communicate", "")
 	if res.PrevalErr != "" {
 		t.Fatalf("null optionals rejected: %s", res.PrevalErr)
 	}
@@ -38,7 +38,7 @@ func TestPrepareToolCall_ReadFileNullOptionalsAreAbsent(t *testing.T) {
 	}
 
 	required := llm.ToolCallData{ID: "rf-req", Name: "read_file", Arguments: json.RawMessage(`{"file_path":null}`)}
-	if res := prepareToolCall(required, rf, []string{"read_file"}, "read_file", "communicate", ""); res.PrevalErr == "" {
+	if res := PrepareToolCall(required, rf, []string{"read_file"}, "read_file", "communicate", ""); res.PrevalErr == "" {
 		t.Fatalf("required file_path=null accepted; args = %s", res.Call.Arguments)
 	}
 }
@@ -52,7 +52,7 @@ func TestPrepareToolCall_RequiredArrayNullIsReportedAsTheField(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	call := llm.ToolCallData{ID: "au", Name: "ask_user", Arguments: json.RawMessage(`{"questions":null}`)}
-	res := prepareToolCall(call, reg.Get("ask_user"), []string{"ask_user"}, "ask_user", "communicate", "")
+	res := PrepareToolCall(call, reg.Get("ask_user"), []string{"ask_user"}, "ask_user", "communicate", "")
 	if res.PrevalErr == "" {
 		t.Fatalf("required questions=null accepted; args = %s", res.Call.Arguments)
 	}

@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -166,7 +167,7 @@ func TestJobListRefusesPeersWhenUnavailable(t *testing.T) {
 	t.Parallel()
 	s := peerMessagingSession(t, func(cfg *SessionConfig) { cfg.PeerMessaging = false })
 	call := llm.ToolCallData{ID: "list", Name: "job_list", Arguments: json.RawMessage(`{"peers":{},"intent":"Looking around"}`)}
-	if got := prepareToolCall(call, s.reg.Get("job_list"), []string{"job_list"}, "job_list", "communicate", ""); got.Err == nil && got.PrevalErr == "" {
+	if got := toolexec.PrepareToolCall(call, s.reg.Get("job_list"), []string{"job_list"}, "job_list", "communicate", ""); got.Err == nil && got.PrevalErr == "" {
 		t.Fatalf("the call was repaired to %s", got.Call.Arguments)
 	}
 }

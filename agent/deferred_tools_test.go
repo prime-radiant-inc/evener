@@ -1660,7 +1660,7 @@ func TestDeferredStubDirectDispatchHooksAndSchemaDisclosure(t *testing.T) {
 		return results[0]
 	}
 
-	// Direct native invocation of a deferred stub dispatches through prepareToolCall + hooks + ExecutePreparedCall (no intent required at validation).
+	// Direct native invocation of a deferred stub dispatches through toolexec.PrepareToolCall + hooks + ExecutePreparedCall (no intent required at validation).
 	okCall := llm.ToolCallData{
 		ID:        "stub-1",
 		Name:      "job_list",

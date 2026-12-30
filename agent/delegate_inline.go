@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -197,7 +198,7 @@ func (s *Session) inlineToolPreflight(cellCtx, outerTurnCtx context.Context, too
 }
 
 func (s *Session) dispatchInlineToolCall(dispatchCtx context.Context, call llm.ToolCallData) (res tool.ExecResult, hookStopped bool, hookStopReason string, err error) {
-	prep := prepareResult{Call: call}
+	prep := toolexec.PrepareResult{Call: call}
 	if early, _ := s.runPreToolHooks(dispatchCtx, &call, prep); early != nil {
 		if early.Err != nil {
 			return tool.ExecResult{}, false, "", early.Err

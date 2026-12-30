@@ -14,6 +14,7 @@ import (
 
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/delegatestore"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/sandbox"
 	"primeradiant.com/evener/agent/sandbox/sandboxtest"
 	"primeradiant.com/evener/agent/schema"
@@ -620,14 +621,14 @@ func TestSandboxControlsGuardSkipsHubCalls(t *testing.T) {
 		"hub":     map[string]any{"cwd": "/tmp", "model": "m", "watch": map[string]any{"completion": true}},
 		"sandbox": "read-only",
 	}
-	if err := rejectUnavailableDelegateSandboxControls("delegate", composed, hubCall); err != nil {
+	if err := toolexec.RejectUnavailableDelegateSandboxControls("delegate", composed, hubCall); err != nil {
 		t.Fatalf("hub call was refused by the sandbox controls guard: %v", err)
 	}
-	if err := rejectUnavailableDelegateSandboxControls("delegate", plain, hubCall); err == nil {
+	if err := toolexec.RejectUnavailableDelegateSandboxControls("delegate", plain, hubCall); err == nil {
 		t.Fatal("hub object on a schema that does not declare hub lost the sandbox controls guard")
 	}
 	nullHub := map[string]any{"prompt": "worker task", "hub": nil, "sandbox": "read-only"}
-	if err := rejectUnavailableDelegateSandboxControls("delegate", composed, nullHub); err == nil {
+	if err := toolexec.RejectUnavailableDelegateSandboxControls("delegate", composed, nullHub); err == nil {
 		t.Fatal("ordinary call with a null hub lost the sandbox controls guard")
 	}
 }

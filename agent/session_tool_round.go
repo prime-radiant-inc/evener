@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/internal/jobstore"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolcatalog"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/agent/internal/toolname"
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/plugin"
@@ -116,7 +117,7 @@ func (s *Session) batchToolInput(call llm.ToolCallData) map[string]any {
 func (s *Session) batchToolCalls(calls []llm.ToolCallData, results []tool.ExecResult) []hooks.BatchToolCall {
 	out := make([]hooks.BatchToolCall, len(calls))
 	for i, call := range calls {
-		// prepareToolCall synthesizes an ID for a provider call that had none,
+		// toolexec.PrepareToolCall synthesizes an ID for a provider call that had none,
 		// and dispatch records the arguments under it. Resolve it first, so the
 		// lookup below finds them and the batch names the call that ran.
 		callID := call.ID
@@ -715,7 +716,7 @@ func (s *Session) finishReplyBoundaryAwait(ctx context.Context, state SessionSta
 
 func (s *Session) usesDefaultCommunicateOutputEnvelope() bool {
 	name := s.resultToolName()
-	_, ok := communicateEnvelopeFor(s.reg.Get(name), name)
+	_, ok := toolexec.CommunicateEnvelopeFor(s.reg.Get(name), name)
 	return ok
 }
 

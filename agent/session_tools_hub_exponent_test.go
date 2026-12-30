@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 )
 
 func TestManagerQuestionSchemaExponentBoundary(t *testing.T) {
@@ -51,7 +52,7 @@ func TestManagerQuestionSchemaExponentBoundary(t *testing.T) {
 						if route == "repaired" {
 							call.Arguments = call.Arguments[:len(call.Arguments)-1]
 						}
-						prepared := prepareToolCall(call, registered, []string{name}, name, "communicate", "")
+						prepared := toolexec.PrepareToolCall(call, registered, []string{name}, name, "communicate", "")
 						if prepared.PrevalErr != "" {
 							return
 						}

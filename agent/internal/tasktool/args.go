@@ -51,7 +51,7 @@ func ValidateEffort(effort string) (string, error) {
 // literal string "<nil>" and broke the schema-documented optional status.
 //
 // Retired keys (action/tasks/updates) are rejected here too, not only in
-// prepareToolCall's guard: a direct handler caller (tests, internal callers)
+// toolexec.PrepareToolCall's guard: a direct handler caller (tests, internal callers)
 // bypasses prevalidation, and silently treating an action-shaped call as a
 // view would let the caller believe its mutations applied.
 //

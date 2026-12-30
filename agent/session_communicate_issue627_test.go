@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	"primeradiant.com/evener/llm"
 )
 
@@ -56,7 +57,7 @@ func TestPrepareToolCall_CommunicateOutputEnvelopeHealed(t *testing.T) {
 	_, rt := registerCommunicateForIssue627(t)
 
 	call := llm.ToolCallData{ID: "issue627", Name: "communicate", Arguments: json.RawMessage(issue627OutputArgs)}
-	res := prepareToolCall(call, rt, []string{"communicate"}, "communicate", "communicate", "")
+	res := toolexec.PrepareToolCall(call, rt, []string{"communicate"}, "communicate", "communicate", "")
 	if res.PrevalErr != "" {
 		t.Fatalf("documented-shape communicate call rejected (issue #627): %s", res.PrevalErr)
 	}
@@ -125,7 +126,7 @@ func TestPrepareToolCall_CommunicateOutputExampleShowsFullShape(t *testing.T) {
 
 	call := llm.ToolCallData{ID: "issue627-custom", Name: "communicate",
 		Arguments: json.RawMessage(issue627OutputArgs)}
-	res := prepareToolCall(call, rt, []string{"communicate"}, "communicate", "communicate", "")
+	res := toolexec.PrepareToolCall(call, rt, []string{"communicate"}, "communicate", "communicate", "")
 	if res.PrevalErr == "" {
 		t.Fatal("expected prevalidation failure for enum-constrained missing decision")
 	}
@@ -158,7 +159,7 @@ func TestPrepareToolCall_CustomOutputSchemaNotSilentlyFilled(t *testing.T) {
 
 	call := llm.ToolCallData{ID: "issue627-custom-plain", Name: "communicate",
 		Arguments: json.RawMessage(`{"next":"send_and_end_turn","content":"report","output":{"detail":"x"}}`)}
-	res := prepareToolCall(call, rt, []string{"communicate"}, "communicate", "communicate", "")
+	res := toolexec.PrepareToolCall(call, rt, []string{"communicate"}, "communicate", "communicate", "")
 	if res.PrevalErr == "" {
 		t.Fatalf("custom output schema was silently healed (missing required summary): changes %+v", res.Changes)
 	}
@@ -229,11 +230,11 @@ func TestPrepareToolCall_SameShapeNonResultToolNotFilled(t *testing.T) {
 	call := llm.ToolCallData{ID: "r2-identity", Name: "submit_report",
 		Arguments: json.RawMessage(`{"next":"send_and_end_turn","content":"m","output":"{\"data\":{\"a\":1}}"}`)}
 
-	if res := prepareToolCall(call, rt, []string{"submit_report"}, "submit_report", "submit_report", ""); res.PrevalErr != "" || len(res.Changes) == 0 {
+	if res := toolexec.PrepareToolCall(call, rt, []string{"submit_report"}, "submit_report", "submit_report", ""); res.PrevalErr != "" || len(res.Changes) == 0 {
 		t.Fatalf("result tool's stringified output was not repaired: %+v", res)
 	}
 	// The session's result tool is communicate, not submit_report.
-	res := prepareToolCall(call, rt, []string{"submit_report"}, "submit_report", "communicate", "")
+	res := toolexec.PrepareToolCall(call, rt, []string{"submit_report"}, "submit_report", "communicate", "")
 	if res.PrevalErr == "" || len(res.Changes) != 0 || string(res.Call.Arguments) != string(call.Arguments) {
 		t.Fatalf("non-result tool changed: %+v", res)
 	}
@@ -258,13 +259,13 @@ func TestPrepareToolCall_SupersetEnvelopeNotFilled(t *testing.T) {
 		t.Fatalf("register: %v", err)
 	}
 	rt := reg.Get("communicate")
-	if _, filled := communicateEnvelopeFor(rt, "communicate"); filled {
+	if _, filled := toolexec.CommunicateEnvelopeFor(rt, "communicate"); filled {
 		t.Fatal("superset envelope must not pass the envelope fill gate")
 	}
 
 	call := llm.ToolCallData{ID: "r2-superset", Name: "communicate",
 		Arguments: json.RawMessage(`{"next":"send_and_end_turn","content":"m","output":{"data":{"a":1}}}`)}
-	res := prepareToolCall(call, rt, []string{"communicate"}, "communicate", "communicate", "")
+	res := toolexec.PrepareToolCall(call, rt, []string{"communicate"}, "communicate", "communicate", "")
 	if res.PrevalErr == "" {
 		t.Fatalf("superset envelope was silently filled: changes %+v args %s", res.Changes, res.Call.Arguments)
 	}

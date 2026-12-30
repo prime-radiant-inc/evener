@@ -8,6 +8,7 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/toolexec"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
@@ -35,7 +36,7 @@ func TestPrepareToolCall_OldTaskListActionShapeRejected(t *testing.T) {
 		// learned the pre-rework contract) would send it.
 		Arguments: json.RawMessage(`{"action":"update","updates":[{"id":1,"status":"done"}]}`),
 	}
-	res := prepareToolCall(call, rt, []string{"task_list"}, "task_list", "communicate", "")
+	res := toolexec.PrepareToolCall(call, rt, []string{"task_list"}, "task_list", "communicate", "")
 	if res.PrevalErr == "" {
 		t.Fatalf("expected prevalidation failure for action-shaped call, got none (changes: %v)", res.Changes)
 	}
@@ -62,7 +63,7 @@ func TestPrepareToolCall_UpdateEntryInAddArrayExplains(t *testing.T) {
 		// demands type/description/prompt.
 		Arguments: json.RawMessage(`{"add":[{"id":1,"status":"in_progress"}]}`),
 	}
-	res := prepareToolCall(call, rt, []string{"task_list"}, "task_list", "communicate", "")
+	res := toolexec.PrepareToolCall(call, rt, []string{"task_list"}, "task_list", "communicate", "")
 	if res.PrevalErr == "" {
 		t.Fatalf("expected prevalidation failure for update entry in add, got none (changes: %v)", res.Changes)
 	}

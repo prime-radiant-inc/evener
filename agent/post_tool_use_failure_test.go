@@ -84,7 +84,7 @@ func failurePartitionSession(t *testing.T) (sess *Session, sentinel, capture str
 // sentinel line.
 //
 // Coverage boundary: the registry's own unknown-tool gate is unreachable from
-// execTool (prepareToolCall refuses first), so its Rejected assignment is
+// execTool (toolexec.PrepareToolCall refuses first), so its Rejected assignment is
 // covered only by TestRegistry_MarksPreExecutionRejections in
 // agent/internal/tool. This test's Rejected case is the breaker park.
 //
