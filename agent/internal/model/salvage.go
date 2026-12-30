@@ -1,14 +1,15 @@
-package agent
+package model
 
 import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"primeradiant.com/evener/llm"
 )
 
-// salvageText renders a partial response's recoverable output: text parts
+// SalvageText renders a partial response's recoverable output: text parts
 // verbatim, in order; then for each incomplete tool call, a marker block:
 //
 //	[incomplete tool call: <name> — this call never executed]
@@ -17,7 +18,7 @@ import (
 // Returns "" when nothing recoverable. Reasoning parts are ignored — a dying
 // stream's thinking is never salvaged, only its text and any tool-call
 // arguments in flight.
-func salvageText(partial *llm.Response) string {
+func SalvageText(partial *llm.Response) string {
 	if partial == nil {
 		return ""
 	}
@@ -36,6 +37,20 @@ func salvageText(partial *llm.Response) string {
 	return b.String()
 }
 
+// SalvagedContentBytes counts the salvageable bytes in a response snapshot:
+// text plus raw tool-call argument bytes. Reasoning is never salvaged, so it
+// contributes nothing even though it moves the content window.
+func SalvagedContentBytes(r *llm.Response) int {
+	if r == nil {
+		return 0
+	}
+	n := len(r.Text())
+	for _, tc := range r.ToolCalls() {
+		n += len(tc.Arguments)
+	}
+	return n
+}
+
 // partialJSONStringFields extracts ALL top-level string-valued fields from
 // possibly-truncated JSON object text, in encounter order. Non-string
 // top-level values (numbers, bools, null, nested objects/arrays) are skipped
@@ -43,9 +58,7 @@ func salvageText(partial *llm.Response) string {
 // the last complete field, preserving the unterminated tail of a value that
 // was mid-string when the stream died.
 //
-// Generalizes partialJSONStringField (agent/session_stream.go), which the
-// streaming preview path still uses to pull a single named field; both share
-// the string-body scanner in scanPartialJSONStringBody.
+// Salvage and streaming previews share the same string-body scanner.
 func partialJSONStringFields(raw string) []struct{ Key, Value string } {
 	var fields []struct{ Key, Value string }
 	rest := strings.TrimLeft(raw, " \t\r\n")
@@ -189,4 +202,31 @@ func skipPartialJSONValue(raw string) (rest string, ok bool) {
 		}
 		return raw[i:], true
 	}
+}
+
+func unquoteJSONUnicodeEscape(rest string) (rune, string, bool) {
+	if len(rest) < 6 {
+		return 0, "", false
+	}
+	value, err := strconv.ParseUint(rest[2:6], 16, 16)
+	if err != nil {
+		return 0, "", false
+	}
+	r := rune(value)
+	tail := rest[6:]
+	if r >= 0xD800 && r <= 0xDBFF {
+		if len(tail) < 6 || !strings.HasPrefix(tail, `\u`) {
+			return 0, "", false
+		}
+		lowValue, err := strconv.ParseUint(tail[2:6], 16, 16)
+		if err != nil {
+			return 0, "", false
+		}
+		low := rune(lowValue)
+		if low < 0xDC00 || low > 0xDFFF {
+			return 0, "", false
+		}
+		return utf16.DecodeRune(r, low), tail[6:], true
+	}
+	return r, tail, true
 }

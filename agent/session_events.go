@@ -1165,7 +1165,7 @@ func (s *Session) settleFailedRound(terminalErr error) {
 	// composer alike; only a salvage-and-steering settlement persists it.
 	var salvaged, salvageModel, provider string
 	if partial, from := rec.BestSalvage(); from != nil {
-		salvaged, salvageModel, provider = salvageText(partial), from.Model, from.Provider
+		salvaged, salvageModel, provider = model.SalvageText(partial), from.Model, from.Provider
 	}
 	kind := model.ClassifySettlement(rec, terminalErr, len(salvaged))
 	if kind == model.SettleNone {
@@ -1243,11 +1243,11 @@ func (s *Session) settleInterruptedRound() {
 	if from.ContentFilterKilled() {
 		return
 	}
-	salvaged, model, provider := salvageText(partial), from.Model, from.Provider
+	salvaged, salvageModel, provider := model.SalvageText(partial), from.Model, from.Provider
 	if salvaged == "" {
 		return
 	}
-	if !s.persistAndEmitSalvage(salvaged, model, provider) {
+	if !s.persistAndEmitSalvage(salvaged, salvageModel, provider) {
 		return
 	}
 	s.appendSteeringTurn(interruptSalvageSteering, events.SteeringKindInterruptedSalvage)

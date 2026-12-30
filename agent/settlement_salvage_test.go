@@ -56,7 +56,7 @@ func capGroup(n int) model.Group {
 
 // withSalvage gives a group the draft its partial streamed.
 func withSalvage(g model.Group, text string) model.Group {
-	g.BestPartial = responseWith(textPart(text))
+	g.BestPartial = &llm.Response{Message: llm.Assistant(text)}
 	g.BestBytes = len(text)
 	return g
 }

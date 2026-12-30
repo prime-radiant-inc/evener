@@ -2060,55 +2060,6 @@ func TestSession_StreamsCommunicateToolArgumentsAsAssistantDeltas(t *testing.T) 
 	}
 }
 
-func TestPartialJSONStringFieldDecodesUnicodeEscapes(t *testing.T) {
-	t.Parallel()
-	got, ok := partialJSONStringField(`{"message":"Hello \u263A"}`, "message")
-	if !ok {
-		t.Fatal("message field not found")
-	}
-	if got != "Hello \u263A" {
-		t.Fatalf("message=%q, want decoded unicode escape", got)
-	}
-
-	got, ok = partialJSONStringField(`{"message":"Hello \ud83d\ude00"}`, "message")
-	if !ok {
-		t.Fatal("message field with surrogate pair not found")
-	}
-	if got != "Hello 😀" {
-		t.Fatalf("message=%q, want decoded surrogate pair", got)
-	}
-
-	got, ok = partialJSONStringField(`{"message":"Hello \u26`, "message")
-	if !ok {
-		t.Fatal("partial message field not found")
-	}
-	if got != "Hello " {
-		t.Fatalf("partial message=%q, want prefix before incomplete unicode escape", got)
-	}
-}
-
-func TestPartialJSONStringFieldDecodesCharacterEscapes(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		raw  string
-		want string
-	}{
-		{`{"message":"hello\nworld"}`, "hello\nworld"},
-		{`{"message":"line\nslash\/tab\t"}`, "line\nslash/tab\t"},
-		{`{"message":"say \"hi\""}`, `say "hi"`},
-	} {
-		got, ok := partialJSONStringField(tc.raw, "message")
-		if !ok || got != tc.want {
-			t.Errorf("partialJSONStringField(%s) = %q, %v, want %q", tc.raw, got, ok, tc.want)
-		}
-	}
-	for _, raw := range []string{`{"message":false}`, `{"message"}`, `{}`} {
-		if got, ok := partialJSONStringField(raw, "message"); ok {
-			t.Errorf("partialJSONStringField(%s) = %q, want no string field", raw, got)
-		}
-	}
-}
-
 func TestAssistantTextEnd_EnrichedData(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

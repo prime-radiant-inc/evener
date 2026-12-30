@@ -32,18 +32,6 @@ const (
 // settlement gate bills it by its byte count, the way the caller renders it.
 var draftText = strings.Repeat("plan ", 2000)
 
-func textPart(text string) llm.ContentPart {
-	return llm.ContentPart{Kind: llm.ContentText, Text: text}
-}
-
-func thinkingPart(text string) llm.ContentPart {
-	return llm.ContentPart{Kind: llm.ContentThinking, Thinking: &llm.ThinkingData{Text: text}}
-}
-
-func responseWith(parts ...llm.ContentPart) *llm.Response {
-	return &llm.Response{Message: llm.Message{Role: llm.RoleAssistant, Content: parts}}
-}
-
 // midStreamErr is the shape a stream that opened and then died reports.
 func midStreamErr() error {
 	return llm.NewStreamError("lunarouter", "openai-compatible stream ended without completion", nil)
