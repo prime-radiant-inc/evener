@@ -181,4 +181,4 @@ entering a credential. Show the active credential source without the value,
 and let addresses wrap on remote hosts. Keep validation next to the affected
 control until the user corrects the problem.
 
-**Segmented controls.** Use the shared SegmentedControl. Keep the track transparent and mark selection with a soft fill and semibold text. Reserve the outline for keyboard focus. Theme the track, selected fill and text through `--segment-track`, `--segment-selected` and `--segment-ink`.
+**Segmented controls.** Use SegmentedControl for switches between views and RadioGroup for form preferences. Both share the same selection tokens. Keep the track transparent and mark selection with a soft fill and semibold text. Reserve the outline for keyboard focus. Theme the track, selected fill and text through `--segment-track`, `--segment-selected` and `--segment-ink`.

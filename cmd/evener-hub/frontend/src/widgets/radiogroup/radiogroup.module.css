@@ -104,7 +104,7 @@
   overflow-wrap: anywhere;
 }
 
-/* Outlined choices retain the same roving focus and preview semantics. */
+/* Segmented choices retain the same roving focus and preview semantics. */
 [data-choice-layout="outlined"] .root {
   display:grid;
   grid-template-columns:minmax(0,1fr);
@@ -115,10 +115,10 @@
   grid-auto-columns:var(--choice-column,minmax(0,1fr));
   grid-template-columns:var(--choice-columns,none);
   grid-auto-flow:var(--choice-flow,column);
-  gap:2px;
-  padding:3px;
-  border-radius:calc(var(--radius-chip) + 3px);
-  background:var(--surface-canvas);
+  gap:var(--space-half);
+  padding:var(--space-half);
+  border-radius:var(--radius-control);
+  background:var(--segment-track);
 }
 [data-choice-layout="outlined"] .dot {display:none;}
 [data-choice-layout="outlined"] .option {
@@ -136,10 +136,9 @@
   overflow-wrap:var(--choice-wrap,anywhere);
 }
 [data-choice-layout="outlined"] .option[aria-checked=true] {
-  background:var(--paper);
-  color:var(--accent-ink);
+  background:var(--segment-selected);
+  color:var(--segment-ink);
   font-weight:var(--font-weight-semibold);
-  box-shadow:inset 0 0 0 1px var(--accent-ink);
 }
 [data-choice-layout="outlined"] .option:focus-visible {position:relative;z-index:1;}
 [data-choice-layout="outlined"] .description {
