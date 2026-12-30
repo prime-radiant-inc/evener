@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
@@ -38,7 +39,7 @@ func TestConversationProvenance_RealFoldPreservesCoveredInputs(t *testing.T) {
 	if _, err := s.prepareModelRequestWithError(context.Background(), 2, &rt); err != nil {
 		t.Fatal(err)
 	}
-	entries := readPersistedTranscriptEntries(t, s.stateDir, s.ID())
+	entries := transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID())
 	marker := false
 	for _, e := range entries {
 		if e.Turn.Kind == schema.TurnSummary {
@@ -86,7 +87,7 @@ func TestConversationProvenance_FoldThenRestorePreservesEligibility(t *testing.T
 		t.Fatal(err)
 	}
 	marker := false
-	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		marker = marker || entry.Turn.Kind == schema.TurnSummary
 	}
 	if !marker {
@@ -118,7 +119,7 @@ func TestConversationProvenance_FoldThenRestorePreservesEligibility(t *testing.T
 		}
 	}
 	var output *appwire.ConversationOutputProvenance
-	for index, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for index, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if item, ok := apptranscript.CommunicateItem(entry.Turn.TurnID, index, entry.Turn); ok {
 			output = item.ConversationProvenance
 		}

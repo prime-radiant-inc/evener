@@ -373,7 +373,7 @@ native:agent:.:FuzzWvProgressTick
 native:agent:.:FuzzWvQuietWatchdogTick
 native:agent:.:FuzzWvSelfInfluenceNotice
 native:agent:./internal/turn:FuzzLfClassifyRoundContent
-native:agent:.:FuzzLfSelectDrainNextAction
+native:agent:./internal/admission:FuzzLfSelectDrainNextAction
 native:agent:.:FuzzCtShellResultDisposition
 native:agent:.:FuzzCtClampJobBlockTimeout
 native:agent:./internal/toolcatalog:FuzzCtCanonicalizeToolNames

@@ -144,7 +144,7 @@ func (s *Session) trySteerTurnOwnedMessage(entry steeringMessage, owner *admissi
 	}
 	defer release()
 	s.mu.Lock()
-	if s.closingOrClosedLocked() || !inputHasContent(entry.Text, entry.Images, entry.Files, entry.SkillNames, entry.CommandNames) {
+	if s.closingOrClosedLocked() || !entry.HasContent() {
 		s.mu.Unlock()
 		return false
 	}
@@ -364,7 +364,7 @@ func (s *Session) trySteerMessageUnlessSuperseded(entry steeringMessage, publish
 		s.mu.Unlock()
 		return false, nil
 	}
-	if !inputHasContent(entry.Text, entry.Images, entry.Files, entry.SkillNames, entry.CommandNames) {
+	if !entry.HasContent() {
 		s.mu.Unlock()
 		return false, nil
 	}
@@ -630,7 +630,7 @@ func steeringWaitsAheadOfStart(snapshot *mutationstore.Snapshot, steering steeri
 }
 
 func (s *Session) pushQueueHead(entry queuedInput) error {
-	if !inputHasContent(entry.Text, entry.Images, entry.Files, entry.SkillNames, entry.CommandNames) {
+	if !entry.HasContent() {
 		return nil
 	}
 	if entry.ClientMutationID != "" {

@@ -13,21 +13,13 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/events"
-	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
 
 func TestSteerFromUser_EmitsUserSourceAndPersists(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newQueueSession(t, t.TempDir(), SessionConfig{})
 	defer sess.Close()
 
 	// One user-sent steering message (the steer button path) and one
@@ -88,14 +80,7 @@ func TestSteerFromUser_EmitsUserSourceAndPersists(t *testing.T) {
 
 func TestSteerFromUserWithImages_EmitsUserSource(t *testing.T) {
 	t.Parallel()
-	dir := t.TempDir()
-	c := llm.NewClient()
-	c.Register(&fakeAdapter{name: "openai"})
-
-	sess, err := NewSession(c, NewOpenAIProfile("gpt-5.2"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{})
-	if err != nil {
-		t.Fatalf("NewSession: %v", err)
-	}
+	sess := newQueueSession(t, t.TempDir(), SessionConfig{})
 	defer sess.Close()
 
 	sess.SteerFromUserWithImages("look at this", []ImageAttachment{{
@@ -157,5 +142,111 @@ func TestSystemSteeringPaths_KeepEmptySource(t *testing.T) {
 		if msg.Source != "" {
 			t.Fatalf("entry %d Source = %q, want empty", i, msg.Source)
 		}
+	}
+}
+
+// Steering from every entry point lands in the queue, hook context is wrapped
+// as a system reminder, empty hook text is dropped, and draining empties the
+// pending state.
+func TestSteeringEntryPointsQueueAndDrain(t *testing.T) {
+	t.Parallel()
+	s := newSession(t)
+	if s.hasPendingSteering() {
+		t.Fatal("new session unexpectedly has pending steering")
+	}
+	s.Steer("plain")
+	s.steerWithProvenance("provenance", queueWatchProvenance(), "")
+	if !s.trySteerWithProvenanceAndNotify("notify", queueWatchProvenance(), "") {
+		t.Fatal("open session rejected steering with notify")
+	}
+	s.deliverHookContext("")
+	s.deliverHookContext("hook context")
+	s.deliverHookUserMessage("")
+	s.deliverHookUserMessage("hook warning")
+	entries := s.drainSteering()
+	if len(entries) != 4 {
+		t.Fatalf("steering entries = %d, want 4 (plain, provenance, notify, hook context or message)", len(entries))
+	}
+	if got := wrapHookContext("hook context"); got == "hook context" || !strings.Contains(got, "hook context") {
+		t.Fatalf("wrapped hook context = %q, want the text inside a wrapper", got)
+	}
+	if msg := (&Session{}).steeringMessageToLLM(entries[0]); msg.Role != llm.RoleUser {
+		t.Fatalf("text steering role = %q, want user", msg.Role)
+	}
+	if s.hasPendingSteering() {
+		t.Fatal("drained steering remains pending")
+	}
+}
+
+// TestSteeringInjectedDataFromMessage covers steeringInjectedDataFromMessage.
+func TestSteeringInjectedDataFromMessage(t *testing.T) {
+	t.Parallel()
+	msg := steeringMessage{
+		Text:             "steer message",
+		ClientMutationID: "mut_1",
+		StableTurnID:     "turn_1",
+		Source:           "user",
+		Kind:             "agent_message",
+	}
+	data := steeringInjectedDataFromMessage(msg)
+	if data.Text != "steer message" || data.ClientMutationID != "mut_1" ||
+		data.StableTurnID != "turn_1" || data.Source != "user" || data.Kind != "agent_message" {
+		t.Fatalf("data = %+v", data)
+	}
+	// With images.
+	msg.Images = []ImageAttachment{{
+		MediaType: "image/png",
+		Data:      []byte("img"),
+		Name:      "test.png",
+	}}
+	data = steeringInjectedDataFromMessage(msg)
+	if len(data.Images) != 1 || data.Images[0].MediaType != "image/png" {
+		t.Fatalf("images = %+v", data.Images)
+	}
+}
+
+// Tests for steering Kind (system steering voice): the daemon names what it
+// injected (events.SteeringKind*) at the queue-enqueue call site, and that
+// name must travel through the steering queue, the emitted
+// SteeringInjectedData event, and the persisted transcript turn so a reader
+// gets a labeled steer instead of one guessed from the message's prose.
+
+func TestSteerKindReachesTheInjectedEvent(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	s.steerKind("nudge", events.SteeringKindCompactNudge)
+	msgs := s.drainSteeringForTurn()
+	if len(msgs) != 1 {
+		t.Fatalf("queued %d messages, want 1", len(msgs))
+	}
+	if msgs[0].Kind != events.SteeringKindCompactNudge {
+		t.Errorf("queued Kind = %q, want %q", msgs[0].Kind, events.SteeringKindCompactNudge)
+	}
+	got := steeringInjectedDataFromMessage(msgs[0])
+	if got.Kind != events.SteeringKindCompactNudge {
+		t.Errorf("event Kind = %q, want %q", got.Kind, events.SteeringKindCompactNudge)
+	}
+}
+
+func TestSteerLeavesKindEmpty(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	s.Steer("no kind here")
+	msgs := s.drainSteeringForTurn()
+	if len(msgs) != 1 {
+		t.Fatalf("queued %d messages, want 1", len(msgs))
+	}
+	if msgs[0].Kind != "" {
+		t.Errorf("queued Kind = %q, want empty", msgs[0].Kind)
+	}
+}
+
+func TestConsumeSteeringMessagePersistsKindOnTheTurn(t *testing.T) {
+	t.Parallel()
+	s := newTestSession(t)
+	s.consumeSteeringMessage(steeringMessage{Text: "x", Kind: events.SteeringKindLoopDetected})
+	last := s.history[len(s.history)-1]
+	if last.SteeringKind != events.SteeringKindLoopDetected {
+		t.Errorf("turn SteeringKind = %q, want %q", last.SteeringKind, events.SteeringKindLoopDetected)
 	}
 }

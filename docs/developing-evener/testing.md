@@ -25,16 +25,17 @@ Use this boundary when adding or fixing tests:
   live requests.
 - Default tests reach only this machine, whatever provider settings the
   environment holds. `internal/loopbackguard` holds these packages to it:
-  `./agent`, `./cmd/evener`, `./cmd/evener/internal/launchcheck`, and
+  `./agent`, `./agent/internal/turn`, `./agent/internal/conversation`,
+  `./cmd/evener`, `./cmd/evener/internal/launchcheck`, and
   `./cmd/evener-hub` with its `internal/hubcore` and `internal/fspaths`. Their
   run exits non-zero, although every test passed, when a request made through
   `http.DefaultTransport` or a clone of it goes anywhere but loopback. The guard
   does not see what a started process asks for; the end-to-end hub stack sends
   that to a proxy that refuses it, and fails the test. In any other package
   nothing checks, so give a test there a local server or a scripted provider.
-- The guarded packages but `./agent` also clear Evener's configuration and the
+- The guarded packages outside `./agent/...` also clear Evener's configuration and the
   provider variables (`loopbackguard.HostConfigEnvVars`), and so does
-  `TestInstallTarget` for the binary it installs. A test in `./agent` that
+  `TestInstallTarget` for the binary it installs. A test under `./agent` that
   depends on such a variable sets it. The hub packages and `TestInstallTarget`
   run what they start with `EVENER_OFFLINE=1`.
 - The live opt-ins above keep the provider settings, and lift the guard and the
@@ -839,6 +840,14 @@ tests run sessions routes its TestMain through `agent/sandbox/sandboxtest`:
 `TMPDIR` and the temp bases into one root and remove it when the run ends.
 Self-exec helper children inherit that `TMPDIR`, so what they leave when they are
 killed on purpose goes with it.
+
+The external session suites in `agent/internal/turn` and
+`agent/internal/conversation` run in separate binaries. Their `TestMain` calls
+`agent/internal/agenttest/sessiontest.Main` to pin Go paths before moving HOME,
+redirect host temp, isolate XDG, Git, skills and credentials, disable Go telemetry
+and enforce the loopback guard. The `agent` binary uses the same phases around
+its own fixtures. Only that binary reads the agent shard run file, captures
+memory evaluation sources and pins the snapshot and host probe environments.
 
 The temp bases travel as `EVENER_HOST_TEMP_BASES`, so every `evener` and
 `evener serve` a test starts inherits them too. That matters beyond leftovers:
@@ -1845,7 +1854,8 @@ real repository calls `gittest.IsolateProcess` from `TestMain`: it points
 process spawns is isolated the same way. A detached maintenance writer would
 otherwise outlive the command and race the test's cleanup. Pin the wiring with
 `gittest.RequireIsolated`, passing the runner the code under test uses. The
-`agent`, `agent/execenv`, `internal/plugins`, `cmd/evener-hub` and
+`agent`, `agent/internal/turn`, `agent/internal/conversation`, `agent/execenv`,
+`internal/plugins`, `cmd/evener-hub` and
 `tools/tool-fluency/cmd/evener-fluency` test binaries do this.
 
 ### Adding a worktree test

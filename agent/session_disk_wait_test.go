@@ -128,7 +128,7 @@ func TestInputTheTranscriptRefusesWaitsForTheDisk(t *testing.T) {
 			}})
 			calls := 0
 			for range 3 {
-				adapter.script(func(context.Context) (llm.Response, error) {
+				adapter.Script(func(context.Context) (llm.Response, error) {
 					calls++
 					return agenttest.CommunicateResponse(true, "answered"), nil
 				})
@@ -215,7 +215,7 @@ func TestInputTheStoreCannotSaveRunsOnce(t *testing.T) {
 				}})
 				calls := 0
 				for range 3 {
-					adapter.script(func(context.Context) (llm.Response, error) {
+					adapter.Script(func(context.Context) (llm.Response, error) {
 						calls++
 						return agenttest.CommunicateResponse(true, "answered"), nil
 					})
@@ -311,7 +311,7 @@ func TestARetryOfASlowDiskRunsAlone(t *testing.T) {
 	}})
 	calls := 0
 	for range 2 {
-		adapter.script(func(context.Context) (llm.Response, error) {
+		adapter.Script(func(context.Context) (llm.Response, error) {
 			calls++
 			return agenttest.CommunicateResponse(true, "answered"), nil
 		})
@@ -374,7 +374,7 @@ func TestAMessageIsTriedOnceOnTheWakeOfARetry(t *testing.T) {
 	}})
 	calls := 0
 	for range 2 {
-		adapter.script(func(context.Context) (llm.Response, error) {
+		adapter.Script(func(context.Context) (llm.Response, error) {
 			calls++
 			return agenttest.CommunicateResponse(true, "answered"), nil
 		})

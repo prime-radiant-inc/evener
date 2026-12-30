@@ -31,7 +31,7 @@ func NewFrontierGoalWireHarness(t *testing.T) FrontierGoalWireHarness {
 	fs.continuationOnly = true
 	fs.mu.Unlock()
 	s.getOrCreateGoalStore().Set("opaque-frontier-goal", time.Now())
-	adapter.script(
+	adapter.Script(
 		func(context.Context) (llm.Response, error) {
 			return agenttest.ToolCallResponse(writeFileCall("frontier-work", "frontier-progress.txt", "opaque-work")), nil
 		},
@@ -76,7 +76,7 @@ func NewFrontierAttentionWireHarness(t *testing.T, mode string) FrontierAttentio
 		forcePressureAbove(t, s, 0.85)
 	}
 	provider := newFrontierFileGate(t)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		provider.wait()
 		return agenttest.FinalResponse("opaque-wire-attention-answer"), nil
 	})

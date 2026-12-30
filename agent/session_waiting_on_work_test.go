@@ -339,7 +339,7 @@ func TestSessionHasWakeableWorkJobFinalizationHandoff(t *testing.T) {
 func TestCommunicateQuietYieldRefusalKeepsTheSessionAlive(t *testing.T) {
 	t.Parallel()
 	s, adapter := newExecutionSession(t)
-	adapter.script(
+	adapter.Script(
 		respond(quietYieldResponse("comm-1", `{"content":"waiting on nothing","next":"log_quietly_and_end_turn"}`)),
 		respond(agenttest.ToolCallResponse(communicateCallArgs("comm-2", map[string]any{"content": "done", "next": "send_and_end_turn"}))),
 	)

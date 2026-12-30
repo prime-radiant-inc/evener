@@ -8,8 +8,10 @@ import (
 	"testing"
 	"time"
 
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -31,7 +33,7 @@ func runConversationRequestRace(t *testing.T, incorporate bool) {
 	sess = newSession(t, withConfig(minimalTestSessionConfig(t)), withStateDir(stateDir), withSteps(
 		func(req llm.Request) llm.Response {
 			requests++
-			if !conversationRequestContains(req, alpha) || conversationRequestContains(req, beta) {
+			if !agenttest.RequestContainsUserMarker(req, alpha) || agenttest.RequestContainsUserMarker(req, beta) {
 				t.Fatal("first provider request did not contain only the original input")
 			}
 			if _, err := sess.AcceptClientMutationSteer(appwire.TurnSteerParams{
@@ -49,7 +51,7 @@ func runConversationRequestRace(t *testing.T, incorporate bool) {
 				}
 				sess.consumeSteeringMessage(messages[0])
 				found := false
-				for _, entry := range readPersistedTranscriptEntries(t, stateDir, sess.ID()) {
+				for _, entry := range transcripttest.ReadPersistedEntries(t, stateDir, sess.ID()) {
 					if entry.Turn.Kind == schema.TurnSteering && entry.Turn.ClientMutationID == "beta-mutation" {
 						found = true
 					}
@@ -63,7 +65,7 @@ func runConversationRequestRace(t *testing.T, incorporate bool) {
 		},
 		func(req llm.Request) llm.Response {
 			requests++
-			if !conversationRequestContains(req, beta) {
+			if !agenttest.RequestContainsUserMarker(req, beta) {
 				t.Fatal("second provider request did not consume the correction")
 			}
 			if _, ok := projectedClientMutation(sess, "beta-mutation"); ok {
@@ -79,7 +81,7 @@ func runConversationRequestRace(t *testing.T, incorporate bool) {
 	if requests != 2 {
 		t.Fatalf("provider requests = %d, want 2", requests)
 	}
-	entries := readPersistedTranscriptEntries(t, stateDir, sess.ID())
+	entries := transcripttest.ReadPersistedEntries(t, stateDir, sess.ID())
 	outputs := 0
 	frontiers := map[string]map[string]bool{"": {}}
 	var alphaID string
@@ -163,7 +165,7 @@ func TestConversationProvenance_RetryUsesActualRequest(t *testing.T) {
 	calls := 0
 	s.client.Register(&conversationRetryAdapter{fakeAdapter: &fakeAdapter{name: "openai"}, complete: func(req llm.Request) (llm.Response, error) {
 		calls++
-		if !conversationRequestContains(req, "retry-original") || conversationRequestContains(req, "retry-newer") {
+		if !agenttest.RequestContainsUserMarker(req, "retry-original") || agenttest.RequestContainsUserMarker(req, "retry-newer") {
 			t.Fatal("retry unexpectedly rebuilt its actual request")
 		}
 		if calls == 1 {
@@ -188,7 +190,7 @@ func TestConversationProvenance_RetryUsesActualRequest(t *testing.T) {
 	}
 	state := s.ConversationProvenance()
 	outputs := 0
-	for _, entry := range readPersistedTranscriptEntries(t, s.stateDir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 		if entry.Turn.Kind != schema.TurnCommunicate {
 			continue
 		}

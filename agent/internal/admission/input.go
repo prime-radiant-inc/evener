@@ -42,6 +42,20 @@ type Input[Image any] struct {
 	SteeringCarrier bool `json:"-"`
 }
 
+func hasContent[Image any](text string, images []Image, files []schema.AttachedFile, skills, commands []string) bool {
+	return strings.TrimSpace(text) != "" || len(images) > 0 || len(files) > 0 || len(skills) > 0 || len(commands) > 0
+}
+
+// HasContent counts attachments and selections even when the input has no text.
+func (entry Input[Image]) HasContent() bool {
+	return hasContent(entry.Text, entry.Images, entry.Files, entry.SkillNames, entry.CommandNames)
+}
+
+// Runnable includes the empty carrier that opens a turn for pending steering.
+func (entry Input[Image]) Runnable() bool {
+	return entry.SteeringCarrier || entry.HasContent()
+}
+
 // QueueChangedData builds a queue-changed snapshot from the input queue for
 // publication. FileCounts stays nil while no entry carries files so fileless
 // queues stay wire-compatible with older clients running strict validators.

@@ -266,8 +266,8 @@ func (s *Session) hasPendingUserInputToRun() bool {
 //
 // A queued message enters as EntryUserInput, which is also what makes it
 // supersede an unanswered question: someone who types instead of answering has
-// moved past it. The drain loop already agrees -- selectDrainNextAction runs
-// queued input ahead of everything else while awaiting.
+// moved past it. The drain loop also runs queued input ahead of everything
+// else while awaiting.
 //
 // A queued message runs as its own turn. Pending steering has no turn of its
 // own to run: it runs as a synthetic queued entry with no content
@@ -314,14 +314,14 @@ func (s *Session) ProcessPendingUserInput(ctx context.Context, onRunnable func(s
 	if refusal != nil {
 		return "", false, refusal
 	}
-	if !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && s.steeringParkedNow() {
+	if !queued.HasContent() && s.steeringParkedNow() {
 		// A wake the daemon buffered before the last attempt failed -- the
 		// steer's own acceptance wake, held while the input that then ran the
 		// carrier inline was still running. That attempt spent it; the next
 		// wake sender unparks (inbox.steeringParked).
 		return "", false, nil
 	}
-	if !inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) && s.hasPendingUserSteering() {
+	if !queued.HasContent() && s.hasPendingUserSteering() {
 		carrier, carrierRefusal := s.claimSteeringCarrierInput()
 		if carrierRefusal != nil {
 			return "", false, carrierRefusal
@@ -340,7 +340,7 @@ func (s *Session) ProcessPendingUserInput(ctx context.Context, onRunnable func(s
 		// closed session before the loop (releaseSteeringCarrierClaim). One
 		// owner, so nothing here releases it a second time.
 	}
-	if inputHasContent(queued.Text, queued.Images, queued.Files, queued.SkillNames, queued.CommandNames) || queued.SteeringCarrier {
+	if queued.Runnable() {
 		// The claims above decided their refusals on the generations they
 		// committed against, so a poisoning can still land between a decision and
 		// its commit; announceClaimedInput orders the announce against it.

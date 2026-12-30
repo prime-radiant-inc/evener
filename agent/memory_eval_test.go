@@ -38,8 +38,8 @@ func (f memoryEvalRoundTripFunc) RoundTrip(r *http.Request) (*http.Response, err
 
 func TestMemoryEvalToolchainCapture(t *testing.T) {
 	t.Parallel()
-	if memoryEvalToolchainError != nil {
-		t.Fatal(memoryEvalToolchainError)
+	if errMemoryEvalToolchain != nil {
+		t.Fatal(errMemoryEvalToolchain)
 	}
 	cmd := exec.Command(filepath.Join(memoryEvalToolchainRoot, "bin", "go"), "version")
 	cmd.Env = []string{"GOENV=off", "GOTOOLCHAIN=local", "GOPROXY=off", "GOSUMDB=off", "GOWORK=off"}

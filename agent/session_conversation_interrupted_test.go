@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
@@ -79,7 +80,7 @@ func runInterruptedConversationStart(t *testing.T, incorporated bool, recovery s
 		entered := make(chan struct{})
 		done := make(chan error, 1)
 		s.client.Register(&conversationRetryAdapter{fakeAdapter: &fakeAdapter{name: "openai"}, complete: func(req llm.Request) (llm.Response, error) {
-			if !conversationRequestContains(req, stoppedText) {
+			if !agenttest.RequestContainsUserMarker(req, stoppedText) {
 				t.Error("interrupted provider request never received the accepted input")
 			}
 			close(entered)
@@ -164,7 +165,7 @@ func runInterruptedConversationStart(t *testing.T, incorporated bool, recovery s
 	requests := 0
 	s.client.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
 		requests++
-		if !conversationRequestContains(req, freshText) || (!incorporated && conversationRequestContains(req, stoppedText)) {
+		if !agenttest.RequestContainsUserMarker(req, freshText) || (!incorporated && agenttest.RequestContainsUserMarker(req, stoppedText)) {
 			t.Error("fresh request lost its new input or replayed the never-incorporated stopped input")
 		}
 		return response(req)
@@ -203,7 +204,7 @@ func checkInterruptedConversationStart(t *testing.T, s *Session, start appwire.T
 		t.Fatalf("stopped start replayed: ran=%t err=%v", ran, err)
 	}
 	canonical := 0
-	for _, entry := range readPersistedTranscriptEntries(t, s.stateDir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 		if entry.Turn.OriginalOrdinal == nil && slices.Contains(entry.Turn.ConversationInputIDs, inputID) {
 			canonical++
 			if entry.Turn.Kind != schema.TurnUserInput || entry.Turn.ClientMutationID != start.ClientMutationID {
@@ -231,7 +232,7 @@ func checkInterruptedConversationStart(t *testing.T, s *Session, start appwire.T
 func interruptedConversationOutput(t *testing.T, s *Session) *appwire.ConversationOutputProvenance {
 	t.Helper()
 	var output *appwire.ConversationOutputProvenance
-	for index, entry := range readPersistedTranscriptEntries(t, s.stateDir, s.ID()) {
+	for index, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 		if item, ok := apptranscript.CommunicateItem(entry.Turn.TurnID, index, entry.Turn); ok {
 			output = item.ConversationProvenance
 		}

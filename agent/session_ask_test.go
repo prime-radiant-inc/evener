@@ -369,39 +369,6 @@ func TestAskUser_BoundaryEndsTurnAwaiting(t *testing.T) {
 	}
 }
 
-// TestAskUser_EarlyAskStillEndsTurn scripts a second round's worth of work
-// (a read_file call) that the model would run next if the loop continued,
-// proving the boundary ends the turn even when there is clearly more scripted
-// work queued up — not merely that the script ran out. The trap names what it
-// would have called rather than actually returning that response: doing so
-// would (if the boundary fix were absent) cascade into an unrelated
-// bare-text-retry exhaustion once round 3 finds no script, obscuring the
-// real failure this test targets.
-func TestAskUser_EarlyAskStillEndsTurn(t *testing.T) {
-	t.Parallel()
-	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(ask)
-	}, func(req llm.Request) llm.Response {
-		t.Fatalf("should not reach a second LLM call: the model had a read_file call queued for round 2, but an early ask must still end the turn at its own round's boundary")
-		return llm.Response{}
-	})
-	sess := newSession(t, withAdapter(f))
-
-	ctx := tripwireCtx(t)
-	_, err := sess.ProcessInput(ctx, "which db should we use?", nil)
-	if err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-
-	if got := len(f.Requests()); got != 1 {
-		t.Fatalf("requests = %d, want 1 (an early ask still ends the turn at its round's boundary)", got)
-	}
-	if got := sess.State(); got != SessionAwaiting {
-		t.Fatalf("state = %q, want %q", got, SessionAwaiting)
-	}
-}
-
 // TestAskUser_MultipleAsksOneRound covers two separate ask_user calls sharing
 // one round: one boundary, both acks recorded, pending grown by both.
 func TestAskUser_MultipleAsksOneRound(t *testing.T) {
@@ -436,36 +403,6 @@ func TestAskUser_MultipleAsksOneRound(t *testing.T) {
 	}
 	if _, ok := findToolResultInHistory(sess.history, "ask2"); !ok {
 		t.Fatal("ack for ask2 not found in history")
-	}
-}
-
-// TestAskUser_ComposesWithCommunicate covers spec §5.1's "composes, never
-// collides": a round pairing ask_user with a terminal communicate delivers
-// the communicate message (the same delivery assertion the communicate tests
-// use) but rests awaiting, not idle — the ask overrides the boundary state.
-func TestAskUser_ComposesWithCommunicate(t *testing.T) {
-	t.Parallel()
-	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
-	comm := communicateCall("c1", "Posting a question before I continue.")
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		return agenttest.ToolCallResponse(ask, comm)
-	})
-	sess := newSession(t, withAdapter(f))
-
-	ctx := tripwireCtx(t)
-	out, err := sess.ProcessInput(ctx, "hi", nil)
-	if err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-
-	if strings.TrimSpace(out) != "Posting a question before I continue." {
-		t.Fatalf("ProcessInput returned %q, want the communicate message delivered", out)
-	}
-	if got := sess.State(); got != SessionAwaiting {
-		t.Fatalf("state = %q, want %q (the ask overrides communicate's idle boundary)", got, SessionAwaiting)
-	}
-	if got := len(f.Requests()); got != 1 {
-		t.Fatalf("requests = %d, want 1", got)
 	}
 }
 
@@ -802,44 +739,6 @@ func TestAskUser_ReplyDrainsRootDelegateAttentionRefusedAtEntryGate(t *testing.T
 	}
 }
 
-// TestAskUser_EntryGateRefusesContinuationWake covers spec §5.3's entry gate for
-// EntryContinuation: refused before any state transition, state unchanged
-// throughout, no model request made. (The goal engine's own arm-vs-kick
-// machinery — whether a continuation is even offered while awaiting — is
-// Task 6; this test only proves the generic entry gate refuses the entry kind
-// regardless of what would have produced it.)
-func TestAskUser_EntryGateRefusesContinuationWake(t *testing.T) {
-	t.Parallel()
-	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
-	f := newFakeAdapter("openai", func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) }, func(req llm.Request) llm.Response {
-		t.Fatalf("should not reach a model call: the entry gate must refuse EntryContinuation while awaiting")
-		return llm.Response{}
-	})
-	sess := newSession(t, withAdapter(f))
-
-	ctx := tripwireCtx(t)
-	if _, err := sess.ProcessInput(ctx, "which db should we use?", nil); err != nil {
-		t.Fatalf("ProcessInput: %v", err)
-	}
-	if got := sess.State(); got != SessionAwaiting {
-		t.Fatalf("state before entry-gate probe = %q, want %q", got, SessionAwaiting)
-	}
-
-	out, err := sess.ProcessInputKind(ctx, "continue toward the goal", nil, EntryContinuation)
-	if err != nil {
-		t.Fatalf("ProcessInputKind(EntryContinuation) while awaiting returned an error: %v", err)
-	}
-	if strings.TrimSpace(out) != "" {
-		t.Fatalf("ProcessInputKind(EntryContinuation) while awaiting returned %q, want empty (no-op)", out)
-	}
-	if got := sess.State(); got != SessionAwaiting {
-		t.Fatalf("state after refused continuation wake = %q, want %q (must not flip)", got, SessionAwaiting)
-	}
-	if got := len(f.Requests()); got != 1 {
-		t.Fatalf("requests after refused continuation wake = %d, want 1 (no model call)", got)
-	}
-}
-
 // TestAskUser_BoundaryDrainHoldsNotifications covers spec §5.3's drain-ladder
 // gate: a job notification arriving DURING the asking turn (not via a separate
 // entry-gate probe, but genuinely enqueued mid-round by a tool call sharing the
@@ -1118,32 +1017,6 @@ func newAskRestoreClient() *llm.Client {
 	c := llm.NewClient()
 	c.Register(&fakeAdapter{name: "openai"})
 	return c
-}
-
-// TestAskUser_RestoreRederivesAwaiting covers spec §5.4/§6's core restore
-// contract: a session driven to SessionAwaiting by a real, completed ask_user
-// call, closed and restored from its own persisted transcript, comes back
-// awaiting rather than RestoreSessionFromMetaWithConfig's old hardcoded idle.
-func TestAskUser_RestoreRederivesAwaiting(t *testing.T) {
-	t.Parallel()
-	ask := agenttest.AskUserCall("ask1", agenttest.AskUserArgsValid())
-	sess, dir := newAskStateSession(t,
-		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
-	)
-
-	runAskRound(t, sess)
-	if got := sess.State(); got != SessionAwaiting {
-		t.Fatalf("pre-restore state = %q, want %q (test setup broken)", got, SessionAwaiting)
-	}
-
-	meta := sess.Meta()
-	sess.Close()
-
-	restored := restoreAskSession(t, meta, dir)
-
-	if got := restored.State(); got != SessionAwaiting {
-		t.Fatalf("restored state = %q, want %q", got, SessionAwaiting)
-	}
 }
 
 // TestAskUser_RestoreRederivesAwaitingAcrossTrailingSteering covers spec §6's

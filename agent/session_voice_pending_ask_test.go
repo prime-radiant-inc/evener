@@ -14,6 +14,7 @@ import (
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -64,7 +65,7 @@ func TestVoicePendingAsk_ExecutedCanonicalState(t *testing.T) {
 	}
 	found := 0
 	var origin *schema.ConversationOutputProvenance
-	for _, entry := range readPersistedTranscriptEntries(t, s.stateDir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnAssistant {
 			origin = entry.Turn.ConversationProvenance
 			if origin == nil || origin.RequestID == "" || origin.FrontierID == "" || origin.RunGeneration == 0 || entry.Turn.TurnID != refs.Calls[0].TurnID {
@@ -120,7 +121,7 @@ func TestVoicePendingAsk_ExecutedCanonicalState(t *testing.T) {
 	if !reflect.DeepEqual(restoredState.Calls, refs.Calls) {
 		t.Fatalf("restored refs=%+v want %+v", restoredState, refs)
 	}
-	for _, entry := range readPersistedTranscriptEntries(t, dir, restored.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, restored.ID()) {
 		if entry.Turn.Kind == schema.TurnAssistant && !reflect.DeepEqual(entry.Turn.ConversationProvenance, origin) {
 			t.Fatal("restore changed origin")
 		}
@@ -141,7 +142,7 @@ func TestVoicePendingAsk_FreeTextRetryClearsOnce(t *testing.T) {
 		t.Fatalf("ask not owned: %+v", before)
 	}
 	adapter.appendSteps(func(req llm.Request) llm.Response {
-		if !conversationRequestContains(req, "free-text-729 neither option, keep order 2 then 1") {
+		if !agenttest.RequestContainsUserMarker(req, "free-text-729 neither option, keep order 2 then 1") {
 			t.Fatal("free text did not reach provider unchanged")
 		}
 		return agenttest.CommunicateResponse(true, "output-729")
@@ -171,7 +172,7 @@ func TestVoicePendingAsk_FreeTextRetryClearsOnce(t *testing.T) {
 		t.Fatalf("retry cleared twice: before=%+v after=%+v", after, got)
 	}
 	answers := 0
-	for _, entry := range readPersistedTranscriptEntries(t, s.stateDir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 		if entry.Turn.ClientMutationID == params.ClientMutationID && entry.Turn.Kind == schema.TurnUserInput {
 			answers++
 			if entry.Turn.Message.Text() != params.Input[0].Text || !reflect.DeepEqual(entry.Turn.AnswerToTurnIDs, []string{before.Calls[0].TurnID}) {
@@ -273,7 +274,7 @@ func TestVoicePendingAsk_InternalFoldDuringHumanNote(t *testing.T) {
 		t.Fatalf("note round ran=%v err=%v", ran, err)
 	}
 	folded := false
-	for _, entry := range readPersistedTranscriptEntries(t, s.stateDir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, s.stateDir, s.ID()) {
 		folded = folded || entry.Turn.Kind == schema.TurnSummary
 	}
 	if !folded {
@@ -313,7 +314,7 @@ func TestVoicePendingAsk_InternalFoldDuringHumanNote(t *testing.T) {
 	}
 	countSummaries := func() int {
 		count := 0
-		for _, entry := range readPersistedTranscriptEntries(t, dir, restored.ID()) {
+		for _, entry := range transcripttest.ReadPersistedEntries(t, dir, restored.ID()) {
 			if entry.Turn.Kind == schema.TurnSummary {
 				count++
 			}
@@ -354,7 +355,7 @@ func TestVoicePendingAsk_LegacyRestoreStaysTextOnly(t *testing.T) {
 	if _, got := restored.PendingAskSnapshot(); got == nil || len(got.Calls) != 0 {
 		t.Fatalf("legacy restore synthesized canonical identity: %+v", got)
 	}
-	for _, entry := range readPersistedTranscriptEntries(t, dir, restored.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, restored.ID()) {
 		if entry.Turn.ConversationProvenance != nil {
 			t.Fatal("legacy origin synthesized")
 		}

@@ -40,7 +40,7 @@ func NewFrontierResolutionWireHarness(t *testing.T, stabilize, retained bool) Fr
 	// not cancel the model request or consume the wake that admitted it.
 	armOneRootAttention(t, s, "dlg_resolution_trigger", "delegate:frontier-resolution-trigger")
 	provider := newFrontierFileGate(t)
-	adapter.script(func(context.Context) (llm.Response, error) {
+	adapter.Script(func(context.Context) (llm.Response, error) {
 		provider.wait()
 		return agenttest.FinalResponse("opaque-resolution-answer"), nil
 	})

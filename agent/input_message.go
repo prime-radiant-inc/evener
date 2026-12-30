@@ -29,22 +29,6 @@ type ImageAttachment struct {
 	Path string `json:"-"`
 }
 
-// inputHasContent reports whether a durable input's typed parts carry
-// content. Prose, images, materialized files, and selected skill or command
-// identities all count: a selection-only or file-only input is content even
-// with no text of its own.
-func inputHasContent(text string, images []ImageAttachment, files []schema.AttachedFile, selections ...[]string) bool {
-	if strings.TrimSpace(text) != "" || len(images) > 0 || len(files) > 0 {
-		return true
-	}
-	for _, names := range selections {
-		if len(names) > 0 {
-			return true
-		}
-	}
-	return false
-}
-
 // userInputImagesFromAttachments converts the attachments into the
 // UserInputImage slice the USER_INPUT event payload expects,
 // returning nil when there are no images.

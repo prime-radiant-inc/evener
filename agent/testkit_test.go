@@ -395,24 +395,6 @@ func requestContainsText(req llm.Request, want string) bool {
 	return false
 }
 
-func requestContainsUserMarker(req llm.Request, marker string) bool {
-	for _, msg := range req.Messages {
-		if msg.Role == llm.RoleUser && strings.Contains(msg.Text(), marker) {
-			return true
-		}
-	}
-	return false
-}
-
-func conversationRequestContains(req llm.Request, sentinel string) bool {
-	for _, message := range req.Messages {
-		if message.Role == llm.RoleUser && strings.Contains(message.Text(), sentinel) {
-			return true
-		}
-	}
-	return false
-}
-
 // requestsContain reports whether any text content part across any recorded
 // request message contains every wanted substring.
 func requestsContain(reqs []llm.Request, wants ...string) bool {

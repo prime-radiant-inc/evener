@@ -1,9 +1,7 @@
 package agent
 
-// Test-only entry points over the client-mutation handlers. Production input
-// arrives through the AcceptClientMutation* methods; these wrappers mint a
-// client mutation id and drive the same handlers so tests can queue, steer,
-// promote and cancel without building wire params by hand.
+// Live sessions and headless stores exercise the same durable mutation journal.
+// The input wrappers mint mutation IDs and call the production handlers.
 
 import (
 	"context"
@@ -11,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/afero"
+	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/provider"
@@ -229,12 +229,198 @@ func setTestClientMutationActiveTurn(t *testing.T, sess *Session, turnID string)
 
 func assertClientMutationConflict(t *testing.T, err error) appwire.WireError {
 	t.Helper()
+	return requireWireCode(t, err, appwire.CodeConflict)
+}
+
+func requireWireCode(t *testing.T, err error, code int) appwire.WireError {
+	t.Helper()
 	wireErr, ok := errors.AsType[appwire.WireError](err)
-	if !ok {
-		t.Fatalf("error = %v, want appwire conflict", err)
-	}
-	if wireErr.Code != appwire.CodeConflict {
-		t.Fatalf("error code = %d, want %d", wireErr.Code, appwire.CodeConflict)
+	if !ok || wireErr.Code != code {
+		t.Fatalf("err = %T (%v), want WireError code %d", err, err, code)
 	}
 	return wireErr
+}
+
+// armTestInterruptFence puts the session in the state a Stop leaves behind
+// between acceptance and cancellation. It is the queue's surviving rejection
+// now that control mutations name no turn, and it is reachable: the user
+// presses Stop and sends the next message before the cancel lands.
+func armTestInterruptFence(t *testing.T, sess *Session, clientMutationID string) {
+	t.Helper()
+	if err := sess.ensureClientMutationStore(); err != nil {
+		t.Fatalf("ensureClientMutationStore: %v", err)
+	}
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: clientMutationID}
+		return nil
+	}); err != nil {
+		t.Fatalf("arm interrupt fence: %v", err)
+	}
+}
+
+// disarmTestInterruptFence clears the fence armed by armTestInterruptFence, so a
+// replay assertion can tell a stored rejection from a live one: with the fence
+// still armed the precondition would refuse the retry too, and the test would
+// pass whether the record replayed or was re-evaluated.
+func disarmTestInterruptFence(t *testing.T, sess *Session) {
+	t.Helper()
+	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
+		snapshot.InterruptFence = nil
+		return nil
+	}); err != nil {
+		t.Fatalf("disarm interrupt fence: %v", err)
+	}
+}
+
+func projectedClientMutation(sess *Session, clientMutationID string) (appwire.PendingMutation, bool) {
+	_, pending := sess.ClientMutationProjection()
+	for _, mutation := range pending {
+		if mutation.ClientMutationID == clientMutationID {
+			return mutation, true
+		}
+	}
+	return appwire.PendingMutation{}, false
+}
+
+func assertUserInputEventIdentity(t *testing.T, sess *Session, mutationID, stableTurnID string) {
+	t.Helper()
+	for {
+		select {
+		case event := <-sess.Events():
+			if event.Kind != events.EventUserInput {
+				continue
+			}
+			data, ok := event.Data.(events.UserInputData)
+			if !ok {
+				t.Fatalf("user input event data = %T", event.Data)
+			}
+			if data.ClientMutationID != mutationID || data.StableTurnID != stableTurnID {
+				t.Fatalf("user input event identity = (%q,%q)", data.ClientMutationID, data.StableTurnID)
+			}
+			return
+		default:
+			t.Fatal("user input event was not emitted")
+		}
+	}
+}
+
+// skillSelectionFixtureBody returns a sentinel body too large to confuse with
+// any prompt prose, so envelope assertions prove delivery of the complete
+// fixture bytes and never match incidental text.
+func skillSelectionFixtureBody(marker string) string {
+	return strings.Repeat(marker+"\n", 64)
+}
+
+// newSkillSelectionDiskSession is newQueuePersistTestSession with a scripted
+// adapter, for tests that restart the session from the real on-disk state.
+func newSkillSelectionDiskSession(t *testing.T, dir string, adapter llm.ProviderAdapter) *Session {
+	t.Helper()
+	c := llm.NewClient()
+	c.Register(adapter)
+	sess, err := NewSession(c, newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(dir), SessionConfig{StateDir: dir})
+	if err != nil {
+		t.Fatalf("NewSession: %v", err)
+	}
+	return sess
+}
+
+// restoreSkillSelectionDiskSession reconstructs the session the way a real
+// daemon resume does, keeping the same adapter so captured requests survive.
+func restoreSkillSelectionDiskSession(t *testing.T, dir, id string, adapter llm.ProviderAdapter) *Session {
+	t.Helper()
+	meta, err := schema.LoadSessionMeta(dir, id)
+	if err != nil {
+		t.Fatalf("LoadSessionMeta: %v", err)
+	}
+	c := llm.NewClient()
+	c.Register(adapter)
+	restored, err := RestoreSessionFromMetaWithConfig(c, newAnthropicProfile("claude-test"), execenv.NewLocalExecutionEnvironment(dir), meta, RestoreSessionConfig{StateDir: dir})
+	if err != nil {
+		t.Fatalf("RestoreSessionFromMetaWithConfig: %v", err)
+	}
+	return restored
+}
+
+// findClientMutationTurn copies the first history turn carrying the mutation
+// identity and kind, or nil.
+func findClientMutationTurn(s *Session, mutationID string, kind schema.TurnKind) *schema.Turn {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.history {
+		if s.history[i].ClientMutationID == mutationID && s.history[i].Kind == kind {
+			found := s.history[i]
+			return &found
+		}
+	}
+	return nil
+}
+
+func countClientMutationTranscriptTurns(t *testing.T, sess *Session, clientMutationID string) int {
+	t.Helper()
+	var count int
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	for _, turn := range sess.history {
+		if turn.ClientMutationID == clientMutationID {
+			count++
+		}
+	}
+	return count
+}
+
+func testClientMutationRequest(t *testing.T, method, id string, payload any) mutationstore.Request {
+	t.Helper()
+	request, err := mutationstore.NewRequest(method, id, payload)
+	if err != nil {
+		t.Fatalf("new mutation request: %v", err)
+	}
+	return request
+}
+
+const headlessSessionID = "02wMz5TxvEMoJEDTDGOTil"
+
+func newHeadlessStoreForTest(t *testing.T, cfg HeadlessClientMutationConfig) (*HeadlessClientMutationStore, string) {
+	t.Helper()
+	stateDir := t.TempDir()
+	store, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, cfg)
+	if err != nil {
+		t.Fatalf("NewHeadlessClientMutationStore: %v", err)
+	}
+	return store, stateDir
+}
+
+func reopenHeadlessStore(t *testing.T, stateDir string) *HeadlessClientMutationStore {
+	t.Helper()
+	store, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{})
+	if err != nil {
+		t.Fatalf("reopen headless store: %v", err)
+	}
+	return store
+}
+
+func loadHeadlessSnapshot(t *testing.T, stateDir string) mutationstore.Snapshot {
+	t.Helper()
+	snapshot, err := mutationstore.Load(afero.NewOsFs(), stateDir, headlessSessionID)
+	if err != nil {
+		t.Fatalf("load client mutation snapshot: %v", err)
+	}
+	return snapshot
+}
+
+func headlessTextInput(text string) []appwire.InputItem {
+	return []appwire.InputItem{{Type: "text", Text: text}}
+}
+
+func acceptHeadlessStart(t *testing.T, store *HeadlessClientMutationStore, id, text string, requireIdle bool) appwire.TurnStartResponse {
+	t.Helper()
+	response, err := store.AcceptTurnStart(appwire.TurnStartParams{
+		ClientMutationID:   id,
+		ExpectedInstanceID: headlessSessionID,
+		RequireIdle:        requireIdle,
+		Input:              headlessTextInput(text),
+	}, schema.SessionActor{Kind: "human"}, false)
+	if err != nil {
+		t.Fatalf("AcceptTurnStart(%s): %v", id, err)
+	}
+	return response
 }

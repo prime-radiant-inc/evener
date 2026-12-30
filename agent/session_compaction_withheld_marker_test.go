@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/apptranscript"
 	"primeradiant.com/evener/llm"
@@ -153,7 +154,7 @@ func TestCompactionWithholdsMarkerWhenRetainedTailWriteFails(t *testing.T) {
 		t.Fatalf("only %d sync(s) since arming, want the commit's own: the fault hit the wrong write", n)
 	}
 
-	entries := readPersistedTranscriptEntries(t, dir, s.ID())
+	entries := transcripttest.ReadPersistedEntries(t, dir, s.ID())
 	markers := 0
 	for _, entry := range entries {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
@@ -286,7 +287,7 @@ func TestWithheldFoldKeepsTheConversationCovered(t *testing.T) {
 	if n := fs.syncsSinceArm(); n < 1 {
 		t.Fatalf("only %d sync(s) since arming, want the commit's own: the fault hit the wrong write", n)
 	}
-	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
 			t.Fatal("the withheld fold published a compaction marker whose staged retained-tail copy write failed")
 		}
@@ -311,7 +312,7 @@ func TestWithheldFoldKeepsTheConversationCovered(t *testing.T) {
 		t.Fatalf("the withheld fold left the conversation non-authoritative: state=%+v", state)
 	}
 	var output *appwire.ConversationOutputProvenance
-	for index, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for index, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if item, ok := apptranscript.CommunicateItem(entry.Turn.TurnID, index, entry.Turn); ok {
 			output = item.ConversationProvenance
 		}
@@ -471,7 +472,7 @@ func TestWithheldFoldReEmitsNotesContextOnTheNextRequest(t *testing.T) {
 	if n := fs.syncsSinceArm(); n < 1 {
 		t.Fatalf("only %d sync(s) since arming, want the commit's own: the fault hit the wrong write", n)
 	}
-	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
 			t.Fatal("the withheld fold published a compaction marker whose staged retained-tail copy write failed")
 		}
@@ -995,7 +996,7 @@ func TestConsecutiveWithheldFoldsKeepTheConversationCovered(t *testing.T) {
 	if at := indexOfTurnText(live, "opaque-double-withhold-input-2"); at < 0 {
 		t.Fatal("the first fold folded the remaining input's turn: the retained tail must keep it so the second fold's coverage can equal the frontier's inputs")
 	}
-	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
 			t.Fatal("the first withheld fold published a compaction marker whose staged retained-tail copy write failed")
 		}
@@ -1015,7 +1016,7 @@ func TestConsecutiveWithheldFoldsKeepTheConversationCovered(t *testing.T) {
 	if n := fs.syncsSinceArm(); n < 1 {
 		t.Fatalf("only %d sync(s) since the second arming, want the commit's own: the fault hit the wrong write", n)
 	}
-	for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if entry.Turn.Kind == schema.TurnCheckpoint || entry.Turn.Kind == schema.TurnSummary {
 			t.Fatal("the second withheld fold published a compaction marker whose staged retained-tail copy write failed")
 		}
@@ -1045,7 +1046,7 @@ func TestConsecutiveWithheldFoldsKeepTheConversationCovered(t *testing.T) {
 	}
 	state := s.ConversationProvenance()
 	var output *appwire.ConversationOutputProvenance
-	for index, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+	for index, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 		if item, ok := apptranscript.CommunicateItem(entry.Turn.TurnID, index, entry.Turn); ok {
 			output = item.ConversationProvenance
 		}

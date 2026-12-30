@@ -75,7 +75,7 @@ func TestSessionAppsSkillCarrierOmittedOnOneShotRestore(t *testing.T) {
 			}
 			r := restoreAppsOneShot(t, s, workspace)
 			requireAppsSurface(t, r, last, false)
-			if !requestContainsUserMarker(last, "KEEP_54f1") {
+			if !agenttest.RequestContainsUserMarker(last, "KEEP_54f1") {
 				t.Error("lost the original user turn")
 			}
 			after, err := os.ReadFile(path)
@@ -190,7 +190,7 @@ func startAppsSkillCarrierWithSibling(t *testing.T, followups ...func(llm.Reques
 func requireProjectedAppsRound(t *testing.T, r *Session, req llm.Request, sibling string) {
 	t.Helper()
 	requireAppsSurface(t, r, req, false)
-	if req.HistoryMode != llm.HistoryModeFullHistory || !requestContainsUserMarker(req, "ORIGIN_195c") {
+	if req.HistoryMode != llm.HistoryModeFullHistory || !agenttest.RequestContainsUserMarker(req, "ORIGIN_195c") {
 		t.Fatalf("expected full replay, mode=%q", req.HistoryMode)
 	}
 	paired := slices.ContainsFunc(req.Messages, func(msg llm.Message) bool {

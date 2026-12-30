@@ -4,34 +4,11 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/spf13/afero"
-
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 )
-
-const headlessSessionID = "02wMz5TxvEMoJEDTDGOTil"
-
-func newHeadlessStoreForTest(t *testing.T, cfg HeadlessClientMutationConfig) (*HeadlessClientMutationStore, string) {
-	t.Helper()
-	stateDir := t.TempDir()
-	store, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, cfg)
-	if err != nil {
-		t.Fatalf("NewHeadlessClientMutationStore: %v", err)
-	}
-	return store, stateDir
-}
-
-func loadHeadlessSnapshot(t *testing.T, stateDir string) mutationstore.Snapshot {
-	t.Helper()
-	snapshot, err := mutationstore.Load(afero.NewOsFs(), stateDir, headlessSessionID)
-	if err != nil {
-		t.Fatalf("load client mutation snapshot: %v", err)
-	}
-	return snapshot
-}
 
 // newMetadataBackedStore returns a store whose metadata updates apply to the
 // returned value.

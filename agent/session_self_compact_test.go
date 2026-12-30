@@ -16,6 +16,7 @@ import (
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -805,7 +806,7 @@ func TestFoldConflict_LosingAttemptDoesNotConsumeSideEffects(t *testing.T) {
 
 	recordedHandoffs := func() int {
 		n := 0
-		for _, entry := range readPersistedTranscriptEntries(t, dir, s.ID()) {
+		for _, entry := range transcripttest.ReadPersistedEntries(t, dir, s.ID()) {
 			n += countSteering([]schema.Turn{entry.Turn}, noteHandoffPrefix)
 		}
 		return n

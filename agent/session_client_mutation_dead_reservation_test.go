@@ -466,10 +466,7 @@ func TestHeadlessDeadProcessQueueReservationLetsMessageRun(t *testing.T) {
 		t.Fatal("the drain outlived its process")
 	}
 
-	reopened, err := NewHeadlessClientMutationStore(stateDir, headlessSessionID, HeadlessClientMutationConfig{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	reopened := reopenHeadlessStore(t, stateDir)
 	claim, ok, err := reopened.ClaimNextTurn(false)
 	if err != nil || !ok || claim.ClientMutationID != "first" {
 		t.Fatalf("claim = %+v ok=%t err=%v, want the waiting message", claim, ok, err)

@@ -26,7 +26,7 @@ import (
 // up, and whose model answers whatever round no test scripted.
 type diskRun struct {
 	*Session
-	adapter *executionAdapter
+	adapter *agenttest.ExecutionAdapter
 	clk     *agenttest.FakeClock
 	served  *servedEvents
 	wakes   *wakeCounter
@@ -66,7 +66,7 @@ func (c *diskSleepClock) Sleep(d time.Duration) {
 // answers scripts n rounds that each answer and end the turn.
 func (r *diskRun) answers(n int) {
 	for range n {
-		r.adapter.script(func(context.Context) (llm.Response, error) {
+		r.adapter.Script(func(context.Context) (llm.Response, error) {
 			r.asked++
 			return agenttest.CommunicateResponse(true, "the answer"), nil
 		})
@@ -171,7 +171,7 @@ func TestATurnTheDiskCutShortGoesOnByItself(t *testing.T) {
 				t.Run(name+"/"+origin+"/"+outage, func(t *testing.T) {
 					r := newDiskRun(t)
 					r.fillBehind(tc.last)
-					r.adapter.script(progress)
+					r.adapter.Script(progress)
 					r.answers(3)
 					accept(t, r.Session, "work")
 					_ = runAcceptedInput(r.Session)
@@ -232,7 +232,7 @@ func TestATurnABrokenEntryCutShortGoesOnByItself(t *testing.T) {
 			clk := &diskSleepClock{FakeClock: agenttest.NewFakeClock(), armed: make(chan struct{}, 1)}
 			r := newDiskRunWithClock(t, clk.FakeClock, clk)
 			syncs := tc.breakDisk(t, r)
-			r.adapter.script(toolRound(sayCall("c1", "working", schema.CommunicateNextSendAndContinue)))
+			r.adapter.Script(toolRound(sayCall("c1", "working", schema.CommunicateNextSendAndContinue)))
 			r.answers(3)
 			acceptStart(t, r.Session, "work")
 			_ = runAcceptedInput(r.Session)
@@ -272,7 +272,7 @@ func recordedCall(id string) func(schema.Turn) bool {
 // under id.
 func (r *diskRun) effectTool(run func(context.Context) (any, error)) (runs map[string]int, call func(id string) llm.ToolCallData) {
 	runs = map[string]int{}
-	r.registerTool("effect", "", map[string]any{"type": "object"}, func(ctx context.Context, args any) (any, error) {
+	r.registerTool("effect", "Count executions by call ID.", map[string]any{"type": "object"}, func(ctx context.Context, args any) (any, error) {
 		id, _ := args.(map[string]any)["id"].(string)
 		runs[id]++
 		return run(ctx)
@@ -314,7 +314,7 @@ func TestAToolIsNotRunAgainBecauseTheDiskCutItsTurnShort(t *testing.T) {
 				}
 				return "done", nil
 			})
-			r.adapter.script(toolRound(call("c1")), toolRound(call("c2")))
+			r.adapter.Script(toolRound(call("c1")), toolRound(call("c2")))
 			r.answers(3)
 			acceptStart(t, r.Session, "work")
 			_ = runAcceptedInput(r.Session)
@@ -332,7 +332,7 @@ func TestAToolIsNotRunAgainBecauseTheDiskCutItsTurnShort(t *testing.T) {
 			var turns []schema.Turn
 			if tc.restart {
 				r.served.settle(t, r.Session)
-				restored := restoreExecutionSessionWith(t, r.stateDir, r.ID(), &executionAdapter{})
+				restored := restoreExecutionSessionWith(t, r.stateDir, r.ID(), &agenttest.ExecutionAdapter{})
 				if err := runAcceptedInput(restored); err != nil {
 					t.Fatal(err)
 				}
@@ -386,7 +386,7 @@ func TestAReplyTheDiskRefusedIsGivenUp(t *testing.T) {
 			r := newDiskRun(t)
 			r.fillBehind(recordedKind(schema.TurnUserInput))
 			runs, call := r.effectTool(effectDone)
-			r.adapter.script(toolRound(call("c1")))
+			r.adapter.Script(toolRound(call("c1")))
 			r.answers(3)
 			acceptStart(t, r.Session, "work")
 			_ = runAcceptedInput(r.Session)
@@ -522,7 +522,7 @@ func TestATurnTheDiskCutShortKeepsItsRoundBudget(t *testing.T) {
 			return roundsBeforeCut > 0 && results == roundsBeforeCut
 		})
 		for i := range 2 * budget {
-			r.adapter.script(toolRound(sayCall("c"+string(rune('a'+i)), "working", schema.CommunicateNextSendAndContinue)))
+			r.adapter.Script(toolRound(sayCall("c"+string(rune('a'+i)), "working", schema.CommunicateNextSendAndContinue)))
 		}
 		acceptStart(t, r.Session, "work")
 		_ = runAcceptedInput(r.Session)
@@ -558,7 +558,7 @@ func TestAGoalGoesOnAfterTheDiskCutItsTurnShort(t *testing.T) {
 	r := newDiskRun(t)
 	var kicks atomic.Int32
 	r.SetKickFunc(func(string) { kicks.Add(1) })
-	r.adapter.script(
+	r.adapter.Script(
 		func(ctx context.Context) (llm.Response, error) {
 			if _, err := r.SetGoal(ctx, "finish the task"); err != nil {
 				t.Error(err)

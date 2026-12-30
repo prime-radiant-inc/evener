@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"errors"
 	"reflect"
 	"testing"
 
@@ -115,32 +114,6 @@ func clientMutationHandlerCases() []clientMutationHandlerCase {
 	}
 }
 
-func wireCode(t *testing.T, err error) int {
-	t.Helper()
-	var wireErr appwire.WireError
-	if !errors.As(err, &wireErr) {
-		t.Fatalf("error = %v, want an appwire error", err)
-	}
-	return wireErr.Code
-}
-
-func setInterruptFence(t *testing.T, sess *Session, on bool) {
-	t.Helper()
-	if err := sess.ensureClientMutationStore(); err != nil {
-		t.Fatalf("ensureClientMutationStore: %v", err)
-	}
-	if err := sess.clientMutations.Mutate(func(snapshot *mutationstore.Snapshot) error {
-		if on {
-			snapshot.InterruptFence = &mutationstore.InterruptFence{ClientMutationID: "stop"}
-		} else {
-			snapshot.InterruptFence = nil
-		}
-		return nil
-	}); err != nil {
-		t.Fatalf("set interrupt fence: %v", err)
-	}
-}
-
 func TestClientMutationHandlers_ReplayReturnsTheOriginalReceiptWithoutRepeatingTheEffect(t *testing.T) {
 	t.Parallel()
 	for _, tc := range clientMutationHandlerCases() {
@@ -182,7 +155,7 @@ func TestClientMutationHandlers_PendingInterruptRefusesExceptCancel(t *testing.T
 			t.Parallel()
 			sess := newTestSession(t)
 			tc.seed(t, sess)
-			setInterruptFence(t, sess, true)
+			armTestInterruptFence(t, sess, "stop")
 			before := sess.clientMutations.Snapshot()
 
 			receipt, err := tc.call(sess, "m-fenced")
@@ -195,9 +168,7 @@ func TestClientMutationHandlers_PendingInterruptRefusesExceptCancel(t *testing.T
 				}
 				return
 			}
-			if code := wireCode(t, err); code != appwire.CodeConflict {
-				t.Fatalf("refusal code = %d, want conflict", code)
-			}
+			assertClientMutationConflict(t, err)
 			after := sess.clientMutations.Snapshot()
 			if after.QueueRevision != before.QueueRevision || len(after.InputQueue) != len(before.InputQueue) {
 				t.Fatalf("a refused call changed the queue: revision %d -> %d", before.QueueRevision, after.QueueRevision)
@@ -205,10 +176,9 @@ func TestClientMutationHandlers_PendingInterruptRefusesExceptCancel(t *testing.T
 
 			// The refusal is the journaled answer for this id: the same retry
 			// replays it even after the fence clears.
-			setInterruptFence(t, sess, false)
-			if _, err := tc.call(sess, "m-fenced"); wireCode(t, err) != appwire.CodeConflict {
-				t.Fatalf("retry after the fence cleared: error = %v, want the journaled conflict", err)
-			}
+			disarmTestInterruptFence(t, sess)
+			_, err = tc.call(sess, "m-fenced")
+			assertClientMutationConflict(t, err)
 		})
 	}
 }
@@ -226,9 +196,7 @@ func TestClientMutationHandlers_InvalidInputIsRefusedBeforeAnythingIsJournaled(t
 			before := sess.clientMutations.Snapshot()
 
 			err := tc.callInvalid(sess, "m-invalid")
-			if code := wireCode(t, err); code != appwire.CodeInvalidParams {
-				t.Fatalf("code = %d, want invalid params", code)
-			}
+			requireWireCode(t, err, appwire.CodeInvalidParams)
 			if _, journaled := sess.clientMutations.Snapshot().Journal["m-invalid"]; journaled {
 				t.Fatal("an input the daemon boundary refuses was journaled")
 			}
@@ -265,15 +233,11 @@ func TestClientMutationHandlers_EmptyInputIsAJournaledRejection(t *testing.T) {
 		},
 	} {
 		id := "m-empty-" + name
-		if code := wireCode(t, call(id)); code != appwire.CodeInvalidParams {
-			t.Fatalf("%s: code = %d, want invalid params", name, code)
-		}
+		requireWireCode(t, call(id), appwire.CodeInvalidParams)
 		record, journaled := sess.clientMutations.Snapshot().Journal[id]
 		if !journaled || record.OperationState != mutationstore.OperationRejected {
 			t.Fatalf("%s: record = %+v (journaled %v), want a journaled rejection", name, record, journaled)
 		}
-		if code := wireCode(t, call(id)); code != appwire.CodeInvalidParams {
-			t.Fatalf("%s: replayed rejection code = %d, want invalid params", name, code)
-		}
+		requireWireCode(t, call(id), appwire.CodeInvalidParams)
 	}
 }

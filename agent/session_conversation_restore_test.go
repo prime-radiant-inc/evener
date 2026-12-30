@@ -6,8 +6,10 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
+	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/llm"
 )
 
@@ -22,7 +24,7 @@ func TestConversationProvenance_RestoreContinuesCanonicalLineage(t *testing.T) {
 	if _, err := first.ProcessInput(context.Background(), "restore-original-713", nil); err != nil {
 		t.Fatal(err)
 	}
-	entries := readPersistedTranscriptEntries(t, dir, first.ID())
+	entries := transcripttest.ReadPersistedEntries(t, dir, first.ID())
 	var original *schema.ConversationOutputProvenance
 	for _, entry := range entries {
 		if entry.Turn.Kind == schema.TurnCommunicate {
@@ -39,7 +41,7 @@ func TestConversationProvenance_RestoreContinuesCanonicalLineage(t *testing.T) {
 	}
 	client := llm.NewClient()
 	client.Register(newFakeAdapter("openai", func(req llm.Request) llm.Response {
-		if !conversationRequestContains(req, "restore-original-713") || !conversationRequestContains(req, "restore-new-923") {
+		if !agenttest.RequestContainsUserMarker(req, "restore-original-713") || !agenttest.RequestContainsUserMarker(req, "restore-new-923") {
 			t.Fatal("restore request lost input history")
 		}
 		call := communicateCall("restored-output", "restored result")
@@ -53,7 +55,7 @@ func TestConversationProvenance_RestoreContinuesCanonicalLineage(t *testing.T) {
 	if _, err := restored.ProcessInput(context.Background(), "restore-new-923", nil); err != nil {
 		t.Fatal(err)
 	}
-	entries = readPersistedTranscriptEntries(t, dir, first.ID())
+	entries = transcripttest.ReadPersistedEntries(t, dir, first.ID())
 	found := false
 	for _, entry := range entries {
 		if p := entry.Turn.ConversationProvenance; entry.Turn.Kind == schema.TurnAssistant && p != nil && p.RequestID != original.RequestID {

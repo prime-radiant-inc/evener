@@ -26,7 +26,7 @@ const evenerModulePrefix = "primeradiant.com/evener/"
 // an unmatched package takes the top layer, and a package no scan lists also
 // takes the top layer.
 var layerPrefixes = [][]string{
-	{"execsupport", "envvars", "identifier", "invariant", "buildinfo", "gittest", "auth", "fuzz", "llm/apilog", "llm/effort", "llm/registry", "internal/shorthash", "internal/bundled", "internal/testwait", "internal/testfs", "agent/internal/lineend", "agent/internal/frontmatter", "agent/internal/toolname", "agent/internal/cappedoutput", "agent/internal/tool/wirenames", "agent/internal/tool/repair"},
+	{"execsupport", "envvars", "identifier", "invariant", "buildinfo", "gittest", "auth", "fuzz", "llm/apilog", "llm/effort", "llm/registry", "internal/shorthash", "internal/bundled", "internal/testwait", "internal/testfs", "internal/loopbackguard", "agent/internal/lineend", "agent/internal/frontmatter", "agent/internal/toolname", "agent/internal/cappedoutput", "agent/internal/tool/wirenames", "agent/internal/tool/repair"},
 	{"llm"},
 	{"appwire"},
 	{"internal/acpinstall", "internal/acpprofile", "rendezvous", "internal/acpdiag", "internal/schedule", "internal/appitempaging", "internal/commitprovenance", "agent/sandbox", "agent/mcpauth", "agent/execenv", "agent/task", "agent/schema"},
@@ -46,7 +46,6 @@ var layerImportBaseline = []layerImportEdge{
 	{"primeradiant.com/evener/agent", "primeradiant.com/evener/internal/appprojector"},
 	{"primeradiant.com/evener/agent", "primeradiant.com/evener/internal/appserver"},
 	{"primeradiant.com/evener/agent", "primeradiant.com/evener/internal/credentials"},
-	{"primeradiant.com/evener/agent", "primeradiant.com/evener/internal/loopbackguard"},
 	{"primeradiant.com/evener/agent", "primeradiant.com/evener/server"},
 	{"primeradiant.com/evener/agent/execenv", "primeradiant.com/evener/agent"},
 	{"primeradiant.com/evener/agent/execenv", "primeradiant.com/evener/agent/internal/agenttest"},

@@ -18,12 +18,10 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/agenttest/sessiontest"
 	"primeradiant.com/evener/agent/internal/worktree"
-	"primeradiant.com/evener/agent/sandbox/sandboxtest"
-	"primeradiant.com/evener/envvars"
 	"primeradiant.com/evener/gittest"
 	"primeradiant.com/evener/internal/devtool/shardrun"
-	"primeradiant.com/evener/internal/loopbackguard"
 )
 
 // These are integration tests for the manage_worktree create arm (spec §3),
@@ -65,13 +63,7 @@ var (
 
 func TestMain(m *testing.M) {
 	memoryEvalCaptureSources()
-	for _, key := range []string{"GOCACHE", "GOPATH", "GOMODCACHE"} {
-		if out, err := exec.Command("go", "env", key).Output(); err == nil {
-			if v := strings.TrimSpace(string(out)); v != "" {
-				_ = os.Setenv(key, v)
-			}
-		}
-	}
+	sessiontest.PinGoPaths()
 
 	// When evener dev agent-shards launches this binary as a shard, its
 	// -test.run regex arrives through a file (see shardrun). flag.Parse must
@@ -87,41 +79,13 @@ func TestMain(m *testing.M) {
 	// macOS and whenever the fast path cannot be resolved safely.
 	fastGitDirForTest = prependFastGitToPath()
 
-	// Every root below is created inside this one, which also collects the
-	// scratch and temp directories the sessions under test retain at close.
-	hostTemp, err := sandboxtest.RedirectHostTemp("evener-agent-test-")
-	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "agent TestMain: %v\n", err)
-		os.Exit(2)
-	}
-
-	testHome, err := os.MkdirTemp("", "evener-agent-home-*")
-	if err == nil {
-		_ = os.Setenv("HOME", testHome)
-		_ = os.Setenv("XDG_CONFIG_HOME", filepath.Join(testHome, ".config"))
-		// The tool artifact store falls back to the user cache dir, and
-		// XDG_CACHE_HOME outranks HOME there, so a developer's own value would
-		// hand the tests the real cache.
-		_ = os.Setenv("XDG_CACHE_HOME", filepath.Join(testHome, ".cache"))
-	}
+	process := sessiontest.IsolateHome()
 	// Pin the config home every test inherits, so a session whose launch
 	// snapshot forks `go env` in a config home a test moved itself is refused at
 	// the fork (session_capabilities.go).
 	pinTestSnapshotConfigHome()
-	// Production code spawns git with the process environment, so the isolation
-	// has to be the process's: a fixture-only setting would leave the code under
-	// test reading host config and starting detached maintenance.
-	removeGitConfig, err := gittest.IsolateProcess()
-	if err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "agent TestMain: %v\n", err)
-		os.Exit(2)
-	}
-	// A developer with EVENER_NO_USER_SKILLS exported would otherwise flip
-	// which user-global sources sessions discover: Discover skips the global
-	// MCP layer and DiscoverEvenerWideCommands skips the user-global commands
-	// dir (#3487), and sessions hide the operator's skills (#3227). Tests that
-	// pin one side of that behavior set the variable themselves.
-	_ = os.Unsetenv(envvars.EVENERNoUserSkills.Name)
+	process.IsolateTools()
+	memoryEvalToolchainRoot, errMemoryEvalToolchain = memoryEvalCaptureToolchain()
 	sharedWorkspace, err := os.MkdirTemp("", "evener-agent-workspace-*")
 	if err == nil {
 		_ = os.Chmod(sharedWorkspace, 0o555)
@@ -131,25 +95,15 @@ func TestMain(m *testing.M) {
 	if err == nil {
 		sharedAgentTempRoot = sharedTempRoot
 	}
-	// Application-default credentials are looked up in this process's own
-	// environment and then on the cloud host's metadata server, whatever
-	// environment a test gives its registry. A path that names no file keeps a
-	// default run off both.
-	if testHome != "" && !loopbackguard.OptedIn(os.Environ()) {
-		_ = os.Setenv(envvars.GoogleApplicationCredentials.Name, filepath.Join(testHome, "no-google-credentials.json"))
-	}
+	process.IsolateCredentials()
 	pinSharedHostProbeEnvironment()
 
-	report := loopbackguard.ForTests()
-	code := report(m.Run())
+	code := sessiontest.Run(m)
 
 	if wtBaseRepoPath != "" {
 		_ = os.RemoveAll(wtBaseRepoPath)
 	}
-	if testHome != "" {
-		_ = os.RemoveAll(testHome)
-	}
-	removeGitConfig()
+	process.RemoveHomeAndGitConfig()
 	if sharedWorkspace != "" {
 		_ = os.Chmod(sharedWorkspace, 0o755)
 		_ = os.RemoveAll(sharedWorkspace)
@@ -160,13 +114,7 @@ func TestMain(m *testing.M) {
 	if intgMCPServerDir != "" {
 		_ = os.RemoveAll(intgMCPServerDir)
 	}
-	if err := hostTemp.Discard(); err != nil {
-		_, _ = fmt.Fprintf(os.Stderr, "agent TestMain: %v\n", err)
-		if code == 0 {
-			code = 1
-		}
-	}
-	os.Exit(code)
+	process.Exit(code)
 }
 
 func packageFixtureTempDir(t *testing.T, pattern string) string {
