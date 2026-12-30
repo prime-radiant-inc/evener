@@ -573,12 +573,18 @@ final class DockTests: EvenerUITestCase {
         tap("dock.question.other")
         let custom = "Two weeks offline"
         waitFor("dock.question.otherField").typeText(custom)
-        waitUntilStill(element("dock.question.option.2"), "the question's option came to rest")
+        // In a short window the keyboard leaves room for just the prompt,
+        // the active field and Send. Put it away to see the other controls.
+        waitForKeyboard()
+        dismissTranscriptKeyboard()
+        waitUntilStill(waitFor("dock.question.option.2"), "the question's option came to rest")
         tap("dock.question.option.2")
         waitUntilGone(element("dock.question.otherField"))
         XCTAssertTrue(element("dock.question.option.2").isSelected)
         let note = "Keep saved stations"
         type(note, into: "dock.question.note")
+        waitForKeyboard()
+        dismissTranscriptKeyboard()
         shot("harbor-question-defer")
         tap("conversation.deferDecision")
         waitFor("transcript.retry")
@@ -712,10 +718,10 @@ final class DockTests: EvenerUITestCase {
         XCTAssertTrue(element("dock.question.send").isEnabled)
         shot("dock-question-own-words")
 
-        // An option taken instead puts the field away. The card scrolls with
-        // the transcript, so with the keyboard up the last option is the one
-        // in sight above it.
-        waitUntilStill(element("dock.question.option.2"), "the question's option came to rest")
+        // An option taken instead puts the field away.
+        waitForKeyboard()
+        dismissTranscriptKeyboard()
+        waitUntilStill(waitFor("dock.question.option.2"), "the question's option came to rest")
         tap("dock.question.option.2")
         waitUntilGone(element("dock.question.otherField"))
         tap("dock.question.other")
