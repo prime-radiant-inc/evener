@@ -33,10 +33,11 @@ export default defineConfig({
   head: hasSitePages
     ? [
         ["link", { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" }],
-        ["meta", { name: "theme-color", content: "#4F5BF5" }],
+        ["meta", { name: "theme-color", content: "#375FAD" }],
         ["meta", { property: "og:type", content: "website" }],
         ["meta", { property: "og:site_name", content: "Evener" }],
         ["meta", { property: "og:image", content: "https://evener.org/og-card.png" }],
+        ["meta", { property: "og:image:alt", content: "Evener session list and a conversation awaiting a decision" }],
         ["meta", { property: "og:image:width", content: "1200" }],
         ["meta", { property: "og:image:height", content: "630" }],
         ["meta", { name: "twitter:card", content: "summary_large_image" }],

@@ -14,3 +14,13 @@
   font-family: var(--font-sans);
   font-size: var(--font-size-caption);
 }
+
+.stop {
+  display: flex;
+  color: var(--danger-ink);
+}
+
+.steer {
+  display: flex;
+  color: var(--accent-ink);
+}

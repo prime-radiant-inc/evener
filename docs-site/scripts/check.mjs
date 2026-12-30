@@ -22,12 +22,11 @@ const ARCHIVE = [
   "docs/original-attractor-specs/",
 ];
 
-// A few documents inside those directories are living references rather than
-// records: the native build procedure the user guide sends readers to, its
-// acceptance and remaining-work companions, and the web design documents that
-// own current behavior. They are checked; the dated records around them are not.
-const LIVING_IN_ARCHIVE = new Set([
+// Check the living guides and the supporting records they reference, including
+// the installed web layout and the native build procedure.
+const CHECKED_IN_ARCHIVE = new Set([
   "docs/design/mobile/ios-build-distribution.md",
+  "docs/design/mobile/iphone-duo.md",
   "docs/design/mobile/acceptance.md",
   "docs/design/mobile/ios-v1-remaining.md",
   "docs/design/context.md",
@@ -81,7 +80,7 @@ function maintained(file) {
   }
   if (!DOC_ROOTS.some((name) => file === name) && !DOC_TREES.some((prefix) => file.startsWith(prefix)))
     return false;
-  if (LIVING_IN_ARCHIVE.has(file)) return true;
+  if (CHECKED_IN_ARCHIVE.has(file)) return true;
   if (!file.startsWith("docs/")) return true;
   return !ARCHIVE.some((prefix) => file.startsWith(prefix));
 }

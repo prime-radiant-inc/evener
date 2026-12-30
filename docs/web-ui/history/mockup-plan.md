@@ -13,8 +13,7 @@ Each target gets ≥4 distinct alternatives.
 
 ### A. Historical deferred edge cases
 
-This inventory belongs to the superseded planning pass. The current design system's documented
-gaps are tracked in [§8](../design-system.md#8-known-gaps-documented-not-fixed-wave-close-adjudication).
+This inventory belongs to the superseded planning pass. Use the [Harbor review checklist](../design-system.md#review-before-shipping) for new work.
 
 1. Main-agent error promotion (to the chrome, not just a transcript row)
 2. Nested subagents (a subagent that itself fans out)

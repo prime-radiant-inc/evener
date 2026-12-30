@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // ds-audit: measure how far the app's CSS drifts from the design tokens in
-// src/styles/tokens.css. Colors are already enforced by
-// src/styles/token-contract.test.ts; this covers what that test does not:
+// src/styles/tokens.css. Review color and contrast in the running UI. This report covers
 // type sizes, spacing, radii, weights, motion durations, and token usage.
 //
 // Usage: node scripts/ds-audit.mjs [--json] [--files <property>]

@@ -88,6 +88,10 @@ async function captureStills() {
   await mkdir(stillsDir, { recursive: true });
   const browser = await chromium.launch({ channel: process.env.DOCS_BROWSER_CHANNEL || undefined });
   try {
+    // Keep the social preview on the same build as the interactive workspace.
+    const preview = await openDemo(browser, "light", { width: 1200, height: 630 });
+    await preview.screenshot({ path: path.join(publicDir, "og-card.png"), scale: "css" });
+    await preview.close();
     await Promise.all(
       ["light", "dark"].flatMap((theme) => [
         captureEvidence(browser, theme),

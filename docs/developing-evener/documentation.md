@@ -52,9 +52,10 @@ and the snapshot build. State which binaries people can download and when they
 must build from source. Verify distribution, license, and provider claims before
 publishing them.
 
-Use one idea per section. Match the workspace's light and dark themes, with
-Source Serif 4 for prose, Schibsted Grotesk for controls, and JetBrains Mono for
-commands. Use color to convey status with a text cue. The drawing on the home
+Use one idea per section. Follow the [Harbor design system](../web-ui/design-system.md)
+in light and dark. Use Inter for navigation, headings and prose, and JetBrains
+Mono for commands. Keep the page and sidebars on the same paper. Use blue
+for links and selected controls. Give every status a text cue. The drawing on the home
 page explains how an evener shares a load between horses. It makes no claim
 about how the project got its name.
 

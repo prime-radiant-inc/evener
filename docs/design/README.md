@@ -3,7 +3,9 @@
 Historical and working design material. These are **records, not references**:
 each one describes the design at the moment it was written, and many describe
 behavior that has since shipped differently or not at all. For current behavior,
-use `docs/` (the user guides) and `docs/product/` (ownership and gaps).
+use the [user guides](../index.md) and [product contracts](../product/README.md).
+For new web UI use [Harbor](../web-ui/design-system.md). For native iPhone UI
+use [EvenerDesign](../../ios/design/README.md).
 
 The date in a filename is when the record was written. Where a document opens
 with a status or a "historical design record" note, that note wins.
@@ -13,7 +15,7 @@ with a status or a "historical design record" note, that note wins.
 | Path | Contents |
 | --- | --- |
 | `plans/` | Implementation plans and task breakdowns for past work. |
-| `mobile/` | iPhone redesign material, checkpoints, and build/distribution notes. `mobile/ios-build-distribution.md` is still the living build procedure and is linked from the native guide. `mobile/acceptance.md` and `mobile/ios-v1-remaining.md` carry current native qualification work. |
+| `mobile/` | iPhone redesign material, checkpoints, and build/distribution notes. `mobile/ios-build-distribution.md` is still the living build procedure and is linked from the native guide. The v1 acceptance plans and status checkpoints describe earlier builds. [Home Screen layouts](mobile/iphone-duo.md) cover installed web apps. |
 | `onboarding/` | First-run onboarding prototype, research, and verification record. |
 | Root `*.md` | Standalone design and experiment records: prompt composition, hub diagnostics, compaction comparisons, fuzzing toolkit, SDK migration inventory. |
 

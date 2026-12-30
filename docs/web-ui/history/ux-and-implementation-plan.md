@@ -152,8 +152,7 @@ extraction fails loudly as a `SyntaxError`, so `node --check` catches it before 
 
 ## 7. Historical edge-case inventory
 
-This section records the pre-wave-2 planning inventory. The current design system's documented
-gaps are tracked in [§8](../design-system.md#8-known-gaps-documented-not-fixed-wave-close-adjudication).
+This section records the pre-wave-2 planning inventory. Use the [Harbor review checklist](../design-system.md#review-before-shipping) for new work.
 
 ---
 

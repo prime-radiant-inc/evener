@@ -1,9 +1,9 @@
 # Motion
 
-How the hub web UI moves, and why. This is the reference for anyone adding or changing an
-animation or transition in `cmd/evener-hub/frontend/src`. The tokens live in
-`src/styles/tokens.css`, the shared recipes in `src/styles/motion.module.css`, and
-`src/styles/motion.contract.test.ts` enforces the rules that can be checked mechanically.
+Use these recipes to implement [Harbor motion](design-system.md#motion-and-easing).
+Take timing from [tokens.css](../../cmd/evener-hub/frontend/src/styles/tokens.css)
+and reuse [motion.module.css](../../cmd/evener-hub/frontend/src/styles/motion.module.css).
+Review both normal and reduced motion in the running app.
 
 ## Philosophy
 
@@ -82,7 +82,7 @@ A control's color answers hover, focus, selection and disabled state.
   an affordance that is revealed on hover (row actions, a copy button, a resize handle).
 - `--motion-duration-hover`, `--motion-easing-standard`, both directions.
 - Transitions name their properties. `transition: all` is never used.
-- Not gated by reduced motion: nothing moves.
+- Under reduced motion the hover duration resolves to zero. Show the focus outline immediately in either mode.
 
 ### 2. Press
 
@@ -263,7 +263,7 @@ invents progress stay banned.
   entrance either. `afterMotion`, beside it, is that wait on its own; the phone stack
   uses it to keep a leaving pane's last frame only as long as its slide.
 - **Reduced motion.** Each stylesheet that declares a transform or opacity animation gates
-  it. The contract test fails a stylesheet that animates without a gate.
+  it. Verify both settings in the running interface before shipping.
 - **TypeScript.** Code that needs a duration reads it from the token through `src/motion`:
   `spatialTransition()` and `spatialExitTransition()` (a surface's way in and out) for the
   motion library, `motionDurationMs()` (in `src/motion/tokens.ts`, which does not load the

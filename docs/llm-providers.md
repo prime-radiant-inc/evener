@@ -107,7 +107,7 @@ If a connection uses a different key from the one you expected, run `evener prov
 
 ## Context limits
 
-Hover over the context ring or open **Overview → About** to see **Usage** in a live session. The meter shows estimated tokens used and space left against the model's context window or its configured auto-compact threshold. A `~` marks an assumed window size. The total doesn't break out the system prompt or tools. Ended sessions omit the live meter.
+Hover over the context ring or open **Overview → About** to see **Context window** in a live session. The meter shows estimated tokens used and space left against the model's context window or its configured auto-compact threshold. A `~` marks an assumed window size. The total doesn't break out the system prompt or tools. Ended sessions omit the live meter.
 
 By default, Evener starts automatic compaction at 90% of the context window. It first creates a checkpoint. To make room, Evener can trim long messages or summarize older ones, including yours. The saved transcript keeps the original wording.
 

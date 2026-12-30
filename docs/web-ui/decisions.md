@@ -1,8 +1,8 @@
-# Web UI: the design decisions, and whether they are still true
+# Web UI decision history
 
 Status: **historical decision record**. This records what we chose, from which
 alternatives, and what source review found at the time. The current
-[design system](design-system.md#design-model-an-editorial-instrument) governs new work;
+[design system](design-system.md#start-with-the-work) governs new work;
 dated verdicts below are not a competing current mandate.
 
 ## 2026-11-28 sidebars share the page ground and carry the layering
@@ -307,20 +307,13 @@ only to match this explicit approval. Vitest and coverage-v8 moved together from
 The canonical [guide](design-system.md#inline-tools-and-delegates) now documents the
 implemented inline tool/delegate grammar, including owner-derived lifecycle, separate
 launch receipts, truthful unknown state and retained child-authored words on resumption.
-[Source coverage](design-system.md#editorial-source-coverage) includes direct shell,
-form, composer and ledger work and distinguishes surfaces inheriting shared styling.
-The editorial rationale is [durable design law](design-system.md#design-model-an-editorial-instrument),
-not just a new font and spacing prescription: evidence stays near claims, distinct facts retain
-their provenance, and inspection preserves context. The guide's separate
-[acceptance snapshot](design-system.md#acceptance-and-limits) records automation, panel review
-and remaining limits; source implementation alone does not establish browser acceptance.
-Dated decisions below describe their period and remain useful for interaction intent,
-not as competing current palette/type law.
+The earlier coverage and acceptance notes described that review only.
+Use the [Harbor checklist](design-system.md#review-before-shipping) for a new review.
 
 ## Directory selection (2026-09-05)
 
 Jesse approved the session-start directory dialog and its use for every web
-directory picker. The authoritative [directory-selection contract](design-system.md#directory-selection-one-shared-interaction)
+directory picker. The authoritative [directory-selection contract](design-system.md#directory-selection)
 requires shared widgets, explicit confirmation, cancellation that preserves the
 committed value, and inline child-directory creation on desktop and mobile.
 Older immediate-commit directory popovers are retired. File selection retains its
@@ -992,7 +985,7 @@ We accepted the risk of interpreting a leading slash as an instruction
 to avoid an extra confirmation for every command. The old assumption
 that unrecognized input was harmless no longer holds. A palette miss
 can send text, and the worker can expand a command that the browser
-doesn't know. See [the current routing rules](design-system.md#9-command-surfaces-palette-vs-composer).
+doesn't know. See [the current routing rules](design-system.md#command-surfaces).
 
 ## 2026-08-16 light-theme --attention goes from salmon to true amber
 
@@ -1041,7 +1034,7 @@ for space. Moving actions into a sheet gave the whole row one
 target. The first version offered **Upgrade** on every installed
 plugin because the hub could check for a change only by attempting
 an upgrade. The October check and December layout below supersede
-those details. See the [collection page rules](design-system.md#10-collection-pages-segmented-workspaces-and-detail-sheets).
+those details. See the [collection page rules](design-system.md#collection-pages).
 
 ## 2026-09-06 typography, measure and rhythm
 

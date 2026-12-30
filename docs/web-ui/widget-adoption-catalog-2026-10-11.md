@@ -1,5 +1,7 @@
 # Widget adoption catalog (2026-10-11)
 
+> Historical record. Use [Harbor](design-system.md) and the [running examples](README.md#the-examples-are-the-running-app) for current work.
+
 Every site in the hub frontend that bypasses or misuses the widget library, classified SWAP / EXTEND / NEW / BESPOKE / MISUSE. Produced by three read-only audit passes; line numbers are as of commit 64bbde6940. Re-measure with `node cmd/evener-hub/frontend/scripts/ds-audit.mjs`.
 
 

@@ -138,11 +138,11 @@ Scroll up to read older messages. The conversation can keep
 receiving replies while you read. If a pane opens beside it,
 look for the same entry. The words can wrap onto different lines.
 
-Look for the arrow at the bottom of the conversation.
-It can say **latest**, show a count of **new** items, or say
-**needs you**. If it says **Failed turn**, follow the arrow to
-the failure first. Read the error before retrying. Once the
-failure is in view, look for the arrow down to the latest reply.
+The floating arrow in the conversation jumps to a question, approval,
+failed turn or the latest reply. A count can show new items. When it
+points to a failure, read the error before retrying. Follow the arrow
+again for the latest reply. The separate **Needs you** control switches
+to another session.
 
 When you switch sessions or close a pane in Evener, the browser
 can remember the last finished turn, even if you were reading
@@ -189,15 +189,19 @@ An approval covers one action. When a sandboxed session's file read or edit reac
 An agent can start [delegates, background jobs and watches](concepts.md#delegates-jobs-and-watches).
 In the browser, open **Overview** from the right edge or the phone
 header. Type `/status` to go straight to **About** for the session's
-goal, usage, and launch settings.
+notes, goal, context window and launch settings.
 
-**About** shows the live context meter: tokens used against the model's
+In **About**, leaving **Notes** schedules a save after ten seconds.
+Saving a note can wake the agent. To change a goal, use its explicit
+save action.
+
+**Context window** shows tokens used against the model's
 context window, or its auto-compact threshold when set, with percentage
 and remaining headroom. A `~` on the window marks an assumed window; ended
 sessions omit the meter.
 
-- **Agents** shows the selected session's descendants. Start at
-  the root session to see the whole team. Use the arrow to expand
+- **Agents** keeps the original session’s tree in view when you open a
+  child. You can switch directly to a sibling. Use the arrow to expand
   a branch. Select a row to open the conversation. Expand the
   inactive group for earlier results.
 - **Jobs** and **Watches** belong to the selected session. To check
@@ -292,12 +296,13 @@ Opening a session leaves the count alone.
   you, and blue means work is running.
 - Turn on **Desktop notifications** and allow notifications for
   this site. If your browser blocked them, allow them in the site's
-  browser settings, reload, and check the switch again. A desktop
+  browser settings and return to the tab. A saved choice resumes unless
+  you chose **Keep off**. A desktop
   alert can show the session title. If clicking it fails to open
   the conversation, look for the title in the sidebar or session search.
-  Pending requests also appear under **Live → Needs you**.
+  Pending requests also appear under **Sessions → Needs you**.
 - Turn on **Sound** for a short tone. With either sound or desktop
-  alerts on, use **Loud for** to choose what interrupts you.
+  alerts on, use **Alert for** to choose what interrupts you.
   The default covers questions, reply requests, approvals, and errors.
   **Everything needing me** also covers warnings and required restarts.
 
@@ -356,10 +361,9 @@ If you see only the agent's reason for running the command,
 expand that action. Open the command summary to see the command
 and any output.
 
-A small cross beside a command can mean it returned a
-nonzero exit code. For example, `grep` returns 1 when it finds
-no matches. Check the command's purpose and output before deciding
-whether the agent needs to try again.
+A cross marks a tool failure. Open the output to check a command’s
+exit code. A nonzero exit on its own adds no cross. For example,
+`grep` returns 1 when it finds no matches.
 
 - Use the copy icon at the top right of the command block
   (**Copy command**) for the recorded command. The browser can
@@ -454,7 +458,7 @@ list. Search for a control such as `font` or `Enter` to find its page.
 - **Conversation display** changes what other browsers on this hub show
   by default. Choose **Desktop** or **Mobile** and check the preview.
   Changes save as you make them. If this browser still shows a different
-  view, choose **Use the shared default** for that layout. **Open at
+  view, choose **Use shared default** for that layout. **Open at
   unread replies** applies only to this browser.
 - **Input & shortcuts** controls what Enter does in the message box.
   By default, Enter starts a line and Cmd+Enter or Ctrl+Enter submits
@@ -465,7 +469,7 @@ list. Search for a control such as `font` or `Enter` to find its page.
   the steer button when available.
 - **Notifications** controls alerts in this browser. Turn on **Sound**
   or **Desktop notifications** to choose which events trigger them
-  under **Loud for**.
+  under **Alert for**.
 
 To change a keyboard shortcut, open **Input & shortcuts → Customize
 shortcuts**, find the action, and select its shortcut. Press the new

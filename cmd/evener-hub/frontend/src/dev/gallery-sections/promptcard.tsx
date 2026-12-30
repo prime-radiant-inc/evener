@@ -1,8 +1,7 @@
 import { useState } from "react";
-import { Button } from "../../widgets/button";
-import { IconButton } from "../../widgets/iconbutton";
-import { PromptCard } from "../../widgets/promptcard";
-import { Textarea } from "../../widgets/textarea";
+import { SteerIcon } from "../../panes/session/composer/SteerIcon";
+import { StopIcon } from "../../panes/session/composer/StopIcon";
+import { IconButton, PromptCard, SendIcon, Textarea } from "../../widgets";
 import { GallerySection } from "../GallerySection";
 import styles from "./promptcard.module.css";
 
@@ -47,26 +46,41 @@ export default function PromptCardGallerySection() {
   return (
     <GallerySection title="PromptCard">
       <LiveCard
-        label="one verb"
+        label="Ready to send"
+        actions={<IconButton size="xs" data-compact-action="" label="Send" icon={<SendIcon />} />}
+      />
+      <LiveCard
+        label="Working with an empty draft"
         actions={
-          <Button variant="primary" size="xs">
-            Send
-          </Button>
+          <IconButton
+            size="xs"
+            data-compact-action=""
+            variant="quiet"
+            label="Stop"
+            icon={
+              <span className={styles.stop}>
+                <StopIcon />
+              </span>
+            }
+          />
         }
       />
       <LiveCard
-        label="three verbs, Stop pinned leftmost"
+        label="Working with a new draft"
         actions={
           <>
-            <Button variant="dangerQuiet" size="xs">
-              Stop
-            </Button>
-            <Button variant="quiet" size="xs">
-              Send
-            </Button>
-            <Button variant="primary" size="xs">
-              Steer
-            </Button>
+            <IconButton
+              size="xs"
+              data-compact-action=""
+              variant="quiet"
+              label="Steer"
+              icon={
+                <span className={styles.steer}>
+                  <SteerIcon />
+                </span>
+              }
+            />
+            <IconButton size="xs" data-compact-action="" label="Send" icon={<SendIcon />} />
           </>
         }
       />
