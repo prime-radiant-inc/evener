@@ -212,10 +212,7 @@ final class BoardTests: EvenerUITestCase {
         for _ in 0..<3 where allow.isHittable { transcript.swipeDown() }
         waitUntil("the decision has scrolled out of reach") { !allow.isHittable && jump.isHittable }
 
-        pressShortcut("k", modifiers: .command)
-        waitFor("palette.query").typeText("board")
-        tap("palette.board")
-        waitFor("board.title")
+        returnToBoard()
         summary.scrollIntoView(in: app)
         waitFor(summary)
         summary.tap()
