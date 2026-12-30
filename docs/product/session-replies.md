@@ -42,8 +42,8 @@ a result. The schema stays non-strict at the provider boundary so optional
 fields stay optional. Evener validates a supplied value.
 
 Use the tool name and arguments in the current session.
-[Call preparation](../../agent/session_tool_repair.go) rejects `{}`,
-`end_turn`, and a top-level `message`. Argument repair can drop
+[Call preparation](../../agent/internal/toolexec/prepare.go) rejects `{}`,
+[`end_turn`](../../agent/internal/toolexec/guards.go), and a top-level `message`. Argument repair can drop
 `await_reply` and `end_reason`. Without `next`, an otherwise valid
 call can then send a final reply.
 

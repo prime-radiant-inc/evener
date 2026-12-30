@@ -373,8 +373,8 @@ native:agent:./internal/turn:FuzzLfClassifyRoundContent
 native:agent:.:FuzzLfSelectDrainNextAction
 native:agent:.:FuzzCtShellResultDisposition
 native:agent:.:FuzzCtClampJobBlockTimeout
-native:agent:.:FuzzCtCanonicalizeToolNames
-native:agent:.:FuzzCtProviderVisibleToolNames
+native:agent:./internal/toolcatalog:FuzzCtCanonicalizeToolNames
+native:agent:./internal/toolcatalog:FuzzCtProviderVisibleToolNames
 native:agent:.:FuzzLifecycleSequence
 native:.:./buildinfo:FuzzVersionFormatting
 native:.:./cmd/evener-doctor:FuzzRun

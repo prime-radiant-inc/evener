@@ -565,7 +565,7 @@ it also says that what the command did stands. The next background command tries
 the journal again.
 
 The direct shell schema offers no per-command timeout. [Argument
-repair](../../agent/session_tool_repair.go) can drop an undeclared
+repair](../../agent/internal/toolexec/prepare.go) can drop an undeclared
 `max_runtime_ms`. Use `tools.shell({command: "go test ./...", timeout_ms: 900000})`
 inside `run_code` if the session offers that route and you need a
 15-minute process limit. Check the cell deadline too.
