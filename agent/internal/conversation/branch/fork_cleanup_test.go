@@ -66,7 +66,11 @@ func TestForkResetUnfinishedChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	if err := RemoveArtifacts(state, child); !errors.Is(err, syscall.EWOULDBLOCK) {
+	created, err := w.Stat()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := removeSessionArtifacts(state, child, forkOutput{created: created}); !errors.Is(err, syscall.EWOULDBLOCK) {
 		t.Fatalf("sweep with active writer: %v", err)
 	}
 	fs := wrappedForkFS{afero.NewOsFs()}
@@ -281,9 +285,11 @@ func TestForkGuardThroughMetadataSave(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := RemoveArtifacts(state, id); err != nil {
-		t.Fatalf("sweep after publication: %v", err)
+	release, err := transcript.GuardRemoval(schema.SessionTranscriptPath(state, id))
+	if err != nil {
+		t.Fatalf("exclusive removal after publication: %v", err)
 	}
+	release()
 }
 
 func TestForkRollbackAfterMetadataHandoff(t *testing.T) {
@@ -302,7 +308,7 @@ func TestForkRollbackAfterMetadataHandoff(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := removeSessionArtifacts(state, id, &output); err == nil {
+	if err := removeSessionArtifacts(state, id, output); err == nil {
 		t.Error("adopted a republished child as the launch's own output")
 	}
 	if meta, err := schema.LoadSessionMeta(state, id); err != nil || meta.ForkLabel != "claimed" {
@@ -340,7 +346,7 @@ func TestAsideLaunchRefusesUnpublishedChild(t *testing.T) {
 }
 
 func TestAsideLaunchRollbackDuringMetadataSave(t *testing.T) {
-	t.Parallel()
+	// The successful rollback needs an uncontended process-wide metadata stripe.
 	state, parent := transcripttest.BuildParentSession(t)
 	const id = "02wMz5Txv1C3Hut0M8GCeD"
 	rollback, err := PrepareAsideLaunch(state, parent, id, schema.ConfigSnapshot{})
@@ -399,7 +405,7 @@ func TestForkRollbackRequiresCreatedHandle(t *testing.T) {
 
 func TestForkRollbackPreservesAnotherOwner(t *testing.T) {
 	t.Parallel()
-	for _, when := range []string{"before-replay", "after-close", "active-writer", "replaced-inode", "published-meta"} {
+	for _, when := range []string{"before-replay", "after-close", "active-writer", "replaced-inode", "symlink", "published-meta"} {
 		t.Run(when, func(t *testing.T) {
 			t.Parallel()
 			state, parent := transcripttest.BuildParentSession(t)
@@ -447,11 +453,16 @@ func TestForkRollbackPreservesAnotherOwner(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if when == "replaced-inode" {
+				if when == "replaced-inode" || when == "symlink" {
 					if err := os.Rename(path, path+".retired"); err != nil {
 						t.Fatal(err)
 					}
-					if err := os.WriteFile(path, acknowledged, 0600); err != nil {
+					if when == "symlink" {
+						err = os.Symlink(path+".retired", path)
+					} else {
+						err = os.WriteFile(path, acknowledged, 0600)
+					}
+					if err != nil {
 						t.Fatal(err)
 					}
 				}
@@ -469,6 +480,11 @@ func TestForkRollbackPreservesAnotherOwner(t *testing.T) {
 			}
 			if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, acknowledged) {
 				t.Fatalf("rollback and retry retained %d/%d bytes: %v", len(got), len(acknowledged), err)
+			}
+			if when == "symlink" {
+				if target, err := os.Readlink(path); err != nil || target != path+".retired" {
+					t.Fatalf("replacement link: %q, %v", target, err)
+				}
 			}
 		})
 	}

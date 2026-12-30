@@ -21,6 +21,7 @@ import (
 	"primeradiant.com/evener/agent/transcript"
 	"primeradiant.com/evener/agent/transcript/transcripttest"
 	"primeradiant.com/evener/execsupport/shellquote"
+	"primeradiant.com/evener/internal/testperm"
 	"primeradiant.com/evener/llm"
 )
 
@@ -251,4 +252,19 @@ func TestIdleLifecycleATIFOverwritesPrivateExport(t *testing.T) {
 	if info.Mode().Perm()&0o077 != 0 {
 		t.Fatalf("private export permissions widened to %v", info.Mode())
 	}
+	t.Run("read-only", func(t *testing.T) {
+		testperm.RequireUnwritableDirEnforced(t)
+		previous := []byte("{}")
+		if err := os.WriteFile(out, previous, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(out, 0o400); err != nil {
+			t.Fatal(err)
+		}
+		exportErr := exportATIF(src, out, "")
+		after, err := os.ReadFile(out)
+		if !errors.Is(exportErr, os.ErrPermission) || err != nil || !bytes.Equal(previous, after) {
+			t.Fatalf("read-only export: export=%v read=%v, saved %d bytes, now %d", exportErr, err, len(previous), len(after))
+		}
+	})
 }

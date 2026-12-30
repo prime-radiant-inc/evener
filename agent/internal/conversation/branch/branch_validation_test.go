@@ -4,6 +4,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent"
@@ -168,30 +170,42 @@ func TestForkSessionAtUserTurn_RejectsMissingParent(t *testing.T) {
 	}
 }
 
-// TestRemoveSessionArtifactsRemovesLock pins the residue fix: a rolled-back
-// child that never launched must not leave the .meta.json.lock that
-// SaveSessionMeta created behind in the sessions directory.
+// Rollback must leave a metadata owner's lock intact, then remove the
+// unowned lock with the rest of the failed launch.
 func TestRemoveSessionArtifactsRemovesLock(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
+	stateDir, parent := transcripttest.BuildParentSession(t)
 	id, err := identifier.NewSessionID()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := schema.SaveSessionMeta(stateDir, schema.SessionMeta{ID: id}); err != nil {
+	rollback, err := agent.PrepareAsideLaunch(stateDir, parent, id, schema.ConfigSnapshot{})
+	if err != nil {
 		t.Fatal(err)
 	}
-	lockPath := filepath.Join(stateDir, "sessions", id+".meta.json.lock")
-	if _, err := os.Stat(lockPath); err != nil {
-		t.Fatalf("SaveSessionMeta did not create the lock file: %v", err)
+	lockPath := filepath.Join(schema.SessionsDir(stateDir), id+schema.SessionMetaLockSuffix)
+	before, err := os.Stat(lockPath)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err := agent.RemoveSessionArtifacts(stateDir, id); err != nil {
+	unlock, err := schema.LockFile(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = rollback()
+	unlock()
+	if err == nil {
+		t.Error("rollback accepted a held metadata lock")
+	}
+	if after, err := os.Stat(lockPath); err != nil || !os.SameFile(before, after) {
+		t.Fatalf("rollback displaced the metadata owner: %v", err)
+	}
+	if err := rollback(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(lockPath); !os.IsNotExist(err) {
 		t.Fatalf("rollback left a meta lock file behind: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(stateDir, "sessions", id+".meta.json")); !os.IsNotExist(err) {
+	if _, err := os.Stat(schema.SessionMetaPath(stateDir, id)); !os.IsNotExist(err) {
 		t.Fatalf("rollback left the metadata behind: %v", err)
 	}
 }
@@ -200,28 +214,36 @@ func TestRemoveSessionArtifactsRemovesLock(t *testing.T) {
 // iterates the schema layout's artifact list, so a file kind added there is
 // removed with the session.
 func TestRemoveSessionArtifactsRemovesEveryListedSuffix(t *testing.T) {
-	t.Parallel()
-	stateDir := t.TempDir()
-	if err := os.MkdirAll(schema.SessionsDir(stateDir), 0o755); err != nil {
-		t.Fatal(err)
-	}
+	stateDir, parent := transcripttest.BuildParentSession(t)
+	want := strings.Split(transcripttest.SessionArtifactNames(t, stateDir), "\n")
 	id, before := transcripttest.NewIDWithForkLocks(t, stateDir)
-	for _, suffix := range schema.SessionArtifactSuffixes {
-		if err := os.WriteFile(filepath.Join(schema.SessionsDir(stateDir), id+suffix), []byte("x"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := agent.RemoveSessionArtifacts(stateDir, id); err != nil {
-		t.Fatal(err)
-	}
-	entries, err := os.ReadDir(schema.SessionsDir(stateDir))
+	want = append(want, before.Name())
+	slices.Sort(want)
+	rollback, err := agent.PrepareAsideLaunch(stateDir, parent, id, schema.ConfigSnapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != before.Name() {
-		t.Fatalf("expected only the persistent name lock, got %v", entries)
+	for _, suffix := range schema.SessionArtifactSuffixes {
+		path := filepath.Join(schema.SessionsDir(stateDir), id+suffix)
+		if _, err := os.Stat(path); err == nil {
+			continue
+		} else if !os.IsNotExist(err) {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	after, err := entries[0].Info()
+	if err := os.MkdirAll(schema.SessionWorkDir(stateDir, id), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if got := transcripttest.SessionArtifactNames(t, stateDir); got != strings.Join(want, "\n") {
+		t.Fatalf("after rollback: %s, want %v", got, want)
+	}
+	after, err := os.Stat(filepath.Join(schema.SessionsDir(stateDir), before.Name()))
 	if err != nil || !os.SameFile(before, after) {
 		t.Fatalf("rollback replaced the name lock: %v", err)
 	}

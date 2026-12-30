@@ -106,15 +106,9 @@ func mkdirVerifiedDir(path string) (created bool, err error) {
 	return false, nil
 }
 
-// removeDelegateArtifacts removes a delegation's artifacts directory. It is the
-// delegate-specific complement of RemoveSessionArtifacts: that helper drops the
-// whole <stateDir>/sessions/<id> tree, while this removes only the artifacts
-// subdirectory, so a disposal that must preserve the child's transcript and
-// metadata (its resumability evidence) can still take the artifacts with it. It
-// then tries to remove the session directory as well, which succeeds only while
-// that directory is empty — so a child that never wrote anything leaves no
-// residue, while one with a job store, transcript, or metadata keeps its
-// evidence. A missing directory is not an error.
+// removeDelegateArtifacts removes the artifacts directory and its parent if
+// empty, preserving the child's job store, transcript and metadata for resume.
+// A missing directory is not an error.
 func removeDelegateArtifacts(stateDir, childSessionID string) error {
 	// A session with no durable state dir never had an artifacts directory, so
 	// there is nothing to clean and no failure to report. (Creation still fails

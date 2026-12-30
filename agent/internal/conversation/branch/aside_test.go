@@ -81,15 +81,19 @@ func TestForkSessionAtUserTurn_DivergenceZero(t *testing.T) {
 	}
 }
 
-// RemoveArtifacts refuses an empty state directory without touching the
+// Rollback refuses an empty state directory without touching the
 // session, and through a relative state directory it resolves the physical
 // root before removing the child files and releasing the display pins the
 // child published under that root.
 //
 // Not parallel: changes the process working directory.
 func TestRemoveArtifacts_RelativeStateDirAndEmptyGuard(t *testing.T) {
-	stateDir := t.TempDir()
-	childID := "01CHILD00000000000000001"
+	stateDir, parent := transcripttest.BuildParentSession(t)
+	var output forkOutput
+	childID, err := Aside(afero.NewOsFs(), stateDir, parent, &schema.ConfigSnapshot{}, Options{output: &output})
+	if err != nil {
+		t.Fatal(err)
+	}
 	src := filepath.Join(t.TempDir(), "index.html")
 	if err := os.WriteFile(src, []byte("<p>child</p>"), 0o600); err != nil {
 		t.Fatal(err)
@@ -99,24 +103,18 @@ func TestRemoveArtifacts_RelativeStateDirAndEmptyGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	transcript := schema.SessionTranscriptPath(stateDir, childID)
-	if err := os.MkdirAll(filepath.Dir(transcript), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(transcript, []byte("partial"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 
 	t.Chdir(filepath.Dir(stateDir))
 
-	if err := RemoveArtifacts("", childID); err == nil {
+	if err := removeSessionArtifacts("", childID, output); err == nil {
 		t.Fatal("an empty state directory must be refused")
 	}
 	if _, err := os.Stat(transcript); err != nil {
 		t.Fatalf("the refused removal touched the child transcript: %v", err)
 	}
 
-	if err := RemoveArtifacts(filepath.Base(stateDir), childID); err != nil {
-		t.Fatalf("RemoveArtifacts through a relative state dir: %v", err)
+	if err := removeSessionArtifacts(filepath.Base(stateDir), childID, output); err != nil {
+		t.Fatalf("rollback through a relative state dir: %v", err)
 	}
 	if _, err := os.Stat(transcript); !os.IsNotExist(err) {
 		t.Fatalf("child transcript still present after removal: %v", err)

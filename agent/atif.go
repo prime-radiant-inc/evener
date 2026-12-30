@@ -46,7 +46,22 @@ func exportATIF(transcriptPath, outPath, providerHandleMode string) error {
 		if !dst.Mode().IsRegular() {
 			return fmt.Errorf("ATIF output must be a regular file: %s", outPath)
 		}
-		perm = dst.Mode().Perm()
+		// Rename checks the directory's permissions, not the saved trajectory's.
+		probe, err := os.OpenFile(outPath, os.O_WRONLY|atifProbeFlags, 0)
+		if err != nil {
+			return fmt.Errorf("open ATIF output: %w", err)
+		}
+		opened, err := probe.Stat()
+		if closeErr := probe.Close(); closeErr != nil {
+			return closeErr
+		}
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(dst, opened) {
+			return fmt.Errorf("ATIF output changed: %s", outPath)
+		}
+		perm = opened.Mode().Perm()
 	} else if !os.IsNotExist(err) {
 		return fmt.Errorf("inspect ATIF output: %w", err)
 	}

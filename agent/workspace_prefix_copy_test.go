@@ -205,8 +205,13 @@ func TestWorkspacePrefixCopy(t *testing.T) {
 			t.Fatalf("ForkSessionAtUserTurn at tip: %v", err)
 		}
 
-		if err := RemoveSessionArtifacts(stateDir, parentID); err != nil {
-			t.Fatalf("RemoveSessionArtifacts(parent): %v", err)
+		for _, suffix := range schema.SessionArtifactSuffixes {
+			if err := os.Remove(filepath.Join(schema.SessionsDir(stateDir), parentID+suffix)); err != nil && !os.IsNotExist(err) {
+				t.Fatal(err)
+			}
+		}
+		if err := os.RemoveAll(schema.SessionWorkDir(stateDir, parentID)); err != nil {
+			t.Fatal(err)
 		}
 
 		for _, childID := range []string{asideID, tipForkID} {

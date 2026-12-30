@@ -584,7 +584,7 @@ func writeChildWithConfig(fs afero.Fs, stateDir, parentID string, parentHeader t
 			if memory {
 				_ = fs.Remove(childTranscriptPath)
 			} else {
-				_ = removeSessionArtifacts(stateDir, childID, &output)
+				_ = removeSessionArtifacts(stateDir, childID, output)
 			}
 		}
 	}()

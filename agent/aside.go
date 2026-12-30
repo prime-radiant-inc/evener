@@ -37,9 +37,3 @@ func AsideSessionWithConfig(stateDir, parentID string, config schema.ConfigSnaps
 func PrepareAsideLaunch(stateDir, parentID, childID string, config schema.ConfigSnapshot) (func() error, error) {
 	return branch.PrepareAsideLaunch(stateDir, parentID, childID, config)
 }
-
-// RemoveSessionArtifacts removes a session's artifacts unless a writer owns
-// the transcript. Failed launches use the narrower PrepareAsideLaunch rollback.
-func RemoveSessionArtifacts(stateDir, sessionID string) error {
-	return branch.RemoveArtifacts(stateDir, sessionID)
-}

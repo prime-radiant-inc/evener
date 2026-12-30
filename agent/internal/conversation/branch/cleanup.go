@@ -27,13 +27,7 @@ func PrepareAsideLaunch(stateDir, parentID, childID string, config schema.Config
 	if err != nil {
 		return nil, err
 	}
-	return func() error { return removeSessionArtifacts(stateDir, id, &output) }, nil
-}
-
-// RemoveArtifacts removes a session's artifacts unless a writer owns
-// the transcript. Failed launches use the narrower PrepareAsideLaunch rollback.
-func RemoveArtifacts(stateDir, sessionID string) error {
-	return removeSessionArtifacts(stateDir, sessionID, nil)
+	return func() error { return removeSessionArtifacts(stateDir, id, output) }, nil
 }
 
 type forkOutput struct {
@@ -42,7 +36,7 @@ type forkOutput struct {
 	publishedMeta os.FileInfo
 }
 
-func removeSessionArtifacts(stateDir, sessionID string, fork *forkOutput) error {
+func removeSessionArtifacts(stateDir, sessionID string, fork forkOutput) error {
 	if stateDir == "" {
 		return errors.New("state directory is empty")
 	}
@@ -50,9 +44,6 @@ func removeSessionArtifacts(stateDir, sessionID string, fork *forkOutput) error 
 	stateDir = schema.CanonicalStateDir(stateDir)
 	if err := schema.ValidateSessionID(sessionID); err != nil {
 		return err
-	}
-	if fork == nil {
-		return sweepSessionArtifacts(stateDir, sessionID, fork)
 	}
 	if fork.publishedMeta == nil {
 		return schema.WithUnpublishedFork(stateDir, sessionID, func() error {
@@ -77,47 +68,42 @@ func removeSessionArtifacts(stateDir, sessionID string, fork *forkOutput) error 
 	return err
 }
 
-func sweepSessionArtifacts(stateDir, sessionID string, fork *forkOutput) error {
+func sweepSessionArtifacts(stateDir, sessionID string, fork forkOutput) error {
 	base := schema.SessionsDir(stateDir)
 	path := schema.SessionTranscriptPath(stateDir, sessionID)
 	release, err := transcript.GuardRemoval(path)
 	if errors.Is(err, os.ErrNotExist) {
-		if fork != nil {
-			return nil
-		}
-		return htmlapps.ReleaseSession(context.Background(), stateDir, sessionID)
+		return nil
 	}
 	if err != nil {
 		return err
 	}
 	defer release()
-	if fork != nil {
-		// An owner can publish metadata or append and close before we get
-		// the exclusive claim. Recheck both receipts inside it.
-		meta, err := os.Lstat(schema.SessionMetaPath(stateDir, sessionID))
-		if err != nil && !os.IsNotExist(err) {
-			return err
+	// An owner can publish metadata or append and close before we get
+	// the exclusive claim. Recheck both receipts inside it.
+	meta, err := os.Lstat(schema.SessionMetaPath(stateDir, sessionID))
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if (meta != nil || fork.publishedMeta != nil) && !os.SameFile(meta, fork.publishedMeta) {
+		return fmt.Errorf("session %s publication changed", sessionID)
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
 		}
-		if (meta != nil || fork.publishedMeta != nil) && !os.SameFile(meta, fork.publishedMeta) {
-			return fmt.Errorf("session %s publication changed", sessionID)
-		}
-		info, err := os.Lstat(path)
-		if err != nil {
-			if os.IsNotExist(err) {
-				return nil
-			}
-			return err
-		}
-		if !os.SameFile(info, fork.created) {
-			return fmt.Errorf("child transcript %s was replaced", sessionID)
-		}
-		if err := transcript.CheckForkOutput(path, sessionID, fork.entryBytes); err != nil {
-			return fmt.Errorf("cannot verify fork %s: %w", sessionID, err)
-		}
+		return err
+	}
+	if !os.SameFile(info, fork.created) {
+		return fmt.Errorf("child transcript %s was replaced", sessionID)
+	}
+	if err := transcript.CheckForkOutput(path, sessionID, fork.entryBytes); err != nil {
+		return fmt.Errorf("cannot verify fork %s: %w", sessionID, err)
 	}
 	for _, suffix := range schema.SessionArtifactSuffixes {
 		// An unpublished copy has no claim on another writer's sidecars.
-		if fork != nil && fork.publishedMeta == nil && suffix != schema.SessionTranscriptSuffix {
+		if fork.publishedMeta == nil && suffix != schema.SessionTranscriptSuffix {
 			continue
 		}
 		if err := os.Remove(filepath.Join(base, sessionID+suffix)); err != nil && !os.IsNotExist(err) {

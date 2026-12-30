@@ -540,7 +540,14 @@ func TestThreadForkDeletedSinceIsNotBroughtBack(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if err := agent.RemoveSessionArtifacts(m.stateDir, first.Thread.ID); err != nil {
+			// Remove the files without manufacturing a deletion record in the unfenced case.
+			release, err := transcript.GuardRemoval(schema.SessionTranscriptPath(m.stateDir, first.Thread.ID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = removeFlatProjectSessionArtifacts(schema.SessionsDir(m.stateDir), first.Thread.ID)
+			release()
+			if err != nil {
 				t.Fatal(err)
 			}
 			_, err = appwiretest.ThreadFork(t.Context(), m.start(t, func(cfg *hubcore.WebConfig) { cfg.DeletionStore = deletions }), form.params)

@@ -126,7 +126,9 @@ Expect `upgraded=1` for a single file or one upgrade per eligible
 file in a batch. A failure leaves earlier conversions in place and
 the command continues with later files. Inspect each reported path
 and its `.v1.bak` sibling before retrying. Keep any existing backup.
-A second run skips successful replacements by their v2 header.
+If both names still point to the same v1 file, keep writers stopped.
+Editing either name changes both. Retry on a fresh working copy of
+the verified original. A second run skips a v2 file by its header.
 
 Compare each `.v1.bak` with the original byte for byte. Set `bucket`
 to the copied directory containing `sessions/` and `session` to the
@@ -148,9 +150,9 @@ the turns in order, including the last one.
 
 Before converting live state, obtain approval for the precise scope.
 Repeat the backup, dry run, inventory, apply, and offline checks on the
-intended root as the owner with writers stopped. The replacement
-belongs to the account running the converter. Running as root can
-lock the service out. Stop on unexpected results. Keep all backups.
+intended root as the owner with writers stopped. The temporary file
+must have the same owner and group as the original. Stop on unexpected
+results. Keep all backups.
 
 [Check the hub and daemon versions](../../docs/developing-evener/building.md#check-which-executable-runs-sessions)
 and review pending work before restarting. The hub can restart a
@@ -172,16 +174,16 @@ converter leaves `.api.jsonl`, `.meta.json`, and other artifacts alone.
 An unknown record kind, invalid entry, or missing final newline fails
 the conversion. Allow memory for the complete converted file.
 
-A preexisting `.v1.bak` path blocks even the dry run for that candidate.
-For each replacement the command writes and syncs a temporary sibling
-with the original permission bits. It checks file identity, size, and
-modification time again. These checks cannot exclude another writer.
+A preexisting `.v1.bak` path blocks even the dry run for an eligible v1
+file. On apply, the converter writes and syncs a temporary sibling with
+the original permissions and supported metadata. It takes the publication
+locks and rechecks the original bytes and file identity.
 
-The command renames the original to `<filename>.v1.bak`, then moves
-the temporary file to the original path. If the second rename fails,
-it tries to restore the backup. An interruption or a failed restore
-can leave the original path missing. Keep writers stopped and recover
-from verified copies before restarting.
+The converter creates `<filename>.v1.bak` as a hard link to the original
+and syncs the file and directory. Both names refer to the complete v1
+file until a single rename replaces the original path with v2. The
+converter then syncs the directory again. If that last sync fails, the
+command reports an error even though the v2 file is already visible.
 
 Run `go test ./cmd/evener-transcript-v2-upgrade`. The [tests](main_test.go)
 exercise real files, including long records, backup collisions, and
