@@ -372,19 +372,12 @@
 
 /* A Live row's second line: why it sits in its band. The same quiet
  * sentence as .quotaWait, and it truncates the same way so the status stays
- * one line; the Live row's metadata line follows below. Only the word naming
- * a Needs-you row's attention takes a hue, matching the row's own dot. */
+ * one line. The section carries the attention accent. */
 .why {
   font-weight: var(--font-weight-regular);
   composes: truncate from "../../styles/text.module.css";
   color: var(--ink-mid);
   font-size: var(--font-size-caption);
-}
-
-/* The row's why word takes the one attention/danger ink pair, naming its hue
- * on data-hue. */
-.whyReason[data-hue="attention"] {
-  color: var(--attention-ink);
 }
 
 .whyReason[data-hue="danger"] {
@@ -920,12 +913,6 @@
   clip-path: inset(50%);
 }
 
-/* Triage refinement */
-/* Align questions down the left edge and projects below the age. */
-.railRow:is([data-live-state=question], [data-live-state=awaitingAnswer]) .statusContent .why {
-  color: var(--attention-ink);
-  white-space: nowrap;
-}
 .railRow[data-live-compact] .statusLine:is(:has(.signal), :not(:has([data-routine]))) .compactProject {
   order: 1;
   margin-left: auto;

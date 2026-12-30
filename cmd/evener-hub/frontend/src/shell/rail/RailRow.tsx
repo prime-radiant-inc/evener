@@ -606,7 +606,7 @@ function RailWhyLine({ session, state, showQuestionText, now }: RailWhyProps & {
   const line = whyLine({ row: session, state }, read?.activity, read?.msSinceRead ?? 0, now);
   // A pending question's own words, or the last message an awaited answer
   // stopped on, are the row's useful second line on the flat layout and the
-  // compact phone/tablet rail. They read in attention ink; the section names the
+  // compact phone/tablet rail. They read in neutral ink; the section names the
   // state. With no usable text, the shared state word is the available
   // attention cue.
   const ownWords =
