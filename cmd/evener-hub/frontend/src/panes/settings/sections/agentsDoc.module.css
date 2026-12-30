@@ -9,8 +9,7 @@
 }
 
 .actions {
-  display: flex;
-  gap: var(--space-2);
+  composes: settingsActions from "../../../styles/surface.module.css";
 }
 
 .help code {
@@ -21,21 +20,5 @@
   white-space: normal;
   user-select: all;
 }
-.actions {
-  flex-wrap: wrap;
-}
 
 .path {display:block; margin-top:var(--space-2);}
-
-.actions[data-dirty] {
-  position: sticky;
-  bottom: 0;
-  z-index: var(--z-sticky-bar);
-  flex-wrap: wrap;
-  align-items: center;
-  font-size: var(--font-size-ui);
-  color: var(--ink-mid);
-  background: var(--paper);
-  border-top: 1px solid var(--edge);
-  padding-block: var(--space-2);
-}

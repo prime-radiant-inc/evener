@@ -127,6 +127,25 @@
 .settingsSectionHeadingPaneTitle { font-size: var(--font-size-pane-title); }
 .settingsSectionHeadingBody { font-size: var(--font-size-body); }
 
+/* Both host-scoped editors keep their save and discard actions reachable
+ * while editing long forms. Allow action labels to wrap at phone widths. */
+.settingsActions {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  align-items: center;
+}
+.settingsActions[data-dirty] {
+  position: sticky;
+  bottom: 0;
+  z-index: var(--z-sticky-bar);
+  font-size: var(--font-size-ui);
+  color: var(--ink-mid);
+  background: var(--paper);
+  border-top: 1px solid var(--edge);
+  padding-block: var(--space-2);
+}
+
 /* The prompt card's control-row leading cluster: the attach control, the
  * model trigger and effort in one row. The session composer and the spawn
  * form render the same PromptCard row and compose this; the composer adds

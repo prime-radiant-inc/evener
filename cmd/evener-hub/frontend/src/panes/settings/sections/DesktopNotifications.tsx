@@ -129,7 +129,7 @@ export function DesktopNotifications({ enabled, saved, permission, request, onCh
             Show a system alert when a session needs you or fails while this tab is in the background.
             {message && (
               <span
-                role="status"
+                role={request === "failed" ? "alert" : "status"}
                 data-testid="notification-availability"
                 className={request === "failed" ? styles.problem : styles.availability}
               >

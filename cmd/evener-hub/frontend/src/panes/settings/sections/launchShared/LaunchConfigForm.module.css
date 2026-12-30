@@ -18,26 +18,11 @@
 }
 
 .actions {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
+  composes: settingsActions from "../../../../styles/surface.module.css";
 }
 
 .status {
   margin: 0;
   color: var(--ink-mid);
   font-size: var(--font-size-caption);
-}
-
-.actions[data-dirty] {
-  position: sticky;
-  bottom: 0;
-  z-index: var(--z-sticky-bar);
-  flex-wrap: wrap;
-  align-items: center;
-  font-size: var(--font-size-ui);
-  color: var(--ink-mid);
-  background: var(--paper);
-  border-top: 1px solid var(--edge);
-  padding-block: var(--space-2);
 }

@@ -469,8 +469,10 @@ export function LaunchConfigForm({
             <InlineNotice tone="danger" live="off">
               {status.text}
             </InlineNotice>
+          ) : dirty ? (
+            `Unsaved · ${host ?? "local"}`
           ) : (
-            (status?.text ?? (dirty && `Unsaved · ${host ?? "local"}`))
+            status?.text
           )}
         </div>
       </div>

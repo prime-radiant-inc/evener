@@ -96,7 +96,7 @@ export function AgentsDocSection({ host = LOCAL_HOST }: AgentsDocSectionProps) {
     }
   }
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: doc is the only trigger; draft and baseline are read at that moment, not watched
+  // biome-ignore lint/correctness/useExhaustiveDependencies: doc and its owner trigger the sync; draft and baseline are read at that moment, not watched
   useEffect(() => {
     if (doc === null) return;
     if (baseline === null || draft === baseline) {
@@ -236,13 +236,13 @@ export function AgentsDocSection({ host = LOCAL_HOST }: AgentsDocSectionProps) {
       )}
       {saveError !== null && <InlineNotice tone="danger">Save failed: {saveError}</InlineNotice>}
       <div className={CLASS.actions} data-dirty={dirty || undefined}>
-        {dirty && <span>Unsaved · {host}</span>}
         <Button onClick={() => void handleSave()} disabled={!dirty || saving}>
           Save
         </Button>
         <Button variant="quiet" onClick={handleRevert} disabled={!dirty || saving}>
           Revert
         </Button>
+        {dirty && <span>Unsaved · {host}</span>}
       </div>
     </div>
   );
