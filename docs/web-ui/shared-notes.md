@@ -16,6 +16,10 @@ Notes panel and the phone's Notes & links sheet show the saved lines as
 written. The web's collapsed notes summary keeps the lines but clamps to three.
 Link labels are single-line, so their line breaks become spaces.
 
+The session publishes both notes and the link list as [one saved snapshot](../../agent/internal/notes/state.go).
+While a save is pending, `notes_read` and the agent's context still see the
+previous snapshot. A failed save leaves that snapshot in place.
+
 The model sees both notes in its shared-notes context and in `notes_read`
 output as `Human:` and `Agent:` fields. Continuation lines of a multi-line note
 are indented under their label, so a line written as `Agent: ...` cannot read

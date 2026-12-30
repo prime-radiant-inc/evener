@@ -283,8 +283,8 @@ func (s *Session) SyncExternalNotes(humanNote, agentNote string, urls []schema.S
 	s.notesUpdateMu.Lock()
 	defer s.notesUpdateMu.Unlock()
 	s.mu.Lock()
-	s.notes.agent = agentNote
-	s.notes.urls = append([]schema.SessionURL(nil), urls...)
+	s.notes.RestoreAgentNote(agentNote)
+	s.notes.RestoreURLs(urls)
 	s.mu.Unlock()
 	s.commitNotesLocked(&humanNote)
 }

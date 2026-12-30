@@ -21,7 +21,7 @@ import (
 	"primeradiant.com/evener/agent/internal/conversation/branch"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/mutationstore"
-	"primeradiant.com/evener/agent/internal/runetrim"
+	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/transcriptview"
 	"primeradiant.com/evener/agent/mcpauth"
 	"primeradiant.com/evener/agent/mcpconfig"
@@ -729,8 +729,8 @@ func recoverRestoredHistory(transcriptEntries *transcript.Entries, meta *schema.
 	// The durable transcript keeps the raw notes block for display, so model
 	// context must receive the escaped copy: rewrite those turns before the
 	// history becomes model context. The projection record is read first, because
-	// it is compared against raw renders (see lastNotesProjection).
-	restoredNotesBlock, notesEverProjected := lastNotesProjection(recovered.Turns)
+	// it is compared against raw renders (see notes.LastProjection).
+	restoredNotesBlock, notesEverProjected := notes.LastProjection(recovered.Turns)
 	// A fork's inherited prefix belongs to the parent's session, so only the
 	// session's own turns consult its journal (see
 	// escapeHistoryWithSessionProvenance). DivergenceTurn indexes the full
@@ -978,8 +978,6 @@ func (s *Session) restoreSessionNotes(meta *schema.SessionMeta, restoredNotesBlo
 	// Strip rather than normalize: the persisted value already carries the write
 	// path's collapse and clamp, and re-normalizing could reshape it (a clamped
 	// note can end in a space that a second collapse would drop).
-	s.notes.agent = runetrim.StripTextControls(meta.AgentNote)
-	s.notes.urls = sanitizeRestoredURLs(meta.SessionURLs)
 	// Seed the notes-projection record from the raw form captured above, so the
 	// change-gated projection (maybeAppendNotesContext) does not re-emit a
 	// snapshot the model already saw: the last NOTES_CONTEXT turn in the resumed
@@ -987,8 +985,7 @@ func (s *Session) restoreSessionNotes(meta *schema.SessionMeta, restoredNotesBlo
 	// the store as having been projected (the transition-to-empty rule), even
 	// when the current store is empty — in that case the next projection after
 	// new content still emits, and a still-empty store stays silent.
-	s.notes.lastProjected = restoredNotesBlock
-	s.notes.everProjected = notesEverProjected
+	s.notes.Restore(meta.AgentNote, meta.SessionURLs, restoredNotesBlock, notesEverProjected)
 	s.restoreMemoryProjection(s.history)
 }
 

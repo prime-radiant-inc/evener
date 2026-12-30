@@ -637,7 +637,7 @@ documents or compacting history.
 [External turns](../../agent/tools_only.go) share tools without a native run.
 S18's [skill reload receipts](../../agent/session_skill_compaction.go) keep
 handoffs in delivery order across compaction, failed saves and restore.
-The [notes store](../../agent/notes_state.go) publishes saved notes and links
+The [notes store](../../agent/internal/notes/state.go) publishes saved notes and links
 together. The [mutation journal](../../agent/internal/mutationstore) remains
 the source of the human note. [Session projection](../../agent/session_notes_projection.go)
 serializes a render with edits and appends it to history when it changes.

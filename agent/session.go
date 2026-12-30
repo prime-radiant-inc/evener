@@ -31,6 +31,7 @@ import (
 	"primeradiant.com/evener/agent/internal/model/replay"
 	"primeradiant.com/evener/agent/internal/modelavailability"
 	"primeradiant.com/evener/agent/internal/mutationstore"
+	"primeradiant.com/evener/agent/internal/notes"
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/singlecall"
 	"primeradiant.com/evener/agent/internal/tool"
@@ -324,8 +325,8 @@ type Session struct {
 	// are guarded by mu; the committed cut is an atomic load. Session keeps
 	// notesUpdateMu, the metadata save and event publication, and the
 	// mutation store stays the authority for the committed human note. See
-	// notes_state.go.
-	notes notesState
+	// internal/notes/state.go.
+	notes notes.State
 	// pendingToolPreviews holds bounded one-turn previews keyed by ToolCallID
 	// until the next consuming assistant turn settles. Guarded by mu.
 	pendingToolPreviews map[string]string

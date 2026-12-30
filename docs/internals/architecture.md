@@ -297,7 +297,7 @@ doesn't erase everything the session knows:
   ranges but keeps read-before-write evidence and file stamps.
 - The [memory view](../../agent/internal/memoryview) drops index baselines
   and rejects older refreshes. It keeps tracking pages the session read.
-- [Shared notes](../../agent/notes_state.go) forget the last projection so
+- [Shared notes](../../agent/internal/notes/state.go) forget the last projection so
   the next round can show the saved notes and links again. Readers keep
   seeing the last committed snapshot while a save is pending.
 

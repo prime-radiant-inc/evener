@@ -1,8 +1,6 @@
 package agent
 
 import (
-	"slices"
-
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
@@ -28,9 +26,9 @@ func clientMutationCommittedHumanNote(store *mutationstore.Store) string {
 // reader observed is never retracted.
 func (s *Session) commitNotesLocked(humanOverride *string) {
 	s.mu.Lock()
-	cut := s.notes.staged()
+	cut := s.notes.Staged()
 	s.mu.Unlock()
-	s.notes.commit(cut, humanOverride)
+	s.notes.Commit(cut, humanOverride)
 }
 
 // publishCommittedNotesLocked publishes the staged store as the committed cut
@@ -64,10 +62,11 @@ func (s *Session) seedCommittedNotes() {
 // cut instead (notesProjectionSnapshot).
 func (s *Session) notesLiveSnapshot() (human, agent string, urls []schema.SessionURL, everProjected bool) {
 	s.mu.Lock()
-	cut := s.notes.staged()
+	cut := s.notes.Staged()
 	s.mu.Unlock()
 	human = clientMutationCommittedHumanNote(s.clientMutations)
-	return human, cut.agent, cut.urls, cut.everProjected
+	_, agent, urls, everProjected = cut.Values()
+	return human, agent, urls, everProjected
 }
 
 // notesSnapshot reads the committed human and agent notes.
@@ -91,8 +90,8 @@ func (s *Session) notesSnapshotAll() (human, agent string, urls []schema.Session
 // staged fallback covers a session built without NewSession or
 // RestoreSessionFromMetaWithConfig.
 func (s *Session) notesProjectionSnapshot() (human, agent string, urls []schema.SessionURL, everProjected bool) {
-	if cut, ok := s.notes.snapshot(); ok {
-		return cut.human, cut.agent, cut.urls, cut.everProjected
+	if cut, ok := s.notes.Snapshot(); ok {
+		return cut.Values()
 	}
 	return s.notesLiveSnapshot()
 }
@@ -120,7 +119,7 @@ func (s *Session) maybeAppendNotesContext() {
 	// straddle a notes change; the escaped copy is what the model reads.
 	modelBlock := s.notesContextBlockForModel()
 	s.mu.Lock()
-	if !s.notes.recordProjection(block) {
+	if !s.notes.RecordProjection(block) {
 		s.mu.Unlock()
 		return
 	}
@@ -135,7 +134,7 @@ func (s *Session) maybeAppendNotesContext() {
 	// Readers use the ever-projected flag to decide whether an empty store
 	// renders the explicit cleared marker, so publish it before the turn that
 	// records the projection.
-	s.notes.publishProjected()
+	s.notes.PublishProjected()
 	s.appendTurnWithTranscriptMessage(turn, modelBody, body)
 }
 
@@ -148,22 +147,5 @@ func (s *Session) maybeAppendNotesContext() {
 func (s *Session) resetNotesProjectionAfterCompaction() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.notes.resetAfterCompaction()
-}
-
-// lastNotesProjection returns the raw block of the last NOTES_CONTEXT turn in a
-// restored history and whether any such turn was present. The projection record
-// holds the raw render, because that is what a fresh render is compared against
-// to gate the next append, so this must be read before escapeNotesHistoryTurns
-// rewrites those turns for model context. Any NOTES_CONTEXT turn at all marks the
-// store as having been projected (the transition-to-empty rule), even when the
-// current store is empty.
-func lastNotesProjection(history []schema.Turn) (block string, present bool) {
-	for i := range slices.Backward(history) {
-		if history[i].Kind != schema.TurnNotesContext {
-			continue
-		}
-		return history[i].Message.Text(), true
-	}
-	return "", false
+	s.notes.ResetAfterCompaction()
 }
