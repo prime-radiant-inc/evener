@@ -176,8 +176,8 @@ func TestThreadRowCarriesOwnerNormalizedRepository(t *testing.T) {
 }
 
 func TestShortHostRemoteKeepsRepositoryOnTheWire(t *testing.T) {
-	// Origin "gitbox:repos/tool.git": GitInfo.OriginURL is "" (the sanitizer cannot link it) and GitInfo.Repository
-	// is the normalized value.
+	// A branchless past row with origin "gitbox:repos/tool.git": GitInfo.OriginURL is "" (the sanitizer cannot link it)
+	// and GitInfo.Repository is the normalized value, so the row carries GitInfo.
 }
 ```
 
@@ -188,7 +188,7 @@ Expected: FAIL.
 
 - [ ] **Step 3: Add the fields, populate them, regenerate**
 
-Set `Repository` wherever `GitInfo.OriginURL` is set from a row; copy it into `EnvInfo.GitRepository` for remote rows; in `groupTopLevel` read `GitRepository` when non-empty and otherwise normalize `GitOriginURL`. Run `make generate`.
+In both saved-row constructors that build `GitInfo`, compute `identifier.NormalizeRepository` of the raw origin before the presence check and include it in that check, so a branchless session with a repository-only identity still carries its `GitInfo`; update the existing whole-struct expectations (such as `TestThreadListCarriesSanitizedGitOriginForNavigation`) to include `Repository`; copy it into `EnvInfo.GitRepository` for remote rows; in `groupTopLevel` read `GitRepository` when non-empty and otherwise normalize `GitOriginURL`. Run `make generate`.
 
 - [ ] **Step 4: Run the hub read, list and tree tests**
 
@@ -325,7 +325,7 @@ git commit -m "feat(hub): carry the dialing hub's display name in identify"
 ### Task 6: The host's project roster on the cross-hub operation
 
 **Files:**
-- Modify: `appwire/session_tools.go` (`SessionOperationRequest.Projects *ProjectRosterParams`, added to the exactly-one-operation check in `Validate`; `type ProjectRosterParams struct { Source, Cursor string }`, where `Source` is what the asking hub calls the answering one, as `SessionPeersRequest.Source` is; `type ProjectRosterProject struct { Key, Source, WorkingDir, Repository string }` mirroring `hubcore.TreeProjectMember`; `type ProjectRosterResponse struct { Projects []ProjectRosterProject; Sessions []SessionPeer; NextCursor string }`)
+- Modify: `appwire/session_tools.go` (`SessionOperationRequest.Projects *ProjectRosterParams`, added to the exactly-one-operation check in `Validate`; `SessionOperationResponse.Projects *ProjectRosterResponse`, the envelope `answerHub` fills in both bridge directions; `type ProjectRosterParams struct { Source, Cursor string }`, where `Source` is what the asking hub calls the answering one, as `SessionPeersRequest.Source` is; `type ProjectRosterProject struct { Key, Source, WorkingDir, Repository string }` mirroring `hubcore.TreeProjectMember`; `type ProjectRosterResponse struct { Projects []ProjectRosterProject; Sessions []SessionPeer; NextCursor string }`)
 - Modify: `appwire/session_peers.go` (`SessionPeer.Repository`, `SessionPeer.ProjectKey`, `SessionPeer.InstanceID`)
 - Create: `cmd/evener-hub/project_roster.go`
 - Modify: `cmd/evener-hub/session_peer_hubs.go` (`answerHub` gains the `Projects` case)
@@ -345,7 +345,7 @@ func TestProjectRosterReportsProjectsAndRunningSessions(t *testing.T) {
 }
 
 func TestProjectRosterPagesThroughAllSessions(t *testing.T) {
-	// With more running sessions than one page holds, following NextCursor returns every session once.
+	// With more running sessions than one page holds, following NextCursor through the bridge call returns every session once.
 }
 
 func TestAnswerHubRefusesProjectsFromNonBridgeCaller(t *testing.T) {
@@ -541,7 +541,7 @@ Run: `go test ./cmd/evener-hub/ -run 'TestSessionMessage|TestProjectDelivery'`
 Expected: PASS.
 
 ```bash
-git add cmd/evener-hub/session_messages.go cmd/evener-hub/session_messages_test.go
+git add cmd/evener-hub/session_messages.go cmd/evener-hub/session_messages_test.go cmd/evener-hub/session_peer_hubs_test.go
 git commit -m "feat(hub): record each delivery, answer known IDs from the record, and drop the exchange cap"
 ```
 
