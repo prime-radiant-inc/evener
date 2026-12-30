@@ -34,10 +34,7 @@ func TestDeferredSchemaLookupSuppliesLaterSkill(t *testing.T) {
 	if _, err := sess.ProcessInput(tripwireCtx(t), "inspect then load", nil); err != nil {
 		t.Fatal(err)
 	}
-	reqs := adapter.Requests()
-	if len(reqs) != 3 {
-		t.Fatalf("got %d requests, want 3", len(reqs))
-	}
+	reqs := threeSchemaRequests(t, adapter)
 	if result, ok := liveDelegateToolResult(reqs[2], "skill"); !ok || result.IsError {
 		t.Fatalf("skill load failed: present=%v result=%+v", ok, result)
 	}
@@ -193,7 +190,7 @@ func newSchemaInboxSession(t *testing.T, id string, queueEntries func()) (*Sessi
 	)
 }
 
-func schemaInboxRequests(t *testing.T, adapter *fakeAdapter) []llm.Request {
+func threeSchemaRequests(t *testing.T, adapter *fakeAdapter) []llm.Request {
 	t.Helper()
 	reqs := adapter.Requests()
 	if len(reqs) != 3 {
@@ -258,7 +255,7 @@ func testClippedSchemaInbox(t *testing.T, strategy schema.TruncationStrategy, wi
 			t.Fatal(err)
 		}
 	}
-	reqs := schemaInboxRequests(t, adapter)
+	reqs := threeSchemaRequests(t, adapter)
 	inbox := requestToolResult(reqs[1], "terminal")
 	notice := inbox
 	if withQuote {
@@ -322,7 +319,7 @@ func TestDeferredSchemaPartialInboxQuoteCannotStandInForLostNotice(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	reqs := schemaInboxRequests(t, adapter)
+	reqs := threeSchemaRequests(t, adapter)
 	inbox := requestToolResult(reqs[1], "inbox")
 	if json.Valid([]byte(inbox)) || strings.Contains(inbox, begin) || strings.Count(inbox, encodedItem) != 1 || !strings.Contains(inbox, quote+encodedItem) {
 		t.Fatal("fixture must drop the genuine notice and retain the complete item only in the tail of the ordinary quote")
@@ -352,7 +349,7 @@ func TestDeferredSchemaOrdinaryInboxQuoteDoesNotReplaceFirstNotice(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	reqs := schemaInboxRequests(t, adapter)
+	reqs := threeSchemaRequests(t, adapter)
 	var body struct{ Inbox []string }
 	if err := json.Unmarshal([]byte(requestToolResult(reqs[1], "inbox")), &body); err != nil || len(body.Inbox) != 1 || body.Inbox[0] != notice.Text {
 		t.Fatalf("expected the complete ordinary quote in the inbox: entries=%d err=%v", len(body.Inbox), err)

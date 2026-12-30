@@ -15,46 +15,6 @@ import (
 	"primeradiant.com/evener/appwire"
 )
 
-func newDurableHumanNoteSession(t *testing.T) *Session {
-	t.Helper()
-	s := newNotesToolSession(t)
-	s.stateDir = t.TempDir()
-	store, err := newClientMutationStore(s.stateDir, s.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.clientMutations = store
-	return s
-}
-
-func isHumanNoteConflict(err error) bool {
-	var wire appwire.WireError
-	return errors.As(err, &wire) && wire.Code == appwire.CodeConflict
-}
-
-func isHumanNoteMismatch(err error) bool {
-	var wire appwire.WireError
-	return errors.As(err, &wire) && wire.Code == appwire.CodeInvalidRequest
-}
-
-func saveHumanNoteWithLostResponse(t *testing.T, s *Session, id, note string) {
-	t.Helper()
-	s.clientMutations.Faults.AfterEffectSnapshotRename = func() error { return errors.New("lost response") }
-	if _, err := s.SetHumanNote(id, note); err == nil {
-		t.Fatal("missing fault")
-	}
-}
-
-func reloadHumanNoteStore(t *testing.T, s *Session) {
-	t.Helper()
-	store, err := newClientMutationStore(s.stateDir, s.ID())
-	if err != nil {
-		t.Fatal(err)
-	}
-	s.clientMutations = store
-	s.restoreDurableClientMutationQueues()
-}
-
 func TestHumanNoteFenceRejectsWholeSave(t *testing.T) {
 	t.Parallel()
 	s := newDurableHumanNoteSession(t)
