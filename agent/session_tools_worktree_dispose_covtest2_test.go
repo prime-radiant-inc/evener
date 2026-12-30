@@ -98,9 +98,7 @@ func TestWatchesTargeting_SendNil(t *testing.T) {
 func TestSubtreeWatchesTargeting_NilJobManagerWithSubagents(t *testing.T) {
 	t.Parallel()
 	s := &Session{
-		subagents: &subagentManager{
-			subs: map[string]*subagent{},
-		},
+		subagents: &subagentManager{},
 	}
 	if s.subtreeWatchesTargeting("dlg_test", "") {
 		t.Fatal("expected false with nil jobManager and empty subagents")
@@ -111,7 +109,7 @@ func TestSubtreeWatchesTargeting_NilJobManagerWithSubagents(t *testing.T) {
 func TestSubtreeWatchesTargeting_NilSubagents(t *testing.T) {
 	t.Parallel()
 	s := &Session{
-		subagents: &subagentManager{subs: map[string]*subagent{}},
+		subagents: &subagentManager{},
 	}
 	if s.subtreeWatchesTargeting("dlg_test", "") {
 		t.Fatal("expected false with empty subagents")
@@ -131,7 +129,7 @@ func TestSubtreeWatchesTargeting_JobManagerMatch(t *testing.T) {
 	}
 	s := &Session{
 		jobManager: jm,
-		subagents:  &subagentManager{subs: map[string]*subagent{}},
+		subagents:  &subagentManager{},
 	}
 	if !s.subtreeWatchesTargeting("dlg_target", "") {
 		t.Fatal("expected true for jobManager match")
@@ -214,15 +212,12 @@ func TestSubtreeWatchesTargeting_ReceiverMatchInSubagent(t *testing.T) {
 	}
 	child := &Session{
 		jobManager: childJM,
-		subagents:  &subagentManager{subs: map[string]*subagent{}},
+		subagents:  &subagentManager{},
 	}
 	s := &Session{
-		subagents: &subagentManager{
-			subs: map[string]*subagent{
-				"child-session": {sess: child},
-			},
-		},
+		subagents: &subagentManager{},
 	}
+	s.subagents.children.Track("child-session", &subagent{sess: child})
 	if !s.subtreeWatchesTargeting("dlg_target", "child-session") {
 		t.Fatal("expected true for a receiver-routed watch armed in a subagent's job manager")
 	}

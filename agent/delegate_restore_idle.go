@@ -387,7 +387,7 @@ func (runtime delegateRuntime) restoreIdleForSend(started delegateStartCommit) (
 			}
 			return existing, false, finish, nil
 		}
-		reconstructed, waitErr := pending.wait()
+		reconstructed, waitErr := pending.Wait()
 		return reconstructed, false, finish, waitErr
 	}
 	finish = func(sub *subagent, restoreErr error) {

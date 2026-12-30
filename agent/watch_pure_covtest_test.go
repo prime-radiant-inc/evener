@@ -665,7 +665,7 @@ func TestCovChildFatalRunGated(t *testing.T) {
 		t.Fatal("empty child should return false")
 	}
 
-	s.subagents = newSubagentManager(1, nil)
+	s.subagents = newSubagentManager(nil)
 	child := &subagent{id: "child1", fatalRunGated: true}
 	s.subagents.track(child)
 	if !s.childFatalRunGated("child1") {

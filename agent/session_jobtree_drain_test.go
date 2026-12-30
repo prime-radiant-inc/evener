@@ -320,7 +320,7 @@ func TestKickDriveTreeDoesNotFlushBusyChildsPendingDelegateDeliveries(t *testing
 	child := newSession(t)
 	sub := &subagent{id: child.ID(), sess: child, running: true}
 	root.subagents.mu.Lock()
-	root.subagents.subs[child.ID()] = sub
+	root.subagents.children.Track(child.ID(), sub)
 	root.subagents.mu.Unlock()
 
 	child.delegateDeliveryMu.Lock()
@@ -787,11 +787,11 @@ func TestDrainSettlesChildDurableOnlyPending(t *testing.T) {
 			childID := child.ID()
 
 			root.subagents.mu.Lock()
-			root.subagents.subs[childID] = &subagent{id: childID, sess: child}
+			root.subagents.children.Track(childID, &subagent{id: childID, sess: child})
 			root.subagents.mu.Unlock()
 			defer func() {
 				root.subagents.mu.Lock()
-				delete(root.subagents.subs, childID)
+				root.subagents.children.Remove(childID)
 				root.subagents.mu.Unlock()
 			}()
 

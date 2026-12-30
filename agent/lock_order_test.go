@@ -403,9 +403,9 @@ func lockOrderGoroutineID() (string, error) {
 // newLockOrderManager returns a manager with its own tracer, on which a
 // recorder is installed with observe once the test has seeded its children.
 // Children the manager names through childLock share the tracer.
-func newLockOrderManager(limit int) (*subagentManager, *lockTracer) {
+func newLockOrderManager() (*subagentManager, *lockTracer) {
 	tracer := &lockTracer{}
-	return newSubagentManager(limit, tracer), tracer
+	return newSubagentManager(tracer), tracer
 }
 
 // newObservedSession returns a session whose subagent manager reports to the
@@ -417,7 +417,7 @@ func newObservedSession(t *testing.T, rec *lockRecorder, id string) *Session {
 	t.Helper()
 	s := &Session{id: id, lockTracer: &lockTracer{}}
 	rec.observe(t, s.lockTracer)
-	s.subagents = newSubagentManager(1, s.lockTracer)
+	s.subagents = newSubagentManager(s.lockTracer)
 	return s
 }
 
@@ -1136,7 +1136,7 @@ func requireInversionReported(t *testing.T, outer, inner *tracedMutex) {
 // own goroutine and reports nothing.
 func TestLockOrderRecorderKeepsGoroutinesSeparate(t *testing.T) {
 	t.Parallel()
-	m, tracer := newLockOrderManager(0)
+	m, tracer := newLockOrderManager()
 	child := newNamedChild(m, "child")
 	rec := newLockRecorder().observe(t, tracer)
 
@@ -1256,7 +1256,7 @@ func TestLockOrderRecorderServesTwoSessions(t *testing.T) {
 // barrier. At the barrier two distinct goroutines hold one child lock each.
 func TestLockOrderTwoChildrenOneManager(t *testing.T) {
 	t.Parallel()
-	m, tracer := newLockOrderManager(0)
+	m, tracer := newLockOrderManager()
 	children := []*subagent{newNamedChild(m, "first"), newNamedChild(m, "second")}
 	rec := newLockRecorder().observe(t, tracer)
 
@@ -1297,7 +1297,7 @@ func TestLockOrderTwoChildrenOneManager(t *testing.T) {
 // handoff and nothing else.
 func TestLockOrderHandoffReleasesOnAnotherGoroutine(t *testing.T) {
 	t.Parallel()
-	m, tracer := newLockOrderManager(0)
+	m, tracer := newLockOrderManager()
 	child := newNamedChild(m, "child")
 	rec := newLockRecorder().observe(t, tracer)
 
@@ -1365,7 +1365,7 @@ func TestLockOrderProbeFindsReaderBeforeObservation(t *testing.T) {
 // acquire and its release.
 func TestLockOrderTryLockReportsOnlySuccess(t *testing.T) {
 	t.Parallel()
-	m, tracer := newLockOrderManager(0)
+	m, tracer := newLockOrderManager()
 	rec := newLockRecorder().observe(t, tracer)
 
 	barrier := newJoinBarrier(t, 1)

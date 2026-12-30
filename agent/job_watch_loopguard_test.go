@@ -459,8 +459,8 @@ func TestJobWatchAllowsDirectChildConcreteJobSourceAndManagesIt(t *testing.T) {
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, childJM, childRec.JobID) })
 
-	child := &Session{id: testChildSessionID, jobManager: childJM, subagents: newSubagentManager(0, nil)}
-	root := &Session{id: testRootSessionID, jobManager: rootJM, subagents: newSubagentManager(0, nil)}
+	child := &Session{id: testChildSessionID, jobManager: childJM, subagents: newSubagentManager(nil)}
+	root := &Session{id: testRootSessionID, jobManager: rootJM, subagents: newSubagentManager(nil)}
 	root.subagents.track(&subagent{id: testChildSessionID, sess: child, status: SubagentRunning})
 
 	out, err := jobWatchTool(root, map[string]any{
@@ -616,10 +616,10 @@ func TestJobWatchAllowsDescendantConcreteJobSource(t *testing.T) {
 	}
 	t.Cleanup(func() { finishRunningTestJob(t, workerJM, workerRec.JobID) })
 
-	worker := &Session{id: testWorkerSessionID, jobManager: workerJM, subagents: newSubagentManager(0, nil)}
-	coordinator := &Session{id: testCoordinatorSessionID, jobManager: coordJM, subagents: newSubagentManager(0, nil)}
+	worker := &Session{id: testWorkerSessionID, jobManager: workerJM, subagents: newSubagentManager(nil)}
+	coordinator := &Session{id: testCoordinatorSessionID, jobManager: coordJM, subagents: newSubagentManager(nil)}
 	coordinator.subagents.track(&subagent{id: testWorkerSessionID, sess: worker, status: SubagentRunning})
-	root := &Session{id: testRootSessionID, jobManager: rootJM, subagents: newSubagentManager(0, nil)}
+	root := &Session{id: testRootSessionID, jobManager: rootJM, subagents: newSubagentManager(nil)}
 	root.subagents.track(&subagent{id: testCoordinatorSessionID, sess: coordinator, status: SubagentRunning})
 
 	out, err := jobWatchTool(root, map[string]any{

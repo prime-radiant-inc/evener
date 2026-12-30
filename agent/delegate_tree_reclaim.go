@@ -1127,7 +1127,7 @@ func (s *Session) idleReleasePregatesClear() bool {
 	}
 	if s.subagents != nil {
 		s.subagents.mu.Lock()
-		closing := s.subagents.closing
+		closing := s.subagents.children.Closing()
 		s.subagents.mu.Unlock()
 		if closing {
 			return false

@@ -425,17 +425,17 @@ func newDelegateShellTree(t *testing.T) *delegateShellTree {
 	root := &Session{
 		id: "root-session", stateDir: controller.stateDir, jobManager: rootJM,
 		delegateController: controller, delegateRootSessionID: "root-session",
-		subagents: newSubagentManager(0, nil), state: SessionIdle,
+		subagents: newSubagentManager(nil), state: SessionIdle,
 	}
 	child := &Session{
 		id: "child-dlg_child", stateDir: controller.stateDir, jobManager: childJM,
 		delegateController: controller, delegateRootSessionID: "root-session", owningDelegateID: "dlg_child",
-		subagents: newSubagentManager(0, nil), state: SessionIdle,
+		subagents: newSubagentManager(nil), state: SessionIdle,
 	}
 	grandchild := &Session{
 		id: "child-dlg_grandchild", stateDir: controller.stateDir, jobManager: grandJM,
 		delegateController: controller, delegateRootSessionID: "root-session", owningDelegateID: "dlg_grandchild",
-		subagents: newSubagentManager(0, nil), state: SessionIdle,
+		subagents: newSubagentManager(nil), state: SessionIdle,
 	}
 	for _, session := range []*Session{root, child, grandchild} {
 		writer, err := transcript.NewWriter(transcriptPath(controller.stateDir, session.ID()), transcript.Header{SessionID: session.ID()})

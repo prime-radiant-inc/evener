@@ -17,7 +17,7 @@ func addDrainChild(t *testing.T, root *Session) *Session {
 	t.Helper()
 	child := newSession(t)
 	root.subagents.mu.Lock()
-	root.subagents.subs[child.ID()] = &subagent{id: child.ID(), sess: child}
+	root.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child})
 	root.subagents.mu.Unlock()
 	return child
 }

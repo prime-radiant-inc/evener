@@ -1,4 +1,4 @@
-package agent
+package children
 
 import (
 	"sync/atomic"
@@ -6,21 +6,22 @@ import (
 	"testing/synctest"
 )
 
-// Parent close joins in-flight child reconstructions through
-// waitForReconstructions. Other joins in the close path also hold Close open for
-// as long as a restore runs, so only a direct call shows whether this one waits.
+// Other joins also hold parent close open during a restore. Exercise the
+// pending snapshot directly to show whether this join waits.
 func TestSubagentManagerWaitForReconstructionsBlocksUntilPendingFinishes(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
-		m := newSubagentManager(0, nil)
-		_, pending, leader, err := m.beginReconstruction("child")
+		var m Registry[*child]
+		_, pending, leader, err := m.BeginReconstruction("child")
 		if err != nil || !leader {
 			t.Fatalf("beginReconstruction = leader:%v err:%v, want leader", leader, err)
 		}
 
+		m.DrainForClose()
+		join := m.Pending()
 		var returned atomic.Bool
 		go func() {
-			m.waitForReconstructions()
+			join.Wait()
 			returned.Store(true)
 		}()
 		// Every goroutine in the bubble is blocked: the waiter can only be
@@ -30,7 +31,7 @@ func TestSubagentManagerWaitForReconstructionsBlocksUntilPendingFinishes(t *test
 			t.Fatal("waitForReconstructions returned while a reconstruction was pending")
 		}
 
-		m.finishReconstruction("child", pending, nil, nil)
+		m.FinishReconstruction("child", pending, nil, nil)
 		synctest.Wait()
 		if !returned.Load() {
 			t.Fatal("waitForReconstructions did not return after the reconstruction finished")
@@ -40,13 +41,13 @@ func TestSubagentManagerWaitForReconstructionsBlocksUntilPendingFinishes(t *test
 
 func TestSubagentManagerWaitForReconstructionsReturnsWhenNothingPending(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0, nil)
-	m.waitForReconstructions()
+	var m Registry[*child]
+	m.Pending().Wait()
 
-	_, pending, _, err := m.beginReconstruction("child")
+	_, pending, _, err := m.BeginReconstruction("child")
 	if err != nil {
 		t.Fatalf("beginReconstruction: %v", err)
 	}
-	m.finishReconstruction("child", pending, nil, nil)
-	m.waitForReconstructions()
+	m.FinishReconstruction("child", pending, nil, nil)
+	m.Pending().Wait()
 }

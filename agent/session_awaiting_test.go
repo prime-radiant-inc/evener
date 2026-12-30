@@ -268,7 +268,7 @@ func TestAwaitingWithLiveChild(t *testing.T) {
 	defer sess.Close()
 	child := newTestSessionForState(t)
 	sess.subagents.mu.Lock()
-	sess.subagents.subs[child.ID()] = &subagent{id: child.ID(), sess: child, running: true}
+	sess.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child, running: true})
 	sess.subagents.mu.Unlock()
 	ctx := tripwireCtx(t)
 	if _, err := sess.ProcessInput(ctx, "hello", nil); err != nil {

@@ -113,7 +113,7 @@ func TestManagerStopJobOwnedDelegateSession(t *testing.T) {
 		child := newSession(t)
 		child.owningDelegateID = "dlg_owned_child"
 		child.jobManager.parentDelegateID = child.owningDelegateID
-		root.subagents.subs[child.ID()] = &subagent{id: child.ID(), sess: child, running: true}
+		root.subagents.children.Track(child.ID(), &subagent{id: child.ID(), sess: child, running: true})
 		child.jobManager.forward = root.jobManager.store.Append
 		parent, err := child.jobManager.createShell(createShellOpts{Command: "owned parent"})
 		if err != nil {

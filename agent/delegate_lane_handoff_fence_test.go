@@ -559,7 +559,7 @@ func TestDelegateLaneHandoffDisposesNestedLaneUnderParentFence(t *testing.T) {
 	parentSession.worktreeGitVersionOK = true
 	parentSession.mu.Unlock()
 	r.s.subagents.mu.Lock()
-	r.s.subagents.subs[parentSession.id] = &subagent{sess: parentSession}
+	r.s.subagents.children.Track(parentSession.id, &subagent{sess: parentSession})
 	r.s.subagents.mu.Unlock()
 
 	// Create the nested lane from the parent session so its lock marker names

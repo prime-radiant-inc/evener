@@ -20,6 +20,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
+	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/internal/testwait"
 	"primeradiant.com/evener/llm"
 )
@@ -1038,7 +1039,7 @@ func TestDelegateIdleRelease_RefusesWhileManagerChildRuns(t *testing.T) {
 	legacyDone := make(chan struct{})
 	legacy := &subagent{id: "legacy-child-sentinel", sess: newSession(t), done: legacyDone}
 	runtime.subagents.mu.Lock()
-	runtime.subagents.subs[legacy.id] = legacy
+	runtime.subagents.children.Track(legacy.id, legacy)
 	runtime.subagents.mu.Unlock()
 
 	if runtime.releaseIdleRuntimeAfterFinalize() {
@@ -1637,7 +1638,9 @@ func TestDelegateIdleRelease_PregateRefusesLocalRetirementResidue(t *testing.T) 
 
 	// Residue 2: the manager has begun closing.
 	runtime.subagents.mu.Lock()
-	runtime.subagents.closing = true
+	open := runtime.subagents.children
+	runtime.subagents.children = children.Registry[*subagent]{}
+	runtime.subagents.children.DrainForClose()
 	runtime.subagents.mu.Unlock()
 	if runtime.releaseIdleRuntimeAfterFinalize() {
 		t.Fatal("release succeeded with the manager closing; the pre-gate must refuse")
@@ -1646,7 +1649,7 @@ func TestDelegateIdleRelease_PregateRefusesLocalRetirementResidue(t *testing.T) 
 		t.Fatal("refused release released the runtime anyway")
 	}
 	runtime.subagents.mu.Lock()
-	runtime.subagents.closing = false
+	runtime.subagents.children = open
 	runtime.subagents.mu.Unlock()
 
 	// Every refusal re-armed a retry; one advance past the grace fires the

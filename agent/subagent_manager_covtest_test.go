@@ -1,34 +1,26 @@
 package agent
 
 import (
-	"errors"
 	"testing"
 )
 
-// TestNewSubagentManager_DefaultLimit covers the default limit (lines 52-53).
+// TestNewSubagentManager_DefaultLimit covers the default limit.
 func TestNewSubagentManager_DefaultLimit(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0, nil)
-	if m.maxRetainedTerminal != defaultMaxRetainedTerminal {
-		t.Fatalf("limit = %d, want %d", m.maxRetainedTerminal, defaultMaxRetainedTerminal)
+	var cfg SessionConfig
+	cfg.applyDefaults()
+	if cfg.MaxRetainedTerminal != defaultMaxRetainedTerminal {
+		t.Fatalf("limit = %d, want %d", cfg.MaxRetainedTerminal, defaultMaxRetainedTerminal)
 	}
 }
 
 // TestNewSubagentManager_CustomLimit covers the custom limit.
 func TestNewSubagentManager_CustomLimit(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(100, nil)
-	if m.maxRetainedTerminal != 100 {
-		t.Fatalf("limit = %d, want 100", m.maxRetainedTerminal)
-	}
-}
-
-// TestSubagentManager_Get covers get for existing and missing subagents.
-func TestSubagentManager_Get(t *testing.T) {
-	t.Parallel()
-	m := newSubagentManager(0, nil)
-	if got := m.get("nonexistent"); got != nil {
-		t.Fatal("expected nil for nonexistent subagent")
+	cfg := SessionConfig{MaxRetainedTerminal: 100}
+	cfg.applyDefaults()
+	if cfg.MaxRetainedTerminal != 100 {
+		t.Fatalf("limit = %d, want 100", cfg.MaxRetainedTerminal)
 	}
 }
 
@@ -40,7 +32,7 @@ func TestSubagentManager_Get(t *testing.T) {
 // busy even with no records at all.
 func TestSubagentManager_HasRunningChildren(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0, nil)
+	m := newSubagentManager(nil)
 	if m.hasRunningChildren() {
 		t.Fatal("empty manager reported busy")
 	}
@@ -79,85 +71,20 @@ func TestSubagentManager_HasRunningChildren(t *testing.T) {
 	m.remove("finalizing")
 
 	// A pending reconstruction reads busy even with no records at all.
-	pending := &subagentReconstruction{done: make(chan struct{})}
-	m.mu.Lock()
-	m.reconstructing["being-restored"] = pending
-	m.mu.Unlock()
+	if _, _, leader, err := m.beginReconstruction("being-restored"); !leader || err != nil {
+		t.Fatalf("beginReconstruction = leader:%v err:%v", leader, err)
+	}
 	if !m.hasRunningChildren() {
 		t.Fatal("pending reconstruction reported quiet")
-	}
-}
-
-// TestSubagentManager_BeginReconstruction_Closing covers the closing-error
-// path (line 86-87).
-func TestSubagentManager_BeginReconstruction_Closing(t *testing.T) {
-	t.Parallel()
-	m := newSubagentManager(0, nil)
-	m.closing = true
-	_, _, _, err := m.beginReconstruction("child1")
-	if !errors.Is(err, errSubagentManagerClosing) {
-		t.Fatalf("error = %v, want errSubagentManagerClosing", err)
-	}
-}
-
-// TestSubagentManager_TrackIfAbsent_Closing covers the closing-error path
-// (line 117-118).
-func TestSubagentManager_TrackIfAbsent_Closing(t *testing.T) {
-	t.Parallel()
-	m := newSubagentManager(0, nil)
-	m.closing = true
-	sub := &subagent{id: "test"}
-	_, _, err := m.trackIfAbsent(sub)
-	if !errors.Is(err, errSubagentManagerClosing) {
-		t.Fatalf("error = %v, want errSubagentManagerClosing", err)
-	}
-}
-
-// TestSubagentManager_AdmitReconstructed_Closing covers the closing-error
-// path (line 133-134).
-func TestSubagentManager_AdmitReconstructed_Closing(t *testing.T) {
-	t.Parallel()
-	m := newSubagentManager(0, nil)
-	m.closing = true
-	_, _, err := m.admitReconstructed(nil, func(s *subagent) error { return nil })
-	if !errors.Is(err, errSubagentManagerClosing) {
-		t.Fatalf("error = %v, want errSubagentManagerClosing", err)
-	}
-}
-
-// TestSubagentManager_AdmitReconstructed_NilSub covers the nil-sub error
-// path (line 136-137).
-func TestSubagentManager_AdmitReconstructed_NilSub(t *testing.T) {
-	t.Parallel()
-	m := newSubagentManager(0, nil)
-	_, _, err := m.admitReconstructed(nil, func(s *subagent) error { return nil })
-	if err == nil {
-		t.Fatal("expected error for nil sub")
 	}
 }
 
 // TestSubagentManager_Sessions covers the sessions accessor.
 func TestSubagentManager_Sessions_Empty(t *testing.T) {
 	t.Parallel()
-	m := newSubagentManager(0, nil)
+	m := newSubagentManager(nil)
 	sessions := m.sessions()
 	if len(sessions) != 0 {
 		t.Fatalf("expected 0 sessions, got %d", len(sessions))
-	}
-}
-
-// TestSubagentReconstructionWait covers the wait method (lines 71-73).
-func TestSubagentReconstructionWait(t *testing.T) {
-	t.Parallel()
-	r := &subagentReconstruction{done: make(chan struct{})}
-	go func() {
-		close(r.done)
-	}()
-	sub, err := r.wait()
-	if err != nil {
-		t.Fatalf("unexpected error: %v", err)
-	}
-	if sub != nil {
-		t.Fatal("expected nil sub")
 	}
 }

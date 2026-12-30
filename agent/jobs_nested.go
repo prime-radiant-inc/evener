@@ -190,10 +190,7 @@ func (s *Session) liveSubagentSessions() []*Session {
 		return nil
 	}
 	s.subagents.mu.Lock()
-	subs := make([]*subagent, 0, len(s.subagents.subs))
-	for _, sub := range s.subagents.subs {
-		subs = append(subs, sub)
-	}
+	subs := s.subagents.children.Snapshot()
 	s.subagents.mu.Unlock()
 
 	live := make([]*Session, 0, len(subs))
@@ -267,10 +264,7 @@ func (s *Session) liveDirectSubagents() []*subagent {
 		return nil
 	}
 	s.subagents.mu.Lock()
-	subs := make([]*subagent, 0, len(s.subagents.subs))
-	for _, sub := range s.subagents.subs {
-		subs = append(subs, sub)
-	}
+	subs := s.subagents.children.Snapshot()
 	s.subagents.mu.Unlock()
 
 	live := make([]*subagent, 0, len(subs))

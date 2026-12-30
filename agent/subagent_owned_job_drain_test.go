@@ -1385,11 +1385,8 @@ func TestRetentionDoesNotReclaimSubagentDrainingOwnedWork(t *testing.T) {
 		endedAt:        &endedAt,
 	}
 	fixture.parent.subagents.track(terminal)
-	fixture.parent.subagents.mu.Lock()
-	fixture.parent.subagents.maxRetainedTerminal = 1
-	fixture.parent.subagents.mu.Unlock()
 
-	evicted, err := fixture.parent.subagents.reserveSlot()
+	evicted, err := fixture.parent.subagents.reserveSlot(1)
 	if err != nil {
 		t.Fatalf("reserveSlot: %v", err)
 	}

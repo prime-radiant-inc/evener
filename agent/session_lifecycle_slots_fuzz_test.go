@@ -28,8 +28,8 @@ import (
 //     candidate teardown twin of Close (closeOnce-guarded, recursive over live
 //     children). Fuzzed with an interleaving of discard/Close teardown calls on a
 //     parent that may own spawned children.
-//   - subagentManager.reserveSlot (subagent_manager.go): the retained-terminal
-//     cap GC that evicts reclaimable records before a spawn. Fuzzed with an
+//   - subagentManager.reserveSlot (subagent_manager_test.go): a test-only
+//     retained-terminal cap and eviction model. Fuzzed with an
 //     adversarial population of child records + cap + repeat count.
 //   - Session.initPlugins (session_plugins.go): the plugin-load + merge step. Fuzzed
 //     against real plugin dirs materialized under t.TempDir with fuzz-selected
@@ -381,20 +381,19 @@ func lcycDecodeReserve(data []byte) lcycReserveSpec {
 // endedAt per record so the eviction sort is a total order and thus
 // deterministic).
 func lcycBuildManager(spec lcycReserveSpec) *subagentManager {
-	m := newSubagentManager(0, nil)
-	m.maxRetainedTerminal = spec.cap
+	m := newSubagentManager(nil)
 	base := time.Unix(1000, 0)
 	for i, ss := range spec.subs {
 		id := fmt.Sprintf("lcyc_%d", i)
 		ended := base.Add(time.Duration(i) * time.Second)
-		m.subs[id] = &subagent{
+		m.track(&subagent{
 			id:             id,
 			status:         ss.status,
 			resultConsumed: ss.consumed,
 			closed:         ss.closed,
 			closeTimedOut:  ss.closeTimedOut,
 			endedAt:        &ended,
-		}
+		})
 	}
 	return m
 }
@@ -419,8 +418,8 @@ func FuzzLcyc_ReserveSlot(f *testing.F) {
 
 	f.Fuzz(func(t *testing.T, data []byte) {
 		spec := lcycDecodeReserve(data)
-		trace1 := lcycRunReserve(t, lcycBuildManager(spec), spec.rounds)
-		trace2 := lcycRunReserve(t, lcycBuildManager(spec), spec.rounds)
+		trace1 := lcycRunReserve(t, lcycBuildManager(spec), spec.rounds, spec.cap)
+		trace2 := lcycRunReserve(t, lcycBuildManager(spec), spec.rounds, spec.cap)
 		if trace1 != trace2 {
 			t.Fatalf("determinism: reserveSlot trace differs:\n first: %s\nsecond: %s", trace1, trace2)
 		}
@@ -428,14 +427,14 @@ func FuzzLcyc_ReserveSlot(f *testing.F) {
 }
 
 // lcycRunReserve calls reserveSlot `rounds` times, asserting accounting after each.
-func lcycRunReserve(t *testing.T, m *subagentManager, rounds int) string {
+func lcycRunReserve(t *testing.T, m *subagentManager, rounds, limit int) string {
 	t.Helper()
 	var sb strings.Builder
 	for round := 0; round < rounds; round++ {
 		// Snapshot the pre-call population so we can verify evictions.
 		pre := lcycSnapshotSubs(m)
 
-		evicted, err := m.reserveSlot()
+		evicted, err := m.reserveSlot(limit)
 
 		post := lcycSnapshotSubs(m)
 		seen := map[string]bool{}
@@ -476,8 +475,8 @@ func lcycRunReserve(t *testing.T, m *subagentManager, rounds int) string {
 			if len(post) != len(pre) {
 				t.Fatalf("round %d: reserveSlot errored but mutated the population %d -> %d", round, len(pre), len(post))
 			}
-		} else if countedAfter >= m.maxRetainedTerminal {
-			t.Fatalf("round %d: reserveSlot succeeded but counted-terminal %d still >= cap %d", round, countedAfter, m.maxRetainedTerminal)
+		} else if countedAfter >= limit {
+			t.Fatalf("round %d: reserveSlot succeeded but counted-terminal %d still >= cap %d", round, countedAfter, limit)
 		}
 
 		ids := make([]string, 0, len(seen))
@@ -500,8 +499,8 @@ type lcycSubSnap struct {
 func lcycSnapshotSubs(m *subagentManager) map[string]lcycSubSnap {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	out := make(map[string]lcycSubSnap, len(m.subs))
-	for id, sub := range m.subs {
+	out := make(map[string]lcycSubSnap, m.children.Len())
+	for id, sub := range m.children.All() {
 		sub.mu.Lock()
 		out[id] = lcycSubSnap{
 			status:        sub.status,

@@ -635,7 +635,7 @@ func NewSession(client *llm.Client, profile *provider.Profile, env execenv.Execu
 			}
 		}()
 	}
-	s.subagents = newSubagentManager(cfg.MaxRetainedTerminal, s.lockTracer)
+	s.subagents = newSubagentManager(s.lockTracer)
 	s.nameLocks()
 	newJM := newJobManager
 	if cfg.testOnly.noSyncJobStore || testSpeedIO(cfg) {

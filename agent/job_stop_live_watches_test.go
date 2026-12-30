@@ -548,14 +548,14 @@ func attachNestedWatchHolder(t *testing.T, f *stableWatchRuntimeFixture, parent 
 		state:                 SessionIdle,
 	}
 	if parent.subagents == nil {
-		parent.subagents = newSubagentManager(4, nil)
+		parent.subagents = newSubagentManager(nil)
 	}
 	parent.subagents.mu.Lock()
-	parent.subagents.subs[sessionID] = &subagent{id: sessionID, sess: nested, running: true}
+	parent.subagents.children.Track(sessionID, &subagent{id: sessionID, sess: nested, running: true})
 	parent.subagents.mu.Unlock()
 	t.Cleanup(func() {
 		parent.subagents.mu.Lock()
-		delete(parent.subagents.subs, sessionID)
+		parent.subagents.children.Remove(sessionID)
 		parent.subagents.mu.Unlock()
 		_ = jm.closeStoreOnly()
 	})
