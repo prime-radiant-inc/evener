@@ -24,9 +24,9 @@ One self-contained UTF-8 `.html` file, at most 1 MiB, under `$EVENER_APPS_DIR` (
 
 ## What a preview can do
 
-The page runs in an `iframe` with `sandbox="allow-scripts"`: an opaque origin with no cookies, no access to the hub page, no referrer, and no channel back. A Content Security Policy and `Connection-Allowlist` block network connections, external resources, forms, workers, objects, and nested frames. Inline scripts, inline styles, and `data:` media work.
+The web viewer runs the published page automatically when it loads, including on a return visit. The `iframe` uses `sandbox="allow-scripts"`: an opaque origin with no access to the hub page or its cookies and no referrer. Inline scripts, inline styles, and `data:` media work. The iPhone app does not run previews; the call shows like other tool results.
 
-Before running a page, the viewer checks that the browser enforces `Connection-Allowlist`. If it does not, the user sees the HTML source and the reason. The iPhone app does not run previews; the call shows like other tool results.
+Content Security Policy blocks ordinary web requests, external resources, forms, workers, objects, and nested frame URLs. The viewer sends a deny-all `Connection-Allowlist` without waiting for a report. Browsers that do not enforce it may allow a script to send page contents or user input over WebRTC. Keep secrets out of previews.
 
 The source endpoint, `GET /api/html-displays/{qualifiedSessionRef}/{displayID}`, requires authentication and returns `text/plain`.
 
