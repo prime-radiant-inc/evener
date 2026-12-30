@@ -13,92 +13,27 @@ import (
 	"strings"
 	"testing"
 	"time"
-
-	"primeradiant.com/evener/internal/testperm"
 )
 
-func TestListenPrivateSocketRootSelection(t *testing.T) {
+func TestListenPrivateSocketUsesTmpRootEvenWithXDG(t *testing.T) {
 	var config net.ListenConfig
-	assertFallsBack := func(t *testing.T, xdg string) {
-		t.Helper()
-		t.Setenv("XDG_RUNTIME_DIR", xdg)
-		ln, err := ListenPrivateSocket(t.Context(), config.Listen, "hub.sock")
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer func() { _ = ln.Close() }()
-		entryDir := filepath.Dir(ln.Addr().String())
-		if filepath.Dir(entryDir) != privateFallbackRoot() {
-			t.Fatalf("socket dir %q not under fallback %q", entryDir, privateFallbackRoot())
-		}
+	xdg := shortSocketDir(t)
+	t.Setenv("XDG_RUNTIME_DIR", xdg)
+	ln, err := ListenPrivateSocket(t.Context(), config.Listen, "hub.sock")
+	if err != nil {
+		t.Fatal(err)
 	}
-
-	t.Run("valid owner-only XDG_RUNTIME_DIR", func(t *testing.T) {
-		xdg := shortSocketDir(t)
-		t.Setenv("XDG_RUNTIME_DIR", xdg)
-		ln, err := ListenPrivateSocket(t.Context(), config.Listen, "hub.sock")
-		if err != nil {
-			t.Fatal(err)
-		}
-		entryDir := filepath.Dir(ln.Addr().String())
-		wantRoot := filepath.Join(xdg, "evr")
-		if filepath.Dir(entryDir) != wantRoot {
-			_ = ln.Close()
-			t.Fatalf("socket dir %q not under %q", entryDir, wantRoot)
-		}
-		if err := ln.Close(); err != nil {
-			t.Fatalf("close: %v", err)
-		}
-		if _, err := os.Lstat(entryDir); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("entry dir remains after close: %v", err)
-		}
-	})
-
-	t.Run("overlong XDG_RUNTIME_DIR falls back", func(t *testing.T) {
-		base := shortSocketDir(t)
-		longDir := filepath.Join(base, strings.Repeat("x", maxUnixSocketPath))
-		if err := os.MkdirAll(longDir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		assertFallsBack(t, longDir)
-	})
-
-	t.Run("symlinked XDG_RUNTIME_DIR falls back", func(t *testing.T) {
-		target := shortSocketDir(t)
-		link := filepath.Join(shortSocketDir(t), "run")
-		if err := os.Symlink(target, link); err != nil {
-			t.Fatal(err)
-		}
-		assertFallsBack(t, link)
-	})
-
-	t.Run("symlinked XDG_RUNTIME_DIR with trailing slash falls back", func(t *testing.T) {
-		target := shortSocketDir(t)
-		link := filepath.Join(shortSocketDir(t), "run")
-		if err := os.Symlink(target, link); err != nil {
-			t.Fatal(err)
-		}
-		assertFallsBack(t, link+string(filepath.Separator))
-	})
-
-	t.Run("unwritable XDG_RUNTIME_DIR/evr falls back", func(t *testing.T) {
-		testperm.RequireUnwritableDirEnforced(t)
-		xdg := shortSocketDir(t)
-		evr := filepath.Join(xdg, "evr")
-		if err := os.Mkdir(evr, 0o500); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { _ = os.Chmod(evr, 0o700) })
-		assertFallsBack(t, xdg)
-	})
-
-	t.Run("permissive XDG_RUNTIME_DIR falls back", func(t *testing.T) {
-		xdg := shortSocketDir(t)
-		if err := os.Chmod(xdg, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		assertFallsBack(t, xdg)
-	})
+	entryDir := filepath.Dir(ln.Addr().String())
+	if filepath.Dir(entryDir) != privateFallbackRoot() {
+		_ = ln.Close()
+		t.Fatalf("socket dir %q not under %q (must not depend on XDG_RUNTIME_DIR)", entryDir, privateFallbackRoot())
+	}
+	if err := ln.Close(); err != nil {
+		t.Fatalf("close: %v", err)
+	}
+	if _, err := os.Lstat(entryDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("entry dir remains after close: %v", err)
+	}
 }
 
 func TestListenPrivateSocketReapsStaleEntriesAndPreservesLive(t *testing.T) {

@@ -6,8 +6,6 @@ import "os"
 
 func privateFallbackRoot() string { return "" }
 
-func isOwnerOnlyDir(string) bool { return false }
-
 func ensurePrivateSocketRoot(string) error { return nil }
 
 func acquirePrivateSocketLock(string) (*os.File, error) { return nil, nil }

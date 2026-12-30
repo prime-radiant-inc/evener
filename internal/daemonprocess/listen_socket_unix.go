@@ -21,15 +21,6 @@ func statUID(info os.FileInfo) (int, bool) {
 	return int(st.Uid), true
 }
 
-func isOwnerOnlyDir(dir string) bool {
-	info, err := os.Lstat(dir)
-	if err != nil || !info.Mode().IsDir() || info.Mode().Perm()&0o077 != 0 {
-		return false
-	}
-	uid, ok := statUID(info)
-	return ok && uid == os.Geteuid()
-}
-
 func ensurePrivateSocketRoot(dir string) error {
 	if err := os.Mkdir(dir, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err

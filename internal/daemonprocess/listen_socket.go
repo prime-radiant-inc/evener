@@ -40,26 +40,24 @@ func ListenSocket(ctx context.Context, listen func(context.Context, string, stri
 }
 
 // ListenPrivateSocket opens a Unix socket called name in a fresh owner-only
-// directory under a single owner-only socket root ($XDG_RUNTIME_DIR/evr when
-// usable, else /tmp/evr-<euid>). Each entry holds a kernel-released flock so
-// later callers can reap directories left by crashed processes without racing
-// live listeners. When neither shared root can be used, it falls back to a
-// fresh directory under /tmp without shared-root reaping.
+// directory under the single owner-only socket root (/tmp/evr-<euid>), which
+// outlives login sessions whose manager removes XDG_RUNTIME_DIR on logout. Each
+// entry holds a kernel-released flock so later callers can reap directories
+// left by crashed processes without racing live listeners. When the shared root
+// cannot be used, it falls back to a fresh directory under /tmp without
+// shared-root reaping.
 func ListenPrivateSocket(ctx context.Context, listen func(context.Context, string, string) (net.Listener, error), name string) (net.Listener, error) {
 	var errs []error
-	for _, root := range privateSocketBaseDirs(name) {
+	if root := privateFallbackRoot(); root != "" && privateSocketRootFits(root, name) {
 		if err := ensurePrivateSocketRoot(root); err != nil {
 			errs = append(errs, err)
-			continue
-		}
-		ln, err := listenPrivateSocketIn(ctx, listen, root, name, true, time.Now)
-		if err == nil {
+		} else if ln, err := listenPrivateSocketIn(ctx, listen, root, name, true, time.Now); err == nil {
 			return ln, nil
-		}
-		if ctx.Err() != nil {
+		} else if ctx.Err() != nil {
 			return nil, err
+		} else {
+			errs = append(errs, err)
 		}
-		errs = append(errs, err)
 	}
 	ln, err := listenPrivateSocketFallback(ctx, listen, name)
 	if err == nil {
@@ -106,23 +104,6 @@ func onlyPrivateSocketEntries(entries []os.DirEntry, socketName string) bool {
 
 func privateSocketRootFits(root, name string) bool {
 	return len(root)+1+privateSocketEntryBudget+1+len(name) <= maxUnixSocketPath
-}
-
-func privateSocketBaseDirs(name string) []string {
-	var roots []string
-	if xdg := os.Getenv("XDG_RUNTIME_DIR"); xdg != "" && filepath.IsAbs(xdg) {
-		xdg = filepath.Clean(xdg)
-		if isOwnerOnlyDir(xdg) {
-			candidate := filepath.Join(xdg, "evr")
-			if privateSocketRootFits(candidate, name) {
-				roots = append(roots, candidate)
-			}
-		}
-	}
-	if fallback := privateFallbackRoot(); fallback != "" && privateSocketRootFits(fallback, name) {
-		roots = append(roots, fallback)
-	}
-	return roots
 }
 
 func listenPrivateSocketIn(
