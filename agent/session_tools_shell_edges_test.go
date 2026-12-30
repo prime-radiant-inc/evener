@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"encoding/json"
-	"strings"
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
@@ -19,7 +18,11 @@ func callRegisteredTool(t *testing.T, reg *tool.Registry, env execenv.ExecutionE
 
 func TestApplyPatchRejectsMalformedPatchOnLocalEnvironment(t *testing.T) {
 	reg := tool.NewRegistry()
-	if err := registerShellTools(reg, nil, &toolDeps{}); err != nil {
+	deps := &toolDeps{}
+	if err := registerShellTools(reg, nil, deps); err != nil {
+		t.Fatal(err)
+	}
+	if err := registerListingTools(reg, nil, deps); err != nil {
 		t.Fatal(err)
 	}
 	result := callRegisteredTool(t, reg, execenv.NewLocalExecutionEnvironment(t.TempDir()), "apply_patch", `{"patch":"invalid"}`)
@@ -66,10 +69,3 @@ func TestShellStringPtrOrNilDropsEmptyStrings(t *testing.T) {
 
 // A single entry larger than the listing budget is still returned, so a caller
 // paging by offset always moves past it.
-func TestPaginateDirEntriesReturnsAnEntryLargerThanTheBudget(t *testing.T) {
-	entries := []execenv.DirEntry{{Name: strings.Repeat("x", listDirCharBudget)}, {Name: "tail"}}
-	got := paginateDirEntries(".", entries, 0, 0)
-	if got.Returned != 1 || !got.Truncated || got.Entries[0].Name != entries[0].Name {
-		t.Fatalf("page returned %d entries, truncated %v, want the oversized entry alone", got.Returned, got.Truncated)
-	}
-}

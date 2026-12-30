@@ -1,4 +1,4 @@
-package agent
+package filetool
 
 import (
 	"context"
@@ -34,8 +34,8 @@ func (e ctxRecordingFileEnv) EditFile(_, _, _ string, _ bool) (string, error) {
 	return "ctxless-edit", nil
 }
 
-func nopReadGuard() readGuard {
-	return readGuard{trackRead: func(string) {}, readBeforeWriteWarning: func(string) string { return "" }}
+func nopTracker() Tracker {
+	return Tracker{TrackRead: func(string) {}, ReadBeforeWriteWarning: func(string) string { return "" }}
 }
 
 type fileCtxKey struct{}
@@ -47,8 +47,8 @@ func TestExecFileReadThreadsItsContext(t *testing.T) {
 	t.Parallel()
 	ctx := context.WithValue(context.Background(), fileCtxKey{}, "sentinel")
 	env := ctxRecordingFileEnv{readCtx: make(chan context.Context, 1)}
-	if _, err := execFileRead(ctx, env, map[string]any{"file_path": "x"}, nopReadGuard()); err != nil {
-		t.Fatalf("execFileRead: %v", err)
+	if _, err := Read(ctx, env, map[string]any{"file_path": "x"}, nopTracker()); err != nil {
+		t.Fatalf("Read: %v", err)
 	}
 	select {
 	case got := <-env.readCtx:
@@ -66,8 +66,8 @@ func TestExecFileEditThreadsItsContext(t *testing.T) {
 	ctx := context.WithValue(context.Background(), fileCtxKey{}, "sentinel")
 	env := ctxRecordingFileEnv{editCtx: make(chan context.Context, 1)}
 	args := map[string]any{"file_path": "x", "edits": []any{map[string]any{"old_string": "a", "new_string": "b"}}}
-	if _, err := execFileEdit(ctx, env, args, nopReadGuard()); err != nil {
-		t.Fatalf("execFileEdit: %v", err)
+	if _, err := Edit(ctx, env, args, nopTracker()); err != nil {
+		t.Fatalf("Edit: %v", err)
 	}
 	select {
 	case got := <-env.editCtx:

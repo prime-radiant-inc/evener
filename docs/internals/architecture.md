@@ -146,6 +146,10 @@ lower layer imports a higher one.
   (context-pressure management: compaction + the pluggable strategies + recall),
   [`workspace`](../../agent/internal/workspace) (directory tree and build hints
   for the environment snapshot, readable without a live session),
+  [`filetool`](../../agent/internal/filetool) (file handlers that report reads and
+  changes to the session’s file history),
+  [`tasktool`](../../agent/internal/tasktool) (task arguments and results, with
+  one decoder for native and ACP calls; the session applies store changes),
   `sessionlog` (the shared session-action-log substrate), `hooks` (the plugin/hook
   runner — see [`hooks.md`](../hooks.md) for authoring), `mcp` (MCP
   client manager), `atif` (trajectory export).

@@ -6,18 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path/filepath"
 	"slices"
 	"strings"
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/readhistory"
 	"primeradiant.com/evener/agent/internal/runetrim"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/tool/repair"
-	"primeradiant.com/evener/agent/internal/worktree"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -1479,17 +1478,5 @@ func (s *Session) readBeforeWriteWarningIn(env execenv.ExecutionEnvironment, pat
 func (s *Session) resolveFilePath(path string) string { return resolvePathIn(s.currentEnv(), path) }
 
 func resolvePathIn(env execenv.ExecutionEnvironment, path string) string {
-	p := strings.TrimSpace(path)
-	if p == "" {
-		return ""
-	}
-	if !filepath.IsAbs(p) && env != nil {
-		p = filepath.Join(env.WorkingDirectory(), p)
-	}
-	p = filepath.Clean(p)
-	parent := filepath.Dir(p)
-	if parent == p {
-		return p
-	}
-	return filepath.Join(worktree.CanonicalOrClean(parent), filepath.Base(p))
+	return filetool.ResolvePathIn(env, path)
 }

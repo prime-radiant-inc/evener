@@ -1,4 +1,4 @@
-package agent
+package filetool
 
 import (
 	"context"
@@ -45,12 +45,11 @@ type fileToolHarness struct {
 func newFileToolHarness(t *testing.T) *fileToolHarness {
 	t.Helper()
 	h := &fileToolHarness{t: t, warning: "warning: unread\n", root: t.TempDir()}
-	deps := &toolDeps{readGuard: readGuard{
-		trackRead:              func(path string) { h.tracked = append(h.tracked, path) },
-		readBeforeWriteWarning: func(string) string { return h.warning },
-	}}
 	h.reg = tool.NewRegistry()
-	if err := registerFileTools(h.reg, deps); err != nil {
+	if err := RegisterCore(h.reg, (*tool.Registry).Register, Core{Tracker: Tracker{
+		TrackRead:              func(path string) { h.tracked = append(h.tracked, path) },
+		ReadBeforeWriteWarning: func(string) string { return h.warning },
+	}}); err != nil {
 		t.Fatal(err)
 	}
 	return h

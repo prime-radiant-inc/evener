@@ -16,8 +16,7 @@ import (
 
 // TestTaskTool_AppendEmitsTaskUpdated and TestTaskTool_UpdateToDoneEmitsTaskUpdated
 // drive the task_list tool through registerTaskTools with a fake toolDeps (no
-// real *Session), the same seam TestToolDeps_ShellTimeoutClamp and
-// TestToolDeps_ReadBeforeWriteWarning use in session_tooldeps_test.go. They
+// real *Session), the same seam TestToolDeps_ShellTimeoutClamp uses. They
 // prove Correctness T9's emit sites: an append that changes Total, and a
 // completing update that changes Done, each publish an EventTaskUpdated with
 // the store's post-mutation Progress().

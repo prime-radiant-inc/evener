@@ -691,7 +691,7 @@ func TestMemoryWriteAndEditTrackReadState(t *testing.T) {
 		}); !res.IsError {
 			t.Fatalf("expected memory_write without when to fail: %+v", res)
 		}
-		if s.fileReadGuard(env).ReadBeforeWriteWarning(abs) == "" {
+		if s.fileToolTracker(env).ReadBeforeWriteWarning(abs) == "" {
 			t.Fatal("failed memory_write tracked unread page")
 		}
 
@@ -703,7 +703,7 @@ func TestMemoryWriteAndEditTrackReadState(t *testing.T) {
 		}); !res.IsError {
 			t.Fatalf("expected memory_edit mismatch to fail: %+v", res)
 		}
-		if s.fileReadGuard(env).ReadBeforeWriteWarning(abs) == "" {
+		if s.fileToolTracker(env).ReadBeforeWriteWarning(abs) == "" {
 			t.Fatal("failed memory_edit tracked unread page")
 		}
 

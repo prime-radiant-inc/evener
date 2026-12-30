@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"primeradiant.com/evener/agent/execenv"
+	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/llm"
 )
@@ -55,12 +56,15 @@ func TestBuiltinReadTools_PopulateStructuredValueAndImageSourcePath(t *testing.T
 	t.Cleanup(env.Cleanup)
 
 	reg := tool.NewRegistry()
-	deps := &toolDeps{readGuard: nopReadGuard()}
+	deps := &toolDeps{readGuard: filetool.Tracker{TrackRead: func(string) {}, ReadBeforeWriteWarning: func(string) string { return "" }}}
 	if err := registerFileTools(reg, deps); err != nil {
 		t.Fatalf("registerFileTools: %v", err)
 	}
 	if err := registerShellTools(reg, nil, deps); err != nil {
 		t.Fatalf("registerShellTools: %v", err)
+	}
+	if err := registerListingTools(reg, nil, deps); err != nil {
+		t.Fatalf("registerListingTools: %v", err)
 	}
 
 	t.Run("glob populates paths and truncated without changing Output", func(t *testing.T) {
@@ -481,6 +485,7 @@ func TestBuiltinReadTools_PopulateStructuredValueAndImageSourcePath(t *testing.T
 	})
 
 	t.Run("grep_search bounds single matching line whose JSON encoding exceeds 2 MiB", func(t *testing.T) {
+		const maxEncodedBytes = 2 << 20
 		escDir := t.TempDir()
 		// 400 KiB of '<' fits easily under grep's 16 MiB file cap and 8 MiB
 		// retained-output cap, but expands 6x (\u003c) to ~2.4 MiB in json.Marshal.
@@ -515,8 +520,8 @@ func TestBuiltinReadTools_PopulateStructuredValueAndImageSourcePath(t *testing.T
 		if err != nil {
 			t.Fatalf("json.Marshal(sv): %v", err)
 		}
-		if len(encoded) > maxGrepStructuredEncodedBytes {
-			t.Fatalf("encoded StructuredValue len = %d, want <= %d", len(encoded), maxGrepStructuredEncodedBytes)
+		if len(encoded) > maxEncodedBytes {
+			t.Fatalf("encoded StructuredValue len = %d, want at most %d", len(encoded), maxEncodedBytes)
 		}
 
 		// Oversized leading context line followed by a small matching directive:
@@ -562,8 +567,8 @@ func TestBuiltinReadTools_PopulateStructuredValueAndImageSourcePath(t *testing.T
 		if err != nil {
 			t.Fatalf("json.Marshal(ctxSV): %v", err)
 		}
-		if len(ctxEncoded) > maxGrepStructuredEncodedBytes {
-			t.Fatalf("encoded ctxSV len = %d, want <= %d", len(ctxEncoded), maxGrepStructuredEncodedBytes)
+		if len(ctxEncoded) > maxEncodedBytes {
+			t.Fatalf("encoded ctxSV len = %d, want at most %d", len(ctxEncoded), maxEncodedBytes)
 		}
 	})
 

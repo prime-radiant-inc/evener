@@ -2343,7 +2343,7 @@ func TestSession_ReadBeforeWrite(t *testing.T) {
 			steps = append(steps, func(llm.Request) llm.Response {
 				// Sampled before the write runs: afterwards the guard counts the
 				// file as known.
-				warning = sess.fileReadGuard(sess.currentEnv()).ReadBeforeWriteWarning("target.txt")
+				warning = sess.fileToolTracker(sess.currentEnv()).ReadBeforeWriteWarning("target.txt")
 				return agenttest.ToolCallResponse(llm.ToolCallData{ID: "c2", Name: "write_file", Arguments: json.RawMessage(`{"file_path":"target.txt","content":"` + content + `"}`)})
 			}, func(llm.Request) llm.Response { return agenttest.FinalResponse("done") })
 			c := llm.NewClient()
