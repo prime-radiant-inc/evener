@@ -2,10 +2,10 @@
 //
 // A small floating action bar that appears near a text selection made
 // inside transcript MESSAGE content (never chrome, never the composer) and
-// offers a short list of actions to run against the selected text. Ships
-// with exactly one action, wired by Session.tsx ("Quote in reply" -> the
-// composer draft via quoteInsert.ts) - `actions` is a list so a future
-// action is just another entry, not a structural change here.
+// offers a short list of actions to run against the selected text. Conversation
+// Body supplies Quote in reply plus the two clipboard actions (formatted HTML
+// and Markdown), and `actions` is a list so a future action is just another
+// entry, not a structural change here.
 //
 // Containment (jsdom has no real selection/layout - see this component's
 // own test file header) is decided purely off DOM shape, not a live text
@@ -32,22 +32,33 @@
 // scroller, anywhere) rather than leaving it floating over content it no
 // longer points at.
 import { ACTIONS } from "@evener/appwire-client";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { keybindingsRegistry } from "../../../keybindings/appRegistry";
 import { installKeybindings } from "../../../shell/installKeybindings";
 import { Button } from "../../../widgets";
+import { ownerDocumentOf } from "../../../widgets/internal/documentRealm";
 import { requireClass } from "../../../widgets/internal/requireClass";
 import { usePresence } from "../../../widgets/internal/usePresence";
-import { clampToBounds, messageContentElement } from "./selectionQuoteLogic";
+import { type SelectionFormats, selectionFormatsForMessageRanges } from "./selectionClipboard";
+import {
+  clampToBounds,
+  type MessageContentRange,
+  messageContentElement,
+  messageContentRanges,
+} from "./selectionQuoteLogic";
 import styles from "./selectionquote.module.css";
 
 export interface SelectionAction {
   label: string;
-  onInvoke: (selectedText: string) => void;
+  icon?: ReactNode;
+  keyboardShortcut?: boolean;
+  isAvailable?: (selection: SelectionFormats) => boolean;
+  onInvoke: (selection: SelectionFormats) => void | Promise<void>;
 }
 
 export interface SelectionQuoteProps {
   containerRef: React.RefObject<HTMLElement | null>;
+  ownerDocument?: Document;
   actions: SelectionAction[];
 }
 
@@ -61,17 +72,27 @@ const CLASS = {
 const SELECTIONCHANGE_DEBOUNCE_MS = 150;
 
 // Used only until the bar's own element has been measured once (the
-// useLayoutEffect below); close enough to the real rendered size (one quiet
-// button, --space-1 padding) that the first paint doesn't visibly jump once
+// useLayoutEffect below); close enough to the real rendered size (a few quiet
+// buttons, --space-1 padding) that the first paint doesn't visibly jump once
 // the real measurement lands.
-const ESTIMATED_BAR_SIZE = { width: 140, height: 32 };
+const ESTIMATED_BAR_SIZE = { width: 260, height: 32 };
 
-interface CapturedSelection {
-  text: string;
+interface CapturedSelection extends SelectionFormats {
   rect: DOMRect;
+  ownerDocument: Document;
 }
 
-export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
+function keyEventDocument(event: KeyboardEvent): Document | null {
+  const target = event.target;
+  if (target !== null && typeof target === "object" && "nodeType" in target) {
+    const node = target as Node;
+    if (node.nodeType === 9) return node as Document;
+    return node.ownerDocument;
+  }
+  return event.view?.document ?? null;
+}
+
+export function SelectionQuote({ containerRef, ownerDocument, actions }: SelectionQuoteProps) {
   const [selection, setSelection] = useState<CapturedSelection | null>(null);
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
   const barRef = useRef<HTMLDivElement>(null);
@@ -81,10 +102,10 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
   const shownRef = useRef<{ selection: CapturedSelection; position: { x: number; y: number } } | null>(null);
   if (selection && position) shownRef.current = { selection, position };
   // Read by the selection.quote action below without making `actions` an
-  // effect dependency - every caller (Session.tsx included) passes a fresh
-  // array literal each render, and re-registering the action on every render
-  // for that reason alone would be wasteful (same idiom as Composer.tsx's
-  // own textRef, kept live without being a dependency).
+  // effect dependency - every caller (ConversationBody included) passes a
+  // fresh array literal each render, and re-registering the action on every
+  // render for that reason alone would be wasteful (same idiom as
+  // Composer.tsx's own textRef, kept live without being a dependency).
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
   const hasActions = actions.length > 0;
@@ -97,10 +118,10 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
   const selectionRef = useRef(selection);
   selectionRef.current = selection;
 
-  // Mod+' invokes the bar's first (and today, only) action directly against
-  // the currently captured selection - the same code path a click on the
-  // bar's own button takes (actions[0].onInvoke below), just reachable
-  // without a pointer. A no-op with nothing captured. The chord is the
+  // Mod+' invokes the action marked `keyboardShortcut` (Quote in reply) directly
+  // against the currently captured selection - the same code path a click on
+  // the bar's own button takes, just reachable without a pointer. A no-op when
+  // nothing is captured or no action claims the shortcut. The chord is the
   // keybindings dispatcher's; its binding (keybindings/defaults.ts's
   // selection.quote) carries this listener's old policy: strict modifiers
   // (AltGr, reported as ctrlKey+altKey, does not misfire the chord - see
@@ -128,10 +149,14 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
     // holding the selection acted). The disposer removes only this
     // instance's registration, so unmounting one pane never deadens ⌘' for
     // the rest.
-    return keybindingsRegistry.getState().registerAction(ACTIONS.selectionQuote, () => {
+    return keybindingsRegistry.getState().registerAction(ACTIONS.selectionQuote, (event) => {
       const current = selectionRef.current;
-      if (!current || actionsRef.current.length === 0) return false;
-      actionsRef.current[0]?.onInvoke(current.text);
+      const shortcut = current
+        ? actionsRef.current.find((action) => action.keyboardShortcut && (action.isAvailable?.(current) ?? true))
+        : undefined;
+      if (!current || !shortcut) return false;
+      if (keyEventDocument(event) !== current.ownerDocument) return false;
+      shortcut.onInvoke(current);
       setSelection(null);
       return true;
     });
@@ -143,7 +168,8 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
       setSelection(null);
       return;
     }
-    const sel = window.getSelection();
+    const doc = ownerDocument ?? ownerDocumentOf(container);
+    const sel = doc.defaultView?.getSelection() ?? null;
     if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
       setSelection(null);
       return;
@@ -153,17 +179,54 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
       setSelection(null);
       return;
     }
-    const range = sel.getRangeAt(0);
-    if (!messageContentElement(range.commonAncestorContainer, container)) {
+    const selectionRanges: Range[] = [];
+    for (let index = 0; index < sel.rangeCount; index += 1) selectionRanges.push(sel.getRangeAt(index));
+    const fragments: MessageContentRange[] = [];
+    let anchorRange: Range | null = null;
+    let containedRoot: HTMLElement | null = null;
+    let preserveSelectionText = true;
+    for (const selectionRange of selectionRanges) {
+      if (!container.contains(selectionRange.startContainer) || !container.contains(selectionRange.endContainer)) {
+        preserveSelectionText = false;
+        continue;
+      }
+      if (anchorRange === null) anchorRange = selectionRange;
+      const root = messageContentElement(selectionRange.commonAncestorContainer, container);
+      if (root === null) {
+        preserveSelectionText = false;
+      } else if (containedRoot === null) {
+        containedRoot = root;
+      } else if (containedRoot !== root) {
+        preserveSelectionText = false;
+      }
+      fragments.push(...messageContentRanges(selectionRange, container));
+    }
+    if (!anchorRange || fragments.length === 0) {
       setSelection(null);
       return;
     }
-    setSelection({ text, rect: range.getBoundingClientRect() });
-  }, [containerRef]);
+    const [firstFragment, ...remainingFragments] = fragments;
+    if (!firstFragment) {
+      setSelection(null);
+      return;
+    }
+    const browserText = preserveSelectionText && containedRoot !== null ? text : undefined;
+    const formats = selectionFormatsForMessageRanges([firstFragment, ...remainingFragments], browserText);
+    if (!actionsRef.current.some((action) => action.isAvailable?.(formats) ?? true)) {
+      setSelection(null);
+      return;
+    }
+    setSelection({
+      ...formats,
+      rect: anchorRange.getBoundingClientRect(),
+      ownerDocument: doc,
+    });
+  }, [containerRef, ownerDocument]);
 
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return undefined;
+    const doc = ownerDocument ?? ownerDocumentOf(container);
 
     let debounceTimer: ReturnType<typeof setTimeout> | undefined;
     const debouncedEvaluate = () => {
@@ -184,20 +247,20 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
     const handleScroll = () => setSelection(null);
 
     container.addEventListener("pointerup", evaluate);
-    document.addEventListener("selectionchange", debouncedEvaluate);
-    document.addEventListener("keydown", handleKeyDown);
+    doc.addEventListener("selectionchange", debouncedEvaluate);
+    doc.addEventListener("keydown", handleKeyDown);
     // Capture phase: a scroll inside any nested scroller (not just document)
     // still fires here on the way down, so the bar dismisses regardless of
     // which element actually scrolled.
-    document.addEventListener("scroll", handleScroll, true);
+    doc.addEventListener("scroll", handleScroll, true);
     return () => {
       if (debounceTimer !== undefined) clearTimeout(debounceTimer);
       container.removeEventListener("pointerup", evaluate);
-      document.removeEventListener("selectionchange", debouncedEvaluate);
-      document.removeEventListener("keydown", handleKeyDown);
-      document.removeEventListener("scroll", handleScroll, true);
+      doc.removeEventListener("selectionchange", debouncedEvaluate);
+      doc.removeEventListener("keydown", handleKeyDown);
+      doc.removeEventListener("scroll", handleScroll, true);
     };
-  }, [containerRef, evaluate]);
+  }, [containerRef, evaluate, ownerDocument]);
 
   // Positions the bar above the selection, centered on it, clamped so it
   // never spills outside the pane's own container rect. Runs after the
@@ -227,6 +290,8 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
 
   const shown = shownRef.current;
   if (!mounted || shown === null || actions.length === 0) return null;
+  const shownActions = actions.filter((action) => action.isAvailable?.(shown.selection) ?? true);
+  if (shownActions.length === 0) return null;
   const closing = phase === "closing";
 
   return (
@@ -243,15 +308,16 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
       // click handler ever reads `selection.text`.
       onMouseDown={(event) => event.preventDefault()}
     >
-      {actions.map((action) => (
+      {shownActions.map((action) => (
         <Button
           key={action.label}
           variant="quiet"
           size="xs"
           type="button"
+          icon={action.icon}
           onClick={() => {
             if (closing) return;
-            action.onInvoke(shown.selection.text);
+            action.onInvoke(shown.selection);
             setSelection(null);
           }}
         >

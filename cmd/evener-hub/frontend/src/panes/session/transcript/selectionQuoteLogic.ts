@@ -3,6 +3,11 @@
 // file's header comment) so message-content containment and floating-bar
 // clamping are each testable directly. Quote formatting (formatQuoteBlock)
 // lives in @evener/appwire-client, shared with the phone's Quote action.
+import { ownerDocumentOf } from "../../../widgets/internal/documentRealm";
+
+function isElement(node: Node | null): node is Element {
+  return node !== null && node.nodeType === 1;
+}
 
 /**
  * Walks from `node` up toward (but never including) `container`, returning
@@ -20,12 +25,46 @@ export function messageContentElement(node: Node | null, container: HTMLElement)
   if (!node || node === container || !container.contains(node)) return null;
   let current: Node | null = node;
   while (current && current !== container) {
-    if (current instanceof HTMLElement && current.getAttribute("data-view-anchor-message") === "true") {
-      return current;
+    if (isElement(current) && current.getAttribute("data-view-anchor-message") === "true") {
+      return current as HTMLElement;
     }
     current = current.parentNode;
   }
   return null;
+}
+
+export interface MessageContentRange {
+  range: Range;
+  messageRoot: Element;
+}
+
+export function messageContentRanges(range: Range, container: HTMLElement): MessageContentRange[] {
+  if (!container.contains(range.startContainer) || !container.contains(range.endContainer)) return [];
+  const containedMessage = messageContentElement(range.commonAncestorContainer, container);
+  if (containedMessage) return [{ range, messageRoot: containedMessage }];
+  const doc = ownerDocumentOf(container);
+  const messageWrappers = Array.from(container.querySelectorAll<HTMLElement>('[data-view-anchor-message="true"]'));
+  const ranges: MessageContentRange[] = [];
+  for (const wrapper of messageWrappers) {
+    const wrapperRange = doc.createRange();
+    wrapperRange.selectNodeContents(wrapper);
+    const endsAfterWrapperStart = range.compareBoundaryPoints(Range.START_TO_END, wrapperRange) > 0;
+    const startsBeforeWrapperEnd = range.compareBoundaryPoints(Range.END_TO_START, wrapperRange) < 0;
+    if (!endsAfterWrapperStart || !startsBeforeWrapperEnd) continue;
+    const clipped = doc.createRange();
+    if (range.compareBoundaryPoints(Range.START_TO_START, wrapperRange) < 0) {
+      clipped.setStart(wrapperRange.startContainer, wrapperRange.startOffset);
+    } else {
+      clipped.setStart(range.startContainer, range.startOffset);
+    }
+    if (range.compareBoundaryPoints(Range.END_TO_END, wrapperRange) > 0) {
+      clipped.setEnd(wrapperRange.endContainer, wrapperRange.endOffset);
+    } else {
+      clipped.setEnd(range.endContainer, range.endOffset);
+    }
+    if (!clipped.collapsed) ranges.push({ range: clipped, messageRoot: wrapper });
+  }
+  return ranges;
 }
 
 export interface ClampSize {

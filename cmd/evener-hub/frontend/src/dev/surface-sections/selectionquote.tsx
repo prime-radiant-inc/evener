@@ -12,10 +12,30 @@
 // under the render test this may show no bar at all - it still must mount
 // without throwing, which is all that test asserts. In a real browser this
 // reliably shows the bar.)
+import Copy from "lucide-react/icons/copy";
 import { useEffect, useRef } from "react";
-import { SelectionQuote } from "../../panes/session/transcript/SelectionQuote";
+import { type SelectionAction, SelectionQuote } from "../../panes/session/transcript/SelectionQuote";
+import { copyRichText, copyText } from "../../widgets/copybutton/clipboard";
+import { ICON_STROKE } from "../../widgets/internal/iconStroke";
 import { GallerySection } from "../GallerySection";
 import styles from "../gallery-section.module.css";
+
+const SELECTION_ACTIONS: SelectionAction[] = [
+  { label: "Quote in reply", keyboardShortcut: true, onInvoke: () => {} },
+  {
+    label: "Copy",
+    icon: <Copy size={12} strokeWidth={ICON_STROKE} nonScalingStroke aria-hidden="true" focusable="false" />,
+    onInvoke: (selection) => {
+      void copyRichText(selection.html, selection.text);
+    },
+  },
+  {
+    label: "Copy Markdown",
+    onInvoke: (selection) => {
+      void copyText(selection.markdown);
+    },
+  },
+];
 
 function SelectionQuoteDemo() {
   const containerRef = useRef<HTMLDivElement>(null);
@@ -45,7 +65,7 @@ function SelectionQuoteDemo() {
         Swap the tail write for a rename so a concurrent reader always sees either the old or the new file, never a
         partial one.
       </p>
-      <SelectionQuote containerRef={containerRef} actions={[{ label: "Quote in reply", onInvoke: () => {} }]} />
+      <SelectionQuote containerRef={containerRef} actions={SELECTION_ACTIONS} />
     </div>
   );
 }

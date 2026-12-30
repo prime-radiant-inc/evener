@@ -256,6 +256,9 @@ const SANITIZE_CONFIG = {
   // `data-entity-href` carries an explicit entity link destination on an inert
   // span emitted by renderer.link so AgentMarkdown can promote it when an
   // owning session exists without widening ALLOWED_URI_REGEXP.
+  // `data-code-header` and `data-code-language` are written by codeBlockHtml
+  // so copying a code block selection can omit its chrome and keep its fence
+  // language; both values are escaped by the renderer.
   // Authored HTML remains escaped by html(), not passed through here.
   ALLOWED_ATTR: [
     "href",
@@ -268,6 +271,8 @@ const SANITIZE_CONFIG = {
     "data-label",
     "data-long-token",
     "data-entity-href",
+    "data-code-header",
+    "data-code-language",
   ],
   // DOMPurify's default scheme allowlist plus `file`. A file:// link is how an
   // agent names a report it filed beside the session; everything absent here

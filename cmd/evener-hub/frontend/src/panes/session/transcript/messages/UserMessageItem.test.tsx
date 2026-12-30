@@ -599,7 +599,7 @@ test("a provisional caption renders in the meta slot instead of the item time", 
   // alongside the caption would append its label here and fail.)
   const root = screen.getByTestId("user-message-item");
   const header = root.querySelector(`.${speakerStyles.header}`) as HTMLElement;
-  expect(header.textContent).toBe("YouDelivers when this step finishes · held 42s");
+  expect(header.textContent).toBe("You Delivers when this step finishes · held 42s");
 });
 
 test("the provisional register marks the row for styling and tests", () => {

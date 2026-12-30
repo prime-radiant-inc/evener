@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { clampToBounds, messageContentElement } from "./selectionQuoteLogic";
+import { appendPopout } from "../../../widgets/internal/popoutTestUtils";
+import { clampToBounds, messageContentElement, messageContentRanges } from "./selectionQuoteLogic";
 
 // --- messageContentElement ------------------------------------------------
 
@@ -49,6 +50,69 @@ test("messageContentElement: returns null for a null node", () => {
 test("messageContentElement: the container itself never counts, even if marked", () => {
   const container = el("div", { "data-view-anchor-message": "true" });
   expect(messageContentElement(container, container)).toBeNull();
+});
+
+test("messageContentRanges: clips a cross-message range to each message wrapper", () => {
+  const container = el("div");
+  const firstMessage = el("div", { "data-view-anchor-message": "true" });
+  const firstParagraph = el("p");
+  const firstText = document.createTextNode("first");
+  firstParagraph.appendChild(firstText);
+  firstMessage.appendChild(firstParagraph);
+  const chrome = el("div", { "data-view-anchor-message": "false" });
+  chrome.textContent = "CHROME";
+  const secondMessage = el("div", { "data-view-anchor-message": "true" });
+  const secondParagraph = el("p");
+  const secondText = document.createTextNode("second");
+  secondParagraph.appendChild(secondText);
+  secondMessage.appendChild(secondParagraph);
+  container.append(firstMessage, chrome, secondMessage);
+  document.body.appendChild(container);
+  try {
+    const range = document.createRange();
+    range.setStart(firstText, 0);
+    range.setEnd(secondText, 6);
+    const ranges = messageContentRanges(range, container);
+    expect(ranges.map((fragment) => fragment.range.toString())).toEqual(["first", "second"]);
+    expect(ranges.map((fragment) => fragment.messageRoot)).toEqual([firstMessage, secondMessage]);
+  } finally {
+    container.remove();
+  }
+});
+
+test("messageContentRanges: returns the containing message root for a single-row range", () => {
+  const container = el("div");
+  const message = el("div", { "data-view-anchor-message": "true" });
+  const paragraph = el("p");
+  const text = document.createTextNode("hello");
+  paragraph.appendChild(text);
+  message.appendChild(paragraph);
+  container.appendChild(message);
+  document.body.appendChild(container);
+  try {
+    const range = document.createRange();
+    range.setStart(text, 0);
+    range.setEnd(text, 5);
+    expect(messageContentRanges(range, container)).toEqual([{ range, messageRoot: message }]);
+  } finally {
+    container.remove();
+  }
+});
+
+test("messageContentElement: finds wrappers whose document comes from a popout realm", () => {
+  const { frame, doc } = appendPopout();
+  try {
+    const container = doc.createElement("div");
+    const message = doc.createElement("div");
+    message.setAttribute("data-view-anchor-message", "true");
+    const text = doc.createTextNode("popout");
+    message.appendChild(text);
+    container.appendChild(message);
+    doc.body.appendChild(container);
+    expect(messageContentElement(text, container)).toBe(message);
+  } finally {
+    frame.remove();
+  }
 });
 
 // --- clampToBounds ---------------------------------------------------------

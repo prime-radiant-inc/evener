@@ -15,7 +15,7 @@ import type {
   TranscriptDisplayConfigV1,
   TurnModel,
 } from "@evener/appwire-client";
-import { isQuietYield, scopedDisclosureId, statedIntentOf } from "@evener/appwire-client";
+import { isQuietYield, isUserAuthoredSteer, scopedDisclosureId, statedIntentOf } from "@evener/appwire-client";
 import {
   disclosureScopeForSession,
   expandDetailsByDefault,
@@ -74,6 +74,11 @@ export function isItemLive(item: ItemModel): boolean {
   return item.status === "inProgress";
 }
 
+function isMessageAnchorEntry(entry: ProjectedEntry): boolean {
+  if (entry.kind === "item" && entry.isMessage) return true;
+  return entry.kind === "critical" && entry.item.type === "steering" && isUserAuthoredSteer(entry.item);
+}
+
 export function projectedEntryAnchor(
   entry: ProjectedEntry,
   viewAnchorIndex: number | undefined,
@@ -92,7 +97,7 @@ export function projectedEntryAnchor(
     // `intent:<item id>`. Focus restoration matches this one identity.
     "data-view-anchor-source-item": sourceItemIdFor(entry),
     "data-view-anchor-turn-id": entry.turnId,
-    "data-view-anchor-message": entry.kind === "item" && entry.isMessage,
+    "data-view-anchor-message": isMessageAnchorEntry(entry),
   } as const;
 }
 

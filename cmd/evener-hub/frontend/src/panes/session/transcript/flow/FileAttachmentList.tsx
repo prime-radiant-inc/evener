@@ -76,7 +76,7 @@ export function FileAttachmentList({ files, sessionRef, inherited }: FileAttachm
   }
 
   return (
-    <ul className={CLASS.list}>
+    <ul className={CLASS.list} data-file-attachment-list="">
       {files.map((file, index) => (
         <li
           // biome-ignore lint/suspicious/noArrayIndexKey: the wire carries no stable per-file id; the row is a display list

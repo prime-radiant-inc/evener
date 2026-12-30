@@ -11,6 +11,7 @@ import {
   type ThreadHistoryItemsFetchResponse,
   type ThreadItemPosition,
 } from "@evener/appwire-client";
+import Copy from "lucide-react/icons/copy";
 import {
   type CSSProperties,
   type ReactNode,
@@ -55,6 +56,8 @@ import {
   type VirtualListHandle,
   VisuallyHidden,
 } from "../../widgets";
+import { copyRichText, copyText } from "../../widgets/copybutton/clipboard";
+import { ICON_STROKE } from "../../widgets/internal/iconStroke";
 import { useOwnedDocument } from "../../widgets/internal/useOwnedDocument";
 import { HarnessDiagnosticNotice } from "../harness/HarnessDiagnosticNotice";
 import { withMissingDetail } from "../spawn/startThread";
@@ -94,6 +97,7 @@ import { useTranscriptScrollKeys } from "./transcript/flow/useTranscriptScrollKe
 import { HeldSteerAnnouncements } from "./transcript/messages/HeldSteerAnnouncements";
 import { PendingRowStack, useHeldSteerEpoch } from "./transcript/messages/PendingRowStack";
 import { SelectionQuote } from "./transcript/SelectionQuote";
+import type { SelectionFormats } from "./transcript/selectionClipboard";
 import { createStreamSettlementMap } from "./transcript/stableEntryKey";
 import {
   TranscriptBody,
@@ -312,6 +316,10 @@ function WithComposerSubmission({
   return <LiveConversationBody {...props} submission={submission} />;
 }
 
+function SelectionCopyIcon() {
+  return <Copy size={12} strokeWidth={ICON_STROKE} nonScalingStroke aria-hidden="true" focusable="false" />;
+}
+
 function LiveConversationBody({
   ref,
   seat,
@@ -323,6 +331,7 @@ function LiveConversationBody({
   render(parts: ConversationParts): React.ReactNode;
   submission?: ComposerSubmission;
 }) {
+  const { push: pushToast } = useToasts();
   const virtualListRef = useRef<VirtualListHandle>(null);
   const transcriptContainerRef = useRef<HTMLDivElement>(null);
   const paneVisible = usePaneVisible();
@@ -778,19 +787,39 @@ function LiveConversationBody({
     <div className={styles.transcript} ref={transcriptContainerRef}>
       <SelectionQuote
         containerRef={transcriptContainerRef}
-        actions={
-          recoveryOwnerRef === undefined
+        ownerDocument={ownerDocument}
+        actions={[
+          ...(recoveryOwnerRef === undefined
             ? [
                 {
                   label: "Quote in reply",
-                  onInvoke: (selectedText) => {
-                    const quoted = formatQuoteBlock(selectedText);
+                  keyboardShortcut: true,
+                  isAvailable: (selection: SelectionFormats) => (selection.browserText ?? selection.text).trim() !== "",
+                  onInvoke: (selection: SelectionFormats) => {
+                    const quoted = formatQuoteBlock(selection.browserText ?? selection.text);
                     if (quoted !== "") requestQuoteInsert(ref, quoted, "append", seat.viewFallbackId);
                   },
                 },
               ]
-            : []
-        }
+            : []),
+          {
+            label: "Copy",
+            icon: <SelectionCopyIcon />,
+            isAvailable: (selection: SelectionFormats) => selection.html !== "" || selection.text !== "",
+            onInvoke: async (selection: SelectionFormats) => {
+              const ok = await copyRichText(selection.html, selection.text, ownerDocument);
+              pushToast(ok ? "success" : "error", ok ? "Copied as formatted text" : "Couldn't copy to clipboard.");
+            },
+          },
+          {
+            label: "Copy Markdown",
+            isAvailable: (selection: SelectionFormats) => selection.markdown !== "",
+            onInvoke: async (selection: SelectionFormats) => {
+              const ok = await copyText(selection.markdown, ownerDocument);
+              pushToast(ok ? "success" : "error", ok ? "Copied as Markdown" : "Couldn't copy to clipboard.");
+            },
+          },
+        ]}
       />
       <TranscriptBody
         model={hydratedModel ?? model}

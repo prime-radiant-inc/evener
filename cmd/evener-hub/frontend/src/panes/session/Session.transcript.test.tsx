@@ -2064,3 +2064,77 @@ test("a queued row's steer action preserves the entry's selections and never its
     ]),
   );
 });
+
+test("conversation Copy writes rich clipboard formats and Copy Markdown writes Markdown", async () => {
+  const originalClipboard = navigator.clipboard;
+  const originalClipboardItem = window.ClipboardItem;
+  const written: Array<Record<string, Blob>> = [];
+  const write = vi.fn().mockResolvedValue(undefined);
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  class FakeClipboardItem {
+    data: Record<string, Blob>;
+    constructor(data: Record<string, Blob>) {
+      this.data = data;
+      written.push(data);
+    }
+  }
+  Object.defineProperty(navigator, "clipboard", { value: { write, writeText }, configurable: true });
+  Object.defineProperty(window, "ClipboardItem", { value: FakeClipboardItem, configurable: true });
+
+  const fake = connectReadyFakeClient();
+  fake.on("thread/read", () =>
+    readResponse("ref_a", {
+      turns: [
+        {
+          id: "turn_1",
+          status: "completed",
+          itemsView: "full",
+          items: [
+            {
+              id: "item_1",
+              turnId: "turn_1",
+              type: "agentMessage",
+              text: "Hello **bold** world",
+              status: "completed",
+            },
+          ],
+        },
+      ],
+    }),
+  );
+  renderFocusedSession(fake, "ref_a");
+  const bold = await screen.findByText("bold");
+  const textNode = bold.firstChild;
+  if (!textNode) throw new Error("fixture has no bold text");
+  const range = document.createRange();
+  range.setStart(textNode, 0);
+  range.setEnd(textNode, (textNode.textContent ?? "").length);
+  Object.defineProperty(range, "getBoundingClientRect", {
+    value: () => ({ x: 0, y: 0, width: 100, height: 20, top: 100, left: 100, right: 200, bottom: 120 }),
+  });
+  const selectionSpy = vi.spyOn(window, "getSelection").mockReturnValue({
+    isCollapsed: false,
+    rangeCount: 1,
+    toString: () => "bold",
+    getRangeAt: () => range,
+  } as unknown as Selection);
+  onTestFinished(() => {
+    Object.defineProperty(navigator, "clipboard", { value: originalClipboard, configurable: true });
+    Object.defineProperty(window, "ClipboardItem", { value: originalClipboardItem, configurable: true });
+    selectionSpy.mockRestore();
+  });
+
+  act(() => {
+    bold.dispatchEvent(new Event("pointerup", { bubbles: true }));
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Copy" }));
+  await waitFor(() => expect(written).toHaveLength(1));
+  expect(await written[0]?.["text/html"]?.text()).toBe("<p><strong>bold</strong></p>");
+  expect(await written[0]?.["text/plain"]?.text()).toBe("bold");
+
+  act(() => {
+    bold.dispatchEvent(new Event("pointerup", { bubbles: true }));
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Copy Markdown" }));
+  await waitFor(() => expect(writeText).toHaveBeenCalledWith("**bold**"));
+});

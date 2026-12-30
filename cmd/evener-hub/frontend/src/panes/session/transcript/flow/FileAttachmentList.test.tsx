@@ -45,6 +45,7 @@ test("a staged file renders a control naming the file and its formatted size", (
   const control = screen.getByTestId("file-attachment-button");
   expect(control.textContent).toContain(file.name);
   expect(control.textContent).toContain(formatBytes(file.size));
+  expect(control.closest("[data-file-attachment-list]")).not.toBeNull();
 });
 
 test("clicking a staged file opens its attached target and keeps image sizing below the inline limit", async () => {

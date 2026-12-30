@@ -25,7 +25,12 @@ export function SpeakerHeader({
   return (
     <div className={className ? `${CLASS.header} ${className}` : CLASS.header} data-testid={testId}>
       <span className={CLASS.name}>{name}</span>
-      {meta !== undefined && <span className={CLASS.meta}>{meta}</span>}
+      {meta !== undefined && (
+        <>
+          {" "}
+          <span className={CLASS.meta}>{meta}</span>
+        </>
+      )}
       {actions}
     </div>
   );

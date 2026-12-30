@@ -44,8 +44,11 @@
     "qrcode.react": "4.2.0",
     "react": "19.2.7",
     "react-dom": "19.2.7",
+    "remark-gfm": "4.0.1",
+    "remark-stringify": "11.0.0",
     "tinykeys": "^4.0.0",
     "tweetnacl": "1.0.3",
+    "unified": "11.0.5",
     "zustand": "^5.0.14"
   },
   "devDependencies": {
