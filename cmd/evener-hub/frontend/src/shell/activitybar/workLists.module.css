@@ -15,6 +15,7 @@
 }
 
 .jobs [data-activity-word] {
+  display: inline-block;
   font-weight: 550;
   color: var(--ink-mid);
 }

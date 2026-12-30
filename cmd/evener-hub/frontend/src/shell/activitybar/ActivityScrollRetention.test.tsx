@@ -321,7 +321,7 @@ test("reload retains a clamped anchor until existing page demand supplies its tr
   expect(viewport().scrollTop).toBe(viewport().scrollHeight - VIEW_HEIGHT);
   fireEvent.scroll(viewport());
   await act(async () => Visibility.latest().emit(true));
-  await screen.findByRole("button", { name: /History 29/ });
+  expect((await screen.findByText("History 29")).closest("button")).toBeTruthy();
   expect(row.getBoundingClientRect().top).toBe(anchor.offset);
   expect(client.calls.filter((call) => call.method === "evener/thread/jobs/list")).toHaveLength(2);
 });

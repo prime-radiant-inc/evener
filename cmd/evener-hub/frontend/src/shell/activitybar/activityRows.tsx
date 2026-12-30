@@ -188,14 +188,13 @@ export function AgentRow({
 export function JobRow({ job, onOpen, now }: { job: JobActivityJob; onOpen?: () => void; now: number }) {
   const intent = authoredIntentOf(job);
   const label = intent || firstCommandLine(job.command) || compactJobHandle(job.jobId);
-  const display = jobStatusDisplay(job.status, job.reason);
-  const status = terminalLabel(display) ?? display;
+  const status = jobStatusDisplay(job.status, job.reason);
   const failed = job.terminal && isFailedJobOutcome(job.outcome);
   const quiet = job.terminal ? undefined : quietFor(job.lastOutputAt, now);
   return (
     <ListRow
       variant="plain"
-      aria-description={display}
+      aria-description={status}
       leading={
         <span className={CLASS.rowGlyph}>
           <ToolIcon kind="job" tone={jobTone(job)} />
