@@ -107,7 +107,7 @@ func rootFingerprint(entries []PastEntry) uint64 {
 	roots := fnv.New64a()
 	var subagents uint64
 	for n := range entries {
-		r := entries[n].Row()
+		r := &entries[n].row
 		if r.IsSubagent {
 			h := fnv.New64a()
 			writeHashString(h, r.ID)
