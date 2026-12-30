@@ -165,7 +165,7 @@ Duo` closed, open, and rotated. The simulator tool can set the Duo's posture.
   Blue `#375FAD` in light and `#A6BDFF` in dark is the brand role: primary
   actions (with a readable on-color), links, selection and focus, labeled
   attention, and working activity. Attention always carries a word, count
-  or label and is separate from warnings, which stay amber (`#F59E0B` light,
+  or label and is separate from warnings, which stay amber (`#9C4908` light,
   `#F68F3C` dark). Red marks failure or a destructive action; green is only
   successful or completed work and diff additions. A selected row is wash.
   Pair every status color with a shape or words.
