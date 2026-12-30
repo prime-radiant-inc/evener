@@ -270,7 +270,7 @@ test("an action with no effective binding shows Unbound", async () => {
   act(() => openCheatsheet());
 
   const dialog = await openDialog();
-  const row = rowFor(dialog, "Next in Needs you");
+  const row = rowFor(dialog, "Needs you");
   expect(within(row).getByText("Unbound")).toBeTruthy();
   expect(row.querySelectorAll("kbd")).toHaveLength(0);
 });

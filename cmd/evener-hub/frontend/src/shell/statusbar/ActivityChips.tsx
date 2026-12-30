@@ -36,10 +36,10 @@ export const ActivityChips = memo(function ActivityChips({ sessionRef, agentTree
           data-pane-id={paneId}
           data-session-ref={sessionRef}
           glyph={tab.glyph}
-          label={tab.id === "agents" ? "All agents" : tab.label}
+          label={tab.label}
           count={tab.chipCount(counts)}
           accessibleLabel={`${tab.chipLabel(counts)}${tab.id === "agents" ? ` across ${owner}` : ""} - open Overview`}
-          title={tab.id === "agents" ? `All agents · ${tab.chipCount(counts)} across ${owner}` : tab.chipLabel(counts)}
+          title={tab.id === "agents" ? `Agents · ${tab.chipCount(counts)} across ${owner}` : tab.chipLabel(counts)}
           chrome="wash"
           onClick={(event) => {
             if (paneId) workspaceStore.getState().focusPane(paneId);

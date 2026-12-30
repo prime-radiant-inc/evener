@@ -33,7 +33,7 @@ const HELP_ROWS: readonly HelpRow[] = [
   { keys: ["Esc"], label: "close the palette (or back out of args mode)" },
   { actionId: ACTIONS.railToggle, label: "toggle Sessions — inert while typing in an editable field" },
   { actionId: ACTIONS.composerFocus, label: "focus the composer" },
-  { actionId: ACTIONS.nextNeedsYou, label: "Next in Needs you" },
+  { actionId: ACTIONS.nextNeedsYou, label: "Needs you" },
   { actionId: ACTIONS.selectionQuote, label: "quote the selection into the composer" },
   // Composer.tsx's own handleKeyDown: a plain Enter (or Mod+Enter, always)
   // submits - send now, or queue when the agent is mid-turn - and Shift+
@@ -54,7 +54,7 @@ const HELP_ROWS: readonly HelpRow[] = [
 export const CHORD_HINTS: ShortcutListItem[] = [
   { keys: ["Mod", "K"], label: "command palette" },
   { keys: ["Mod", "I"], label: "focus the composer" },
-  { keys: ["Mod", "J"], label: "Next in Needs you" },
+  { keys: ["Mod", "J"], label: "Needs you" },
 ];
 
 // A ShortcutList term is a single chord, so a multi-press override ("g g")

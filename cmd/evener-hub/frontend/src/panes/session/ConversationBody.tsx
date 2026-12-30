@@ -949,7 +949,7 @@ function LiveConversationBody({
             transcript row in the live-edge trailing region (the
             one-rendering rule), so the composer's measure row carries no
             message renderings. */}
-        {queue}
+        {(recoveryOwnerRef || !seat.composerSource) && queue}
         {agentBar}
         {recoveryOwnerRef
           ? !agentBar && (
@@ -963,6 +963,7 @@ function LiveConversationBody({
                 ref={ref}
                 paneId={seat.viewFallbackId}
                 source={seat.composerSource}
+                attention={queue}
                 submission={submission}
                 focused={seat.focused}
                 mountAutofocus={seat.mountAutofocus}

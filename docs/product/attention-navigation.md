@@ -1,6 +1,6 @@
 # Attention navigation
 
-Use **Next in Needs you** to work through the hub's queue. Use the Live
+Use **Needs you** to work through the hub's queue. Use the Live
 section to see what each session is doing. The two can differ. For
 example, a session with a warning and a running job can appear under
 **Working** and still be next in the queue.
@@ -99,7 +99,7 @@ combines Live and Needs you by session ref. It splits `waiting` rows out of the
 [TypeScript model's](../../appwire-client/typescript/state/navigation/liveAttention.ts)
 Working band, then sorts **each** group by **Newest created** (the default)
 or **Recent activity**. That choice changes the order you see, including
-the order of failures. **Next in Needs you** follows the same Sessions list
+the order of failures. **Needs you** follows the same Sessions list
 preference for loaded destinations. The hub still determines membership
 and which rows arrive on each page. Loading another page can change
 where a session falls in the browser's sorted list.
@@ -208,9 +208,9 @@ lookup, conversation refresh, and session events. Keep the shared
 three-band API intact. Splitting the group is a display choice. It
 requires no new AppWire field, Cadence state, widget, or alert.
 
-## Next in Needs you
+## Needs you
 
-Press **Next in Needs you** to advance through Needs you, or use the down
+Press **Needs you** to advance through Needs you, or use the down
 chevron to choose a destination. See [the queue control](../web-ui/README.md#next-in-needs-you)
 for keyboard and touch behavior.
 

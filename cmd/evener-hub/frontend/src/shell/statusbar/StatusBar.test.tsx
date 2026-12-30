@@ -40,7 +40,7 @@ test("four footer categories keep their owning pane and About has no chip", asyn
   await screen.findByRole("button", { name: /Jobs, 2 of 201 running/ });
   const chips = screen.getAllByRole("button");
   expect(chips.map((chip) => chip.dataset.activityTab)).toEqual(["agents", "jobs", "watches", "tasks"]);
-  expect(chips[0]?.title).toContain("All agents");
+  expect(chips[0]?.title).toContain("Agents");
   expect(chips.every((chip) => chip.dataset.sessionRef === ref)).toBe(true);
   expect(chips.every((chip) => chip.dataset.paneId === "pane-secondary")).toBe(true);
   expect(chips.every((chip) => chip.dataset.chrome === "wash" && chip.dataset.orientation === "row")).toBe(true);

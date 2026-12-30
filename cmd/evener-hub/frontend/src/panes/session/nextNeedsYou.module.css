@@ -1,10 +1,12 @@
 .root {
   display: flex;
   align-items: center;
-  justify-content: flex-end;
-  flex: none;
+  margin-inline-start: auto;
+  width: fit-content;
   min-width: 0;
-  gap: 2px;
+  max-width: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent-bg);
   pointer-events: auto;
 }
 .nextSlot {
@@ -12,44 +14,34 @@
   min-width: 0;
 }
 .root button {
-  background: transparent;
-  min-width: 32px;
-  min-height: max(30px, var(--tap-min, 30px));
-  height: auto;
-  padding: 0 7px;
-  border: none;
-  border-radius: var(--radius-control);
-  box-shadow: none;
-  color: var(--attention-ink);
+  min-width: var(--tap-min, 0px);
+  min-height: max(30px, var(--tap-min, 0px));
+  border-radius: var(--radius-pill);
+  color: var(--accent-ink);
 }
-.root button:is(:hover, [aria-expanded=true]) {
-  background: var(--hover-1);
+.root:has(button:hover, button[aria-expanded=true]) {
+  background: var(--selection-bg);
 }
+.root button:hover { background: var(--hover-1); }
 .nextStack {
   display: flex;
   align-items: center;
   min-width: 0;
-  gap: 8px;
-  font: 500 var(--font-size-activity)/1.35 var(--font-sans);
-  white-space: nowrap;
+  gap: var(--space-1);
 }
 .nextLead, .nextStack svg { flex: none; }
 .nextLabel {
-  white-space: normal;
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow-wrap: anywhere;
-  text-align: start;
-  overflow: hidden;
+  composes: truncate from "../../styles/text.module.css";
+  min-width: 0;
+  max-width: 16ch;
   color: var(--ink-hi);
-  text-overflow: ellipsis;
+}
+@container (min-width: 560px) {
+  .root { max-width: 46%; }
 }
 @media (max-width: 899px) {
-  .root button { min-height: 44px; min-width: 44px; }
-  .nextStack { font-size: var(--font-size-ui); gap: 6px; }
+  .root button { min-height: 44px; }
 }
-
 .list {
   display: flex;
   flex-direction: column;

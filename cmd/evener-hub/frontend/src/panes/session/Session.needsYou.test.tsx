@@ -794,7 +794,7 @@ test("a direct leaf session counts the whole agent tree in its footer", async ({
   workspaceStore.setState({ panes: [pane], focusedPaneId: pane.id });
   renderAttentionSession(fake, pane);
   await screen.findByText("attention content");
-  await waitFor(() => expect(screen.getByTitle(/All agents/).title).toContain("4"));
+  await waitFor(() => expect(screen.getByTitle(/Agents/).title).toContain("4"));
 });
 
 test("pressing a different transcript retargets the dismissed Overview without opening it", async () => {

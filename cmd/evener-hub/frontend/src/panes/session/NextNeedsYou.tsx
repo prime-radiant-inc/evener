@@ -334,15 +334,14 @@ function OwnedNextNeedsYou({
 
   if (!visible) return null;
 
-  const nextAccessibleName = nextTitle ? `Next in Needs you: ${nextTitle}` : "Next in Needs you";
+  const nextAccessibleName = nextTitle ? `Needs you: ${nextTitle}` : "Needs you";
 
   return (
     <div className={CLASS.root} data-testid="next-needs-you" data-view-id={viewId} data-session-ref={sessionRef}>
       <div className={CLASS.nextSlot} onPointerEnter={() => setOver(true)} onPointerLeave={() => setOver(false)}>
         <Button
-          variant="secondary"
-          size="md"
-          wrap
+          variant="quiet"
+          size="sm"
           ref={nextRef}
           data-testid="next-needs-you-next"
           aria-label={nextAccessibleName}
@@ -364,7 +363,7 @@ function OwnedNextNeedsYou({
           onClick={handleNextClick}
         >
           <span className={CLASS.nextStack}>
-            <span className={CLASS.nextLead}>Next in Needs you</span>
+            <span className={CLASS.nextLead}>Needs you</span>
             <ArrowRight size={15} aria-hidden="true" />
             {nextTitle && <span className={CLASS.nextLabel}>{nextTitle}</span>}
           </span>
@@ -392,8 +391,8 @@ function OwnedNextNeedsYou({
               aria-haspopup="true"
               aria-expanded={listOpen}
               icon={<ChevronDown size={16} />}
-              variant="secondary"
-              size="md"
+              variant="quiet"
+              size="sm"
               onClick={() => {
                 if (listOpenRef.current) closeList(false);
                 else openList();

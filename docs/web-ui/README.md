@@ -577,10 +577,10 @@ In Overview, Agents shows the full tree for the original session. Jobs,
 Watches and Tasks belong to the selected session or agent. Use the named
 parent link to go up one level and Back to revisit the previous view.
 
-## Next in Needs you
+## Needs you
 
 The [queue control](../../cmd/evener-hub/frontend/src/panes/session/NextNeedsYou.tsx)
-shows **Next in Needs you** and the next session's title when available.
+shows **Needs you** and the next session's title when available.
 Press it to advance. Press **More** (the down chevron) or hold
 the main button for 500 ms to choose from the other loaded sessions.
 Moving more than 10 CSS pixels, releasing early, or cancelling the gesture
@@ -591,7 +591,7 @@ If none qualify it focuses the list itself. Escape returns focus to More.
 Scrolling inside the list keeps it open. Outside clicks, outer scrolling,
 and resizing dismiss it without forcing focus back to More.
 
-Next in Needs you sits in the composer footer above the input. On desktop
+Needs you sits in the composer footer above the input. On desktop
 it stays in the main conversation. On phones it follows the visible
 conversation and disappears in the agent inspector. A pending question,
 approval or permission request hides it until the decision is resolved.

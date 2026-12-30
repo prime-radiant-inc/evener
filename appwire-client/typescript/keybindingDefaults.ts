@@ -118,7 +118,7 @@ export const DEFAULT_BINDINGS: readonly DefaultBindingInput[] = [
   {
     id: ACTIONS.nextNeedsYou,
     actionId: ACTIONS.nextNeedsYou,
-    title: "Next in Needs you",
+    title: "Needs you",
     chord: "$mod+J",
     allowInEditable: true,
     legacyEitherMod: true,

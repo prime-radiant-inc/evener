@@ -36,6 +36,7 @@ import {
   type FocusEvent as ReactFocusEvent,
   type KeyboardEvent as ReactKeyboardEvent,
   type MouseEvent as ReactMouseEvent,
+  type ReactNode,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
   useCallback,
@@ -127,6 +128,7 @@ import { useInlineStopReady } from "./useInlineStopReady";
 import { useSlashCompletion } from "./useSlashCompletion";
 
 export interface ComposerProps {
+  attention?: ReactNode;
   ref: string;
   paneId?: string;
   // Whether this composer's pane is the workspace's focused one. Mount
@@ -145,6 +147,7 @@ export interface ComposerProps {
 }
 
 const CLASS = {
+  workBar: requireClass(styles.workBar, "composer.module.css", "workBar"),
   composer: requireClass(styles.composer, "composer.module.css", "composer"),
   storageStatus: requireClass(styles.storageStatus, "composer.module.css", "storageStatus"),
   attachments: requireClass(styles.attachments, "composer.module.css", "attachments"),
@@ -226,6 +229,7 @@ function ComposerWithSubmission({
   paneId,
   focused = false,
   mountAutofocus = true,
+  attention,
   source,
   submission,
   onEditingChange,
@@ -1038,7 +1042,7 @@ function ComposerWithSubmission({
   }, [menuSteer, model, actionPending, hasUnbackedReference]);
   const inlineStop = !!model && controlsFor(model).stop && !hasContent;
   const inlineStopReady = useInlineStopReady(ref, !model || askPending ? null : inlineStop ? "stop" : "send");
-  const alignRailAction = appleComposer && !isMobile && focused && !askPending ? alignCreateWithComposer : undefined;
+  const alignRailAction = !isMobile && focused && !askPending ? alignCreateWithComposer : undefined;
   const attachSubmitButton = useCallback(
     (button: HTMLButtonElement | null) => {
       submitButtonRef.current = button;
@@ -1522,14 +1526,17 @@ function ComposerWithSubmission({
         </div>
       )}
       {!askPending && (
-        <CurrentWork
-          task={model.tasks?.current?.description}
-          goal={model.goal?.objective}
-          goalStatus={model.goal?.status}
-          phoneShellLayout={phoneShellLayout}
-          onOpenTasks={showTasks}
-          onEditGoal={() => editGoal((model.goal?.objective ?? "").trim())}
-        />
+        <div className={attention ? CLASS.workBar : undefined} style={attention ? undefined : { display: "contents" }}>
+          <CurrentWork
+            task={model.tasks?.current?.description}
+            goal={model.goal?.objective}
+            goalStatus={model.goal?.status}
+            phoneShellLayout={phoneShellLayout}
+            onOpenTasks={showTasks}
+            onEditGoal={() => editGoal((model.goal?.objective ?? "").trim())}
+          />
+          {attention}
+        </div>
       )}
       {pendingGoalReplacement !== null && (
         <ConfirmDialog

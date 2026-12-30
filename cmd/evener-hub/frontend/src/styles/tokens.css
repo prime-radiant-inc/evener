@@ -47,12 +47,12 @@
   --ink-low: #9AA1AC; /* placeholders, disabled, timestamps — AA, token-contract */
 
   /* --- the four attention-family hues (dark) --------------------------
-   * Exactly one meaning per hue, everywhere in the app. Reaching for one
+   * Attention and activity share the brand accent. Labels and glyphs distinguish them. Reaching for one
    * of these outside the token-contract test's allowlisted widgets is a
    * bug, not a style choice — see that test for the allowlist and how a
    * widget earns an entry.
    */
-  --attention: #B6AEFF; /* Decisions and requests for input. */
+  --attention: var(--accent); /* Decisions and requests for input. */
   --alive: var(--accent); /* agent working/streaming */
   --danger: #EE5C61; /* failure/destructive */
   --accent: #A6BDFF; /* the brand indigo: focus ring, selection, links, the one primary action */
@@ -81,7 +81,7 @@
    * against --accent. In dark the accent is a light indigo, so it takes the
    * page's own dark ground.
    */
-  --attention-ink: #C6C2FF;
+  --attention-ink: var(--accent-ink);
   --alive-ink: var(--accent);
   --danger-ink: #FF878B;
   --danger-fill: #F17478;
@@ -332,7 +332,7 @@
   --ink-low: #5C626D;
 
   /* Distinguish pending requests from working blue and destructive red. */
-  --attention: #7062C9;
+  --attention: var(--accent);
   --alive: var(--accent);
   --danger: #E3474C;
   --accent: #375FAD;
@@ -351,7 +351,7 @@
    * both light surfaces, each hue's own near-white -bg tint (the strictest
    * ground -ink text actually sits on), and --hover-2 (the phone's pressed
    * ground, which carries every ink). */
-  --attention-ink: #4E419F;
+  --attention-ink: var(--accent-ink);
   --alive-ink: var(--accent);
   --danger-ink: #A91B22;
   --danger-fill: #BD1B21;

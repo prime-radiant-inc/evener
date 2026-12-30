@@ -263,7 +263,7 @@
  * after the phone .footer rule so it wins for a footer/edge-footer pair there
  * too. */
 .footerBeforeEdge {
-  padding-bottom: var(--space-3);
+  padding-bottom: calc(var(--space-3) / 2);
 }
 
 @media (min-width: 440px) and (max-width: 500px) and (max-aspect-ratio: 3 / 4) {
