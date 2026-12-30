@@ -39,7 +39,7 @@ at an unrelated line.
   the first other word, so ordinary prose quotes later in the
   paragraph are not anchors.
 - **Code (`.go`)** — the file path with the symbol appended after a
-  `#`: `` `agent/internal/supervision/tree_counter.go#DefaultMaxConcurrentDelegateTurns` ``.
+  `#`: `` `agent/tree_counter.go#defaultMaxConcurrentDelegateTurns` ``.
   That is the spelling `scripts/fuzz/run-fuzz.sh` already uses for the same
   idea. The symbol may be a func or method, a type, a package-level or
   grouped `const`/`var`, a struct field, or an interface method. The

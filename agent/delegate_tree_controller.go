@@ -14,7 +14,6 @@ import (
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/delivery"
 	"primeradiant.com/evener/agent/internal/locktrace"
-	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/identifier"
 )
@@ -455,10 +454,10 @@ func openDelegateTreeController(cfg delegateTreeControllerConfig) (*delegateTree
 		cfg.now = func() time.Time { return time.Now().UTC() }
 	}
 	if cfg.turnLimit <= 0 {
-		cfg.turnLimit = supervision.DefaultMaxConcurrentDelegateTurns
+		cfg.turnLimit = defaultMaxConcurrentDelegateTurns
 	}
 	if cfg.driveLimit <= 0 {
-		cfg.driveLimit = supervision.DefaultMaxConcurrentDriveTurns
+		cfg.driveLimit = defaultMaxConcurrentDriveTurns
 	}
 	if cfg.maxRetainedTerminal <= 0 {
 		cfg.maxRetainedTerminal = defaultMaxRetainedTerminal

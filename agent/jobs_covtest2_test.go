@@ -272,6 +272,38 @@ func TestCovForwardDisabled(t *testing.T) {
 	}
 }
 
+// TestCovTreeReservationRelease covers treeReservation.release: nil receiver and double-release.
+func TestCovTreeReservationRelease(t *testing.T) {
+	t.Parallel()
+	// nil receiver — no panic.
+	var r *treeReservation
+	r.release()
+
+	// Normal release.
+	counter := newTreeCounter(1)
+	if !counter.reserve(slotKindJob) {
+		t.Fatal("failed to reserve available job slot")
+	}
+	total, jobs, _, _ := counter.occupancy()
+	if total != 1 || jobs != 1 {
+		t.Fatalf("occupied counter = (total=%d, jobs=%d), want (1, 1)", total, jobs)
+	}
+	r2 := &treeReservation{counter: counter, kind: slotKindJob}
+	r2.release()
+	// The slot should have been released (counter back to available).
+	total, jobs, _, _ = counter.occupancy()
+	if total != 0 || jobs != 0 {
+		t.Fatalf("after release = (total=%d, jobs=%d), want (0, 0)", total, jobs)
+	}
+
+	// Double release — should not release twice.
+	r2.release()
+	total, jobs, _, _ = counter.occupancy()
+	if total != 0 || jobs != 0 {
+		t.Fatalf("after double release = (total=%d, jobs=%d), want (0, 0)", total, jobs)
+	}
+}
+
 // TestCovRunningJobCloseDone covers the closeDone variants.
 func TestCovRunningJobCloseDone(t *testing.T) {
 	t.Parallel()

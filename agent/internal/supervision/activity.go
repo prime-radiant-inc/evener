@@ -1,4 +1,4 @@
-// Package supervision owns the activity clock and capacity shared by a live session tree.
+// Package supervision owns the activity clock shared by a live session tree.
 package supervision
 
 import (

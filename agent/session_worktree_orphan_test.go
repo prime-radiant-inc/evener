@@ -1530,7 +1530,7 @@ func TestWorktreeSweep_OrphanArmSparesLaneWhileRetainedChildNotifies(t *testing.
 		revalErr := lane.delegateSess.revalidateLaneForLaunch(lane.sharedDelegateID)
 		driveSlot, driveSlotOK := lane.delegateSess.reserveDriveSlot()
 		if driveSlotOK {
-			driveSlot.Release()
+			driveSlot.release()
 		}
 		lane.delegateSess.mu.Lock()
 		driverClosing := lane.delegateSess.closingOrClosedLocked()
@@ -2653,7 +2653,7 @@ func TestDelegateWakeReLocksUnlockedInheritedLaneAndRecordsOwnerActivity(t *test
 		}
 		driveSlot, driveSlotOK := lane.delegateSess.reserveDriveSlot()
 		if driveSlotOK {
-			driveSlot.Release()
+			driveSlot.release()
 		}
 		lane.delegateSess.mu.Lock()
 		driverClosing := lane.delegateSess.closingOrClosedLocked()

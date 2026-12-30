@@ -452,6 +452,24 @@ type runningJob struct {
 	reminders job.Reminders
 }
 
+// treeReservation is a single tree-counter slot held by a running delegate turn.
+// release is once-only so a slot is never returned twice even when multiple
+// teardown paths (finalize, abandon, abandon-all) race on the same run.
+type treeReservation struct {
+	counter  *treeCounter
+	kind     slotKind
+	released atomic.Bool
+}
+
+func (r *treeReservation) release() {
+	if r == nil {
+		return
+	}
+	if r.released.CompareAndSwap(false, true) {
+		r.counter.releaseKind(r.kind)
+	}
+}
+
 type finalizeAttempt struct {
 	done chan struct{}
 	err  error

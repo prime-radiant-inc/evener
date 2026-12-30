@@ -16,7 +16,6 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	"primeradiant.com/evener/agent/internal/jobstore"
-	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/watch"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/fuzz/reflectfill"
@@ -509,15 +508,15 @@ func TestDelegateTools_ListPreservesOffsetLimitCountTotal(t *testing.T) {
 func TestDelegateTools_ListPreservesTurnSlotsAllowanceAndWatchDiagnostics(t *testing.T) {
 	t.Parallel()
 	s := newSession(t)
-	s.treeCounter = supervision.NewTreeCounter(7)
-	s.driveCounter = supervision.NewTreeCounter(3)
-	job, jobOK := s.reserveTreeSlot()
-	drive, driveOK := s.reserveDriveSlot()
-	if !jobOK || !driveOK {
+	s.treeCounter = newTreeCounter(7)
+	s.driveCounter = newTreeCounter(3)
+	if !s.treeCounter.reserve(slotKindJob) || !s.driveCounter.reserve(slotKindDrive) {
 		t.Fatal("reserve diagnostic slots")
 	}
-	t.Cleanup(job.Release)
-	t.Cleanup(drive.Release)
+	t.Cleanup(func() {
+		s.treeCounter.releaseKind(slotKindJob)
+		s.driveCounter.releaseKind(slotKindDrive)
+	})
 	s.mu.Lock()
 	s.delegationAllowance = 4
 	s.mu.Unlock()

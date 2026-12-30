@@ -160,7 +160,7 @@ type SessionConfig struct {
 
 	// MaxConcurrentDelegateTurns bounds concurrently running delegate turns
 	// across the whole session tree (the tree-counter cap). Zero defaults to
-	// supervision.DefaultMaxConcurrentDelegateTurns (50). Idle delegates hold no slot.
+	// defaultMaxConcurrentDelegateTurns (50). Idle delegates hold no slot.
 	MaxConcurrentDelegateTurns int `json:"max_concurrent_delegate_turns,omitempty"`
 
 	// MaxRetainedTerminal bounds how many resident idle terminal child-runtime
@@ -586,14 +586,14 @@ type spawnConfig struct {
 
 	// driveCounter is the tree-wide drive-down notification-turn counter,
 	// minted and inherited exactly like treeCounter but budgeted separately
-	// (supervision.DefaultMaxConcurrentDriveTurns) so drives can never starve spawns.
-	driveCounter *supervision.TreeCounter
+	// (defaultMaxConcurrentDriveTurns) so drives can never starve spawns.
+	driveCounter *treeCounter
 
 	// treeCounter is the tree-wide running delegate-turn counter. Created once
 	// by the root session (when parentSessionID == "") and inherited by all
 	// child sessions via spawnConfig. reserve/release are wired into the
 	// spawn/resume/drive paths (reserveTreeSlot) and the finalize/abandon paths.
-	treeCounter *supervision.TreeCounter
+	treeCounter *treeCounter
 
 	// jobActivityClock is inherited explicitly by descendants and orders only
 	// shell-job activity projections across the live tree.
@@ -680,7 +680,7 @@ func (c *SessionConfig) applyDefaults() {
 		c.MaxSubagentDepth = defaultMaxSubagentDepth
 	}
 	if c.MaxConcurrentDelegateTurns <= 0 {
-		c.MaxConcurrentDelegateTurns = supervision.DefaultMaxConcurrentDelegateTurns
+		c.MaxConcurrentDelegateTurns = defaultMaxConcurrentDelegateTurns
 	}
 	if c.MaxRetainedTerminal <= 0 {
 		c.MaxRetainedTerminal = defaultMaxRetainedTerminal

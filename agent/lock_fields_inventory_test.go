@@ -123,6 +123,7 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent", "sessionActivityIndexes", "Mutex"}:   lockUnclassified,
 	{"primeradiant.com/evener/agent", "sessionCodeAgentHost", "mu"}:        lockUnclassified,
 	{"primeradiant.com/evener/agent", "shellEvidenceMemo", "mu"}:           lockUnclassified,
+	{"primeradiant.com/evener/agent", "treeCounter", "freedMu"}:            lockUnclassified,
 	// primeradiant.com/evener/agent/acpdelegate
 	{"primeradiant.com/evener/agent/acpdelegate", "Controller", "closeMu"}: lockUnclassified,
 	{"primeradiant.com/evener/agent/acpdelegate", "Controller", "mu"}:      lockUnclassified,
@@ -175,8 +176,6 @@ var lockFieldInventory = map[lockFieldKey]lockFieldClass{
 	{"primeradiant.com/evener/agent/internal/sessionlog", "SessionLog", "mu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/singlecall
 	{"primeradiant.com/evener/agent/internal/singlecall", "auxState", "mu"}: lockUnclassified,
-	// primeradiant.com/evener/agent/internal/supervision
-	{"primeradiant.com/evener/agent/internal/supervision", "TreeCounter", "freedMu"}: lockUnclassified,
 	// primeradiant.com/evener/agent/internal/supervision/job
 	{"primeradiant.com/evener/agent/internal/supervision/job", "ShellReceipt", "mu"}:     lockUnclassified,
 	{"primeradiant.com/evener/agent/internal/supervision/job", "StartOnlyContext", "mu"}: lockUnclassified,

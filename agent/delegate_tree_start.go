@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/internal/delegatestore"
-	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/agent/internal/supervision/children"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
@@ -155,7 +154,7 @@ func (c *delegateTreeController) ReserveCreate(actor delegateActor, descriptor d
 		return nil, errDelegateTargetBusy
 	}
 	if !c.reserveCapacityLocked(delegateTurnCapacity) {
-		return nil, supervision.ErrTreeAtCapacity
+		return nil, errTreeAtCapacity
 	}
 	delegateID := c.newDelegateID()
 	childSessionID := identifier.MustNewSessionID()
@@ -329,7 +328,7 @@ func aggregateHasPendingAttention(aggregate *delegatestore.Aggregate, attentionI
 
 func (c *delegateTreeController) reserveAttentionStartLocked(aggregate *delegatestore.Aggregate, attentionID string, generation uint64, runtime *Session) (*delegateStartReservation, error) {
 	if !c.reserveCapacityLocked(delegateDriveCapacity) {
-		return nil, supervision.ErrTreeAtCapacity
+		return nil, errTreeAtCapacity
 	}
 	delegateID := aggregate.DelegateID
 	descriptor := cloneDelegateStartDescriptor(aggregate.Descriptor)
@@ -703,7 +702,7 @@ func (c *delegateTreeController) ReserveStart(actor delegateActor, delegateID st
 		}
 	}
 	if !c.reserveCapacityLocked(delegateTurnCapacity) {
-		return nil, supervision.ErrTreeAtCapacity
+		return nil, errTreeAtCapacity
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	c.nextToken++

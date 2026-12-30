@@ -9,7 +9,6 @@ import (
 
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/clock"
-	"primeradiant.com/evener/agent/internal/supervision"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/llm"
 )
@@ -325,21 +324,6 @@ func (s *Session) emitQuotaRetry(callErr error, model string, delay time.Duratio
 	s.emit(data)
 }
 
-// A session without a counter is unbounded. Its nil reservation releases to a no-op.
-func (s *Session) reserveTreeSlot() (*supervision.TreeReservation, bool) {
-	if s == nil || s.treeCounter == nil {
-		return nil, true
-	}
-	return s.treeCounter.Reserve(supervision.JobSlot)
-}
-
-func (s *Session) reserveDriveSlot() (*supervision.TreeReservation, bool) {
-	if s == nil || s.driveCounter == nil {
-		return nil, true
-	}
-	return s.driveCounter.Reserve(supervision.DriveSlot)
-}
-
 // driveTurn is a parent's notification drive of one child's turn
 // (driveSubagentNotificationTurn): the drive-budget slot it holds and the
 // bound that cuts a hung turn loose. A model call of that turn waiting out a
@@ -357,7 +341,7 @@ type driveTurn struct {
 	turn *Session
 
 	mu      sync.Mutex
-	slot    *supervision.TreeReservation
+	slot    *treeReservation
 	timer   clock.Timer
 	timeout time.Duration
 	ended   bool
@@ -367,7 +351,7 @@ type driveTurnKey struct{}
 
 // startDriveTurn takes over slot for turn's drive and arms its hung-turn
 // bound, which calls cancel once the turn has worked past timeout.
-func startDriveTurn(owner, turn *Session, slot *supervision.TreeReservation, timeout time.Duration, cancel context.CancelFunc) *driveTurn {
+func startDriveTurn(owner, turn *Session, slot *treeReservation, timeout time.Duration, cancel context.CancelFunc) *driveTurn {
 	d := &driveTurn{owner: owner, turn: turn, slot: slot, timeout: timeout}
 	d.timer = turn.sclock().AfterFunc(timeout, cancel)
 	return d
@@ -394,7 +378,7 @@ func (d *driveTurn) waitBegins() {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.slot.Release()
+	d.slot.release()
 	d.slot = nil
 	d.timer.Stop()
 }
@@ -420,7 +404,7 @@ func (d *driveTurn) retakeSlot(ctx context.Context) error {
 	for {
 		var released <-chan struct{}
 		if d.owner.driveCounter != nil {
-			released = d.owner.driveCounter.NextRelease()
+			released = d.owner.driveCounter.nextRelease()
 		}
 		if slot, ok := d.owner.reserveDriveSlot(); ok {
 			d.mu.Lock()
@@ -441,7 +425,7 @@ func (d *driveTurn) end() {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.ended = true
-	d.slot.Release()
+	d.slot.release()
 	d.slot = nil
 	d.timer.Stop()
 }

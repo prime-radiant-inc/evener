@@ -941,8 +941,8 @@ type Session struct {
 	depth                            int
 	delegationAllowance              int                           // mu-guarded; allowance to grant further sub-agent delegation levels
 	jobActivityClock                 *supervision.JobActivityClock // explicitly inherited projection-ordering clock
-	treeCounter                      *supervision.TreeCounter      // tree-wide running delegate-turn counter (spec §4)
-	driveCounter                     *supervision.TreeCounter      // tree-wide drive-down turn counter, budgeted separately from spawns
+	treeCounter                      *treeCounter                  // tree-wide running delegate-turn counter (spec §4)
+	driveCounter                     *treeCounter                  // tree-wide drive-down turn counter, budgeted separately from spawns
 	subagents                        *subagentManager
 	lockTracer                       *locktrace.Tracer // shared by the root session and its descendants
 	delegateRestoreBeforeSideEffects func(*Session)

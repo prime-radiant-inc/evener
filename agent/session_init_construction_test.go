@@ -41,12 +41,10 @@ func factsOf(s *Session) constructionFacts {
 	if s.delegateController != nil {
 		tree = s.delegateController
 	}
-	_, _, _, treeLimit := s.treeCounter.Occupancy()
-	_, _, _, driveLimit := s.driveCounter.Occupancy()
 	return constructionFacts{
 		delegationAllowance: s.delegationAllowance,
-		treeLimit:           treeLimit,
-		driveLimit:          driveLimit,
+		treeLimit:           s.treeCounter.limit,
+		driveLimit:          s.driveCounter.limit,
 		cfgMirrorsTree:      s.cfg.spawn.treeCounter == s.treeCounter,
 		cfgMirrorsDrive:     s.cfg.spawn.driveCounter == s.driveCounter,
 		hasActivityClock:    s.jobActivityClock != nil,
@@ -132,7 +130,7 @@ func TestNewSessionAndRestoreAgreeOnSharedConstruction(t *testing.T) {
 	t.Run("child session inherits the carrier", func(t *testing.T) {
 		t.Parallel()
 		stateDir := t.TempDir()
-		tree, drive := supervision.NewTreeCounter(3), supervision.NewTreeCounter(2)
+		tree, drive := newTreeCounter(3), newTreeCounter(2)
 		clk := supervision.NewJobActivityClock("01PARENTCONSTRUCT00000001")
 		spawn := spawnConfig{
 			parentSessionID:     "01PARENTCONSTRUCT00000001",

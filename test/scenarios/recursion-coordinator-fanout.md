@@ -414,14 +414,13 @@ default).**"); this card only runs with the raised config below.
   drive.
 - **Tree-wide cap is 50 ("Capacity and discovery requirements"
   "**Tree-wide running-delegate cap.**"; `--max-concurrent-delegates`,
-  `agent/internal/supervision/tree_counter.go#DefaultMaxConcurrentDelegateTurns`).** It was
+  `agent/tree_counter.go#defaultMaxConcurrentDelegateTurns`).** It was
   raised from the original hardcoded 16, and drive turns now budget
-  separately (`agent/internal/supervision/tree_counter.go#DefaultMaxConcurrentDriveTurns` = 8).
+  separately (`agent/tree_counter.go#defaultMaxConcurrentDriveTurns` = 8).
   This card's
   fan-out (1 coordinator + 3 workers = 4 running, then COORD2 + 2 = 3)
-  stays well under the cap; a spawn/resume at the cap fails
-  `tree_at_capacity` reports the live cap and the counts of active delegate
-  turns versus drive turns (`agent/internal/supervision/tree_counter.go#treeCapacityError`) — note
+  stays well under the cap; a spawn/resume at the cap fails with the bare
+  `tree_at_capacity` sentinel (`agent/tree_counter.go#errTreeAtCapacity`) — note
   "turn slots", not resource records. Do not fan out wider here or the cap,
   not the owner-scoping, becomes the thing under test (the cap is
   exercised separately).
