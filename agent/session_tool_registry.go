@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/artifactstore"
+	"primeradiant.com/evener/agent/internal/doctortool"
 	"primeradiant.com/evener/agent/internal/filetool"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/singlecall"
@@ -591,10 +592,8 @@ func registerCoreTools(reg *tool.Registry, s *Session) error {
 	if err := registerSkillTool(reg, deps); err != nil {
 		return err
 	}
-	for _, rt := range doctorTools(deps) {
-		if err := deps.register(reg, rt); err != nil {
-			return err
-		}
+	if err := deps.register(reg, doctortool.Tool(deps.stateDir, transcriptToolMaxChars)); err != nil {
+		return err
 	}
 	if err := registerCodeModeTools(reg, s); err != nil {
 		return err

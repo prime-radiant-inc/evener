@@ -1,4 +1,5 @@
-package agent
+// Package doctortool runs the read-only doctor commands in process.
+package doctortool
 
 import (
 	"context"
@@ -19,27 +20,17 @@ import (
 	"primeradiant.com/evener/internal/plugins"
 )
 
-// doctorTools returns the doctor_evener tool: the read-only in-process
-// equivalent of the `evener doctor` CLI, executing the same commands against
-// the session's own state root by default — no shell, no PATH, no cwd
-// dependence (the failure class the doctoring-evener skill hit when it
-// instructed shell invocation). Read-only by library construction — every
-// command reads settled durable state through the same read-only folds the
-// CLI uses (pinned by TestDoctorEvener_HandlerDoesNotMutateState, extending
-// stable_delegate_readonly_test.go to the tool layer); the ReadOnly flag
-// itself is the registry's parallel-batching hint, not the enforcement.
-// Output-limited like the transcript tools: the sessions table and audit
-// findings are the large shapes.
-func doctorTools(deps *toolDeps) []tool.RegisteredTool {
-	return []tool.RegisteredTool{
-		{
-			Definition: tool.DefDoctorEvener(),
-			ReadOnly:   true,
-			Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
-				return execDoctorEvener(ctx, deps, env, args)
-			},
-			Limit: schema.ToolOutputLimit{MaxChars: transcriptToolMaxChars, Strategy: schema.TruncTail},
+// Tool binds doctor_evener to the session's state root and transcript budget.
+// The CLI's read-only folds enforce read-only access. The registry uses
+// ReadOnly to decide which tools can run in parallel.
+func Tool(stateDir string, maxChars int) tool.RegisteredTool {
+	return tool.RegisteredTool{
+		Definition: tool.DefDoctorEvener(),
+		ReadOnly:   true,
+		Exec: func(ctx context.Context, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+			return execDoctorEvener(ctx, stateDir, env, args)
 		},
+		Limit: schema.ToolOutputLimit{MaxChars: maxChars, Strategy: schema.TruncTail},
 	}
 }
 
@@ -66,15 +57,15 @@ var doctorNoStateRootCommands = map[string]bool{
 // session has no state dir (state persistence off). This is the inheritance
 // that removes the PATH/cwd/env failure class: a doctor delegate sees the
 // daemon's state root by construction.
-func doctorStateBase(deps *toolDeps, env execenv.ExecutionEnvironment, override string) (string, error) {
-	if v := strings.TrimSpace(override); v != "" && (deps == nil || v != deps.stateDir) {
+func doctorStateBase(stateDir string, env execenv.ExecutionEnvironment, override string) (string, error) {
+	if v := strings.TrimSpace(override); v != "" && v != stateDir {
 		if local, ok := env.(*execenv.LocalExecutionEnvironment); ok {
 			return readableDoctorStateBase(local, v)
 		}
 		return v, nil
 	}
-	if deps != nil && deps.stateDir != "" {
-		return deps.stateDir, nil
+	if stateDir != "" {
+		return stateDir, nil
 	}
 	return doctor.ResolveStateBase("")
 }
@@ -111,7 +102,7 @@ var doctorBundledSkills = bundled.Skills
 // so the tool and `evener doctor --json` cannot disagree on shape.
 // Command-option precedence mirrors the CLI exactly (count, then health,
 // then render; validate over health on apilog).
-func execDoctorEvener(ctx context.Context, deps *toolDeps, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
+func execDoctorEvener(ctx context.Context, stateDir string, env execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 	command, _ := args["command"].(string)
 	if command == "" {
 		return nil, fmt.Errorf("doctor_evener requires a command (one of: %s)", strings.Join(doctorEvenerCommandNames, ", "))
@@ -127,10 +118,10 @@ func execDoctorEvener(ctx context.Context, deps *toolDeps, env execenv.Execution
 	if !doctorNoStateRootCommands[command] {
 		override := strings.TrimSpace(tool.StringArg(args, "state_dir"))
 		var err error
-		if stateBase, err = doctorStateBase(deps, env, override); err != nil {
+		if stateBase, err = doctorStateBase(stateDir, env, override); err != nil {
 			return nil, err
 		}
-		if override != "" && (deps == nil || override != deps.stateDir) {
+		if override != "" && override != stateDir {
 			if local, ok := env.(*execenv.LocalExecutionEnvironment); ok && local.Sandbox != nil && local.Sandbox.FileToolConfined() {
 				ctx = filecheck.With(ctx, func(path string, f *os.File) error {
 					return local.CheckReadableFile("doctor_evener", path, f)
@@ -152,7 +143,7 @@ func execDoctorEvener(ctx context.Context, deps *toolDeps, env execenv.Execution
 		return nil, err
 	}
 
-	res, err := dispatchDoctorEvener(ctx, deps, args, command, stateBase, selector)
+	res, err := dispatchDoctorEvener(ctx, args, command, stateBase, selector)
 	if err != nil {
 		// One seam for every command: a doctor miss is an explicit error and
 		// no data. The doctor functions return their zero structs alongside
@@ -170,7 +161,7 @@ func execDoctorEvener(ctx context.Context, deps *toolDeps, env execenv.Execution
 // agent/doctor package. execDoctorEvener's error seam above is what makes a
 // miss explicit on this surface; the branches here may return the doctor
 // functions' (value, err) pairs directly.
-func dispatchDoctorEvener(ctx context.Context, deps *toolDeps, args map[string]any, command, stateBase, selector string) (any, error) {
+func dispatchDoctorEvener(ctx context.Context, args map[string]any, command, stateBase, selector string) (any, error) {
 	switch command {
 	case "locate":
 		return doctor.Locate(stateBase, selector)
