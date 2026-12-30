@@ -92,7 +92,7 @@ const MIN_RUN = 3;
 function foldable(entry: ProjectedEntry, opts: FoldOptions): entry is ToolItemEntry {
   if (opts.grouped?.has(entry)) return false;
   if (isSystemStep(entry)) return true;
-  if (entry.kind !== "item" || entry.item.type !== "commandExecution") return false;
+  if (!isToolStep(entry)) return false;
   const { item } = entry;
   if (item.status !== "completed") return false;
   // The same failure the row itself renders (protocol/itemFailure.ts), not a
@@ -176,7 +176,8 @@ export type IntentGroupEntry = Extract<ProjectedEntry, { kind: "intent" }> | Too
 export function isToolStep(
   entry: ProjectedEntry,
 ): entry is Extract<ProjectedEntry, { kind: "item" }> & { item: { type: "commandExecution" } } {
-  return entry.kind === "item" && entry.item.type === "commandExecution";
+  // Published HTML is a message. Folding it would dispose its live frame.
+  return entry.kind === "item" && !entry.isMessage && entry.item.type === "commandExecution";
 }
 
 export interface ActionGroupFacts {

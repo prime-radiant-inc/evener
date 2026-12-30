@@ -83,7 +83,7 @@ export interface DocumentPaneState {
 // Reopen only the review owned by this root. Store declarative intent,
 // never DOM, transcript contents, live pane records or composer ownership.
 interface ReviewState {
-  files: unknown[];
+  files: { params: unknown; fromAgent: boolean; reference: FileReference | undefined }[];
   cascade?: { intent: SessionZoomParams; selected: string | null; focused: boolean };
 }
 const reviews = new Map<string, ReviewState>();
@@ -97,14 +97,24 @@ function detachedReview(pane: OpenPaneRecord): boolean {
 
 function rememberReview(main: OpenPaneRecord, ref: string, state: WorkspaceStoreState) {
   const review: ReviewState = { files: [] };
+  let cascade: OpenPaneRecord | undefined;
   for (const pane of state.panes) {
     if (pane.slot !== "secondary" || detachedReview(pane)) continue;
-    if (pane.type === "doc" && (pane.params as { session?: string })?.session === ref) review.files.push(pane.params);
     if (pane.type !== "sessionZoom") continue;
     const intent = parseZoomParams(pane.params);
     const origin = intent?.inspection?.origin;
     if (!intent || origin?.paneId !== main.id || origin.ref !== ref || intent.source.params.ref !== ref) continue;
+    cascade = pane;
     review.cascade = { intent, selected: activeAgentColumn(pane), focused: pane.id === state.focusedPaneId };
+  }
+  // A child file belongs to this review through its inspector, regardless of tab order.
+  for (const pane of state.panes) {
+    if (pane.type !== "doc" || pane.slot !== "secondary" || detachedReview(pane)) continue;
+    const binding = documentPaneState(pane);
+    const fromAgent = cascade !== undefined && binding?.origin === cascade;
+    if (fromAgent || (pane.params as { session?: string })?.session === ref) {
+      review.files.push({ params: pane.params, fromAgent, reference: binding?.reference });
+    }
   }
   reviews.delete(ref);
   if (review.files.length || review.cascade) reviews.set(ref, review);
@@ -118,9 +128,7 @@ function restoreReview(main: OpenPaneRecord, focusRoot = false) {
   const review = ref && !isMobileViewport() ? reviews.get(ref) : undefined;
   if (!ref || !review) return { panes, focusedPaneId };
   reviews.delete(ref);
-  for (const params of review.files) {
-    panes.push({ id: nextPaneId("doc"), type: "doc", params, slot: "secondary" });
-  }
+  let cascade: OpenPaneRecord | undefined;
   if (review.cascade) {
     const { intent, selected, focused } = review.cascade;
     const params: SessionZoomParams = { ...intent, inspection: { origin: { paneId: main.id, type: "session", ref } } };
@@ -131,12 +139,20 @@ function restoreReview(main: OpenPaneRecord, focusRoot = false) {
       slot: "secondary",
       composerSeatId: createSecureUUID(),
     };
-    panes.push(pane);
+    cascade = pane;
     if (selected) agentColumns.set(pane, selected);
     if (focused && !focusRoot) {
       resumedAgents.add(pane);
       focusedPaneId = pane.id;
     }
+  }
+  for (const { params, fromAgent, reference } of review.files) {
+    const doc: OpenPaneRecord = { id: nextPaneId("doc"), type: "doc", params, slot: "secondary" };
+    panes.push(doc);
+    documentPaneStates.set(doc, { reference, origin: fromAgent ? cascade : main, reopen: 0 });
+  }
+  if (cascade) {
+    panes.push(cascade);
     // Bind Return to the new root lifetime before publishing either pane.
     for (const listener of workspaceRestoreListeners) listener(panes);
   }

@@ -1,6 +1,6 @@
 import type { ItemModel, ProjectedEntry } from "@evener/appwire-client";
 import { expect, test } from "vitest";
-import { foldToolRuns, runLabel, type ToolRun } from "./toolRuns";
+import { foldToolRuns, isToolStep, runLabel, type ToolRun } from "./toolRuns";
 
 const tool = (
   id: string,
@@ -181,4 +181,11 @@ test("a whitespace-only error is not a failure and folds like any other quiet ca
   );
   expect(out.map((e) => e.kind)).toEqual(["run"]);
   expect((out[0] as ToolRun).entries.map((e) => e.id)).toEqual(["a", "b", "c"]);
+});
+
+test("published HTML stays mounted between tool steps", () => {
+  const app = { ...tool("app", "display_html"), isMessage: true };
+  const entries = [tool("a", "read_file"), app, tool("b", "read_file")];
+  expect(isToolStep(app)).toBe(false);
+  expect(foldToolRuns(entries, { turnSettled: true, descriptorFor })).toEqual(entries);
 });

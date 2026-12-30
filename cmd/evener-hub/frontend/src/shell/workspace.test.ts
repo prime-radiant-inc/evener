@@ -1728,7 +1728,7 @@ test("a legacy transcript round trip keeps the pane's seat", () => {
 
 test.each(["session", "settings"] as const)(
   "a returning root recovers its agent path after visiting %s",
-  (destination) => {
+  async (destination) => {
     const ref = "local:034MXwo6BpPH0QQCgdICSf";
     const child = "local:02wMz5TxvEMoJEDTDGOTil";
     const leaf = "local:01ZoomFixtureAAAAAAAAAAA";
@@ -1747,6 +1747,10 @@ test.each(["session", "settings"] as const)(
       },
       { slot: "secondary" },
     );
+    const { openDocBeside } = await import("../panes/doc/openDoc");
+    const reference = bindFilePath("a.md:12", "/work/child");
+    if (!reference) throw new Error("missing fixture file");
+    openDocBeside({ session: child, reference, sourcePaneId: zoom });
     selectAgentColumn(zoom, child);
     if (destination === "settings") workspace.replacePrimary("settings", {});
     else workspace.replacePrimary("session", { ref: "local:other" });
@@ -1764,6 +1768,11 @@ test.each(["session", "settings"] as const)(
     const restored = state.panes.find((pane) => pane.type === "sessionZoom");
     if (!restored) throw new Error("Missing agent");
     expect(restored.params).toMatchObject({ ref: leaf, inspection: { origin: { paneId: returned } } });
+    const file = state.panes.find((pane) => pane.type === "doc");
+    if (!file) throw new Error("Missing child preview");
+    expect(file.params).toMatchObject({ session: child });
+    expect(documentPaneState(file)?.origin).toBe(restored);
+    expect(documentPaneState(file)?.reference).toEqual(reference);
     workspace.closePane(restored.id);
     workspace.replacePrimary("session", { ref: "local:other" });
     workspace.replacePrimary("session", { ref });
