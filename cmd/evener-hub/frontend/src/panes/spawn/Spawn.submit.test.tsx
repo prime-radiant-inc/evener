@@ -656,6 +656,31 @@ test("late successful start removes only its staged marker and preserves an iden
   expect(screen.queryByRole("button", { name: "View staged.png" })).toBeNull();
 });
 
+test("late successful start preserves a pasted literal after the staged marker was deleted", async () => {
+  installImageDecode({ mode: "settle" });
+  const user = setupUser();
+  const started = deferred<ThreadStartResponse>();
+  const client = readyClient((fake) => fake.on("thread/start", () => started.promise));
+  window.history.pushState({}, "", "/new?dir=/tmp/deleted-marker-a");
+  renderSpawn(client);
+  await fillPrompt(user, "go");
+  act(() => pastePngInto(promptField(), "deleted.png"));
+  await screen.findByRole("button", { name: "View deleted.png" });
+
+  await user.click(screen.getByTestId("spawn-submit"));
+  await waitFor(() => expect(client.calls.filter((call) => call.method === "thread/start")).toHaveLength(1));
+  await visitSpawnURL("/new?dir=/tmp/deleted-marker-b");
+  insertEditorTextAt(promptField(), 2, "", 11);
+  expect(promptField().textContent).toBe("go");
+  insertEditorTextAt(promptField(), 0, "[image 1] ");
+  expect(promptField().textContent).toBe("[image 1] go");
+
+  await act(async () => started.resolve(startResponse("local:deleted-marker")));
+
+  expect(promptField().textContent).toBe("[image 1] go");
+  expect(screen.queryByRole("button", { name: "View deleted.png" })).toBeNull();
+});
+
 test("late successful start preserves a shared attachment reusing a submitted marker", async () => {
   installCanvasStubs();
   const user = setupUser();

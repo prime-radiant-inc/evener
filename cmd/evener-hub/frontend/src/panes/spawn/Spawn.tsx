@@ -696,6 +696,15 @@ function SpawnForm({
   const [commandNames] = useDraftField(draft, "commandNames");
   const [mentions] = useDraftField(draft, "mentions");
   const [stagedImageRanges] = useDraftField(draft, "stagedImageRanges");
+  // Markers that once had a tracked spelling keep that provenance after the
+  // text change removes their range, so a late start cleanup does not fall
+  // back to deleting an identical literal the person typed.
+  const positionedStagedMarkers = useRef(new Set<string>());
+  useLayoutEffect(() => {
+    for (const range of stagedImageRanges ?? []) {
+      positionedStagedMarkers.current.add(attachmentMarkerKey(range.kind, range.marker));
+    }
+  }, [stagedImageRanges]);
   const [missingAttachments] = useDraftField(draft, "missingAttachments");
   const [omittedForm, setOmittedForm] = useDraftField(draft, "omittedForm");
   const [selectionRestoreRevision] = useDraftField(draft, "selectionRestoreRevision");
@@ -1201,7 +1210,11 @@ function SpawnForm({
       range: (draft.fields.getState().stagedImageRanges ?? []).find(
         (item) => item.marker === marker && (kind === undefined || (item.kind ?? "image") === kind),
       ),
-      positioned: false,
+      positioned:
+        kind === undefined
+          ? positionedStagedMarkers.current.has(`image:${marker}`) ||
+            positionedStagedMarkers.current.has(`file:${marker}`)
+          : positionedStagedMarkers.current.has(`${kind}:${marker}`),
     }),
   };
   // The menu is only ever open when a token matched AND the merged catalog
@@ -2947,6 +2960,7 @@ function SpawnForm({
         updatePrompt("");
       }
       attachments.clearSubmitted(survivingSubmittedAttachmentMarkers(submission));
+      if (draft.fields.getState().prompt === "") positionedStagedMarkers.current.clear();
     });
     if (builtinMatch && builtinMatch.command.id === "goal") {
       // Post-start application runs AFTER navigation below: awaiting goal/set
