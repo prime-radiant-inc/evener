@@ -11,7 +11,6 @@ import (
 
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/toolexec"
-	"primeradiant.com/evener/agent/provider"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
 )
@@ -33,48 +32,6 @@ func taskByID(t *testing.T, store *taskpkg.TaskStore, id int) taskpkg.Task {
 	}
 	t.Fatalf("task %d not found", id)
 	return taskpkg.Task{}
-}
-
-func TestTaskListSchema_ReasoningEffortEnumPerProvider(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		profile *provider.Profile
-	}{
-		{"openai", NewOpenAIProfile("gpt-5.2")},
-		{"anthropic", newAnthropicProfile("claude-opus-4-6")},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			levels := tc.profile.ReasoningEffortLevels()
-			if len(levels) == 0 {
-				t.Fatalf("%s/%s advertises no effort ladder", tc.profile.ID(), tc.profile.Model())
-			}
-			// Strict-mode providers require a value even when the task inherits the session effort.
-			want := append(slices.Clone(levels), "inherit")
-			for _, def := range tc.profile.ToolDefinitions() {
-				if def.Name != "task_list" {
-					continue
-				}
-				props := def.Parameters["properties"].(map[string]any)
-				for _, field := range []string{"add", "update"} {
-					items := props[field].(map[string]any)["items"].(map[string]any)
-					fields := items["properties"].(map[string]any)
-					got, _ := fields["reasoning_effort"].(map[string]any)["enum"].([]string)
-					if !slices.Equal(got, want) {
-						t.Fatalf("%s effort enum: got %v, want %v", field, got, want)
-					}
-					if field == "add" {
-						types, _ := fields["type"].(map[string]any)["enum"].([]string)
-						if !slices.Equal(types, []string{"research", "implement", "verify", "fix"}) {
-							t.Fatalf("add task type enum: got %v", types)
-						}
-					}
-				}
-				return
-			}
-			t.Fatal("task_list tool definition not found in profile")
-		})
-	}
 }
 
 func TestTaskTool_UpdateNullDependsOnPassesPreparation(t *testing.T) {

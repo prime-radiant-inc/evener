@@ -164,3 +164,43 @@ func TestProfile_TaskListEffortEnumFollowsTheLadder(t *testing.T) {
 	opus := mustResolve(t, r, "anthropic/claude-opus-4-6")
 	assertTaskListEffortEnum(t, opus, opus.ReasoningEffortLevels())
 }
+
+func TestTaskListSchema_ReasoningEffortEnumPerProvider(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		profile *Profile
+	}{
+		{"openai", NewOpenAIProfile("gpt-5.2")},
+		{"anthropic", mustResolve(t, fixtureRegistry(t), "anthropic/claude-opus-4-6")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			levels := tc.profile.ReasoningEffortLevels()
+			if len(levels) == 0 {
+				t.Fatalf("%s/%s advertises no effort ladder", tc.profile.ID(), tc.profile.Model())
+			}
+			def := findToolDef(tc.profile, "task_list")
+			if def == nil {
+				t.Fatal("task_list tool definition not found in profile")
+			}
+			props := def.Parameters["properties"].(map[string]any)
+			// Strict-mode providers require a value even when the task inherits the session effort.
+			efforts := append(slices.Clone(levels), "inherit")
+			for _, field := range []struct {
+				operation, key string
+				want           []string
+			}{
+				{"add", "reasoning_effort", efforts},
+				{"update", "reasoning_effort", efforts},
+				{"add", "type", []string{"research", "implement", "verify", "fix"}},
+			} {
+				items := props[field.operation].(map[string]any)["items"].(map[string]any)
+				fields := items["properties"].(map[string]any)
+				got, _ := fields[field.key].(map[string]any)["enum"].([]string)
+				if !slices.Equal(got, field.want) {
+					t.Fatalf("%s.%s enum: got %v, want %v", field.operation, field.key, got, field.want)
+				}
+			}
+		})
+	}
+}
