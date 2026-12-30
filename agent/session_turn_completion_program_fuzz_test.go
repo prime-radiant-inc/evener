@@ -278,7 +278,7 @@ func tfpSeedContinuationHistory(sess *Session) {
 		ResponseEndpoint:                "https://offline.invalid/v1/responses",
 		ResponseStorageScopeFingerprint: "tfp-storage-scope",
 		ResponseRequestFingerprint:      "tfp-request-fingerprint",
-		ResponseContextMarker:           responseContextMarkerV2,
+		ResponseContextMarker:           "cont-ctx-v2",
 	}
 	sess.mu.Lock()
 	sess.history = []schema.Turn{

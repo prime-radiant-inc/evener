@@ -212,7 +212,7 @@ native:agent:.:FuzzJobtoolsContractProgram
 native:agent:.:FuzzJobManagerErrorRecoveryProgram
 native:agent:.:FuzzCommunicateDispatchDeterminism
 native:agent:.:FuzzWatchPendingFrameProgram
-native:agent:.:FuzzResponsesContinuationEligibility
+native:agent:./internal/model:FuzzResponsesContinuationEligibility
 native:agent:.:FuzzSessionMetadataHelpers
 native:agent:.:FuzzSessionGoalCompactState
 native:agent:.:FuzzShellNotificationRenderProgram

@@ -2551,25 +2551,6 @@ func validateDelegateAttentionResolutions(fold delegateAttentionFold, ids []stri
 	return nil
 }
 
-func attentionTransparentTurns(history []schema.Turn) []schema.Turn {
-	visibleCount := 0
-	for _, turn := range history {
-		if turn.Kind != schema.TurnAttentionResolution {
-			visibleCount++
-		}
-	}
-	if visibleCount == len(history) {
-		return history
-	}
-	visible := make([]schema.Turn, 0, visibleCount)
-	for _, turn := range history {
-		if turn.Kind != schema.TurnAttentionResolution {
-			visible = append(visible, turn)
-		}
-	}
-	return visible
-}
-
 func attentionTransparentRecentCutoff(history []schema.Turn, preserveRecent int) (int, bool) {
 	if preserveRecent <= 0 {
 		return len(history), len(history) != 0

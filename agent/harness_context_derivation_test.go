@@ -24,7 +24,7 @@ func TestHarnessContextSitesDeriveFromPredicate(t *testing.T) {
 		{"session_init.go", "conversationSignals", ""},
 		{"internal/transcriptview/outline.go", "outlineRoleLabel", ""},
 		{"internal/model/replay/expand.go", "Expand", "TurnNotesContext"},
-		{"responses_continuation_eligibility.go", "responsesContinuationDeltaIneligibleReason", ""},
+		{"internal/model/continuation_anchor.go", "responsesContinuationDeltaIneligibleReason", ""},
 	}
 	for _, site := range sites {
 		file, err := parser.ParseFile(token.NewFileSet(), site.file, nil, 0)

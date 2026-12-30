@@ -904,14 +904,14 @@ func (s *Session) planResponsesContinuation(ctx context.Context, profile *provid
 	// must not become one — dispatch full-history with no continuation
 	// metadata, so the response turn records no anchor fingerprint and no later
 	// request continues from it.
-	if !responsesContinuationPlanningAllowed(s.cfg.OpenAIResponsesContinuation, heldDropped) {
+	if !model.ContinuationPlanningAllowed(s.cfg.OpenAIResponsesContinuation, heldDropped) {
 		if req.HistoryMode == "" {
 			req.HistoryMode = llm.HistoryModeFullHistory
 		}
 		return req, nil, nil
 	}
 	registry := s.responsesContinuationSupportRegistry()
-	if !responsesContinuationRegistryHasEnabledSupport(registry) {
+	if !model.ContinuationRegistryHasEnabledSupport(registry) {
 		if req.HistoryMode == "" {
 			req.HistoryMode = llm.HistoryModeFullHistory
 		}
@@ -931,12 +931,12 @@ func (s *Session) planResponsesContinuation(ctx context.Context, profile *provid
 		req.HistoryMode = llm.HistoryModeFullHistory
 		return route.WithInputEstimate(req), nil, nil
 	}
-	support, decision := responsesContinuationPlanDecision(registry, req, plan)
+	support, decision := model.ContinuationPlanDecision(registry, req, plan)
 	if decision.HistoryMode != llm.HistoryModeResponsesDelta {
 		req.HistoryMode = llm.HistoryModeFullHistory
 		return route.WithInputEstimate(req), nil, nil
 	}
-	if responsesContinuationStorageOverrideNeeded(plan, support) {
+	if model.ContinuationStorageOverrideNeeded(plan, support) {
 		storedReq, _ := llm.ApplyResponsesContinuationStoreOverride(req, llm.ResponsesStoragePolicyPublicOpenAIStore)
 		storedPlan, err := s.client.PlanResponsesContinuation(ctx, storedReq)
 		if err == nil && storedPlan.ContinuationStorageAllowed {
@@ -951,17 +951,23 @@ func (s *Session) planResponsesContinuation(ctx context.Context, profile *provid
 	// Sample the boundary identity before the provider call, so a response that
 	// lands after a fold publishes a new boundary records the boundary it was
 	// actually planned against.
-	boundary := responsesContinuationBoundaryIdentity(historyTurns)
+	boundary := model.ContinuationBoundaryIdentity(historyTurns)
 	if s.responsesContinuationDisabledForPlan(req, plan, stream) {
-		return route.WithInputEstimate(responsesContinuationFullHistoryRequestForPlan(req, plan, boundary)), nil, nil
+		return route.WithInputEstimate(model.ContinuationFullHistoryRequest(req, plan, boundary)), nil, nil
 	}
 
-	if !responsesContinuationHistoryStillCurrent(historyTurns, s.cfg.testOnly.responsesContinuationHistoryCurrentFunc) {
+	override := s.cfg.testOnly.responsesContinuationHistoryCurrentFunc
+	reservation := model.ReserveContinuationHistory(historyTurns)
+	current := reservation.StillCurrent(historyTurns)
+	if override != nil {
+		current = override(reservation, historyTurns)
+	}
+	if !current {
 		req.HistoryMode = llm.HistoryModeFullHistory
 		return route.WithInputEstimate(req), nil, nil
 	}
 
-	req, fullHistory, deltaTurns := responsesContinuationRequestForPlan(s.configSnapshot(), req, plan, historyTurns, boundary)
+	req, fullHistory, deltaTurns := model.ContinuationRequest(s.configSnapshot().SystemPromptAsUser, req, plan, historyTurns, boundary)
 	if req.HistoryMode == llm.HistoryModeResponsesDelta {
 		req.Messages = s.projectToolResultMediaFor(profile, req.Messages)
 		return route.WithInputEstimate(req), fullHistory, deltaTurns
@@ -1060,21 +1066,6 @@ func (s *Session) attachFullHistoryInputEstimate(req llm.Request, profile *provi
 		req.FullHistoryInputTokensEstimate = estimate
 	}
 	return req
-}
-
-func responsesContinuationDeltaMessages(base []llm.Message, deltaTurns []schema.Turn) []llm.Message {
-	messages := make([]llm.Message, 0, len(base)+len(deltaTurns))
-	for _, msg := range base {
-		if msg.Role != llm.RoleSystem && msg.Role != llm.RoleDeveloper {
-			break
-		}
-		messages = append(messages, msg)
-	}
-	// Responses-continuation delta path (openai target): the Responses builder
-	// keeps its own reasoning guard, and selectResponsesContinuationAnchorCandidate
-	// already filtered self-echo TurnNotesContext turns against the full history.
-	messages = append(messages, replay.Expand(deltaTurns, replay.Scope{NotesSelfEchoFiltered: true})...)
-	return messages
 }
 
 func dropsToolResultMediaForResolved(res registry.Resolved, mediaType string, dropImages bool) bool {
@@ -1254,14 +1245,6 @@ func withoutUserImageParts(m llm.Message) llm.Message {
 	return m
 }
 
-func responsesContinuationTurnKinds(turns []schema.Turn) []string {
-	kinds := make([]string, 0, len(turns))
-	for _, turn := range turns {
-		kinds = append(kinds, string(turn.Kind))
-	}
-	return kinds
-}
-
 func (s *Session) responsesContinuationSupportRegistry() map[llm.ResponsesEndpointFamily]llm.ResponsesContinuationSupport {
 	if s.cfg.testOnly.responsesContinuationSupportRegistry != nil {
 		return s.cfg.testOnly.responsesContinuationSupportRegistry
@@ -1270,20 +1253,20 @@ func (s *Session) responsesContinuationSupportRegistry() map[llm.ResponsesEndpoi
 }
 
 func (s *Session) responsesContinuationDisabledForPlan(req llm.Request, plan llm.ResponsesContinuationPlan, stream bool) bool {
-	key := responsesContinuationDisabledKeyForPlan(req, plan, stream)
+	key := model.ContinuationKeyForPlan(req, plan, stream)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.responsesContinuation.rejected(key)
+	return s.responsesContinuation.Rejected(key)
 }
 
 func (s *Session) disableResponsesContinuationForRequest(req llm.Request, stream bool) {
-	key, ok := responsesContinuationDisabledKeyForRequest(req, stream)
+	key, ok := model.ContinuationKeyForRequest(req, stream)
 	if !ok {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.responsesContinuation.reject(key)
+	s.responsesContinuation.Reject(key)
 }
 
 // handleModelError reacts to a failed model call. It returns retry=true when the
@@ -2307,9 +2290,9 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 	// len(fullHistory) > 0 keeps the retry's precondition next to the retry:
 	// the rebuilt request sends fullHistory, so a delta paired with an empty
 	// one would dispatch a message-less round instead of declining.
-	if err != nil && len(fullHistory) > 0 && shouldRetryResponsesContinuationAsFullHistory(req, err) {
+	if err != nil && len(fullHistory) > 0 && model.ShouldRetryContinuationAsFullHistory(req, err) {
 		s.disableResponsesContinuationForRequest(req, true)
-		retryReq := responsesContinuationFullHistoryFallbackRequest(primaryRoute, req, fullHistory)
+		retryReq := model.ContinuationFullHistoryFallback(primaryRoute, req, fullHistory)
 		var budget llm.TokenBudget
 		retryReq, budget, budgetErr := primaryRoute.Admit(retryReq)
 		if budgetErr == nil {
@@ -2540,7 +2523,7 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 // the route which list it puts on the wire, and for an override that is the list
 // it is handed.
 func (s *Session) responsesContinuationFallbackRequest(profile *provider.Profile, req llm.Request, fullHistory []llm.Message, requestedEffort string) (llm.Request, model.Route, bool) {
-	fbReq, ok := responsesContinuationModelFallbackRequest(profile.Resolved(), req, fullHistory)
+	fbReq, ok := model.ContinuationModelFallback(profile.Resolved(), req, fullHistory)
 	if !ok {
 		return llm.Request{}, model.Route{}, false
 	}

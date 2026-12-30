@@ -168,25 +168,6 @@ func TestSessionContinuationTokenBudgetPreClientCarriesAdmittedShadow(t *testing
 	}
 }
 
-func TestSessionAnchorTokenBudgetRecoveryClearsPrimaryAllocation(t *testing.T) {
-	t.Parallel()
-	primary := new(131_072)
-	req := llm.Request{
-		Provider:           "budget-gw",
-		Model:              "test",
-		Messages:           []llm.Message{llm.User("delta")},
-		MaxTokens:          primary,
-		HistoryMode:        llm.HistoryModeResponsesDelta,
-		PreviousResponseID: "resp-anchor",
-	}
-	fullHistory := []llm.Message{llm.User(strings.Repeat("history ", 100))}
-	fallback := responsesContinuationFullHistoryFallbackRequest(
-		model.PriceRoute(registry.Resolved{Instance: "budget-gw", ModelID: "test"}, req, false), req, fullHistory)
-	if fallback.MaxTokens != nil {
-		t.Fatalf("anchor recovery MaxTokens = %d, want cleared before re-budgeting", *fallback.MaxTokens)
-	}
-}
-
 // A fallback rebuild is estimated against the fallback's own row: the request it
 // produces is the one the fallback model dispatches, so billing it by the names
 // it carries would undercount exactly the rows whose adapter replays unsigned

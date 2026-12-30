@@ -292,7 +292,7 @@ func TestSettlement_SalvagedDraftPersistsBeforeSteering(t *testing.T) {
 			t.Errorf("salvaged turn %s = %q, want empty: a partial stream has no response to continue from", name, got)
 		}
 	}
-	if turnHasResponsesContinuationMetadata(salvaged) {
+	if model.HasContinuationMetadata(salvaged) {
 		t.Error("salvaged turn reads as a continuation anchor; the next round would try to resume a dead stream")
 	}
 
@@ -467,7 +467,7 @@ func TestSettlement_InterruptMidRetryGroupSalvagesPartial(t *testing.T) {
 		t.Errorf("salvaged turn provenance = model %q provider %q, want model \"primary\" provider \"openai\"",
 			salvaged.ResponseModel, salvaged.ResponseProvider)
 	}
-	if salvaged.ResponseID != "" || salvaged.AttemptGroupID != "" || turnHasResponsesContinuationMetadata(salvaged) {
+	if salvaged.ResponseID != "" || salvaged.AttemptGroupID != "" || model.HasContinuationMetadata(salvaged) {
 		t.Error("salvaged turn carries continuation metadata; the next round would try to resume a dead stream")
 	}
 

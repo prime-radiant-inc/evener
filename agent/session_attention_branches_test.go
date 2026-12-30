@@ -2,7 +2,6 @@ package agent
 
 import (
 	"errors"
-	"reflect"
 	"testing"
 	"time"
 
@@ -491,37 +490,6 @@ func TestDelegateAttentionResolutionTurnForGeneration(t *testing.T) {
 	turn := delegateAttentionResolutionTurnForGeneration("attn_1", delegateAttentionConsumed, 42)
 	if turn.AttentionResolution == nil || turn.AttentionResolution.ResumeGeneration != 42 {
 		t.Fatalf("resume generation = %d, want 42", turn.AttentionResolution.ResumeGeneration)
-	}
-}
-
-func TestAttentionTransparentTurns(t *testing.T) {
-	t.Parallel()
-	// No resolution turns -> returns history as-is.
-	history := []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
-		schema.NewTurn(schema.TurnAssistant, llm.User("hi")),
-	}
-	got := attentionTransparentTurns(history)
-	if !reflect.DeepEqual(got, history) {
-		t.Fatal("history without resolution turns should be returned as-is")
-	}
-	// With resolution turns -> filtered out.
-	resTurn := delegateAttentionResolutionTurn("attn_1", delegateAttentionConsumed)
-	historyWithRes := []schema.Turn{
-		schema.NewTurn(schema.TurnUserInput, llm.User("hello")),
-		resTurn,
-		schema.NewTurn(schema.TurnAssistant, llm.User("hi")),
-	}
-	got = attentionTransparentTurns(historyWithRes)
-	if len(got) != 2 {
-		t.Fatalf("got %d turns, want 2 (resolution filtered)", len(got))
-	}
-	if got[0].Kind != schema.TurnUserInput || got[1].Kind != schema.TurnAssistant {
-		t.Fatalf("filtered turns = %+v", got)
-	}
-	// Empty history.
-	if got := attentionTransparentTurns(nil); len(got) != 0 {
-		t.Fatalf("empty history = %d, want 0", len(got))
 	}
 }
 

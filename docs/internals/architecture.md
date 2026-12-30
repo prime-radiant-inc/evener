@@ -259,10 +259,11 @@ the old image's estimated cost with the cost of its omission note. Appended
 turns count separately. Rewriting the prefix or changing the prompt or tool
 list invalidates the measurement.
 
-[Responses continuation](../../agent/responses_continuation_eligibility.go)
-can send only the turns after a matching response. If the provider reports
-that response missing or expired, the session retries with the full history
-before trying a fallback model. It remembers the rejection for that route.
+[Responses continuation](../../agent/internal/model/continuation.go)
+can send only the turns after a [matching response](../../agent/internal/model/continuation_anchor.go).
+If the provider reports that response missing or expired, the session
+retries with the full history before trying a fallback model. It remembers
+the rejection for that route.
 
 For each attempt, [replay](../../agent/internal/model/replay) projects the
 captured turns for that model and protocol. A model switch during a quota
