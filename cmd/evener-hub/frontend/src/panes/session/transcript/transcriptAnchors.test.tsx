@@ -2516,7 +2516,14 @@ test.each([
         },
         readingRow("tail"),
       ],
-      config: makeTranscriptDisplayConfig({ kind: "preset", level: "tools" }),
+      config: makeTranscriptDisplayConfig({
+        kind: "custom",
+        toolIntent: true,
+        toolCalls: true,
+        reasoning: false,
+        expandByDefault: false,
+        thinkingOpenByDefault: false,
+      }),
       disclosureScope: "summary-change",
       viewId: "summary-change",
     });
@@ -2586,7 +2593,7 @@ test("a display change that keeps an expanded run open clears the restore", asyn
   });
   await act(async () => mounted.notify(() => false));
   expect(captureTranscriptView("open-change")).toMatchObject({ anchorId: "run:a", anchorOffset: -900 });
-  setDisclosureOpen(scopedDisclosureId("open-change", "run:a"), true);
+
   // Publish and arm the restore in one React update, before the new layout commits.
   await act(async () => {
     transitionTranscriptViews(() => {
@@ -2594,20 +2601,20 @@ test("a display change that keeps an expanded run open clears the restore", asyn
     }, "Transcript display tools");
   });
   await act(async () => mounted.notify());
-  expect(port.querySelector<HTMLDetailsElement>('[data-view-anchor-id="run:a"] > details')?.open).toBe(true);
+  expect(port.querySelector<HTMLDetailsElement>('details[data-testid="intent-group"]')?.open).toBe(true);
   expect(port.scrollTop).toBe(900);
   await act(async () => {
     port.scrollTop = 1200;
     fireEvent.scroll(port);
   });
-  expect(captureTranscriptView("open-change")).toMatchObject({ anchorId: "run:a", anchorOffset: -1200 });
+  expect(captureTranscriptView("open-change")).toMatchObject({ anchorId: "a", anchorOffset: -1200 });
 });
 
 test.each(["tools", "chat"] as const)("display store reveals the %s summary before reflow", async (level) => {
   resetTranscriptDisplayStoreForTests();
   const full = makeTranscriptDisplayConfig({ kind: "preset", level: "full" });
   const target = makeTranscriptDisplayConfig({ kind: "preset", level });
-  const anchorId = level === "tools" ? "run:a" : "intent:a";
+  const anchorId = level === "tools" ? "a" : "intent:a";
   transcriptDisplayStore.getState().setLocal("desktop", full);
   function useDisplayConfig() {
     return useStore(transcriptDisplayStore, (state) => state.local.desktop ?? full);
@@ -2645,6 +2652,7 @@ test.each(["tools", "chat"] as const)("display store reveals the %s summary befo
     });
     expect(captureTranscriptView("store-reflow")).toMatchObject({ anchorId: "run:a", anchorOffset: -900 });
     await act(async () => {
+      if (level === "tools") setDisclosureOpen(scopedDisclosureId("store-reflow", "intent-group:a"), false);
       transcriptDisplayStore.getState().setLocal("desktop", target);
     });
     geometry.rowHeights = [80, 2000, 100];

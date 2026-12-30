@@ -50,7 +50,7 @@ import {
 import { isHookFailure } from "./transcriptVisibility";
 import { asTurnError } from "./turnFailure";
 import "./tools";
-import { toolRendererFor } from "./toolRenderers";
+import { toolCallFailed, toolRendererFor } from "./toolRenderers";
 import { weakMemo } from "./tools/toolFields";
 
 type QuietWakeEntry = Extract<ProjectedEntry, { kind: "item" | "critical" | "thinking" }>;
@@ -417,7 +417,10 @@ function isActionStretchThought(entry: ProjectedEntry): boolean {
 
 function isActionStretchEntry(entry: ProjectedEntry, tools: boolean): boolean {
   return (
-    (tools && isToolStep(entry)) || entry.kind === "intent" || isActionStretchThought(entry) || isSystemStep(entry)
+    (tools && isToolStep(entry) && !toolCallFailed(entry.item)) ||
+    entry.kind === "intent" ||
+    isActionStretchThought(entry) ||
+    isSystemStep(entry)
   );
 }
 
@@ -520,7 +523,7 @@ function intentSegments(
       if (firstAction === undefined) return;
       const lastMember = run.at(-1);
       const segment: IntentSegment = {
-        id: intentGroupId(firstAction.id),
+        id: intentGroupId(isToolStep(firstAction) ? stableEntryKey(firstAction) : firstAction.id),
         entries,
         turns,
         sourceTurnIndexes,

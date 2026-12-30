@@ -3053,6 +3053,49 @@ describe("item-level tool cards", () => {
     status: "completed",
   });
 
+  test("Tools groups keep different recorded calls with a reused wire ID independent", () => {
+    const turns = ["first", "second"].map((id) => ({
+      id,
+      status: "completed",
+      items: [
+        { ...call("same", id), transcriptKey: id },
+        { id: `reply-${id}`, type: "agentMessage", text: "Done", turnId: id, status: "completed" },
+      ],
+    }));
+    render(
+      <TranscriptBody
+        model={{ ...fixture, turns } as ThreadModel}
+        config={preset("tools")}
+        surface="preview"
+        disclosureScope="tools:keys"
+      />,
+    );
+    const groups = screen.getAllByTestId("intent-group") as HTMLDetailsElement[];
+    expect(groups).toHaveLength(2);
+    fireEvent.click(screen.getAllByText("1 step")[0]!);
+    expect(groups.map((group) => group.open)).toEqual([false, true]);
+  });
+
+  test("Tools keeps a new failure visible outside manually collapsed routine steps", () => {
+    const body = (failed: boolean) => {
+      const items = [call("a", "t"), call("b", "t")];
+      if (failed) items.push({ ...call("c", "t"), status: "failed", error: "read failed" });
+      return (
+        <TranscriptBody
+          model={{ ...fixture, turns: [{ id: "t", status: "inProgress", items }] } as ThreadModel}
+          config={preset("tools")}
+          surface="preview"
+          disclosureScope="tools:failure"
+        />
+      );
+    };
+    const view = render(body(false));
+    fireEvent.click(screen.getByText("2 steps"));
+    view.rerender(body(true));
+    expect((screen.getByTestId("intent-group") as HTMLDetailsElement).open).toBe(false);
+    expect(view.container.querySelector('[data-item-id="c"][data-attention="error"]')).toBeTruthy();
+  });
+
   test("Tools starts open and preserves a manual collapse as live calls arrive", () => {
     const body = (ids: string[]) => (
       <TranscriptBody

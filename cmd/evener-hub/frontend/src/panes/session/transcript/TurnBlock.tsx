@@ -36,7 +36,7 @@ import { SystemNoticeGroup } from "./messages/SystemNoticeItem";
 import { type StreamSettlementMap, sourceItemIdFor, stableEntryKey } from "./stableEntryKey";
 import { ToolRunGroup } from "./ToolRunGroup";
 import { TurnFailureEndCap } from "./TurnFailureEndCap";
-import { actionGroupFacts, intentGroupId, type ToolRun, toolRunMemberAliases } from "./toolRuns";
+import { actionGroupFacts, intentGroupId, isToolStep, type ToolRun, toolRunMemberAliases } from "./toolRuns";
 import stepStyles from "./toolrungroup.module.css";
 import type {
   TranscriptIntentGroupRow,
@@ -175,7 +175,8 @@ export function ProjectedIntentGroup({
   const scope = disclosureScopeForSession(context, undefined);
   const { firstAction, actionCount } = actionGroupFacts(entries);
   const firstEntry = firstAction ?? entries[0];
-  const identity = rowId ?? intentGroupId(firstEntry?.id);
+  const identity =
+    rowId ?? intentGroupId(firstEntry && isToolStep(firstEntry) ? stableEntryKey(firstEntry) : firstEntry?.id);
   const disclosureKey = scopedDisclosureId(scope, identity);
   const fallback = intentGroupDefaultOpen(config, scope, identity);
   // A single phone intent is already a disclosure. Keep the outer group for
@@ -203,6 +204,7 @@ export function ProjectedIntentGroup({
               <div
                 key={settlement?.reactKeyFor(entry) ?? memberKey}
                 className={stepStyles.step}
+                data-item-id={entry.kind === "item" ? entry.item.id : undefined}
                 {...projectedEntryAnchor(entry, viewAnchorIndex)}
               >
                 <ProjectedItem

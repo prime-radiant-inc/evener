@@ -295,7 +295,7 @@
 
 .quietRow summary,
 .quietRow [data-testid="spawn-cwd-trigger"] {
-  min-height: 40px;
+  min-height: var(--tap-min, 40px);
 }
 
 .quietRow [data-variant="quiet"] > summary,

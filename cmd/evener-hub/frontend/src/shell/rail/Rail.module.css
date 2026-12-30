@@ -423,7 +423,7 @@
 }
 
 .rail[data-mobile-list] .filterRow input {
-  min-height: 42px;
+  min-height: var(--tap-min, 42px);
   font-size: var(--font-size-control);
   background: var(--surface-0);
   border-color: transparent;

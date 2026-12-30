@@ -383,6 +383,7 @@ button[data-overview-dismiss]:hover:not(:disabled):not([aria-disabled="true"]) {
   flex: none;
   display: grid;
   grid-template-columns: 1fr .9fr 1.11fr .83fr 1.33fr .93fr;
+  overflow-x: auto;
   padding-inline: 5px;
   border-bottom: none;
 }
