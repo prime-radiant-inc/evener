@@ -76,7 +76,7 @@ function escapeHtml(value: string): string {
 
 function escapeMarkdownText(value: string): string {
   return value
-    .replace(/([\\`*_{}[\]<>#~!])/g, "\\$1")
+    .replace(/([\\`*_{}[\]<>#~!|])/g, "\\$1")
     .replace(/&(?=#?\w+;)/g, "\\&")
     .replace(/^([ \t\n\f\r]*\d+)([.)])(?=[ \t\n\f\r]|$)/, "$1\\$2")
     .replace(/^([ \t\n\f\r]*)(-)(?=[- \t]*$)/, "$1\\$2")
@@ -439,8 +439,24 @@ function tableCellFragmentMarkdown(cell: Element): string {
   return trimCollapsible(markdownChildren(cell).replace(/\n+/g, " "));
 }
 
+function escapeTablePipes(value: string): string {
+  let out = "";
+  let backslashes = 0;
+  for (const character of value) {
+    if (character === "\\") {
+      backslashes += 1;
+      out += character;
+      continue;
+    }
+    if (character === "|" && backslashes % 2 === 0) out += "\\";
+    out += character;
+    backslashes = 0;
+  }
+  return out;
+}
+
 function tableCellMarkdown(cell: Element): string {
-  return tableCellFragmentMarkdown(cell).replace(/\|/g, "\\|");
+  return escapeTablePipes(tableCellFragmentMarkdown(cell));
 }
 
 function tableAlignment(element: Element): string {
@@ -729,23 +745,38 @@ function selectionFormatsForRange(range: Range, messageRoot: Element, selectedTe
   }
 }
 
-/** Reads the selected ranges within the message in document order.
- * `messageRoot` bounds the cloned ancestor chain to the selected message;
- * `selectedText` lets callers keep the browser's own plain-text selection. */
+/** Reads the selected ranges in document order. `messageRoot` bounds the cloned
+ * ancestor chain to the selected message, or resolves one per range when ranges
+ * span separate messages; `selectedText` keeps the browser's plain-text form. */
 export function selectionFormatsForRanges(
   ranges: Range[],
-  messageRoot: Element,
+  messageRoot: Element | ((range: Range) => Element | null),
   selectedText?: string,
 ): SelectionFormats {
+  const rootFor = (range: Range): Element | null =>
+    typeof messageRoot === "function" ? messageRoot(range) : messageRoot;
   if (ranges.length === 0) {
     const text = selectedText ?? "";
     return { text, html: escapeHtml(text), markdown: text };
   }
   const ordered = [...ranges].sort((a, b) => a.compareBoundaryPoints(a.START_TO_START, b));
   const only = ordered[0];
-  if (ordered.length === 1 && only) return selectionFormatsForRange(only, messageRoot, selectedText);
-  const parts = ordered.map((range) => selectionFormatsForRange(range, messageRoot));
-  const text = selectedText ?? parts.map((part) => part.text).join("\n");
+  if (ordered.length === 1 && only) {
+    const root = rootFor(only);
+    if (root) return selectionFormatsForRange(only, root, selectedText);
+    const text = selectedText ?? only.toString();
+    return { text, html: escapeHtml(text), markdown: text };
+  }
+  const parts: SelectionFormats[] = [];
+  for (const range of ordered) {
+    const root = rootFor(range);
+    if (root) parts.push(selectionFormatsForRange(range, root));
+  }
+  const text =
+    selectedText ??
+    (parts.length > 0
+      ? parts.map((part) => part.text).join("\n")
+      : ordered.map((range) => range.toString()).join("\n"));
   const html =
     parts
       .map((part) => part.html)

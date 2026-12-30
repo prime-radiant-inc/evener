@@ -799,3 +799,14 @@ test("keeps the list item marker when selecting inline text inside it", () => {
     expect(formats.html).toBe('<ol start="7"><li><strong>Retry</strong></li></ol>');
   });
 });
+
+test("escapes literal pipe-table syntax in prose", () => {
+  withFixture("<p>| Name | Status |<br>| --- | --- |</p>", (root, messageRoot) => {
+    const formats = selectionFormatsForRanges([selectRange(root, 0, root, root.childNodes.length)], messageRoot);
+    expect(formats.markdown).toBe("\\| Name \\| Status \\|  \n\\| --- \\| --- \\|");
+    const { container } = render(<Markdown source={formats.markdown} />);
+    expect(container.querySelector("table")).toBeNull();
+    expect(container.querySelector("p")?.textContent).toContain("| Name | Status |");
+    expect(container.querySelector("p")?.textContent).toContain("| --- | --- |");
+  });
+});

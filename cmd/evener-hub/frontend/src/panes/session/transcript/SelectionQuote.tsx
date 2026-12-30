@@ -162,13 +162,14 @@ export function SelectionQuote({ containerRef, actions }: SelectionQuoteProps) {
       setSelection(null);
       return;
     }
-    const ranges: Range[] = [range];
-    for (let index = 1; index < sel.rangeCount; index += 1) {
-      const candidate = sel.getRangeAt(index);
-      if (messageRoot.contains(candidate.commonAncestorContainer)) ranges.push(candidate);
-    }
+    const ranges: Range[] = [];
+    for (let index = 0; index < sel.rangeCount; index += 1) ranges.push(sel.getRangeAt(index));
     setSelection({
-      ...selectionFormatsForRanges(ranges, messageRoot, text),
+      ...selectionFormatsForRanges(
+        ranges,
+        (candidate) => messageContentElement(candidate.commonAncestorContainer, container),
+        text,
+      ),
       rect: range.getBoundingClientRect(),
     });
   }, [containerRef]);
