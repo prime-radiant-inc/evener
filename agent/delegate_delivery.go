@@ -752,19 +752,7 @@ func deliverDelegatePacket(plan delegateDeliveryPlan, receiver delegateDeliveryR
 		return delegateMutationPlans{}, err
 	}
 	if plan.waiter != nil {
-		packet := cloneDelegateTerminalPacket(plan.packet)
-		resolution := delegateInlineResolution{
-			packet: &packet,
-			commit: &delegateToolResultCommit{controller: plan.controller, token: token, deliveryID: plan.deliveryID, delegateID: plan.delegateID},
-		}
-		for _, earlier := range plan.carried {
-			earlierToken := plan.controller.admittedDeliveryToken(earlier.DeliveryID)
-			resolution.earlier = append(resolution.earlier, delegateInlineEarlier{
-				packet: cloneDelegateTerminalPacket(earlier.Packet),
-				commit: &delegateToolResultCommit{controller: plan.controller, token: earlierToken, deliveryID: earlierToken.deliveryID, delegateID: plan.delegateID},
-			})
-		}
-		resolveDelegateInlineClaim(plan.waiter, resolution)
+		resolveDelegateInlineClaim(plan.waiter, plan.controller.inlineDeliveryResolution(plan, token))
 		return delegateMutationPlans{}, nil
 	}
 	if plan.controller.deliveryReceiptIsInline(token) {
@@ -793,6 +781,25 @@ func deliverDelegatePacket(plan delegateDeliveryPlan, receiver delegateDeliveryR
 		return plans, err
 	}
 	return plans, plan.controller.wakeDeliveryReceiverAt(receiver, []string{attentionID})
+}
+
+// inlineDeliveryResolution builds the waiter-facing packet and receipt
+// commits for one admitted inline delivery. carried results precede the
+// reply's own commit so their acknowledgments drain in order.
+func (c *delegateTreeController) inlineDeliveryResolution(plan delegateDeliveryPlan, token delegateDeliveryToken) delegateInlineResolution {
+	packet := cloneDelegateTerminalPacket(plan.packet)
+	resolution := delegateInlineResolution{
+		packet: &packet,
+		commit: &delegateToolResultCommit{controller: c, token: token, deliveryID: plan.deliveryID, delegateID: plan.delegateID},
+	}
+	for _, earlier := range plan.carried {
+		earlierToken := c.admittedDeliveryToken(earlier.DeliveryID)
+		resolution.earlier = append(resolution.earlier, delegateInlineEarlier{
+			packet: cloneDelegateTerminalPacket(earlier.Packet),
+			commit: &delegateToolResultCommit{controller: c, token: earlierToken, deliveryID: earlierToken.deliveryID, delegateID: plan.delegateID},
+		})
+	}
+	return resolution
 }
 
 // replanStaleDelivery re-plans a delivery whose claim is gone but whose durable
@@ -1706,13 +1713,21 @@ func (c *delegateTreeController) dropStoppedDelegateWaiter(lease delegateLease) 
 	return c.claimDelegateWaiterLocked(lease.delegateID, lease.generation) != nil
 }
 
+// resolveDelegateInlineClaim delivers the waiter's single resolution or, when
+// another resolution already won, aborts the losing producer's receipts.
 func resolveDelegateInlineClaim(waiter *delegateInlineWaiter, resolution delegateInlineResolution) {
 	if waiter == nil {
+		abortResolutionCommits(resolution)
 		return
 	}
+	sent := false
 	waiter.resolveOnce.Do(func() {
 		waiter.resolution <- resolution
+		sent = true
 	})
+	if !sent {
+		abortResolutionCommits(resolution)
+	}
 }
 
 // delegateUpdateMessage decodes the delegate's own words from an update
