@@ -13,6 +13,7 @@ import (
 	"primeradiant.com/evener/agent/events"
 	"primeradiant.com/evener/agent/internal/goal"
 	"primeradiant.com/evener/agent/internal/jobstore"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/llm"
@@ -202,12 +203,28 @@ func FuzzSessionGoalCompactState(f *testing.F) {
 			instructions = instructions[:4096]
 		}
 		kind := EntryKind(int(kindByte) % int(entryKindCount))
-		cap := goalRoundCap(configured, kind)
-		if kind.isContinuation() && (configured < 0 || configured > goal.GoalTurnMaxRounds) && cap != goal.GoalTurnMaxRounds {
-			t.Fatalf("continuation round cap=%d, want %d for configured=%d", cap, goal.GoalTurnMaxRounds, configured)
+		wantCap := configured
+		if kind.isContinuation() && (configured < 0 || configured >= goal.GoalTurnMaxRounds) {
+			wantCap = goal.GoalTurnMaxRounds
 		}
-		if !kind.isContinuation() && cap != configured {
-			t.Fatalf("non-continuation round cap=%d, want configured=%d", cap, configured)
+		if got := turn.NewRounds(kind.isContinuation(), configured, 0).Finish(false).Limit; got != configured {
+			t.Fatalf("reported limit=%d, want the configured %d", got, configured)
+		}
+		if wantCap >= 0 {
+			if turn.NewRounds(kind.isContinuation(), configured, wantCap).More() {
+				t.Fatalf("rounds continued at cap=%d for configured=%d", wantCap, configured)
+			}
+			if wantCap > 0 && !turn.NewRounds(kind.isContinuation(), configured, wantCap-1).More() {
+				t.Fatalf("no round directly below cap=%d for configured=%d", wantCap, configured)
+			}
+		} else {
+			rounds := turn.NewRounds(kind.isContinuation(), configured, 0)
+			for range 3 {
+				rounds.Advance()
+			}
+			if !rounds.More() {
+				t.Fatalf("unbounded cap=%d for configured=%d ended", wantCap, configured)
+			}
 		}
 
 		s := &Session{}

@@ -214,7 +214,7 @@ flowchart TD
     PR -->|preparedModelCall| MC["callModelWithFallback → consumeModelStream<br/>session_model_call.go · session_stream.go"]
     MC --> RU["recordResponseUsage + emitAssistantResponse"]
     RU --> TC{"tool calls?"}
-    TC -->|no| HN["handleNoToolCalls<br/>nudge/retry, else finish"]
+    TC -->|no| HN["Rounds.DecideNoToolCalls<br/>nudge/retry, else finish"]
     HN --> R
     TC -->|yes| EX["execToolBatch → persistToolResults<br/>session_tool_round.go · session_tools_*.go"]
     EX --> AA["notifyStrategyAfterAction (strategy.AfterAction)<br/>+ injectPostToolSteering"]
@@ -223,6 +223,12 @@ flowchart TD
     DL -->|ask_user| AWAIT(["return; no further round<br/>state: awaiting"])
     DL -->|no| R
 ```
+
+One [round budget](../../agent/internal/turn/rounds.go) lasts for the entire
+input. A goal continuation can impose a tighter cap. A server pause spends
+the consecutive continuation budget but leaves the tool round available.
+Tool calls reset consecutive empty and bare-text retries, while totals
+still bound repeated bursts across the input.
 
 Each [provider attempt](../../agent/turn_attempt.go) passes a
 [prepared call](../../agent/prepared_model_call.go) directly from request

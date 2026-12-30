@@ -5,22 +5,12 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/llm"
 )
-
-// retryTracker counts the degenerate (empty / bare-text) model responses seen so
-// far in one input turn. consecutiveEmpty and consecutiveBareText reset once the
-// model produces tool calls; totalEmpty and totalBareText bound burst-and-recover
-// spirals across the whole turn.
-type retryTracker struct {
-	consecutiveEmpty    int
-	totalEmpty          int
-	consecutiveBareText int
-	totalBareText       int
-}
 
 // turnRun carries the state and decisions of one native input turn. Session
 // admits the input, orders the drain and applies effects under its existing
@@ -46,13 +36,10 @@ type turnRun struct {
 	admittedToRounds      bool
 	runningTurnID         string
 
-	round           int
-	roundCap        int
-	goalControlsCap bool
-	maxToolRounds   int
-	roundStart      time.Time
-	askBefore       int
-	timings         events.RoundTimings
+	rounds     turn.Rounds
+	roundStart time.Time
+	askBefore  int
+	timings    events.RoundTimings
 
 	contentFilterRetried     bool
 	documentRejectRetried    bool
@@ -62,14 +49,12 @@ type turnRun struct {
 
 	accepted attemptResult
 
-	lastText            string
-	toolSigs            []string
-	toolSigFailed       []bool
-	tracker             retryTracker
-	serverContinuations int
-	calls               []llm.ToolCallData
-	roundCtx            context.Context
-	progressed          bool
+	lastText      string
+	toolSigs      []string
+	toolSigFailed []bool
+	calls         []llm.ToolCallData
+	roundCtx      context.Context
+	progressed    bool
 }
 
 // attemptResult is the accepted model attempt a round owns: the profile and

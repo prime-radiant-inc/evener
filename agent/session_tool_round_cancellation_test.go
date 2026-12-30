@@ -10,6 +10,7 @@ import (
 	"primeradiant.com/evener/agent/internal/contextmgr"
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/internal/shorthash"
@@ -84,16 +85,16 @@ func lastToolResults(t *testing.T, s *Session) map[string]*llm.ToolResultData {
 func TestApplyNoToolCallsDecisionExhaustedBudgetReturnsTheTypedErrorAndRecordsTheFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
-		terminal noToolTerminal
+		terminal turn.NoToolCallsTerminal
 		want     error
 	}{
-		{"empty responses", noToolTerminalEmptyExhausted, errEmptyResponseExhausted},
-		{"bare text", noToolTerminalBareTextExhausted, errBareTextWithoutResultTool},
+		{"empty responses", turn.NoToolCallsEmptyExhausted, errEmptyResponseExhausted},
+		{"bare text", turn.NoToolCallsBareTextExhausted, errBareTextWithoutResultTool},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newToolRoundSession(t)
 			collect := drainEventsLossless(s)
-			retry, err := s.applyNoToolCallsDecision(noToolCallsDecision{TerminalKind: tc.terminal})
+			retry, err := s.applyNoToolCallsDecision(turn.NoToolCallsDecision{Terminal: tc.terminal})
 			if retry || !errors.Is(err, tc.want) {
 				t.Fatalf("exhausted decision = retry %v err %v, want %v", retry, err, tc.want)
 			}

@@ -362,11 +362,11 @@ native:agent:./execenv:FuzzResolveGrepDir
 native:agent:./execenv:FuzzRgCapture
 native:agent:./execenv:FuzzIgnoreSetMatches
 native:agent:./internal/jobstore:FuzzFc2Reconcile
-native:agent:.:FuzzMcDecideNoToolCalls
+native:agent:./internal/turn:FuzzMcDecideNoToolCalls
 native:agent:.:FuzzWvProgressTick
 native:agent:.:FuzzWvQuietWatchdogTick
 native:agent:.:FuzzWvSelfInfluenceNotice
-native:agent:.:FuzzLfClassifyRoundContent
+native:agent:./internal/turn:FuzzLfClassifyRoundContent
 native:agent:.:FuzzLfSelectDrainNextAction
 native:agent:.:FuzzCtShellResultDisposition
 native:agent:.:FuzzCtClampJobBlockTimeout

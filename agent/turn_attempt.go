@@ -60,7 +60,7 @@ func (s *Session) beginInputRound(ctx context.Context, run *turnRun) error {
 	// transcript already refuses, leaving work that exists in memory and
 	// nowhere else. Round 0 is not re-checked: the drain loop's gate and
 	// this input's own user-input record already stand in front of it.
-	if run.round > 0 {
+	if run.rounds.Index() > 0 {
 		if err := s.refuseTurnOnUnhealthyTranscript(ctx); err != nil {
 			return err
 		}
@@ -126,7 +126,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		if run.kind == EntryNotification {
 			s.injectLaterJobNotifications(ctx)
 		}
-		prepared, prepareErr = s.prepareModelRequestWithError(ctx, run.round, &run.timings)
+		prepared, prepareErr = s.prepareModelRequestWithError(ctx, run.rounds.Index(), &run.timings)
 		profile, sys, req = prepared.profile, prepared.systemPrompt, prepared.request
 		if prepareErr != nil {
 			break

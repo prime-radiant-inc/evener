@@ -597,8 +597,10 @@ See [job control](../internals/job-control.md).
 
 S09's [session loop](../../agent/session_lifecycle.go) admits inputs and
 checks that an execution is still current before accepting its results.
-One [native run](../../agent/turn_run.go) tracks [rounds](../../agent/turn_round.go),
-retries and [tool progress](../../agent/turn_tools.go) for one input. A
+One [native run](../../agent/turn_run.go) coordinates [rounds](../../agent/turn_round.go)
+and [tool progress](../../agent/turn_tools.go) for one input. Its
+[round budget](../../agent/internal/turn/rounds.go) counts tool rounds, server
+continuations and empty or bare-text retries separately. A
 [provider attempt](../../agent/turn_attempt.go) uses the model selected for
 that attempt, so a quota retry can switch models within the same turn.
 The [prepared call](../../agent/prepared_model_call.go) carries that attempt's

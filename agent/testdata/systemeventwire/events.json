@@ -224,7 +224,7 @@
     },
     {
       "case": "steer-no-tool-calls",
-      "note": "The retry steer after an empty response (session_tool_round.go's decideNoToolCalls first empty-response text, built from the producer as the harness reminder it is).",
+      "note": "The first retry reminder after an empty response, produced by turn.Rounds.DecideNoToolCalls.",
       "item": {
         "type": "steering",
         "id": "item_steering_1",

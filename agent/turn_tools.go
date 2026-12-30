@@ -11,12 +11,6 @@ import (
 	"primeradiant.com/evener/agent/provider"
 )
 
-func (r *turnRun) noteToolCallRound() {
-	// Model produced tool calls — reset retry counters.
-	r.tracker.consecutiveEmpty = 0
-	r.tracker.consecutiveBareText = 0
-}
-
 func (r *turnRun) dispatchProfile() *provider.Profile {
 	if r.accepted.usedProfile != nil {
 		return r.accepted.usedProfile
@@ -25,7 +19,7 @@ func (r *turnRun) dispatchProfile() *provider.Profile {
 }
 
 func (s *Session) executeRoundTools(ctx context.Context, run *turnRun) (out string, returnNow bool, retErr error) {
-	run.noteToolCallRound()
+	run.rounds.NoteToolCalls()
 
 	if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 		if ctx.Err() != nil && !s.isClosingOrClosed() {

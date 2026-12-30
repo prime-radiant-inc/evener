@@ -7,6 +7,10 @@ import (
 	"testing"
 )
 
+var lf_entryKinds = []EntryKind{
+	EntryUserInput, EntryContinuation, EntryNotification, EntryDelegateAttention,
+}
+
 // This file fuzzes selectDrainNextAction — the pure priority decision lifted out
 // of processInputKindWithProvenance's drain loop. The live loop buries the
 // decision under pops (popQueueHead), a store-backed goal-gate fold

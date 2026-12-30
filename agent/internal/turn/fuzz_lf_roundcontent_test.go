@@ -1,26 +1,21 @@
 //go:build evenerfuzz
 
-package agent
+package turn
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
 	"primeradiant.com/evener/llm"
 )
 
-// This file fuzzes classifyRoundContent, the pure round-content decision core
+// This file fuzzes ClassifyContent, the pure round-content decision core
 // lifted out of processOneInput (the noContent/hasPhase/skipHistory split that
 // decides what to append to history and whether to retry). It is pure over its
 // inputs, so fuzzing it directly exercises the branch logic the effectful loop
 // buries under a model round.
 //
-// The lf_ prefix marks helpers owned by this refactor/fuzz lane.
-
-var lf_entryKinds = []EntryKind{
-	EntryUserInput, EntryContinuation, EntryNotification, EntryDelegateAttention,
-}
-
 // lf_buildContent turns a byte mask into content parts, setting a non-empty Phase
 // on selected parts so the hasPhase branch is reachable independent of text.
 func lf_buildContent(phaseMask uint8, count uint8) []llm.ContentPart {
@@ -47,10 +42,10 @@ func FuzzLfClassifyRoundContent(f *testing.F) {
 	f.Fuzz(func(t *testing.T, txt string, callCount int, phaseMask, partCount uint8) {
 		content := lf_buildContent(phaseMask, partCount)
 
-		got := classifyRoundContent(txt, callCount, content)
+		got := ClassifyContent(txt, callCount, content)
 
 		// Determinism: identical inputs yield an identical classification.
-		if got2 := classifyRoundContent(txt, callCount, content); got != got2 {
+		if got2 := ClassifyContent(txt, callCount, content); got != got2 {
 			t.Fatalf("nondeterministic: %+v vs %+v", got, got2)
 		}
 
@@ -67,9 +62,10 @@ func FuzzLfClassifyRoundContent(f *testing.F) {
 		if got.SkipHistory && !got.NoContent {
 			t.Fatalf("SkipHistory without NoContent: %+v", got)
 		}
-		// SkipHistory is exactly NoContent AND not HasPhase.
-		if got.SkipHistory != (got.NoContent && !got.HasPhase) {
-			t.Fatalf("SkipHistory=%v but NoContent=%v HasPhase=%v", got.SkipHistory, got.NoContent, got.HasPhase)
+		// Even an empty reply must preserve the provider's phase in history.
+		hasPhase := slices.ContainsFunc(content, func(p llm.ContentPart) bool { return p.Phase != "" })
+		if got.SkipHistory != (wantNoContent && !hasPhase) {
+			t.Fatalf("SkipHistory=%v but NoContent=%v HasPhase=%v", got.SkipHistory, wantNoContent, hasPhase)
 		}
 	})
 }

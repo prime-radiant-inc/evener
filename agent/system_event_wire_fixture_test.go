@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"primeradiant.com/evener/agent/events"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	taskpkg "primeradiant.com/evener/agent/task"
 	"primeradiant.com/evener/agent/transcript"
@@ -156,8 +157,8 @@ func TestSystemEventWireFixtures(t *testing.T) {
 		},
 		{
 			Case: "steer-no-tool-calls",
-			Note: "The retry steer after an empty response (session_tool_round.go's decideNoToolCalls first empty-response text, built from the producer as the harness reminder it is).",
-			Item: steer(t, "steer-no-tool-calls", events.SteeringKindNoToolCalls, decideNoToolCalls(true, retryTracker{}, "communicate").SteeringText),
+			Note: "The first retry reminder after an empty response, produced by turn.Rounds.DecideNoToolCalls.",
+			Item: steer(t, "steer-no-tool-calls", events.SteeringKindNoToolCalls, (&turn.Rounds{}).DecideNoToolCalls(true, "communicate").SteeringText),
 		},
 		{
 			Case: "steer-loop-detected",

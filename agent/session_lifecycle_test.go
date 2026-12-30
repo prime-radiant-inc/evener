@@ -15,6 +15,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
 	"primeradiant.com/evener/internal/appprojector"
@@ -1817,7 +1818,7 @@ func TestQuietYieldEndsANotificationTurnOnItsFirstModelResponse(t *testing.T) {
 // other.
 func TestEmptyResponseExhaustedErrorMatchesOnlyItsSentinel(t *testing.T) {
 	t.Parallel()
-	err := &emptyResponseExhaustedError{retries: maxEmptyRetries}
+	err := &emptyResponseExhaustedError{retries: turn.MaxEmptyRetries}
 	if !errors.Is(err, errEmptyResponseExhausted) {
 		t.Fatal("empty-response exhaustion lost sentinel identity")
 	}

@@ -36,25 +36,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func TestRouteNoToolCalls(t *testing.T) {
-	t.Parallel()
-	for _, tt := range []struct {
-		kind          EntryKind
-		afterTerminal bool
-		want          noCallsRoute
-	}{
-		{EntryNotification, false, runNoToolCalls},
-		{EntryNotification, true, finishIdle},
-		{EntryUserInput, true, runNoToolCalls},
-		{EntryContinuation, false, runNoToolCalls},
-		{EntryDelegateAttention, false, runNoToolCalls},
-	} {
-		if got := routeNoToolCalls(tt.kind, tt.afterTerminal); got != tt.want {
-			t.Fatalf("routeNoToolCalls(%v, %v) = %v, want %v", tt.kind, tt.afterTerminal, got, tt.want)
-		}
-	}
-}
-
 func TestDelegateTerminalCommunicateMarksGenerationEvidence(t *testing.T) {
 	c, _ := newDelegateControllerTestHarness(t, 1, 1)
 	seedDelegateControllerIdle(t, c, "dlg_target", "")

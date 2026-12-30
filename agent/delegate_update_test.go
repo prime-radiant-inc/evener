@@ -19,6 +19,7 @@ import (
 	"primeradiant.com/evener/agent/internal/agenttest"
 	"primeradiant.com/evener/agent/internal/delegatestore"
 	toolpkg "primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/provenance"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/appwire"
@@ -1467,8 +1468,8 @@ func TestDelegateDrainTurnWithoutAReportKeepsTheEarlierReport(t *testing.T) {
 		"quiet yield": {func(llm.Request) llm.Response {
 			return quietYieldResponse("drain-no-action", `{"content":"waiting on work","next":"log_quietly_and_end_turn"}`)
 		}, 1},
-		"bare text":      {bareTextDrainTurn, maxBareTextRetries + 1},
-		"empty response": {emptyResponse, maxEmptyRetries + 1},
+		"bare text":      {bareTextDrainTurn, turn.MaxBareTextRetries + 1},
+		"empty response": {emptyResponse, turn.MaxEmptyRetries + 1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

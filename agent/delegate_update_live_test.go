@@ -17,6 +17,7 @@ import (
 	"primeradiant.com/evener/agent/execenv"
 	"primeradiant.com/evener/agent/internal/tool"
 	"primeradiant.com/evener/agent/internal/transcriptview"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/provider"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -263,8 +264,8 @@ func turnFailures(entries []transcript.Entry) []string {
 // session giving up on a model that kept returning empty or bare text, as
 // opposed to a provider or runtime error.
 func isModelResponseFailure(message string) bool {
-	return message == (&emptyResponseExhaustedError{retries: maxEmptyRetries}).Error() ||
-		message == (&bareTextWithoutResultToolError{toolName: tool.DefaultResultToolName, retries: maxBareTextRetries}).Error()
+	return message == (&emptyResponseExhaustedError{retries: turn.MaxEmptyRetries}).Error() ||
+		message == (&bareTextWithoutResultToolError{toolName: tool.DefaultResultToolName, retries: turn.MaxBareTextRetries}).Error()
 }
 
 // childReceivedCodename reports whether the delegate was handed the codename

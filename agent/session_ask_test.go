@@ -18,6 +18,7 @@ import (
 	"primeradiant.com/evener/agent/internal/hooks"
 	"primeradiant.com/evener/agent/internal/mutationstore"
 	"primeradiant.com/evener/agent/internal/tool"
+	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/schema"
 	"primeradiant.com/evener/agent/transcript"
@@ -4102,7 +4103,7 @@ func TestAskUser_LiveStateAfterExhaustedNoToolCarrierMatchesRestore(t *testing.T
 	steps := []func(req llm.Request) llm.Response{
 		func(req llm.Request) llm.Response { return agenttest.ToolCallResponse(ask) },
 	}
-	for range maxBareTextRetries + 1 {
+	for range turn.MaxBareTextRetries + 1 {
 		steps = append(steps, func(req llm.Request) llm.Response { return llm.Response{Message: llm.Assistant("bare text")} })
 	}
 	c := llm.NewClient()
@@ -4123,8 +4124,8 @@ func TestAskUser_LiveStateAfterExhaustedNoToolCarrierMatchesRestore(t *testing.T
 	if _, ran, err := sess.ProcessPendingUserInput(ctx, nil); err == nil || !ran {
 		t.Fatalf("ProcessPendingUserInput: ran=%v err=%v, want no-tool retry exhaustion after the carrier ran", ran, err)
 	}
-	if got := len(adapter.Requests()); got != maxBareTextRetries+2 {
-		t.Fatalf("provider requests = %d, want %d (initial ask plus carrier and its exhausted retries)", got, maxBareTextRetries+2)
+	if got := len(adapter.Requests()); got != turn.MaxBareTextRetries+2 {
+		t.Fatalf("provider requests = %d, want %d (initial ask plus carrier and its exhausted retries)", got, turn.MaxBareTextRetries+2)
 	}
 	if got := sess.askPendingCount(); got != 1 {
 		t.Fatalf("live pending count after no-tool exhaustion = %d, want 1 (the note does not answer ask1)", got)
