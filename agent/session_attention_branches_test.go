@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -462,7 +463,7 @@ func TestHistoryIndexCountsSupersededAttentionRowsAsSkipped(t *testing.T) {
 	if got := resumed.Divergence(5); got != 3 {
 		t.Fatalf("resumed divergence = %d, want 3 with the superseded source skipped", got)
 	}
-	if got := resumed.PublicOrdinals(); !reflect.DeepEqual(got, []int{0, -1, 2, 3}) {
+	if got := resumed.PublicOrdinals(); !slices.Equal(got, []int{0, -1, 2, 3}) {
 		t.Fatalf("public ordinals = %v, want hidden resolution and the superseded source's slot preserved", got)
 	}
 }
