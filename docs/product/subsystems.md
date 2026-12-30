@@ -638,8 +638,8 @@ Claimed input takes priority over notifications and goal continuations.
 The loop owns queue claims and evaluates the goal when admission allows it.
 One [native run](../../agent/turn_run.go) lasts for one input. Its
 [round driver](../../agent/internal/turn/rounds.go) tracks tool progress and
-pending previews across rounds. It times each round, records tool calls from
-the filtered reply and decides when to repeat, advance or finish. The
+pending previews across rounds. It times each round, passes tool calls from
+the filtered reply to execution and decides when to repeat, advance or finish. The
 [session](../../agent/session_lifecycle.go) makes the model call, handles the
 [response](../../agent/turn_round.go) and [executes tools](../../agent/turn_tools.go).
 The driver checks for [repeated tool calls](../../agent/internal/turn/tool_loops.go)
@@ -658,7 +658,8 @@ full history and the turns after a [matching response](../../agent/internal/mode
 The model decides [which group runs next](../../agent/internal/model/fallback.go).
 [Recovery](../../agent/internal/model/failure.go) uses [the rejected request's media](../../agent/internal/model/request_media.go)
 to select a retry. Document, content-filter and context recovery claims last
-for the input. Only the image-count retry allowance resets each round.
+for the input. The image-count retry allowance lasts for one model recovery
+loop. A server continuation starts a new loop at the same tool round index.
 The session dispatches requests, applies recovery and settles the round.
 [Replay](../../agent/internal/model/replay) projects history for the selected target.
 The session retains [media replay decisions](../../agent/internal/model/replay/media.go) and publishes the tool

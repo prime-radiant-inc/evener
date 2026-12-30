@@ -110,7 +110,7 @@ func TestTurnRunAttemptRecoveryDecisions(t *testing.T) {
 			}
 		})
 	}
-	t.Run("only image cap retries reset with the round", func(t *testing.T) {
+	t.Run("only image cap retries reset with the recovery loop", func(t *testing.T) {
 		var run Recovery
 		if !run.ClaimLocalAdmissionCompaction(localCompaction, true) || !run.ClaimProviderContextRecovery(tooLarge, true) {
 			t.Fatal("first compaction refused")
@@ -123,17 +123,18 @@ func TestTurnRunAttemptRecoveryDecisions(t *testing.T) {
 		}
 		capErr := llm.ErrorFromHTTPStatus("gw", 400, "too many images", nil, nil)
 		images := llm.Request{Messages: []llm.Message{toolImageMessage()}}
+		var first ImageCapRetries
 		for i := range 64 {
-			if ids := run.ClaimImageCapRetry(capErr, images); len(ids) != 1 || ids[0] != "img-1" {
+			if ids := first.Claim(capErr, images); len(ids) != 1 || ids[0] != "img-1" {
 				t.Fatalf("image retry %d: evictions = %v", i+1, ids)
 			}
 		}
-		if len(run.ClaimImageCapRetry(capErr, images)) > 0 {
-			t.Fatal("image retries exceeded round budget")
+		if len(first.Claim(capErr, images)) > 0 {
+			t.Fatal("image retries exceeded the recovery loop budget")
 		}
-		run.BeginRound()
-		if len(run.ClaimImageCapRetry(capErr, images)) != 1 {
-			t.Fatal("new round refused image retry")
+		var next ImageCapRetries
+		if len(next.Claim(capErr, images)) != 1 {
+			t.Fatal("new recovery loop refused image retry")
 		}
 		if _, retry := run.ClaimDocumentRetry(true, docRequest); retry || run.ClaimLocalAdmissionCompaction(localCompaction, true) || run.ClaimProviderContextRecovery(tooLarge, true) {
 			t.Fatal("reopened a spent input claim")

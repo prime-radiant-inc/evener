@@ -15,11 +15,6 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-func (r *turnRun) clearRoundAttemptState() {
-	r.accepted = attemptResult{}
-	r.recovery.BeginRound()
-}
-
 // finishRounds turns the owner's end-of-rounds decision into the turn's error:
 // a goal-controlled cut succeeds, and only a spent input cap reports exhaustion.
 func (r *turnRun) finishRounds(goalLive bool) (finished turn.Outcome, err error) {
@@ -101,8 +96,8 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 		reply.Message = stripToolCallsFromMessage(reply.Message)
 		s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 	}
-	content := run.rounds.ReadReply(reply)
-	text, calls := run.rounds.LastText, run.rounds.Calls
+	content, calls := run.rounds.ReadReply(reply)
+	text := run.rounds.LastText
 	pauseTurn := reply.Finish.Reason == llm.FinishReasonPauseTurn
 	// Keep partial provider state (such as a server-side web search) and
 	// terminal settlements even when they have no text or client tool calls.
@@ -257,7 +252,7 @@ func (s *Session) processRoundResponse(ctx context.Context, run *turnRun) turn.R
 		s.emit(run.rounds.FinishTimings(s.sclock().Now(), false))
 		return turn.RetrySameRound()
 	}
-	return s.executeRoundTools(ctx, roundCtx, run)
+	return s.executeRoundTools(ctx, roundCtx, run, calls)
 }
 
 func (s *Session) finalizeInputRounds(ctx context.Context, run *turnRun) (out string, progressed bool, err error) {

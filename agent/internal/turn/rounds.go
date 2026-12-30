@@ -60,7 +60,6 @@ type Rounds struct {
 	roundStart time.Time
 	askBefore  int
 	Timings    events.RoundTimings
-	Calls      []llm.ToolCallData
 }
 
 // NewRounds prepares the accounting for one input turn. A continuation turn
@@ -102,11 +101,12 @@ func (r *Rounds) TrackPreviews(callIDs []string) {
 	}
 }
 
-// ReadReply records only the content left after the session filters the reply.
-func (r *Rounds) ReadReply(reply *llm.Response) ContentClass {
+// ReadReply keeps the last text for budget exhaustion. Tool calls belong to
+// the filtered reply alone.
+func (r *Rounds) ReadReply(reply *llm.Response) (ContentClass, []llm.ToolCallData) {
 	r.LastText = reply.Text()
-	r.Calls = reply.ToolCalls()
-	return ClassifyContent(r.LastText, len(r.Calls), reply.Message.Content)
+	calls := reply.ToolCalls()
+	return ClassifyContent(r.LastText, len(calls), reply.Message.Content), calls
 }
 
 func (r *Rounds) RecordToolExecution(elapsed time.Duration, progressed bool) {
@@ -152,7 +152,6 @@ func RetrySameRound() RoundResult { return RoundResult{action: retrySameRound} }
 // to sample the live goal and finalize the input through Finish.
 func (r *Rounds) Run(one func() RoundResult) (text string, atLimit bool, err error) {
 	for r.roundCap < 0 || r.round < r.roundCap {
-		r.Calls = nil
 		result := one()
 		switch result.action {
 		case endTurn:

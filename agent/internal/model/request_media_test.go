@@ -79,8 +79,9 @@ func TestRecoverToolResultImageCapDoesNotRetry(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			if len((&Recovery{}).ClaimImageCapRetry(tc.err, req)) != 0 {
-				t.Fatalf("ClaimImageCapRetry(%v) retried; want false", tc.err)
+			var retries ImageCapRetries
+			if len(retries.Claim(tc.err, req)) != 0 {
+				t.Fatalf("retried image eviction on %v", tc.err)
 			}
 		})
 	}
@@ -89,8 +90,9 @@ func TestRecoverToolResultImageCapDoesNotRetry(t *testing.T) {
 		{Kind: llm.ContentImage, Image: &llm.ImageData{Data: []byte("png-bytes"), MediaType: "image/png"}},
 	}}}}
 	capErr := llm.ErrorFromHTTPStatus("gw", 400, "too many images: max 16 images per request", nil, nil)
-	if len((&Recovery{}).ClaimImageCapRetry(capErr, userOnly)) != 0 {
-		t.Fatal("ClaimImageCapRetry retried user-only images; there is nothing evictable")
+	var retries ImageCapRetries
+	if len(retries.Claim(capErr, userOnly)) != 0 {
+		t.Fatal("retried user-only images; there is nothing evictable")
 	}
 }
 

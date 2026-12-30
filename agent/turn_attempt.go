@@ -36,7 +36,7 @@ func (s *Session) roundSalvageRecorder() *model.Round {
 }
 
 func (s *Session) beginInputRound(ctx context.Context, run *turnRun) error {
-	run.clearRoundAttemptState()
+	run.accepted = attemptResult{}
 	// The same admission rule the drain loop applies before a turn, applied
 	// before every round after the first: an input does not stop being
 	// admitted once it has started. A record this input already made can
@@ -89,6 +89,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		prepared             preparedModelCall
 		modelResp            sessionModelResponse
 		attempt              ModelAttemptMetadata
+		imageRetries         model.ImageCapRetries
 		tPhaseStart          time.Time
 		err, prepareErr      error
 	)
@@ -155,7 +156,7 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 			// keeps them) and retry within the same tool round, so the
 			// provider's per-request image cap neither ends the session nor
 			// spends MaxToolRoundsPerInput (#8569).
-			if ids := run.recovery.ClaimImageCapRetry(err, req); len(ids) > 0 {
+			if ids := imageRetries.Claim(err, req); len(ids) > 0 {
 				s.evictToolResultImages(err, ids)
 				s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 				continue

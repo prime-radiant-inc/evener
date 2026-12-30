@@ -6,18 +6,12 @@ import (
 	"primeradiant.com/evener/llm"
 )
 
-// Recovery tracks retry claims for one input. Only the image cap budget
-// replenishes when a new tool round starts.
+// Recovery tracks retry claims that last for one input.
 type Recovery struct {
 	contentFilterRetried     bool
 	documentRejectRetried    bool
 	localAdmissionCompacted  bool
 	providerContextRecovered bool
-	imageCapRetries          int
-}
-
-func (r *Recovery) BeginRound() {
-	r.imageCapRetries = 0
 }
 
 // ErrorAction names the turn's response to a failed model call.
@@ -93,10 +87,16 @@ func (r *Recovery) ClaimProviderContextRecovery(err error, haveContextMgr bool) 
 // bound backs up a malformed rejection rather than defining termination.
 const maxImageCapRecoveryRetries = 64
 
-// ClaimImageCapRetry returns the oldest tool-result images to evict, or nil
-// if the round cannot recover by omitting images.
-func (r *Recovery) ClaimImageCapRetry(err error, req llm.Request) []string {
-	if r.imageCapRetries >= maxImageCapRecoveryRetries {
+// ImageCapRetries bounds evictions within one model recovery loop. A server
+// continuation starts a fresh loop even when the tool round index is unchanged.
+type ImageCapRetries struct {
+	used int
+}
+
+// Claim returns the oldest tool-result images to evict, or nil if the
+// request cannot recover by omitting images.
+func (r *ImageCapRetries) Claim(err error, req llm.Request) []string {
+	if r.used >= maxImageCapRecoveryRetries {
 		return nil
 	}
 	maxImages, ok := imageCountLimit(err)
@@ -113,7 +113,7 @@ func (r *Recovery) ClaimImageCapRetry(err error, req llm.Request) []string {
 		// one so a provider counting differently still makes progress.
 		drop = max(1, total-maxImages)
 	}
-	r.imageCapRetries++
+	r.used++
 	return toolIDs[:min(drop, len(toolIDs))]
 }
 

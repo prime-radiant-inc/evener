@@ -12,6 +12,7 @@ import (
 	"primeradiant.com/evener/agent/internal/turn"
 	"primeradiant.com/evener/agent/plugin"
 	"primeradiant.com/evener/agent/provider"
+	"primeradiant.com/evener/llm"
 )
 
 func (r *turnRun) dispatchProfile() *provider.Profile {
@@ -21,9 +22,8 @@ func (r *turnRun) dispatchProfile() *provider.Profile {
 	return r.accepted.profile
 }
 
-func (s *Session) executeRoundTools(ctx, roundCtx context.Context, run *turnRun) turn.RoundResult {
+func (s *Session) executeRoundTools(ctx, roundCtx context.Context, run *turnRun, calls []llm.ToolCallData) turn.RoundResult {
 	run.rounds.NoteToolCalls()
-	calls := run.rounds.Calls
 
 	if abortErr := s.abortResponseProcessing(ctx); abortErr != nil {
 		if ctx.Err() != nil && !s.isClosingOrClosed() {

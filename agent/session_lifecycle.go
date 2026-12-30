@@ -1084,9 +1084,7 @@ func (s *Session) processOneInput(ctx context.Context, input string, images []Im
 		s.mu.Unlock()
 	}()
 	defer func() {
-		for callID := range run.rounds.CommunicatePreviews {
-			s.emit(events.CommunicatePreviewResetData{CallID: callID})
-		}
+		s.resetCommunicatePreviews(run.rounds.CommunicatePreviews)
 	}()
 	// Only an input that reached its round loop was admitted as a turn; a wake
 	// that stood down earlier (an unnameable turn, a parked rail) does not
