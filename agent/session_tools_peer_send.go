@@ -33,7 +33,7 @@ func (s *Session) addressesPeer(target string) bool {
 }
 
 func (s *Session) sendToPeer(ctx context.Context, args map[string]any) (any, error) {
-	if n, ok := shellIntArg(args, "max_wait_ms"); ok && n != 0 {
+	if n, ok := tool.IntArg(args, "max_wait_ms"); ok && n != 0 {
 		return nil, appwire.InvalidParams("another session's reply arrives as its own notification; omit max_wait_ms")
 	}
 	id, err := identifier.NewClientMutationID()
@@ -41,7 +41,7 @@ func (s *Session) sendToPeer(ctx context.Context, args map[string]any) (any, err
 		return nil, err
 	}
 	request := appwire.SessionOperationRequest{Message: &appwire.SessionMessageRequest{
-		Ref: stringArg(args, "to"), ClientMutationID: id, Text: stringArg(args, "content"), Provenance: s.activeCausalProvenance(),
+		Ref: tool.StringArg(args, "to"), ClientMutationID: id, Text: tool.StringArg(args, "content"), Provenance: s.activeCausalProvenance(),
 	}}
 	client := s.waitForHubClient(ctx, hubClientBindingWait)
 	if client == nil {

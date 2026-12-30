@@ -227,7 +227,7 @@ func parseToolSearchNames(args map[string]any) []string {
 
 func (s *Session) execToolSearch(_ context.Context, _ execenv.ExecutionEnvironment, args map[string]any) (any, error) {
 	reqNames := parseToolSearchNames(args)
-	query := strings.TrimSpace(stringArg(args, "query"))
+	query := strings.TrimSpace(tool.StringArg(args, "query"))
 
 	s.mu.Lock()
 	defer s.mu.Unlock()

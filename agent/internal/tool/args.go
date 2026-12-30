@@ -1,4 +1,4 @@
-package agent
+package tool
 
 import (
 	"fmt"
@@ -7,22 +7,20 @@ import (
 	"time"
 )
 
-// Decoders for model-supplied tool arguments, shared by every session tool.
-// This file imports nothing from the tool files and holds no session state.
-// The optional*Arg helpers are strict: a present value of the wrong shape is
-// rejected as invalid_request. stringArg and optionalIntArg are lenient: a
-// value of the wrong shape reads as absent.
+// Decoders that return an error reject values of the wrong type. The others
+// treat them as absent. Each tool chooses which behavior its arguments need.
 
-// stringArg returns args[key] as a string, or "" when absent or not a string.
-func stringArg(args map[string]any, key string) string {
+// StringArg returns args[key] as a string, or "" when absent or not a string.
+func StringArg(args map[string]any, key string) string {
 	if v, ok := args[key].(string); ok {
 		return v
 	}
 	return ""
 }
 
-// optionalIntArg extracts an optional integer pointer from tool arguments.
-func optionalIntArg(args map[string]any, key string) *int {
+// OptionalIntArg truncates a decoded JSON number. Unlike IntArg it ignores
+// native ints, and unlike OptionalWholeIntArg it accepts negative fractions.
+func OptionalIntArg(args map[string]any, key string) *int {
 	v, ok := args[key]
 	if !ok {
 		return nil
@@ -34,9 +32,9 @@ func optionalIntArg(args map[string]any, key string) *int {
 	return nil
 }
 
-// optionalStringArg extracts an optional string argument, rejecting a
+// OptionalStringArg extracts an optional string argument, rejecting a
 // present-but-wrong-type value rather than silently ignoring it.
-func optionalStringArg(args map[string]any, key string) (string, error) {
+func OptionalStringArg(args map[string]any, key string) (string, error) {
 	v, ok := args[key]
 	if !ok || v == nil {
 		return "", nil
@@ -48,9 +46,9 @@ func optionalStringArg(args map[string]any, key string) (string, error) {
 	return s, nil
 }
 
-// optionalBoolArg extracts an optional boolean argument, rejecting a
+// OptionalBoolArg extracts an optional boolean argument, rejecting a
 // present-but-wrong-type value rather than silently ignoring it.
-func optionalBoolArg(args map[string]any, key string) (*bool, error) {
+func OptionalBoolArg(args map[string]any, key string) (*bool, error) {
 	v, ok := args[key]
 	if !ok || v == nil {
 		return nil, nil
@@ -62,10 +60,10 @@ func optionalBoolArg(args map[string]any, key string) (*bool, error) {
 	return &b, nil
 }
 
-// optionalWholeIntArg extracts an optional non-negative integer argument,
+// OptionalWholeIntArg extracts an optional non-negative integer argument,
 // rejecting a fractional, negative, out-of-range, or wrong-typed value with
 // invalid_request rather than silently reshaping or ignoring it.
-func optionalWholeIntArg(args map[string]any, key string) (*int, error) {
+func OptionalWholeIntArg(args map[string]any, key string) (*int, error) {
 	v, ok := args[key]
 	if !ok || v == nil {
 		return nil, nil
@@ -81,9 +79,9 @@ func optionalWholeIntArg(args map[string]any, key string) (*int, error) {
 	return &i, nil
 }
 
-// optionalTimeArg extracts an optional RFC3339 timestamp from tool arguments.
-func optionalTimeArg(args map[string]any, key string) (*time.Time, error) {
-	raw, err := optionalStringArg(args, key)
+// OptionalTimeArg extracts an optional RFC3339 timestamp from tool arguments.
+func OptionalTimeArg(args map[string]any, key string) (*time.Time, error) {
+	raw, err := OptionalStringArg(args, key)
 	if err != nil {
 		return nil, err
 	}
@@ -100,11 +98,34 @@ func optionalTimeArg(args map[string]any, key string) (*time.Time, error) {
 	return &t, nil
 }
 
-// stringListArg decodes an optional array-of-strings argument, converting each
+// BoolArg returns args[key] as a boolean, or false when absent or not a
+// boolean.
+func BoolArg(args map[string]any, key string) bool {
+	if v, ok := args[key].(bool); ok {
+		return v
+	}
+	return false
+}
+
+// IntArg returns args[key] as an integer and whether it was present. A decoded
+// JSON number or a native int both read as present, with a fractional number
+// truncated; any other shape reads as absent.
+func IntArg(args map[string]any, key string) (int, bool) {
+	switch v := args[key].(type) {
+	case float64:
+		return int(v), true
+	case int:
+		return v, true
+	default:
+		return 0, false
+	}
+}
+
+// StringListArg decodes an optional array-of-strings argument, converting each
 // element with parse. Absent is (nil, nil); a present value that is not an
 // array of strings, including null, is an error, as is any element parse
 // rejects.
-func stringListArg[T any](args map[string]any, key string, parse func(string) (T, error)) ([]T, error) {
+func StringListArg[T any](args map[string]any, key string, parse func(string) (T, error)) ([]T, error) {
 	raw, ok := args[key]
 	if !ok {
 		return nil, nil

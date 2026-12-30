@@ -125,7 +125,7 @@ func execDoctorEvener(ctx context.Context, deps *toolDeps, env execenv.Execution
 	// session state root.
 	stateBase := ""
 	if !doctorNoStateRootCommands[command] {
-		override := strings.TrimSpace(stringArg(args, "state_dir"))
+		override := strings.TrimSpace(tool.StringArg(args, "state_dir"))
 		var err error
 		if stateBase, err = doctorStateBase(deps, env, override); err != nil {
 			return nil, err
@@ -138,7 +138,7 @@ func execDoctorEvener(ctx context.Context, deps *toolDeps, env execenv.Execution
 			}
 		}
 	}
-	selector := stringArg(args, "selector")
+	selector := tool.StringArg(args, "selector")
 
 	// Selector validation mirrors the CLI's own usage errors: an agent
 	// passing a selector to a sweep command believing it scopes to one
@@ -176,22 +176,22 @@ func dispatchDoctorEvener(ctx context.Context, deps *toolDeps, args map[string]a
 		return doctor.Locate(stateBase, selector)
 
 	case "transcript":
-		if v := stringArg(args, "count"); v != "" {
+		if v := tool.StringArg(args, "count"); v != "" {
 			return doctor.Count(ctx, stateBase, selector, v)
 		}
-		if shellBoolArg(args, "health") {
+		if tool.BoolArg(args, "health") {
 			return doctor.TranscriptHealth(ctx, stateBase, selector)
 		}
 		// No format argument: the tool returns the CLI's --json struct shape,
 		// where render format doesn't apply (the CLI's --format governs its own
 		// text render).
 		opts := doctor.TranscriptOpts{TextMax: doctor.DefaultTextMax}
-		if v := stringArg(args, "range"); v != "" {
+		if v := tool.StringArg(args, "range"); v != "" {
 			opts.Range = v
 		}
-		if shellBoolArg(args, "full_text") {
+		if tool.BoolArg(args, "full_text") {
 			opts.TextMax = doctor.TextMaxFull
-		} else if n, ok := shellIntArg(args, "text_max"); ok {
+		} else if n, ok := tool.IntArg(args, "text_max"); ok {
 			if n <= 0 {
 				return nil, errors.New("text_max must be positive; use full_text to render turns with no cap")
 			}
@@ -200,26 +200,26 @@ func dispatchDoctorEvener(ctx context.Context, deps *toolDeps, args map[string]a
 		return doctor.Transcript(ctx, stateBase, selector, opts)
 
 	case "apilog":
-		if shellBoolArg(args, "validate") {
+		if tool.BoolArg(args, "validate") {
 			return doctor.ValidateAPILogContext(ctx, stateBase, selector)
 		}
-		if shellBoolArg(args, "health") {
+		if tool.BoolArg(args, "health") {
 			return doctor.APIHealth(ctx, stateBase, selector)
 		}
 		opts := doctor.APILogOpts{}
-		opts.EmptyOnly = shellBoolArg(args, "empty")
-		opts.ErrorsOnly = shellBoolArg(args, "errors")
-		opts.CacheSpikes = shellBoolArg(args, "cache_spikes")
-		if n, ok := shellIntArg(args, "threshold"); ok {
+		opts.EmptyOnly = tool.BoolArg(args, "empty")
+		opts.ErrorsOnly = tool.BoolArg(args, "errors")
+		opts.CacheSpikes = tool.BoolArg(args, "cache_spikes")
+		if n, ok := tool.IntArg(args, "threshold"); ok {
 			opts.SpikeThreshold = n
 		}
-		opts.SummaryOnly = shellBoolArg(args, "summary")
-		opts.Recompute = shellBoolArg(args, "recompute")
+		opts.SummaryOnly = tool.BoolArg(args, "summary")
+		opts.Recompute = tool.BoolArg(args, "recompute")
 		return doctor.APILog(ctx, stateBase, selector, opts)
 
 	case "jobs":
 		opts := doctor.JobOpts{}
-		if v := stringArg(args, "job_id"); v != "" {
+		if v := tool.StringArg(args, "job_id"); v != "" {
 			opts.JobID = v
 		}
 		return doctor.Jobs(ctx, stateBase, selector, opts)
@@ -229,48 +229,48 @@ func dispatchDoctorEvener(ctx context.Context, deps *toolDeps, args map[string]a
 
 	case "watches":
 		opts := doctor.WatchOpts{}
-		if v := stringArg(args, "watch_id"); v != "" {
+		if v := tool.StringArg(args, "watch_id"); v != "" {
 			opts.WatchID = v
 		}
-		if shellBoolArg(args, "self_loops") {
+		if tool.BoolArg(args, "self_loops") {
 			opts.SelfLoopsOnly = true
 		}
 		return doctor.Watches(ctx, stateBase, selector, opts)
 
 	case "tree":
 		opts := doctor.TreeOpts{}
-		if n, ok := shellIntArg(args, "depth"); ok {
+		if n, ok := tool.IntArg(args, "depth"); ok {
 			opts.Depth = n
 		}
-		if shellBoolArg(args, "observers") {
+		if tool.BoolArg(args, "observers") {
 			opts.Observers = true
 		}
 		return doctor.Tree(ctx, stateBase, selector, opts)
 
 	case "turnids":
 		opts := doctor.TurnIDOpts{}
-		if v := stringArg(args, "since"); v != "" {
+		if v := tool.StringArg(args, "since"); v != "" {
 			d, err := time.ParseDuration(v)
 			if err != nil {
 				return nil, fmt.Errorf("turnids since: %w", err)
 			}
 			opts.Since = d
 		}
-		if v := stringArg(args, "bucket"); v != "" {
+		if v := tool.StringArg(args, "bucket"); v != "" {
 			opts.Bucket = v
 		}
 		return doctor.ScanTurnIDs(ctx, stateBase, opts)
 
 	case "sessions":
 		opts := doctor.SessionsOpts{Since: tool.DoctorSessionsDefaultSince}
-		if v := stringArg(args, "since"); v != "" {
+		if v := tool.StringArg(args, "since"); v != "" {
 			d, err := time.ParseDuration(v)
 			if err != nil {
 				return nil, fmt.Errorf("sessions since: %w", err)
 			}
 			opts.Since = d
 		}
-		if v := stringArg(args, "bucket"); v != "" {
+		if v := tool.StringArg(args, "bucket"); v != "" {
 			opts.Bucket = v
 		}
 		res, err := doctor.ListSessions(ctx, stateBase, opts)
@@ -280,7 +280,7 @@ func dispatchDoctorEvener(ctx context.Context, deps *toolDeps, args map[string]a
 		return doctorCapSessionsRows(res), nil
 
 	case "audit":
-		runbookName := stringArg(args, "runbook")
+		runbookName := tool.StringArg(args, "runbook")
 		if runbookName == "" {
 			return nil, errors.New("audit requires runbook (one of the bundled doctoring-evener runbooks)")
 		}
@@ -289,10 +289,10 @@ func dispatchDoctorEvener(ctx context.Context, deps *toolDeps, args map[string]a
 			return nil, err
 		}
 		opts := doctor.AuditOpts{}
-		if v := stringArg(args, "sessions"); v != "" {
+		if v := tool.StringArg(args, "sessions"); v != "" {
 			opts.Sessions = strings.Split(v, ",")
 		}
-		if v := stringArg(args, "since"); v != "" {
+		if v := tool.StringArg(args, "since"); v != "" {
 			if len(opts.Sessions) > 0 {
 				return nil, errors.New("audit sessions and since are mutually exclusive")
 			}
@@ -311,7 +311,7 @@ func dispatchDoctorEvener(ctx context.Context, deps *toolDeps, args map[string]a
 		// read-only. The tool's store root is the default config root — the CLI's
 		// --store-root override has no tool counterpart, so state_dir is
 		// rejected rather than silently ignored (the stray-selector pattern).
-		if strings.TrimSpace(stringArg(args, "state_dir")) != "" {
+		if strings.TrimSpace(tool.StringArg(args, "state_dir")) != "" {
 			return nil, errors.New("doctor command \"plugins\" takes no state_dir (the plugin store lives in the config root, not a state root)")
 		}
 		findings, err := plugins.NewManager("").Doctor()
@@ -321,7 +321,7 @@ func dispatchDoctorEvener(ctx context.Context, deps *toolDeps, args map[string]a
 		return findings, nil
 
 	case "lifecycle":
-		if strings.TrimSpace(stringArg(args, "state_dir")) != "" {
+		if strings.TrimSpace(tool.StringArg(args, "state_dir")) != "" {
 			return nil, errors.New("doctor command \"lifecycle\" takes no state_dir (the machines are compiled declarations, not session evidence)")
 		}
 		return doctor.Lifecycle(), nil
@@ -329,14 +329,14 @@ func dispatchDoctorEvener(ctx context.Context, deps *toolDeps, args map[string]a
 	case "harnesses":
 		// Harness records live under the host state root, which is not the
 		// session's project bucket, so state_dir has nothing to override.
-		if strings.TrimSpace(stringArg(args, "state_dir")) != "" {
+		if strings.TrimSpace(tool.StringArg(args, "state_dir")) != "" {
 			return nil, errors.New("doctor command \"harnesses\" takes no state_dir (harness records live under the host state root, not a session state root)")
 		}
 		root, err := userdirs.DefaultStateRoot()
 		if err != nil {
 			return nil, err
 		}
-		report, err := doctor.Harnesses(root, stringArg(args, "harness"))
+		report, err := doctor.Harnesses(root, tool.StringArg(args, "harness"))
 		if err != nil {
 			return nil, err
 		}

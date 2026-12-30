@@ -190,11 +190,11 @@ func (s *Session) execRunCode(outerTurnCtx context.Context, args map[string]any)
 		return nil, errors.New("code must be a non-empty string")
 	}
 	timeoutMS := 0
-	if v := optionalIntArg(args, "timeout_ms"); v != nil {
+	if v := tool.OptionalIntArg(args, "timeout_ms"); v != nil {
 		timeoutMS = *v
 	}
 	maxOutputTokens := 0
-	if v := optionalIntArg(args, "max_output_tokens"); v != nil {
+	if v := tool.OptionalIntArg(args, "max_output_tokens"); v != nil {
 		maxOutputTokens = *v
 	}
 	var toolLimit schema.ToolOutputLimit

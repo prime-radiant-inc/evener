@@ -388,7 +388,7 @@ func isCommunicateOutputSchemaPath(path string) bool {
 // Artifact format is deliberately never removed: every explicit artifact
 // format must remain available for the handler to reject.
 func normalizeRetainedReadArgs(args map[string]any) (map[string]any, []repair.Change) {
-	ref := strings.TrimSpace(stringArg(args, "transcript_ref"))
+	ref := strings.TrimSpace(tool.StringArg(args, "transcript_ref"))
 	jobRef := strings.HasPrefix(ref, "job:")
 	artifactRef := strings.HasPrefix(ref, "artifact:")
 	normalized := make(map[string]any, len(args))
@@ -439,7 +439,7 @@ func normalizeRetainedReadArgs(args map[string]any) (map[string]any, []repair.Ch
 	if value, present := normalized["output_match"]; present && (value == nil || value == "") {
 		remove("output_match")
 	}
-	if value, present := normalized["context_lines"]; present && (value == nil || (isNeutralRetainedInteger(value) && stringArg(normalized, "output_match") == "")) {
+	if value, present := normalized["context_lines"]; present && (value == nil || (isNeutralRetainedInteger(value) && tool.StringArg(normalized, "output_match") == "")) {
 		remove("context_lines")
 	}
 	if jobRef {
@@ -458,7 +458,7 @@ func handlerJudgedArgs(toolName string, args map[string]any) []string {
 	if toolName != "read_transcript" {
 		return nil
 	}
-	ref := strings.TrimSpace(stringArg(args, "transcript_ref"))
+	ref := strings.TrimSpace(tool.StringArg(args, "transcript_ref"))
 	switch {
 	case strings.HasPrefix(ref, "artifact:"):
 		return retainedReadIncompatibleFields("artifact", args)
@@ -474,7 +474,7 @@ func handlerJudgedArgs(toolName string, args map[string]any) []string {
 // pre-validation hook; preparation retains scalar coercion and its telemetry.
 func normalizeRetainedReadArgsForValidation(args map[string]any) (map[string]any, error) {
 	normalized, _ := normalizeRetainedReadArgs(args)
-	ref := strings.TrimSpace(stringArg(normalized, "transcript_ref"))
+	ref := strings.TrimSpace(tool.StringArg(normalized, "transcript_ref"))
 	if !strings.HasPrefix(ref, "job:") && !strings.HasPrefix(ref, "artifact:") {
 		return normalized, nil
 	}
@@ -496,7 +496,7 @@ func normalizeRetainedReadArgsForValidation(args map[string]any) (map[string]any
 		remove("expand_turn")
 	}
 	if value, present := normalized["context_lines"]; present && isNeutralRetainedStringInteger(value) {
-		if stringArg(normalized, "output_match") == "" {
+		if tool.StringArg(normalized, "output_match") == "" {
 			remove("context_lines")
 		} else {
 			copyForWrite()

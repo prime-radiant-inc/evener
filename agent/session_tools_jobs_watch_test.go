@@ -293,7 +293,7 @@ func TestWatchArgsFromToolArgsRejectsTriggerFieldsOnNonCreateOperations(t *testi
 
 // TestWatchArgsFromToolArgsTreatsNullTriggerFieldsAsOmitted pins the nullable-
 // trigger-field contract (roborev review on PR #736): progress_interval_ms and
-// every are schema-typed ["integer","null"], and shellIntArg decodes null as
+// every are schema-typed ["integer","null"], and tool.IntArg decodes null as
 // omitted everywhere else — a non-create call serializing optional fields as
 // null is not arming a trigger and must not be rejected.
 func TestWatchArgsFromToolArgsTreatsNullTriggerFieldsAsOmitted(t *testing.T) {

@@ -75,11 +75,11 @@ func delegateSandboxPrevalidator(reg *tool.Registry) func(args map[string]any) e
 }
 
 func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxChars int) (any, error) {
-	target := strings.TrimSpace(stringArg(args, "to"))
+	target := strings.TrimSpace(tool.StringArg(args, "to"))
 	if target == runtimeMessageAliasCaller {
 		return nil, errors.New(`invalid_request: delegate_send reaches only your own delegates; to message your parent, call communicate with next="send_and_continue"`)
 	}
-	message := strings.TrimSpace(stringArg(args, "content"))
+	message := strings.TrimSpace(tool.StringArg(args, "content"))
 	// Inline agents.send inside run_code supplies its send spec through
 	// context and can unwrap StructuredResult with exact StructuredResultSource
 	// fidelity.
@@ -88,7 +88,7 @@ func delegateSendTool(ctx context.Context, s *Session, args map[string]any, maxC
 		return s.sendToPeer(ctx, args)
 	}
 	wait := 0
-	if n, ok := shellIntArg(args, "max_wait_ms"); ok {
+	if n, ok := tool.IntArg(args, "max_wait_ms"); ok {
 		if n < 0 {
 			return nil, errors.New("invalid_request: max_wait_ms must be non-negative")
 		}
