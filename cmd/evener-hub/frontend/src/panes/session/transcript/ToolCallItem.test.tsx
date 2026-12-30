@@ -1896,7 +1896,12 @@ test("clicking Open beside does not toggle the row open (the summary's own toggl
   );
   const details = screen.getByTestId("tool-call-item");
   expect(rowIsOpen(details)).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: /open beside/i }));
+  const open = screen.getByRole("button", { name: /open beside/i });
+  // Keep the chevron beside Open in the wrapping label, outside the overlay button.
+  const chevron = screen.getByTestId("tool-row-chevron");
+  expect(chevron.parentElement?.contains(open)).toBe(true);
+  expect(chevron.closest("button")).toBeNull();
+  fireEvent.click(open);
   expect(rowIsOpen(details)).toBe(false); // still collapsed - the open-beside click did not toggle it
   expectOpenedDocument(
     source.sourcePaneId,

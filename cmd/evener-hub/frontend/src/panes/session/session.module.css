@@ -249,3 +249,27 @@
   font-size: var(--font-size-activity);
   padding-inline: 10px;
 }
+
+/* The centered reading measure needs 44px for a hanging mark plus 8px
+ * clearance per side. The row already provides 12px of that inset.
+ * Container queries follow the scroll port as either sidebar moves. */
+@media (min-width: 900px) {
+  @container (min-width: calc(48rem + 80px)) {
+    body:not([data-transcript-measure="wide"]) .transcriptList .transcriptRow {
+      --byline-offset: -44px;
+      --byline-gap: 0px;
+    }
+  }
+
+  @container (min-width: calc(64rem + 80px)) {
+    .transcriptList .transcriptRow {
+      --byline-offset: -44px;
+      --byline-gap: 0px;
+    }
+  }
+
+  [data-stack-pane] .transcriptList .transcriptRow {
+    --byline-offset: 0px;
+    --byline-gap: var(--space-2);
+  }
+}

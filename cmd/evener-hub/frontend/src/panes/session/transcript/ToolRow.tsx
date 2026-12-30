@@ -826,6 +826,7 @@ export function ToolRow({
     </span>
   );
 
+  const inlineDisclosure = !hasIntent && hasSummary && hasTrailing && anchor === undefined;
   const summaryContent = (
     <>
       {hasSummary && (
@@ -872,7 +873,7 @@ export function ToolRow({
                 )}
               </>
             )
-          ) : hasIntent && (hasTrailing || bodyChevronInline) ? (
+          ) : hasTrailing || bodyChevronInline ? (
             // Expanded with the glyphs at the end of a plain (wrapping)
             // summary: glue them to the summary's final word. The
             // .bodyTrigger overlay button (below) carries the click target;
@@ -880,18 +881,15 @@ export function ToolRow({
             // .summary, so it never double-hits.
             <TailUnit line="summary" segments={segments} summaryLink={summaryLink}>
               {hasTrailing ? <span className={CLASS.summaryTrailing}>{trailing}</span> : null}
-              {bodyChevronInline ? bodyChevron : null}
+              {inlineDisclosure ? chevron : bodyChevronInline ? bodyChevron : null}
             </TailUnit>
           ) : (
             summarySegmentNodes(segments, summaryLink)
           )}
         </SummaryText>
       )}
-      {/* Rows with no intent trail the control at the summary line's end. An
-          intent-only row never reaches this fallback: its control rides the
-          disclosure line via intentLineTrailing (the summaryLine div below
-          only mounts when there is no such slot). */}
-      {!hasIntent && hasTrailing && anchor === undefined ? (
+      {/* With no text to attach to, Open remains a separate target. */}
+      {!hasIntent && !hasSummary && hasTrailing && anchor === undefined ? (
         <span className={CLASS.summaryTrailing}>{trailing}</span>
       ) : null}
     </>
@@ -1027,7 +1025,7 @@ export function ToolRow({
           aria-label={summaryLabel}
           onClick={() => onToggle?.()}
         >
-          {chevron}
+          {inlineDisclosure ? null : chevron}
         </RowTrigger>
       )}
       {hasIntent && twoLevel && bodyTriggerOnSummaryLine && (
