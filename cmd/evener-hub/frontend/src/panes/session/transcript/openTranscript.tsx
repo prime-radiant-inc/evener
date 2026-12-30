@@ -1,6 +1,6 @@
 import type { NavigationSessionLocation } from "@evener/appwire-client";
 import * as paneActions from "../../../shell/paneActions";
-import { OVERVIEW_HISTORY_KEY, refParam } from "../../../shell/routing";
+import { OVERVIEW_HISTORY_KEY, pushReaderOverlay, refParam } from "../../../shell/routing";
 import { openTopLevelSession } from "../../../shell/sessionPlacement";
 import { isMobileViewport } from "../../../shell/useIsMobile";
 import {
@@ -78,7 +78,7 @@ function recordJobHistory(log: string, origin: string | null) {
   const marker = `job:${log}`;
   const state = { ...window.history.state, [OVERVIEW_HISTORY_KEY]: marker };
   if (typeof previous === "string" && !previous.startsWith("job:")) window.history.replaceState(state, "");
-  else window.history.pushState(state, "");
+  else pushReaderOverlay(marker);
   watchJobReturn(log, origin, marker);
 }
 

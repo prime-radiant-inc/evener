@@ -12,7 +12,7 @@ import {
 } from "./attentionHistory";
 import { conversationPaneLifetime } from "./paneLifetime";
 import { type PaneDescriptor, type PaneProps, registerPaneForTests } from "./paneRegistry";
-import { navigate, OVERVIEW_HISTORY_KEY, openSessionRoute } from "./routing";
+import { navigate, openSessionRoute, pushReaderOverlay } from "./routing";
 import { openSessionByRef } from "./sessionPlacement";
 import { type OpenPaneRecord, presentedPanes, resetWorkspaceStoreForTests, workspaceStore } from "./workspace";
 
@@ -53,7 +53,7 @@ function expectPop(): Promise<PopStateEvent> {
 
 test("an agent replacing Overview keeps the original reader in shortcut history", async () => {
   history.replaceState(null, "", "/s/local%3Aroot");
-  history.pushState({ [OVERVIEW_HISTORY_KEY]: "sheet" }, "");
+  pushReaderOverlay("sheet");
   openSessionRoute("local:agent");
   const go = vi.spyOn(history, "go");
   try {
@@ -68,6 +68,25 @@ test("an agent replacing Overview keeps the original reader in shortcut history"
     stepSessionHistory("next");
     await forward;
     expect(location.pathname).toBe("/s/local%3Aagent");
+  } finally {
+    go.mockRestore();
+  }
+});
+
+test.each(["sheet", "job:log"])("pushing %s after Back retires the forward session", async (marker) => {
+  history.replaceState(null, "", "/s/local%3Afirst");
+  openSessionRoute("local:second");
+  const back = expectPop();
+  history.back();
+  await back;
+  pushReaderOverlay(marker);
+  const closed = expectPop();
+  history.back();
+  await closed;
+  const go = vi.spyOn(history, "go");
+  try {
+    stepSessionHistory("next");
+    expect(go).not.toHaveBeenCalled();
   } finally {
     go.mockRestore();
   }

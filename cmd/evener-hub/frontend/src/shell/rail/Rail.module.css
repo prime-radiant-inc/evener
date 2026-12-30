@@ -218,7 +218,8 @@
   margin-top: auto;
   z-index: var(--z-raised);
   display: flex;
-  justify-content: flex-end;
+  /* Float between the leading identity and the trailing row controls. */
+  justify-content: center;
   padding: 0 var(--space-2);
   pointer-events: none;
 }
@@ -231,7 +232,7 @@
  * content needs clearance, including when focus scrolls a row into view. */
 .rail:not(.parentScrollRail) > .newSessionRow {
   position: absolute;
-  inset-inline-end: 0;
+  inset-inline: 0;
 }
 
 .rail:not(.parentScrollRail) > .body:has(+ .newSessionRow) {

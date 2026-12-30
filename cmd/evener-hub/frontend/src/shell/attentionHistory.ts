@@ -95,6 +95,12 @@ observeRouteHistory((previousState, nextState, previousURL, nextURL, transition)
   const previousToken = tokenAt(previousState);
   const previousEntryId = routeHistoryEntryId(previousState);
   const previousIndex = branchIndex(previousToken, previousURL, previousEntryId);
+  if (transition === "overlay") {
+    cursor = previousIndex;
+    branch = branch.slice(0, cursor + 1);
+    retainBranchEntries();
+    return;
+  }
   if (transition === "replace") {
     if (previousIndex >= 0) {
       const nextToken = tokenAt(nextState);

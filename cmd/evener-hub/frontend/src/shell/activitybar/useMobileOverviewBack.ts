@@ -1,6 +1,6 @@
 import { type RefObject, useEffect, useRef } from "react";
 import { createSecureUUID } from "../../stores/secureUUID";
-import { OVERVIEW_HISTORY_KEY } from "../routing";
+import { OVERVIEW_HISTORY_KEY, pushReaderOverlay } from "../routing";
 import { jobLogOwnerRef, workspaceStore } from "../workspace";
 import { activitySidebarStore } from "./activitySidebarStore";
 
@@ -29,7 +29,7 @@ export function useMobileOverviewBack(
     const overLog = typeof previous === "string" && previous.startsWith("job:");
     const marker = !previous || overLog ? createSecureUUID() : previous;
     if (marker !== previous) {
-      window.history.pushState({ ...window.history.state, [OVERVIEW_HISTORY_KEY]: marker }, "", url);
+      pushReaderOverlay(marker);
     }
     const onBack = (event: PopStateEvent) => {
       if (window.history.state?.[OVERVIEW_HISTORY_KEY] === marker) return;

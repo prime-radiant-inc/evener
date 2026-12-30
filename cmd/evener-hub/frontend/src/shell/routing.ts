@@ -183,7 +183,7 @@ type RouteHistoryObserver = (
   nextState: unknown,
   previousURL: string,
   nextURL: string,
-  transition: "push" | "replace",
+  transition: "push" | "replace" | "overlay",
 ) => void;
 const routeHistoryObservers = new Set<RouteHistoryObserver>();
 // True while navigate() is dispatching its own popstate. The placement effect
@@ -194,6 +194,15 @@ let appDrivenDispatch = false;
 
 export function isAppDrivenNavigation(): boolean {
   return appDrivenDispatch;
+}
+
+/** Same-URL overlays discard browser Forward without adding a session. */
+export function pushReaderOverlay(marker: string): void {
+  const previous = window.history.state;
+  const next = { ...previous, [OVERVIEW_HISTORY_KEY]: marker };
+  const url = window.location.pathname + window.location.search + window.location.hash;
+  window.history.pushState(next, "");
+  for (const observer of routeHistoryObservers) observer(previous, next, url, url, "overlay");
 }
 
 /** Observe accepted app history changes without becoming a second navigation authority. */
