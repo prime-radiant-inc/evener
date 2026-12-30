@@ -563,6 +563,40 @@ final class DockTests: EvenerUITestCase {
         XCTAssertFalse(element("dock.field").exists)
     }
 
+    func testDeferringAnApprovalAndAQuestionKeepsBothOpen() {
+        launch("-demo", "-session", "approval")
+        waitFor("transcript.approval")
+        XCTAssertTrue(waitFor("conversation.deferDecision").isHittable)
+        shot("harbor-approval-defer")
+        tap("conversation.deferDecision")
+        waitFor("dock.question")
+        tap("dock.question.other")
+        let custom = "Two weeks offline"
+        waitFor("dock.question.otherField").typeText(custom)
+        waitUntilStill(element("dock.question.option.2"), "the question's option came to rest")
+        tap("dock.question.option.2")
+        waitUntilGone(element("dock.question.otherField"))
+        XCTAssertTrue(element("dock.question.option.2").isSelected)
+        let note = "Keep saved stations"
+        type(note, into: "dock.question.note")
+        shot("harbor-question-defer")
+        tap("conversation.deferDecision")
+        waitFor("transcript.retry")
+
+        tap("conversation.needsYou")
+        waitFor("transcript.approval")
+        shot("harbor-approval-returned")
+        tap("conversation.deferDecision")
+        waitFor("dock.question")
+        XCTAssertTrue(waitFor("dock.question.option.2").isSelected)
+        XCTAssertEqual(waitFor("dock.question.note").value as? String, note)
+        XCTAssertTrue(element("dock.question.send").isEnabled)
+        shot("harbor-question-returned")
+        tap("dock.question.other")
+        XCTAssertEqual(waitFor("dock.question.otherField").value as? String, custom)
+        shot("harbor-custom-returned")
+    }
+
     func testAnsweringAQuestionSendsItAndOffersTheNextSession() {
         launch("-demo", "-session", "long")
         let rows = app.descendants(matching: .any)
@@ -570,7 +604,7 @@ final class DockTests: EvenerUITestCase {
         let button = waitFor("conversation.needsYou")
         // Hold, and the queue shows itself: the deck behind the button has
         // landed, so the question's gate can be judged against it. The rows
-        // follow the Board's order: the failed session, then the question one.
+        // follow the Board's order: the approval, then the question.
         button.press(forDuration: 1.2)
         waitUntil("the queue lists every session that needs the person") { rows.count == 3 }
         rows.element(boundBy: 1).tap()
@@ -598,10 +632,9 @@ final class DockTests: EvenerUITestCase {
         let next = waitFor("conversation.needsYou")
         shot("conversation-needs-you")
         next.tap()
-        // The queue's head is the failed session, and the queue itself keeps
-        // offering what is left of it.
-        waitFor("transcript.retry")
-        XCTAssertTrue(waitFor("conversation.needsYou").isHittable)
+        // The approval at the head of the queue still offers a way onward.
+        waitFor("transcript.approval")
+        XCTAssertTrue(waitFor("conversation.deferDecision").isHittable)
         shot("conversation-needs-you-opened")
     }
 
@@ -686,7 +719,7 @@ final class DockTests: EvenerUITestCase {
         tap("dock.question.option.2")
         waitUntilGone(element("dock.question.otherField"))
         tap("dock.question.other")
-        waitFor("dock.question.otherField").typeText(answer)
+        XCTAssertEqual(waitFor("dock.question.otherField").value as? String, answer)
         tap("dock.question.send")
         waitUntilGone(element("dock.question"))
         waitFor(element("transcript.row.user", holding: answer))
@@ -723,18 +756,18 @@ final class DockTests: EvenerUITestCase {
     }
 
     /// A pending approval takes the place of the composer, Stop and the
-    /// Needs you button: the card ends the screen, Deny is the way out, and
+    /// Needs you button: the card ends the screen, Deny refuses the request, and
     /// the composer and the queue come back once it is decided.
     func testAnApprovalTakesTheDockUntilItIsDenied() {
         launch("-demo", "-session", "long")
         // Reach the approval through the queue, so the queue is known to be
         // loaded when it steps aside. The rows follow the Board's order: the
-        // failed session, the question, then the approval.
+        // approval, the question, then the failed session.
         let rows = app.descendants(matching: .any)
             .matching(NSPredicate(format: "identifier BEGINSWITH %@", "conversation.needsYou."))
         waitFor("conversation.needsYou").press(forDuration: 1.2)
         waitUntil("the queue lists every session that needs the person") { rows.count == 3 }
-        rows.element(boundBy: 2).tap()
+        rows.element(boundBy: 0).tap()
 
         let approval = waitFor("transcript.approval")
         let allow = element("transcript.approval.allow")

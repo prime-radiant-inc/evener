@@ -181,7 +181,7 @@ extension AppModel {
     }
 
     public func deferDecision(from scope: SessionScope, to destination: String) {
-        guard scope.awaitsQuestionOrApproval || !scope.acpPermissions.pending.isEmpty else { return }
+        guard scope.awaitsDecision else { return }
         openWaitingSession(from: scope, to: destination)
     }
 

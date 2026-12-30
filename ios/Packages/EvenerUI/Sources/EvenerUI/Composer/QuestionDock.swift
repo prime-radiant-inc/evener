@@ -49,7 +49,19 @@ struct QuestionDock: View {
                 )
                 // Each question has its own field and focus.
                 .id(active.key)
-                if !typing { actions }
+                if !typing {
+                    let skip = SkipDecision { $0 === scope }
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: Space.s) {
+                            skip
+                            actions
+                        }
+                        VStack(alignment: .trailing, spacing: Space.s) {
+                            actions
+                            skip
+                        }
+                    }
+                }
             }
             .onChange(of: batch.id) { sendFailed = false }
             .disabled(batch.sending)
@@ -80,9 +92,7 @@ struct QuestionDock: View {
             }
         case .write:
             writingFor = question.key
-            if case .option? = store.answers[question.key]?.resolution {
-                store.setResolution(nil, for: question.key)
-            }
+            store.writeOwnAnswer(for: question.key)
         case .written(let text):
             let blank = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             store.setResolution(blank ? nil : .free(text: text), for: question.key)

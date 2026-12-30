@@ -158,14 +158,15 @@ public final class SessionScope {
     public var hubConnected: Bool { context.session.isConnectionReady }
 
     /// This conversation's own question or approval waits on the person.
-    /// Its card, at the transcript's live end, takes the place of the way on
-    /// to the next session, wherever that way is placed. A harness
-    /// permission choice is not counted: it sits in the dock, beside that
-    /// way.
+    /// Its card replaces the composer. A harness permission choice sits in
+    /// the dock alongside the composer instead.
     public var awaitsQuestionOrApproval: Bool {
         !approvals.pending.isEmpty || questions.hasPending
             || (attention == nil && boardRow?.state == .question)
     }
+
+    /// A decision offers its own way on to the next waiting session.
+    public var awaitsDecision: Bool { awaitsQuestionOrApproval || !acpPermissions.pending.isEmpty }
 
     /// Whether the composer is on screen: the person is at the live
     /// transcript, with Find closed and no located history showing, and no

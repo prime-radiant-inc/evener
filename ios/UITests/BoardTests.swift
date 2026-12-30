@@ -38,6 +38,21 @@ final class BoardTests: EvenerUITestCase {
         XCTAssertFalse(element("board.notificationOffer").exists)
     }
 
+    func testBoardLiveOrderKeepsTheSelectedChoice() {
+        launch("-demo")
+        tap("board.liveOrder")
+        let menu = waitFor(app.collectionViews.firstMatch)
+        let choices = (0..<2).map { menu.cells.element(boundBy: $0).buttons.firstMatch }
+        XCTAssertEqual(choices.map(\.isSelected), [true, false])
+        choices[1].tap()
+        waitUntilGone(menu)
+        tap("board.liveOrder")
+        waitFor(menu)
+        XCTAssertEqual(choices.map(\.isSelected), [false, true])
+        shot("harbor-live-order")
+        choices[0].tap()
+    }
+
     func testQuestionRowOpensItsConversation() {
         launch("-demo", "busy")
         let question = waitFor("board.needsYou.question")

@@ -25,7 +25,7 @@ struct BoardDeck: View {
         let selected = app.router.selectedSession
         LazyVStack(alignment: .leading, spacing: 0) {
             if !cards.isEmpty {
-                // The jump strip carries the count.
+                // The filter strip carries the count.
                 SectionHeader("Needs you")
                     .accessibilityIdentifier("board.section.needsYou.header")
                     .padding(.top, BoardMetrics.sectionGap)
@@ -36,8 +36,7 @@ struct BoardDeck: View {
                         if card.hasActions {
                             FailedCard(card: card, open: { open(card) }, resolved: { resolvedHere += 1 })
                                 .padding(.horizontal, Metrics.pageMargin)
-                                // Two cards keep 8 between them. Failures rank
-                                // first in the deck, so a row never comes before a card.
+                                // Only adjacent cards need a gap. Rows carry their own.
                                 .padding(.top, index > 0 && cards[index - 1].hasActions ? Space.s : 0)
                                 .accessibilityElement(children: .contain)
                                 .accessibilityIdentifier("board.card.\(card.ref)")
