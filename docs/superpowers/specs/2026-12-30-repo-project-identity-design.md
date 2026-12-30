@@ -1,6 +1,6 @@
 # Projects across hosts: one identity per git repository
 
-**Status: approach and reply route approved by Jesse. Details are my proposal; the ones most worth a look are in [Choices to review](#choices-to-review).**
+**Status: approach, reply route and the decisions below approved by Jesse. What remains my call is listed under [Choices to review](#choices-to-review).**
 
 Resolves the open question in [Peer sessions](2026-12-24-peer-session-messaging-design.md#connected-hosts) about replies from connected hosts.
 
@@ -17,6 +17,9 @@ Jesse decided:
 - **Directory identity stays.** Project memory, history, state, favorites and archive keep their current per-directory keys. The repository identity is added beside them for grouping and addressing across hosts (approach A below).
 - **Replies cross hubs.** A hub sends session messages back over the bridge another hub already opened to it, so a session on a connected host can answer (reverse requests below).
 - **No exchange limit.** The existing cap of 10 session messages between sessions without a user turn is removed, for direct peer messages as well as project sends. Jesse ruled out limits of that kind.
+- **Running sessions only.** A project message reaches the sessions of the project that are running when it is sent. It never resumes an exited session; a direct message to one session still does.
+- **The existing rate window stays, and a project send counts once.** Each session keeps its 20 messages per 10 minutes. A project send counts as one of them however many receivers it has. There is no cap on receivers and no per-hub limit.
+- **No probing of remote hosts for a missing origin.** A host session with no recorded origin stays out of its repository until it restarts.
 
 Everything else here is my proposal.
 
@@ -260,7 +263,4 @@ About 1,730 lines, 450 of them in the reverse PR because it changes the RPC serv
 
 ## Choices to review
 
-1. **A project message reaches running sessions only.** Waking every exited session of a repository would spend tokens without a person present. A message to one session still resumes it.
-2. **A project send counts once against the sender's existing rate limit, with no cap on receivers and no per-hub limit.** Jesse ruled out limits of that kind. The remaining stop for a misbehaving peer hub is `peer_messaging` off on the receiving hub.
-3. **The controller does not probe remote sessions for a missing origin.** A remote session launched before origins were recorded stays out of its repository until it restarts.
-4. **Two clones on one host are one addressable project and two rail rows.**
+1. **Two clones on one host are one addressable project and two rail rows.** A project message from either clone reaches the sessions in both; the rail keeps showing two projects, each with its own working directory, so nothing changes in how the rail looks or launches. Jesse did not rule on this; it stands as my call.
