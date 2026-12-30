@@ -292,6 +292,15 @@ function returnableRoute(value: unknown): string | null {
   }
 }
 
+// Jobs share the owner URL. Return through the actual entry, including
+// after visiting multiple Settings sections.
+export function backToSettingsJob(): boolean {
+  const depth = window.history.state?.__evenerSettingsJobDepth;
+  if (!Number.isSafeInteger(depth) || depth <= 0 || depth >= window.history.length) return false;
+  window.history.go(-depth);
+  return true;
+}
+
 export function settingsReturnURL(): string | null {
   return returnableRoute(window.history.state?.__evenerSettingsReturn);
 }
@@ -340,14 +349,20 @@ export function navigate(
       ? settingsReturnURL()
       : settingsOpener(current)
     : null;
+  const replace = options.replace === true || leavesAttention || replacesSheet;
+  const depth = isSettingsPath(window.location.pathname)
+    ? priorState.__evenerSettingsJobDepth
+    : !replace && marker && priorState.__evenerJob?.marker === marker
+      ? 0
+      : undefined;
   const state = {
+    ...(settingsReturn && Number.isSafeInteger(depth) && { __evenerSettingsJobDepth: depth + (replace ? 0 : 1) }),
     ...(settingsReturn && { __evenerSettingsReturn: settingsReturn }),
     ...(options.attentionEntry ? { ...readerState, __evenerAttention: options.attentionEntry } : {}),
     // Guarded: an ordinary HTTP origin outside localhost is not a secure
     // context, and crypto.randomUUID() does not exist there.
     [ROUTE_ENTRY_KEY]: createSecureUUID(),
   };
-  const replace = options.replace === true || leavesAttention || replacesSheet;
   if (replace) window.history.replaceState(state, "", target);
   else window.history.pushState(state, "", target);
   for (const observer of routeHistoryObservers) {

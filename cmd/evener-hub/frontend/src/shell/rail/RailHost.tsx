@@ -24,6 +24,7 @@ import { EvenerMark } from "../EvenerMark";
 import { installKeybindings } from "../installKeybindings";
 import { NavigationChromeProvider, navigationSearchTriggers, useDismissNavigationChrome } from "../navigationChrome";
 import { PaneVisibilityContext } from "../paneVisibility";
+import { observeRouteHistory } from "../routing";
 import { useIsMobile } from "../useIsMobile";
 import { Rail } from "./Rail";
 import styles from "./RailHost.module.css";
@@ -184,6 +185,10 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
       return;
     }
     if (!drawerFocus) return;
+    // Keyboard navigation can bypass the rail and palette entirely.
+    const stop = observeRouteHistory((_old, _next, from, to) => {
+      if (from !== to) dismiss();
+    });
     // The toggle shortcut is intentionally disabled in text fields.
     const target = drawerFocus === "toggle" ? "[data-rail-toggle]" : "[role=searchbox]";
     const frame = requestAnimationFrame(() =>
@@ -197,10 +202,11 @@ export function RailHost(_props: { railSlot?: never } = {}): JSX.Element {
     };
     document.addEventListener("keydown", esc);
     return () => {
+      stop();
       cancelAnimationFrame(frame);
       document.removeEventListener("keydown", esc);
     };
-  }, [overlay, drawerFocus, closeDrawer]);
+  }, [overlay, drawerFocus, closeDrawer, dismiss]);
   const sidebarWidth = usePrefsStore((s) => s.sidebarWidth);
   const navigation = useNavigationStore();
   const needsYou = selectNeedsYouCount(navigation);

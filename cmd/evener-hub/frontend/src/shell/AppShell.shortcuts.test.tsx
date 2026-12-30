@@ -76,36 +76,45 @@ test("Cmd+K opens the command palette from anywhere in the app", async () => {
   expect(await screen.findByRole("dialog", { name: "Command palette" })).toBeTruthy();
 });
 
-test("keyboard search keeps the temporary drawer until a destination commits", async () => {
-  vi.stubGlobal("matchMedia", (query: string) => ({
-    media: query,
-    addEventListener() {},
-    removeEventListener() {},
-    addListener() {},
-    removeListener() {},
-    onchange: null,
-    dispatchEvent: () => false,
-    matches: /^\(max-width: \d{4}px\)$/.test(query),
-  }));
-  const user = userEvent.setup();
-  installNeedsYouRows();
-  render(<AppShell client={navClient()} />);
-  await findShellLandmark("welcome");
-  await user.keyboard("{Meta>}b{/Meta}");
-  await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Hide sidebar"));
-  await user.keyboard("{Meta>}k{/Meta}");
-  const dialog = await screen.findByRole("dialog", { name: "Command palette" });
-  const input = within(dialog).getByRole("combobox");
-  await waitFor(() => expect(document.activeElement).toBe(input));
-  await user.keyboard("{Escape}");
-  expect(document.querySelector("[data-rail-overlay]")).toBeTruthy();
-  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull());
-  await user.keyboard("{Meta>}k{/Meta}");
-  const choice = await screen.findByRole("option", { name: /Needs you 1/i });
-  await user.click(choice);
-  await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:ny1" }));
-  await waitFor(() => expect(document.querySelector("[data-rail-overlay]")).toBeNull());
-});
+test.each(["settings", "search"])(
+  "keyboard %s keeps the temporary drawer until a destination commits",
+  async (action) => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      media: query,
+      addEventListener() {},
+      removeEventListener() {},
+      addListener() {},
+      removeListener() {},
+      onchange: null,
+      dispatchEvent: () => false,
+      matches: /^\(max-width: \d{4}px\)$/.test(query),
+    }));
+    const user = userEvent.setup();
+    installNeedsYouRows();
+    render(<AppShell client={navClient()} />);
+    await findShellLandmark("welcome");
+    await user.keyboard("{Meta>}b{/Meta}");
+    await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("Hide sidebar"));
+    if (action === "settings") {
+      await user.keyboard("{Meta>},{/Meta}");
+      await waitFor(() => expect(window.location.pathname).toBe("/settings"));
+      await waitFor(() => expect(document.querySelector("[data-rail-overlay]")).toBeNull());
+      return;
+    }
+    await user.keyboard("{Meta>}k{/Meta}");
+    const dialog = await screen.findByRole("dialog", { name: "Command palette" });
+    const input = within(dialog).getByRole("combobox");
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    await user.keyboard("{Escape}");
+    expect(document.querySelector("[data-rail-overlay]")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull());
+    await user.keyboard("{Meta>}k{/Meta}");
+    const choice = await screen.findByRole("option", { name: /Needs you 1/i });
+    await user.click(choice);
+    await waitFor(() => expect(workspaceStore.getState().mainPane()?.params).toMatchObject({ ref: "local:ny1" }));
+    await waitFor(() => expect(document.querySelector("[data-rail-overlay]")).toBeNull());
+  },
+);
 
 test("Ctrl+K opens the command palette", async () => {
   const user = userEvent.setup();

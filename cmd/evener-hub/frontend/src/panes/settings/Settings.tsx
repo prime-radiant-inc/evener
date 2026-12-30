@@ -5,7 +5,7 @@ import { keybindingsRegistry } from "../../keybindings/appRegistry";
 import { chromeStore } from "../../shell/chromeStore";
 import { installKeybindings } from "../../shell/installKeybindings";
 import type { PaneProps } from "../../shell/paneRegistry";
-import { navigate, paneToURL, settingsReturnURL } from "../../shell/routing";
+import { backToSettingsJob, navigate, paneToURL, settingsReturnURL } from "../../shell/routing";
 import { useIsMobile } from "../../shell/useIsMobile";
 import { workspaceStore } from "../../shell/workspace";
 import { prefsStore, usePrefsStore } from "../../stores/prefs";
@@ -164,7 +164,7 @@ export default function Settings({ params, paneId }: PaneProps<SettingsPaneParam
   const handleClose = useCallback(() => {
     const opener = settingsReturnURL();
     if (opener) {
-      navigate(opener);
+      if (!backToSettingsJob()) navigate(opener);
       return;
     }
     navigate("/");
