@@ -154,6 +154,12 @@ func (s *Session) callRoundModelWithRecovery(ctx context.Context, run *turnRun) 
 		// Recover from an unsupported-image 4xx within the same tool round
 		// so stripping the image and retrying does not spend MaxToolRoundsPerInput.
 		if err != nil {
+			// The exact request already exhausted image-only recovery. A
+			// preview, document strip or compaction cannot fix that budget.
+			if _, _, rejected := imageByteRejection(err); rejected {
+				run.timings.LLMCall = s.since(tPhaseStart)
+				return s.handleModelError(ctx, err, req, &run.contentFilterRetried, &run.documentRejectRetried, true)
+			}
 			if imgRetry, imgCancelErr := s.recoverUnsupportedNativeImages(ctx, err, req); imgCancelErr != nil {
 				s.settleInterruptedRound()
 				return false, imgCancelErr

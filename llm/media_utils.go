@@ -313,26 +313,51 @@ func NormalizeOpenAIImageInput(data []byte, claimedMediaType string) ([]byte, st
 	return normalized, mediaType, nil
 }
 
+// normalizeImageForProtocol normalizes an image payload for protocol's wire.
+func normalizeImageForProtocol(protocol string, data []byte, claimedMediaType string) ([]byte, string, error) {
+	switch protocol {
+	case registry.ProtocolOpenAIResponses:
+		return NormalizeOpenAIImageInput(data, claimedMediaType)
+	case registry.ProtocolGoogle:
+		return NormalizeImageForWire(data, claimedMediaType, GoogleInlineImageMediaType, "unencodable google image")
+	default:
+		return NormalizeImageForWire(data, claimedMediaType, ImageBlockMediaType, "unencodable image")
+	}
+}
+
 // ToolResultImageEncodable reports whether a tool-result raster payload can be
 // wire-encoded for protocol without failing local image normalization.
 func ToolResultImageEncodable(protocol string, data []byte, claimedMediaType string) bool {
 	if len(data) == 0 {
 		return false
 	}
-	switch protocol {
-	case registry.ProtocolOpenAIResponses:
-		if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil && ImageBlockMediaType(claimedMediaType) != "" {
+	if protocol == registry.ProtocolOpenAIResponses && ImageBlockMediaType(claimedMediaType) != "" {
+		if _, _, err := image.DecodeConfig(bytes.NewReader(data)); err != nil {
 			return true
 		}
-		_, _, err := NormalizeOpenAIImageInput(data, claimedMediaType)
-		return err == nil
-	case registry.ProtocolGoogle:
-		_, _, err := NormalizeImageForWire(data, claimedMediaType, GoogleInlineImageMediaType, "unencodable google image")
-		return err == nil
-	default:
-		_, _, err := NormalizeImageForWire(data, claimedMediaType, ImageBlockMediaType, "unencodable image")
-		return err == nil
 	}
+	_, _, err := normalizeImageForProtocol(protocol, data, claimedMediaType)
+	return err == nil
+}
+
+// ImageWireBytes returns the normalized byte length of an image payload for
+// protocol, before base64 encoding. It uses the same normalization paths the
+// protocol's wire request builder uses and falls back to the source length when
+// normalization fails.
+func ImageWireBytes(protocol string, data []byte, claimedMediaType string) int {
+	if protocol == registry.ProtocolOpenAIResponses {
+		// Responses validates pixels even for images it sends unchanged.
+		// Sizing needs only the header unless the wire converts the image.
+		header, err := checkDecodeBudget(data)
+		if err != nil || (header.gif.count <= 1 && ImageBlockMediaType(header.format) != "") {
+			return len(data)
+		}
+	}
+	normalized, _, err := normalizeImageForProtocol(protocol, data, claimedMediaType)
+	if err != nil {
+		return len(data)
+	}
+	return len(normalized)
 }
 
 // DataURI encodes data as a base64 data URI with the given MIME type. If

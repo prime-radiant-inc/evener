@@ -611,6 +611,11 @@ priced request and original inputs for fallback. The session retains
 [media replay decisions](../../agent/media_replay.go) and publishes the tool
 list, deferred schemas, byte count and generation as one
 [advertisement](../../agent/tool_advertisement.go).
+An explicit aggregate image rejection permits up to three smaller requests
+in the same round. The session applies the learned [image byte budget](../../agent/provider_image_budget.go)
+before token admission for that provider and model. Only request copies lose
+older tool images. Exhaustion returns the provider error without stripping
+documents or compacting history.
 [External turns](../../agent/tools_only.go) share tools without a native run.
 S18's [skill reload receipts](../../agent/session_skill_compaction.go) keep
 handoffs in delivery order across compaction, failed saves and restore.

@@ -25,6 +25,12 @@ type mediaReplay struct {
 	// evicted to fit a provider's per-request image cap. Request assembly omits
 	// those bytes silently while keeping the result text and transcript intact.
 	evictedToolResultImages map[string]struct{}
+	// A byte budget and the last successful reduction belong to the endpoint
+	// that reported it. A fallback may still accept every image.
+	imageBudgets map[nativeImageUnsupportedKey]imageByteBudget
+	// Only images sent in the measured request can lower its token count
+	// when a later projection replaces them. Published slices are immutable.
+	measuredToolImages []string
 	// nativeImageUnsupported latches (provider, model) pairs after a 4xx
 	// unsupported-image rejection; describedToolResultImages tracks tool-call
 	// IDs already steered by the vision side-channel.
