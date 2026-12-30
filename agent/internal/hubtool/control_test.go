@@ -2,6 +2,7 @@ package hubtool
 
 import (
 	"encoding/json"
+	"errors"
 	"reflect"
 	"testing"
 
@@ -118,6 +119,113 @@ func TestManagerDeleteSchemaStaysRefOnly(t *testing.T) {
 		return
 	}
 	t.Fatal("Manager control schema has no delete branch")
+}
+
+func TestManagerStopModesTypedScopes(t *testing.T) {
+	t.Parallel()
+	base := map[string]any{"type": "object", "additionalProperties": false, "properties": map[string]any{"job_id": map[string]any{"type": "string"}, "include_children": map[string]any{"type": "boolean"}}, "required": []string{"job_id"}}
+	schema := StopSchema(base)
+	props := schema["properties"].(map[string]any)
+	if _, ordinary := props["job_id"]; !ordinary {
+		t.Fatal("ordinary recursive job_stop job_id disappeared")
+	}
+	branches := props["hub"].(map[string]any)["oneOf"].([]any)
+	if len(branches) != 6 {
+		t.Fatalf("human stop branches=%d, want interrupt, delegate, owned_delegate, job, shutdown, force_stop", len(branches))
+	}
+	if _, ordinaryRequired := schema["required"]; ordinaryRequired {
+		t.Fatal("ordinary target incorrectly required for Manager mode")
+	}
+	for _, tc := range []struct {
+		arguments map[string]any
+		wire      appwire.SessionStopRequest
+	}{
+		{
+			map[string]any{"ref": "local:worker", "clientMutationId": "id"},
+			appwire.SessionStopRequest{Mode: "interrupt", Interrupt: &appwire.TurnInterruptParams{Ref: "local:worker", ClientMutationID: "id"}},
+		},
+		{
+			map[string]any{"ref": "local:worker", "delegateId": "dlg_1"},
+			appwire.SessionStopRequest{Mode: "delegate", Delegate: &appwire.DelegateStopParams{Ref: "local:worker", DelegateID: "dlg_1"}},
+		},
+		{
+			map[string]any{"ref": "local:worker", "delegateId": "dlg_1"},
+			appwire.SessionStopRequest{Mode: "owned_delegate", OwnedDelegate: &appwire.SessionOwnedDelegateStopParams{Ref: "local:worker", DelegateID: "dlg_1"}},
+		},
+		{
+			map[string]any{"ref": "local:worker", "jobId": "job_1", "includeChildren": true, "maxWaitMs": 1},
+			appwire.SessionStopRequest{Mode: "job", Job: &appwire.SessionJobStopParams{Ref: "local:worker", JobID: "job_1", IncludeChildren: true, MaxWaitMS: 1}},
+		},
+		{
+			map[string]any{"ref": "local:worker"},
+			appwire.SessionStopRequest{Mode: "shutdown", Shutdown: &appwire.ThreadShutdownParams{Ref: "local:worker"}},
+		},
+		{
+			map[string]any{"ref": "local:worker"},
+			appwire.SessionStopRequest{Mode: "force_stop", ForceStop: &appwire.ThreadForceStopParams{Ref: "local:worker"}},
+		},
+	} {
+		t.Run(tc.wire.Mode, func(t *testing.T) {
+			request, err := DecodeStop(map[string]any{
+				"hub":    map[string]any{"mode": tc.wire.Mode, "arguments": tc.arguments},
+				"intent": "Stopping a worker",
+			})
+			if err != nil || !reflect.DeepEqual(request, tc.wire) {
+				t.Fatalf("decoded stop=%+v err=%v, want %+v", request, err, tc.wire)
+			}
+			raw, err := json.Marshal(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var decoded appwire.SessionStopRequest
+			if err := json.Unmarshal(raw, &decoded); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(decoded, tc.wire) {
+				t.Fatalf("stop mode changed payload: got %+v want %+v", decoded, tc.wire)
+			}
+			mismatched := tc.wire
+			mismatched.Mode = "other"
+			if err := mismatched.Validate(); err == nil {
+				t.Fatal("mismatched stop payload accepted")
+			}
+		})
+	}
+	for _, raw := range []string{
+		`{"job_id":"job_1","hub":{"mode":"shutdown","arguments":{"ref":"local:worker"}}}`,
+		`{"hub":{"mode":"shutdown","extra":true,"arguments":{"ref":"local:worker"}}}`,
+		`{"hub":{"mode":"shutdown","arguments":null}}`,
+		`{"hub":{"mode":"other","arguments":{"ref":"local:worker"}}}`,
+		`{"hub":{"mode":"delegate","arguments":{"ref":"local:worker","threadId":"other","delegateId":"dlg_1"}}}`,
+		`{"hub":{"mode":"force_stop","arguments":{"ref":"worker"}}}`,
+		`{"hub":{"mode":"job","arguments":{"ref":"local:worker","jobId":"job_1","delegateId":"dlg_1"}}}`,
+		`{"hub":{"mode":"job","arguments":{"ref":"local:worker","jobId":"dlg_wrong"}}}`,
+		`{"hub":{"mode":"owned_delegate","arguments":{"ref":"local:worker","delegateId":"dlg_1","maxWaitMs":-1}}}`,
+	} {
+		var args map[string]any
+		if err := json.Unmarshal([]byte(raw), &args); err != nil {
+			t.Fatal(err)
+		}
+		var wire appwire.WireError
+		if _, err := DecodeStop(args); !errors.As(err, &wire) || wire.Code != appwire.CodeInvalidParams {
+			t.Fatalf("stop %s: got %v, want InvalidParams", raw, err)
+		}
+	}
+	if err := (appwire.SessionStopRequest{Mode: "interrupt", Interrupt: &appwire.TurnInterruptParams{}, Delegate: &appwire.DelegateStopParams{}}).Validate(); err == nil {
+		t.Fatal("multiple stop payloads accepted")
+	}
+	for _, request := range []appwire.SessionStopRequest{
+		{Mode: "job", Job: &appwire.SessionJobStopParams{JobID: "dlg_wrong"}},
+		{Mode: "job", Job: &appwire.SessionJobStopParams{JobID: "job_valid", MaxWaitMS: -1}},
+		{Mode: "owned_delegate", OwnedDelegate: &appwire.SessionOwnedDelegateStopParams{DelegateID: "job_wrong"}},
+		{Mode: "owned_delegate", OwnedDelegate: &appwire.SessionOwnedDelegateStopParams{DelegateID: "dlg_valid", MaxWaitMS: -1}},
+		{Mode: "delegate", Delegate: &appwire.DelegateStopParams{DelegateID: "job_wrong"}},
+		{Mode: "delegate", Delegate: &appwire.DelegateStopParams{DelegateID: "dlg_ok"}, Job: &appwire.SessionJobStopParams{JobID: "job_smuggled"}},
+	} {
+		if err := request.Validate(); err == nil {
+			t.Fatalf("accepted wrong-prefix or smuggled payload: %+v", request)
+		}
+	}
 }
 
 // WithStrictOff pins the composed adapters' contract: the Manager schema's
