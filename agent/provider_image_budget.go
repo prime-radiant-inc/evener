@@ -38,8 +38,9 @@ func imageByteRejection(err error) (used, limit int, ok bool) {
 // successful cutoff for that image set as well as the advertised limit, without
 // retaining the images themselves. Tool results have immutable call identities.
 type imageByteBudget struct {
-	limit, kept int
-	rejected    imageBatch
+	limit int
+	tools []toolImageSize
+	users [][sha256.Size]byte
 }
 
 type toolImageSize struct {
@@ -156,11 +157,17 @@ func (s *Session) projectImageByteBudget(target registry.Resolved, messages []ll
 	}
 	batch := measureImages(target.Protocol, messages)
 	drop := batch.dropCount(0, batch.total-budget.limit)
-	// The rejection may itself have followed a locally estimated reduction.
-	// Match the actual suffix sent, ignoring any text added on subsequent turns.
-	start := len(batch.tools) - len(budget.rejected.tools)
-	if start >= 0 && start <= drop && slices.Equal(batch.tools[start:], budget.rejected.tools) && slices.Equal(batch.users, budget.rejected.users) {
-		drop = len(batch.tools) - budget.kept
+	// While the accepted images are still present, appending images can
+	// displace older ones but cannot make a rejected image fit again.
+	start := slices.Index(batch.tools, budget.tools[0])
+	end := start + len(budget.tools)
+	if start >= 0 && end <= len(batch.tools) && slices.Equal(batch.tools[start:end], budget.tools) &&
+		len(batch.users) >= len(budget.users) && slices.Equal(batch.users[:len(budget.users)], budget.users) {
+		if end == len(batch.tools) && len(batch.users) == len(budget.users) {
+			drop = start
+		} else {
+			drop = max(start, drop)
+		}
 	}
 	return omitOldestToolImages(messages, drop)
 }
@@ -171,7 +178,7 @@ func (s *Session) rememberImageBudget(target registry.Resolved, batch imageBatch
 	if s.mediaReplay.imageBudgets == nil {
 		s.mediaReplay.imageBudgets = make(map[nativeImageUnsupportedKey]imageByteBudget)
 	}
-	s.mediaReplay.imageBudgets[key] = imageByteBudget{limit: limit, kept: len(batch.tools) - dropped, rejected: batch}
+	s.mediaReplay.imageBudgets[key] = imageByteBudget{limit: limit, tools: batch.tools[dropped:], users: batch.users}
 	s.mu.Unlock()
 	s.emit(events.WarningData{
 		Source: string(diagnostic.SourceProvider), Code: "image_byte_budget",

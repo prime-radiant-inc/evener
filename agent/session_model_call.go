@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"slices"
 	"strconv"
@@ -491,6 +492,7 @@ func (s *Session) prepareModelRequestWithError(ctx context.Context, round int, t
 			systemPrompt:    sys,
 			history:         history,
 			request:         req,
+			omitted:         omitted,
 			fullHistory:     fullHistory,
 			reasoningEffort: reasoningEffort,
 			fallbackSource: roundFallbackSource{
@@ -2407,20 +2409,23 @@ func (s *Session) callModelWithFallback(ctx context.Context, prepared preparedMo
 			return resp, err
 		}
 		batch := measureImages(route.resolved.Protocol, request.Messages)
+		omitted := prepared.omitted
 		dropped := 0
 		for range 3 {
 			next := batch.dropCount(dropped, used-limit)
 			if next == dropped || callCtx.Err() != nil {
 				break
 			}
-			request.Messages, _ = omitOldestToolImages(request.Messages, next-dropped)
+			var newlyOmitted omittedToolImages
+			request.Messages, newlyOmitted = omitOldestToolImages(request.Messages, next-dropped)
 			dropped = next
-			// callModel admits each retry. Update local prices, preserving a
-			// measured baseline or the full conversation behind a delta.
-			localFull := request.HistoryMode != llm.HistoryModeResponsesDelta && request.FullHistoryInputTokensEstimate == request.InputTokensEstimate
-			*request = route.withInputEstimate(*request)
-			if localFull {
-				request.FullHistoryInputTokensEstimate = request.InputTokensEstimate
+			// Tool images require full history. Reprice the smaller request,
+			// including the primary's measured prefix and only its visible tail.
+			*request = route.withFullHistoryInputEstimate(*request)
+			if request.Provider == prepared.request.Provider && request.Model == prepared.request.Model {
+				maps.Copy(newlyOmitted, omitted)
+				omitted = newlyOmitted
+				*request = s.attachFullHistoryInputEstimate(*request, profile, fallbackSource.turns, omitted, len(prepared.systemPrompt))
 			}
 			resetGroup()
 			resp, err = send()

@@ -151,6 +151,47 @@ func TestImageByteBudgetRemembersOnlyThisTarget(t *testing.T) {
 	}
 }
 
+func TestImageByteBudgetGrowingBatch(t *testing.T) {
+	t.Parallel()
+	// The endpoint expands the user image and compresses the tool PNGs.
+	// Each newly appended image fits locally but displaces one older image.
+	var counts []int
+	sess, adapter, _ := newImageCapSession(t, func(req llm.Request) error {
+		_, users, ids := imageCapRequest(req)
+		counts = append(counts, len(ids))
+		if used := users*500000 + len(ids)*100; used > 506400 {
+			return imageBudgetRejection(used, 506400)
+		}
+		return nil
+	})
+	png := padBytes(validPNGFixture(t), 4096)
+	sess.appendTurn(schema.TurnUserInput, llm.Message{Role: llm.RoleUser, Content: []llm.ContentPart{
+		{Kind: llm.ContentImage, Image: &llm.ImageData{Data: png, MediaType: "image/png"}},
+	}})
+	first := 1
+	for last := 65; last <= 68; last++ {
+		batch := imageCapToolResults(t, first, last)
+		for _, p := range batch.Content {
+			p.ToolResult.ImageData = png
+		}
+		sess.appendTurn(schema.TurnToolResults, batch)
+		if _, err := sess.ProcessInput(t.Context(), "inspect", nil); err != nil {
+			t.Fatalf("batch through %d: %v; tool images sent %v", last, err, counts)
+		}
+		reqs := adapter.Requests()
+		_, users, ids := imageCapRequest(reqs[len(reqs)-1])
+		if users != 1 || strings.Join(ids, ",") != imageCapIDs(last-63, last) {
+			t.Fatalf("batch through %d: user images %d, tools %v", last, users, ids)
+		}
+		first = last + 1
+	}
+	for _, count := range counts {
+		if count > 65 {
+			t.Fatalf("previously omitted images returned: %v", counts)
+		}
+	}
+}
+
 func TestImageByteBudgetBeforeTokenAdmission(t *testing.T) {
 	t.Parallel()
 	const measured = 18000
@@ -173,7 +214,10 @@ func TestImageByteBudgetBeforeTokenAdmission(t *testing.T) {
 		},
 	}
 	sess := newSession(t, withProfile(profile.WithResolved(row)), withAdapter(adapter), withConfig(SessionConfig{MaxToolRoundsPerInput: 1}))
-	for _, batch := range []llm.Message{imageCapToolResults(t, 1, 3), imageCapToolResults(t, 4, 40)} {
+	if _, err := sess.ProcessInput(t.Context(), "start", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, batch := range []llm.Message{imageCapToolResults(t, 1, 9), imageCapToolResults(t, 10, 40)} {
 		for _, part := range batch.Content {
 			part.ToolResult.ImageData = png
 		}
@@ -183,13 +227,16 @@ func TestImageByteBudgetBeforeTokenAdmission(t *testing.T) {
 		}
 	}
 	reqs := adapter.Requests()
-	if len(reqs) != 3 {
-		t.Fatalf("sent %d requests, want one rejection, a retry and a fitting request", len(reqs))
+	if len(reqs) != 4 {
+		t.Fatalf("sent %d requests, want a measured turn, one rejection, a retry and a fitting request", len(reqs))
 	}
-	if _, _, ids := imageCapRequest(reqs[2]); strings.Join(ids, ",") != imageCapIDs(39, 40) {
+	if retry, rejected := reqs[2].FullHistoryInputTokensEstimate, reqs[1].FullHistoryInputTokensEstimate; retry <= measured || retry >= rejected {
+		t.Fatalf("retry must charge the measured prefix and smaller tail: prefix=%d, rejected=%d, retry=%d", measured, rejected, retry)
+	}
+	if _, _, ids := imageCapRequest(reqs[3]); strings.Join(ids, ",") != imageCapIDs(39, 40) {
 		t.Fatalf("admitted images %v, want 39 and 40", ids)
 	}
-	if got := reqs[2].FullHistoryInputTokensEstimate; got <= measured || got > *row.Caps.MaxInputTokens {
+	if got := reqs[3].FullHistoryInputTokensEstimate; got <= measured || got > *row.Caps.MaxInputTokens {
 		t.Fatalf("full estimate %d must include the measured prefix and fit the input limit", got)
 	}
 }

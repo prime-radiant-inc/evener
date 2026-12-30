@@ -14,6 +14,7 @@ type preparedModelCall struct {
 	systemPrompt    string
 	history         []llm.Message
 	request         llm.Request
+	omitted         omittedToolImages
 	fullHistory     []llm.Message
 	reasoningEffort string
 	fallbackSource  roundFallbackSource
