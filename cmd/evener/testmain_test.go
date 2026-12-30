@@ -43,12 +43,19 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	// Self-exec ACP wire peers inherit the exact stripped environment their
-	// harness profile built and need none of TestMain's temp-dir or `go env`
-	// setup (avoiding hundreds of redundant `go env` spawns across the ACP
-	// wire suite).
+	// harness profile or test launcher built and need none of TestMain's
+	// temp-dir or `go env` setup (avoiding redundant `go env` spawns and
+	// preventing os.Exit-based peers from leaking evener-cli-test-* roots when
+	// EVENER_SANDBOXTEST_ROOT or TMPDIR is stripped).
 	if len(os.Args) > 1 {
 		switch os.Args[len(os.Args)-1] {
-		case "acp-wire-peer", "acp-wire-resumable-peer", "acp-wire-mcp-peer":
+		case "acp-wire-peer", "acp-wire-resumable-peer", "acp-wire-mcp-peer",
+			"acp-wire-queue-peer", "harness-check-peer", "observation-peer",
+			"compaction-peer", "retire-peer":
+			flag.Parse()
+			os.Exit(m.Run())
+		}
+		if os.Args[1] == "-test.run="+delegationChildPeerRun {
 			flag.Parse()
 			os.Exit(m.Run())
 		}
@@ -151,4 +158,44 @@ func TestTestMainLeavesTheHostTempRedirectForChildren(t *testing.T) {
 // configure these tests, and a provider key would let them use a real service.
 func TestHostConfigNeverReachesTheTestEnvironment(t *testing.T) {
 	loopbackguard.RequireHostConfigCleared(t)
+}
+
+// TestTestMainSkipsHostTempForSelfExecACPPeers ensures every self-exec ACP peer
+// exits via TestMain's fast path without creating a host temp root that its
+// direct os.Exit would leak.
+func TestTestMainSkipsHostTempForSelfExecACPPeers(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatalf("os.Executable: %v", err)
+	}
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{name: "acp-wire-queue-peer", args: []string{"-test.run=^TestServeACPWirePeer$", "--", "acp-wire-queue-peer"}},
+		{name: "harness-check-peer", args: []string{"-test.run=^TestHarnessCheckPeer$", "--", "harness-check-peer"}},
+		{name: "observation-peer", args: []string{"-test.run=^TestACPObservationPeer$", "--", "observation-peer"}},
+		{name: "compaction-peer", args: []string{"-test.run=^TestACPCompactionPeer$", "--", "compaction-peer"}},
+		{name: "retire-peer", args: []string{"-test.run=^TestACPDelegateRetirePeer$", "--", "retire-peer"}},
+		{name: "delegation-child-peer", args: []string{"-test.run=" + delegationChildPeerRun, "--", t.TempDir(), t.TempDir(), "end-turn"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			cmd := exec.Command(exe, tc.args...)
+			cmd.Dir = t.TempDir()
+			cmd.Env = []string{"TMPDIR=" + tmpDir}
+			cmd.Stdin = strings.NewReader("")
+			if out, err := cmd.CombinedOutput(); err != nil {
+				t.Fatalf("peer exited with %v:\n%s", err, out)
+			}
+			entries, err := os.ReadDir(tmpDir)
+			if err != nil {
+				t.Fatalf("ReadDir(%s): %v", tmpDir, err)
+			}
+			if len(entries) != 0 {
+				t.Fatalf("peer left %d entries in TMPDIR (%s)", len(entries), tmpDir)
+			}
+		})
+	}
 }
