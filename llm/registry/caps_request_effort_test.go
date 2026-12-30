@@ -45,3 +45,19 @@ func TestRequestEffortCapable(t *testing.T) {
 		}
 	}
 }
+
+func TestOptionalCapReadersAndEffortCapable(t *testing.T) {
+	t.Parallel()
+	if BoolValue(nil) || !BoolValue(new(true)) || BoolValue(new(false)) {
+		t.Fatal("BoolValue")
+	}
+	if StringValue(nil) != "" || StringValue(new("x")) != "x" {
+		t.Fatal("StringValue")
+	}
+	if !(Caps{ReasoningControls: []string{"effort"}}).EffortCapable() || (Caps{ReasoningControls: []string{"toggle"}}).EffortCapable() {
+		t.Fatal("effort ∈ ReasoningControls decides")
+	}
+	if !(Caps{}).EffortCapable() || (Caps{Reasoning: new(true)}).EffortCapable() || (Caps{Reasoning: new(false)}).EffortCapable() {
+		t.Fatal("only a row with no verdict and no controls passes an effort through")
+	}
+}
